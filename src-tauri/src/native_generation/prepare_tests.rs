@@ -452,8 +452,6 @@ fn response_features_decline_before_the_reservation() {
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
         ]}]}}), "triggers"),
-        (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
-            "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
         (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
             "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
             "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
@@ -1296,7 +1294,7 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admitted(&snapshot), Ok(()), "{model} module, genTime {gen_time}");
     }
-    // A selected Lua listener and a declarative module start can run on Continue.
+    // A selected Lua listener can run on Continue, but a declarative module start still cannot.
     for declarative in [false, true] {
         let mut selected = module.clone();
         if declarative {
@@ -1310,7 +1308,8 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         intent.host = Some(lore_host());
         intent.mode = SendMode::Continue { used_continue_tokens: 0 };
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "Continue, declarative start {declarative}");
+        let expected = if declarative { Err(PreparationError::Unsupported("modules".into())) } else { Ok(()) };
+        assert_eq!(admitted(&snapshot), expected, "Continue, declarative start {declarative}");
     }
 }
 
@@ -1569,10 +1568,7 @@ fn responses_search_follows_send_settings_and_accepts_schema() {
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             let case = format!("{model} {target:?} {tools} streaming={streaming}");
             assert_eq!(admitted(&snapshot), Ok(()), "{case}");
-            if search || tools == "websearch" || tools.is_object() {
-                assert!(matches!(store.generation_preview_snapshot(&intent, true),
-                    Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tools"), "{case}");
-            }
+            assert!(store.generation_preview_snapshot(&intent, true).is_ok(), "{case}");
             if model == "ollama-hosted" { continue; }
             let body = openai_request_body(&snapshot, &effect_budget());
             if search {
@@ -2606,7 +2602,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (49, 4));
+    assert_eq!((native, declined), (48, 4));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -3862,6 +3858,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-host:_G"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
+        // `mcp.startsWith` throws on a truthy URL that is not text.
+        (json!({"mcp":{"url":5}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
@@ -3888,8 +3886,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         json!({"id":"selected","assets":[["synthetic","asset","bin"]]}),
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
-        // Malformed entries read as a trigger without effects, an effect without a type and a module without a tool server.
-        json!({"id":"selected","trigger":[{},{"type":"start","effect":[{"type":7}]}],"mcp":{"url":5}}),
         // A send reads module toggles only for `promptInfo`.
         json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {
@@ -3932,27 +3928,27 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
 }
 
 #[test]
-fn selected_tools_require_a_supported_delivery_mode() {
+fn selected_tools_reserve_sends_and_decline_previews() {
     use crate::native_generation::service::{self, GenerationError};
-    for (model, format, streaming, escape, supported) in [
-        ("gpt-5.5", 0, false, false, true),
-        ("gpt-5.5", 0, true, false, true),
-        ("gpt-5.5", 0, true, true, true),
-        ("gpt-5.5-response-api", 0, false, false, true),
-        ("gpt-5.5-response-api", 0, true, false, true),
-        ("claude-sonnet-4-6", 0, false, false, true),
-        ("claude-sonnet-4-6", 0, true, false, false),
-        ("gemini-flash-latest", 0, false, false, true),
-        ("gemini-flash-latest", 0, true, false, true),
-        ("gemini-2.5-flash-image", 0, true, false, true),
-        ("mistral-small-latest", 0, false, false, false),
-        ("ollama-cloud", 0, false, false, true),
-        ("ollama-cloud", 0, true, false, true),
-        ("ollama-cloud", 18, false, false, true),
-        ("ollama-cloud", 18, true, false, true),
-        ("ollama-cloud", 2, false, false, true),
-        ("ollama-cloud", 2, true, false, false),
-        ("ollama-cloud", 15, false, false, false),
+    for (model, format, streaming, escape) in [
+        ("gpt-5.5", 0, false, false),
+        ("gpt-5.5", 0, true, false),
+        ("gpt-5.5", 0, true, true),
+        ("gpt-5.5-response-api", 0, false, false),
+        ("gpt-5.5-response-api", 0, true, false),
+        ("claude-sonnet-4-6", 0, false, false),
+        ("claude-sonnet-4-6", 0, true, false),
+        ("gemini-flash-latest", 0, false, false),
+        ("gemini-flash-latest", 0, true, false),
+        ("gemini-2.5-flash-image", 0, true, false),
+        ("mistral-small-latest", 0, false, false),
+        ("ollama-cloud", 0, false, false),
+        ("ollama-cloud", 0, true, false),
+        ("ollama-cloud", 18, false, false),
+        ("ollama-cloud", 18, true, false),
+        ("ollama-cloud", 2, false, false),
+        ("ollama-cloud", 2, true, false),
+        ("ollama-cloud", 15, false, false),
     ] {
         // A multiple-choice conflict depends on the tools actually listed after reservation.
         let card = database(&json!({
@@ -3968,16 +3964,11 @@ fn selected_tools_require_a_supported_delivery_mode() {
         assert!(matches!(store.generation_preview_snapshot(&intent, true), Err(GenerationError::Preparation(error)) if error == refusal),
             "preview must decline: {case}");
         let reserved = service::reserve_ollama(&mut store, &intent);
-        if supported {
-            assert!(reserved.is_ok(), "send: {case} {reserved:?}");
-        } else {
-            assert!(matches!(reserved, Err(GenerationError::Preparation(error)) if error == refusal), "{case}");
-            assert!(service::active_generations(&store).unwrap().is_empty(), "{case}");
-        }
+        assert!(reserved.is_ok(), "send: {case} {reserved:?}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{case}");
     }
 
-    // Only the buffered Claude fallback needs implicit RisuAccess when no tool is selected.
+    // With no tool selected, only the buffered Claude fallback needs implicit RisuAccess.
     for (streaming, listed) in [(false, false), (true, false), (true, true)] {
         let mut card = database(&json!({
             "root":{"useStreaming":streaming,"openAIKey":"synthetic-openai-key","claudeAPIKey":"synthetic-claude-key"},
@@ -3991,15 +3982,8 @@ fn selected_tools_require_a_supported_delivery_mode() {
         let mut host = lore_host();
         host.page_calls = true;
         intent.host = Some(host);
-        let reserved = store.generation_reserve_ollama(&intent, None);
-        if listed {
-            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tools.loop"),
-                "streamed Claude fallback must decline selected tools");
-            assert!(service::active_generations(&store).unwrap().is_empty());
-        } else {
-            let (_, _, _, page_calls, ..) = reserved.unwrap();
-            assert_eq!(page_calls, !streaming, "implicit RisuAccess for Claude fallback, streaming={streaming}");
-        }
+        let (_, _, _, page_calls, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
+        assert_eq!(page_calls, listed || !streaming, "implicit RisuAccess for Claude fallback, streaming={streaming} listed={listed}");
     }
 }
 
@@ -4037,18 +4021,18 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
     let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
     for (url, plugins, refusal) in [
-        (json!("https://mcp.example.invalid/mcp"), None, Some("tools.loop")),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.loop")),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
-        (json!("stdio:not json"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
+        (json!("https://mcp.example.invalid/mcp"), None, None),
+        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, None),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, cfg!(mobile).then_some("tools.stdio")),
+        (json!("stdio:not json"), None, cfg!(mobile).then_some("tools.stdio")),
         (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
         (json!("plugin:synthetic"), None, Some("tools.plugin")),
         (json!("internal:fs"), None, Some("tools.fs")),
         (json!("internal:risuai"), None, Some("tools.risuai")),
         (json!("internal:aiaccess"), None, Some("tools.aiaccess")),
-        (json!("internal:googlesearch"), None, Some("tools.loop")),
+        (json!("internal:googlesearch"), None, None),
         (json!("internal:graphmem"), None, Some("tools.graphmem")),
-        (json!("internal:dice"), None, Some("tools.loop")),
+        (json!("internal:dice"), None, None),
         (json!("internal:synthetic"), None, Some("tools.internal")),
         // Entries `initializeMCPs` skips without an effect.
         (json!("plugin:synthetic"), report("plugin:other"), None),

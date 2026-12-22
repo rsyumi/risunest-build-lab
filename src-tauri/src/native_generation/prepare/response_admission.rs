@@ -15,6 +15,7 @@ fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation, 
 
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
+    if evaluation.module_start && !snapshot.mode.is_ordinary() { return Err(unsupported("modules")); }
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
     admit_module_output(snapshot, evaluation, streaming)?;
     super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.module_lua.as_slice(),

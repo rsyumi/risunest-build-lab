@@ -89,7 +89,7 @@ pub(super) fn entries(modules: &SelectedModules, registered: Option<&[String]>, 
     let mut entries: Vec<Entry> = Vec::new();
     for module in modules.records() {
         budget.work(1)?;
-        // `getModuleMcps`: a truthy `v.mcp?.url`. A stored URL that is not text names no server.
+        // `getModuleMcps`: a truthy `v.mcp?.url`. The module admission refuses a truthy URL that is not text.
         let Some(mcp) = module.get(b"mcp", budget)? else { continue };
         let Some(Value::Text(url)) = mcp.get(b"url", budget)? else { continue };
         if url.len_units() == 0 { continue; }
@@ -170,19 +170,16 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
             super::memory::graphmem_supported(&snapshot.root, page))?;
     }
     if !bedrock_only {
-        // Bedrock skips the offer. Every target that can receive the selected tools must support their loop.
-        let can_offer = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
-            Profile::OpenAiCompatible | Profile::Gemini => true,
-            Profile::Anthropic => !target.streaming,
+        // The body a preview shows holds the listed tools.
+        if preview && !selection.entries.is_empty() { return Err(unsupported("tools.loop")); }
+        // The other transports list the tools and answer no call.
+        let answers_calls = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
+            Profile::OpenAiCompatible | Profile::Gemini => !selection.entries.is_empty(),
+            // Claude can request an unadvertised name even when no module selected a client.
+            Profile::Anthropic => !target.streaming && !target.is_bedrock_claude(),
             _ => false,
         };
-        if !selection.entries.is_empty() && (preview || !targets.iter().filter(|target| !target.blocked_plugin).all(can_offer)) {
-            return Err(unsupported("tools.loop"));
-        }
-        // Claude can request an unadvertised name even when no module selected a client.
-        if !preview && page && !selection.call_only.is_empty() && (!selection.entries.is_empty()
-            || targets.iter().any(|target| !target.streaming && !target.is_bedrock_claude()
-                && target.profile.transport(&snapshot.root) == Profile::Anthropic)) {
+        if !preview && page && !selection.call_only.is_empty() && targets.iter().any(answers_calls) {
             selection.entries.push(Entry { key: RISU_ACCESS.to_owned(), kind: Kind::Internal(Internal::RisuAi) });
         }
     }
