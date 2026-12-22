@@ -1,4 +1,5 @@
 import { v4 } from 'uuid'
+import { ConversationJournalConflictError, rebaseConversationJournal, type ConversationHistoryMapping } from './conversationJournalRebase'
 import type { Message } from './database.svelte'
 import { RevisionConflictError, type ConversationMutation, type PersistentRevisionReader } from './persistentDataStore'
 import { safeStructuredClone } from '../safeStructuredClone'
@@ -314,6 +315,64 @@ export class WindowedConversationOverlay {
 
     get count() { return this.view.count }
     get dirty() { return this.entries.length > 0 }
+
+    captureJournalRanges(): Mutation[] {
+        return this.view.mutations(this.storedCount, this.characterId, this.conversationId)
+    }
+
+    /** A native proof can advance this overlay only when it preserves all pending edits. */
+    prepareJournalRebase(revision: number, storedCount: number, proof: ConversationHistoryMapping): { assertCurrent(): void; publish(): void } {
+        const ranges = this.captureJournalRanges()
+        // With no pending rows, the opaque history can be reloaded at the proven count.
+        const mapping = proof.kind === 'conflict' && !this.dirty
+            ? { kind: 'mapped' as const, originalCount: this.storedCount, currentCount: storedCount, spans: [] }
+            : proof
+        const positions = rebaseConversationJournal(mapping, ranges.map(range => ({
+            start: range.start, deleteCount: range.deleteCount, insertCount: range.messages.length,
+        })))
+        if (mapping.kind !== 'mapped' || mapping.originalCount !== this.storedCount || mapping.currentCount !== storedCount) {
+            throw new ConversationJournalConflictError('journal-count-changed')
+        }
+        const version = this.version
+        const generation = this.generation
+        const mapBindings = () => {
+            const bindings = new Map<Target, Binding>()
+            for (const [target, binding] of this.bindings) {
+                const span = mapping.spans[floorIndex(mapping.spans, span => span.originalStart <= binding.index)]
+                if (span && binding.index < span.originalStart + span.count) {
+                    bindings.set(target, { ...binding, index: span.currentStart + binding.index - span.originalStart })
+                }
+            }
+            return bindings
+        }
+        const projected = evaluate(storedCount, mapBindings(), this.entries)
+        const after = projected.view.mutations(storedCount, this.characterId, this.conversationId)
+        if (this.entries.some(entry => !projected.kept.has(entry.sequence)) || after.length !== ranges.length ||
+            after.some((range, index) => range.start !== positions[index].start || range.deleteCount !== positions[index].deleteCount ||
+                range.messages.length !== ranges[index].messages.length ||
+                range.messages.some((message, offset) => message !== ranges[index].messages[offset]))) {
+            throw new ConversationJournalConflictError('overlapping-history')
+        }
+        const structural = mapping.originalCount !== mapping.currentCount || mapping.spans.some(span => span.originalStart !== span.currentStart) ||
+            mapping.spans.reduce((count, span) => count + span.count, 0) !== mapping.originalCount
+        const assertCurrent = () => {
+            if (!this.accepting || this.version !== version || this.generation !== generation || this.freezes.size) {
+                throw new ConversationJournalConflictError('journal-changed')
+            }
+        }
+        return {
+            assertCurrent,
+            publish: () => {
+                assertCurrent()
+                this.generation++
+                this.bindings = mapBindings()
+                this.collisionProofs.clear()
+                this.revision = revision
+                this.storedCount = storedCount
+                this.refresh(structural)
+            },
+        }
+    }
 
     captureProjection(): WindowedOverlayProjection {
         const { view, revision, epoch, version } = this
@@ -777,7 +836,8 @@ export class WindowedConversationOverlay {
             for (let i = 0; i < range.deleteCount; i++) {
                 const index = range.start + i
                 const original = originals.get(index)
-                if (!original || original.unknownId || original.id !== range.messages[i].chatId) return false
+                const id = range.messages[i].chatId
+                if (!original || original.unknownId || original.id !== (usableId(id) ? id : undefined)) return false
                 updates.set(index, range.messages[i])
             }
         }
@@ -788,6 +848,25 @@ export class WindowedConversationOverlay {
         }
         this.version++
         return true
+    }
+
+    /** Merge a committed rewrite into edits made to the same rows while the write was in flight. */
+    mergePendingRows(revision: number, merges: ReadonlyMap<Target, (current: Message) => Message>): void {
+        if (!this.accepting || this.revision !== revision || !this.dirty) return
+        const updates = new Map<Output, Message>()
+        for (const [target, merge] of merges) {
+            const index = this.locate(target)
+            const slot = index === null ? null : this.view.at(index)
+            if (slot && 'output' in slot) updates.set(slot.output, merge(slot.output.message))
+        }
+        if (!updates.size) return
+        this.entries = this.entries.map(edit => ({
+            ...edit, after: edit.after.map(output => {
+                const message = updates.get(output)
+                return message ? { ...output, message } : output
+            }),
+        }))
+        this.refresh()
     }
 
     acknowledge(plan: WindowedOverlayPlan, durableRevision: number): void {
