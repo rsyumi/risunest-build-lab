@@ -259,6 +259,7 @@ fn corrupt() -> ProviderError {
 
 fn pds_error(error: StoreError) -> ProviderError {
     match error {
+        StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
         StoreError::RevisionConflict { .. } => ProviderError::new(ErrorKind::PreconditionFailed),
         StoreError::Validation { message } => {
             crate::nlog!("warn", "external restore rejected by the store: {message}");
@@ -1111,6 +1112,11 @@ pub(crate) mod tests {
             selection_epoch: "selection".into(),
             revision: 0,
         }
+    }
+
+    #[test]
+    fn restore_reports_local_storage_full() {
+        assert_eq!(pds_error(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).kind, ErrorKind::LocalStorageFull);
     }
 
     #[test]

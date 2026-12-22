@@ -114,7 +114,7 @@ fn windows_installer_folders(temporary: &std::path::Path, app_name: &str) -> std
     listed.retain(|entry| entry.name().strip_prefix(&prefix).is_some_and(|rest| !rest.starts_with("-")) && {
         std::fs::read_dir(entry.path()).is_ok_and(|files| files.flatten().all(|file| {
             let path = file.path();
-            !path.extension().is_some_and(|extension| extension == "exe" || extension == "msi") || unused(&path)
+            !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("msi")) || unused(&path)
         }))
     });
     Ok(listed)
@@ -489,19 +489,11 @@ fn stage_verified_deb(directory: &std::path::Path, file_name: &str, bytes: &[u8]
         drop(recorded);
         return Err(error.to_string());
     }
-    let (_file, destination) = match temporary.keep() {
-        Ok(kept) => kept,
-        Err(error) => {
-            let message = error.error.to_string();
-            drop(error);
-            drop(recorded);
-            return Err(message);
-        }
-    };
-    // The package is complete and the user's to install, so a later start keeps it.
+    // Never hand out a package that startup cleanup still owns.
     if let Some(recorded) = recorded {
-        recorded.discard();
+        recorded.discard().map_err(|error| error.to_string())?;
     }
+    let (_file, destination) = temporary.keep().map_err(|error| error.error.to_string())?;
     let path = destination.to_string_lossy().into_owned();
     let quoted = format!("'{}'", path.replace('\'', "'\\''"));
     Ok(StagedDeb {
@@ -536,7 +528,7 @@ fn reserve_staged_deb(
                     Ok(file)
                 }
                 Err(error) => {
-                    record.discard();
+                    let _ = record.discard();
                     Err(error)
                 }
             }
@@ -669,7 +661,7 @@ mod tests {
             root.join(name).join(installer)
         };
         folder("RisuNest-1.2.3-updater-Ab12Cd", "RisuNest-1.2.3-installer.exe");
-        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.msi");
+        let running = folder("RisuNest-1.2.4-updater-Ef34Gh", "RisuNest-1.2.4-installer.MSI");
         folder("Other-1.2.3-updater-Ab12Cd", "Other-1.2.3-installer.exe");
         folder("RisuNest-1.2.3-updater-Ab12Cd7", "RisuNest-1.2.3-installer.exe");
         let held = std::fs::File::open(&running).unwrap();

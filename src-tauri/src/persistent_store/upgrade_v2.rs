@@ -82,6 +82,8 @@ pub(crate) enum Upgrade {
     /// The volume lacks space; the library stays in the released layout. The shortfall is known
     /// only when the estimate before the conversion found it.
     NoSpace { shortfall_bytes: Option<u64> },
+    /// Another connection, in this process or another, has the library open; nothing changed.
+    Busy,
 }
 
 pub(crate) struct UpgradeContext<'a> {
@@ -106,7 +108,9 @@ pub(crate) fn upgrade_library(
     let Some(_upgrade) = released(database_path)? else {
         return Ok(Upgrade::NotNeeded);
     };
-    let (mut connection, version) = open_exclusive(database_path)?;
+    let Some((mut connection, version)) = open_exclusive(database_path)? else {
+        return Ok(Upgrade::Busy);
+    };
     if version != schema::SCHEMA_VERSION {
         return Ok(Upgrade::NotNeeded);
     }
@@ -131,13 +135,15 @@ pub(crate) fn upgrade_library(
     }
     match convert(&mut connection, &inventory, directory, context, report) {
         Ok(()) => {}
-        Err(Stop::NoSpace) => return Ok(Upgrade::NoSpace { shortfall_bytes: None }),
-        Err(Stop::Failed(error)) => return Err(error),
+        Err(StoreError::DiskFull { .. }) => return Ok(Upgrade::NoSpace { shortfall_bytes: None }),
+        Err(error) => return Err(error),
     }
     // The split library is durable. A checkpoint that cannot finish leaves it in the log, where
     // the next open finds it.
-    if let Err(error) = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-        crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}");
+    match connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => crate::nlog!("warn", "checkpoint after the library upgrade was busy"),
+        Err(error) => crate::nlog!("warn", "checkpoint after the library upgrade failed: {error}"),
     }
     Ok(Upgrade::Upgraded)
 }
@@ -155,7 +161,9 @@ fn released(database_path: &Path) -> StoreResult<Option<std::sync::MutexGuard<'s
         return Ok(None);
     }
     let upgrade = UPGRADE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let version = stored_version(&crate::sqlite_open::open(database_path)?)?;
+    let db = crate::sqlite_open::open(database_path)?;
+    let version = stored_version(&db)?;
+    if version == 0 { schema::require_empty(&db)?; }
     Ok((version == schema::SCHEMA_VERSION).then_some(upgrade))
 }
 
@@ -173,35 +181,34 @@ fn stored_version(connection: &Connection) -> StoreResult<u32> {
 }
 
 /// A connection without shared memory that takes the database file exclusively at its first
-/// read and keeps it until it closes, with the stored schema version.
-fn open_exclusive(database_path: &Path) -> StoreResult<(Connection, u32)> {
-    fn owned<T>(result: rusqlite::Result<T>) -> StoreResult<T> {
-        match result {
-            Err(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => {
-                Err(StoreError::Store {
-                    message: "Another RisuNest window or app has the library open, so it was not updated".to_owned(),
-                })
-            }
-            result => Ok(result?),
-        }
-    }
+/// read and keeps it until it closes, with the stored schema version. `None` while another
+/// connection has the file open.
+fn open_exclusive(database_path: &Path) -> StoreResult<Option<(Connection, u32)>> {
     let connection = crate::sqlite_open::open(database_path)?;
     // `cache_size` reads the schema, which is the first read.
-    owned(connection.execute_batch(&format!(
-        "PRAGMA locking_mode = EXCLUSIVE;
-         PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
-         PRAGMA cache_size = -{CACHE_KIB};
-         PRAGMA temp_store = MEMORY;
-         PRAGMA foreign_keys = OFF;
-         PRAGMA journal_size_limit = 67108864;"
-    )))?;
-    let mode: String = owned(connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)))?;
+    let opened = (|| -> rusqlite::Result<(String, u32)> {
+        connection.execute_batch(&format!(
+            "PRAGMA locking_mode = EXCLUSIVE;
+             PRAGMA busy_timeout = {BUSY_TIMEOUT_MS};
+             PRAGMA cache_size = -{CACHE_KIB};
+             PRAGMA temp_store = MEMORY;
+             PRAGMA foreign_keys = OFF;
+             PRAGMA journal_size_limit = 67108864;"
+        ))?;
+        let mode = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        Ok((mode, connection.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+    })();
+    let (mode, version) = match opened {
+        Err(error) if matches!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)) => {
+            return Ok(None);
+        }
+        result => result?,
+    };
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StoreError::Store { message: format!("The library could not use the write-ahead log ({mode})") });
     }
-    let version = owned(connection.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
     connection.execute_batch("PRAGMA synchronous = FULL")?;
-    Ok((connection, version))
+    Ok(Some((connection, version)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -506,32 +513,6 @@ impl Inventory {
 // ---------------------------------------------------------------------------------------------
 // The conversion.
 
-enum Stop {
-    NoSpace,
-    Failed(StoreError),
-}
-
-impl From<StoreError> for Stop {
-    fn from(error: StoreError) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl From<std::io::Error> for Stop {
-    fn from(error: std::io::Error) -> Self {
-        Self::Failed(error.into())
-    }
-}
-
-impl From<rusqlite::Error> for Stop {
-    fn from(error: rusqlite::Error) -> Self {
-        if error.sqlite_error_code() == Some(ErrorCode::DiskFull) {
-            return Self::NoSpace;
-        }
-        Self::Failed(error.into())
-    }
-}
-
 /// The typed released projection of one family of one generation: a digest over the digests
 /// of its rows in key order, with their count and body bytes.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -659,16 +640,16 @@ fn convert(
     directory: &Path,
     context: &UpgradeContext<'_>,
     report: &mut Report<'_>,
-) -> Result<(), Stop> {
+) -> StoreResult<()> {
     let total = inventory.body_bytes();
     let mut progress = Progress { report, phase: UpgradePhase::Prepare, done: 0, total };
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // Freeze the source: it is the one the preflight measured.
     if stored_version(&tx)? != schema::SCHEMA_VERSION || Inventory::take(&tx)? != *inventory {
-        return Err(Stop::Failed(StoreError::Validation {
+        return Err(StoreError::Validation {
             message: "The library changed while it was being updated".to_owned(),
-        }));
+        });
     }
     progress.enter(UpgradePhase::Prepare)?;
     prepare_layout(&tx)?;
@@ -707,7 +688,7 @@ fn convert(
                 if since_check >= GROUP_BYTES {
                     since_check = 0;
                     if (context.available_space)(directory)? < SPACE_MARGIN {
-                        return Err(Stop::NoSpace);
+                        return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
                     }
                 }
                 Ok((hasher, row.length))
@@ -715,7 +696,7 @@ fn convert(
             digests.insert((generation.clone(), table.table()), digest);
         }
         if (context.available_space)(directory)? < SPACE_MARGIN {
-            return Err(Stop::NoSpace);
+            return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
         }
     }
 
@@ -771,7 +752,7 @@ fn convert_root(
     tx: &Transaction<'_>,
     generation: &str,
     progress: &mut Progress<'_, '_>,
-) -> Result<Option<FamilyDigest>, Stop> {
+) -> StoreResult<Option<FamilyDigest>> {
     let Some((rowid, length)) = tx
         .query_row(
             "SELECT rowid, octet_length(value) FROM root WHERE generation = ?1",
@@ -816,8 +797,8 @@ fn walk_records(
     tx: &Transaction<'_>,
     generation: &str,
     table: &RecordTable,
-    mut body: impl FnMut(RecordRow) -> Result<(Sha256, u64), Stop>,
-) -> Result<FamilyDigest, Stop> {
+    mut body: impl FnMut(RecordRow) -> StoreResult<(Sha256, u64)>,
+) -> StoreResult<FamilyDigest> {
     let columns = table.columns();
     let keys = table.logical.key;
     let split = table.body_position();
@@ -885,9 +866,9 @@ fn prove(
     inventory: &Inventory,
     digests: &BTreeMap<(String, &'static str), FamilyDigest>,
     progress: &mut Progress<'_, '_>,
-) -> Result<(), Stop> {
+) -> StoreResult<()> {
     let mismatch = |what: &str| {
-        Stop::Failed(StoreError::Store { message: format!("The updated library does not match the original ({what})") })
+        StoreError::Store { message: format!("The updated library does not match the original ({what})") }
     };
     let mut roots = 0;
     let mut converted = generations_after(tx)?;
@@ -913,7 +894,7 @@ fn prove(
             });
             let digest = match digest {
                 Ok(digest) => digest,
-                Err(Stop::Failed(StoreError::Validation { .. })) => return Err(mismatch(table.table())),
+                Err(StoreError::Validation { .. }) => return Err(mismatch(table.table())),
                 Err(stop) => return Err(stop),
             };
             let expected = digests.get(&(generation.clone(), table.table()));
@@ -1522,8 +1503,7 @@ mod tests {
         let other = Connection::open(&path).unwrap();
         let _: i64 = other.query_row("SELECT COUNT(*) FROM characters", [], |row| row.get(0)).unwrap();
         let before = dump(&path);
-        let error = upgrade(&path, &mut |_| Ok(())).unwrap_err();
-        assert!(error.to_string().contains("has the library open"), "{error}");
+        assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Busy);
         assert_eq!(dump(&path), before);
         drop(other);
         assert_eq!(upgrade(&path, &mut |_| Ok(())).unwrap(), Upgrade::Upgraded);
@@ -1547,6 +1527,11 @@ mod tests {
         let outcome = upgrade_library(&path, &context(&shrinking), &mut |_| Ok(())).unwrap();
         assert_eq!(outcome, Upgrade::NoSpace { shortfall_bytes: None });
         assert!(looks.get() > 1);
+        let outcome = upgrade(&path, &mut |progress| match progress.phase {
+            UpgradePhase::Converting => Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None).into()),
+            _ => Ok(()),
+        }).unwrap();
+        assert_eq!(outcome, Upgrade::NoSpace { shortfall_bytes: None });
         assert_eq!(dump(&path), released);
     }
 

@@ -81,6 +81,11 @@ pub(super) type StoreResult<T> = Result<T, StoreError>;
 
 pub(crate) const DATABASE_FILE: &str = "persistent.sqlite";
 
+/// Where the snapshot archive of the library under `app_data_dir` lives.
+pub(crate) fn snapshots_directory(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("persistent").join("snapshots")
+}
+
 pub(super) const CONVERSATION_RANGE_MAX_LIMIT: i64 = 4_096;
 pub(super) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 pub(crate) const ASSET_GC_PRODUCT_PAGE_LIMIT: i64 = 128;
@@ -299,7 +304,7 @@ pub(super) const GENERATION_BYTE_COLUMNS: &[(&str, &[&str], &[&str])] = &[
     ("message_page_manifests", &["character_id", "conversation_id", "body"], &[]),
 ];
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(tag = "code", rename_all = "kebab-case")]
 pub(crate) enum StoreError {
     RevisionConflict {
@@ -325,6 +330,8 @@ pub(crate) enum StoreError {
     /// The library is in the released layout. Only the start opens it, after converting it.
     UpgradePending,
     #[serde(rename = "store-error")]
+    DiskFull { message: String, kind: &'static str },
+    #[serde(rename = "store-error")]
     Store {
         message: String,
     },
@@ -346,7 +353,7 @@ impl std::fmt::Display for StoreError {
             Self::CommitBusy => formatter.write_str("previous commit is still finishing"),
             Self::AssetInventoryBusy => formatter.write_str("asset inventory is held by another library operation"),
             Self::UpgradePending => formatter.write_str("the library is converted by the next start"),
-            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::Store { message } => formatter.write_str(message),
+            Self::Committed { message, .. } | Self::CommitDecode { message } | Self::Validation { message } | Self::SchemaMismatch { message } | Self::DiskFull { message, .. } | Self::Store { message } => formatter.write_str(message),
         }
     }
 }
@@ -366,7 +373,7 @@ impl crate::native_log::CommandFailure for StoreError {
             Self::Validation { .. } => "validation",
             Self::SchemaMismatch { .. } => "schema-mismatch",
             Self::UpgradePending => "upgrade-pending",
-            Self::Store { .. } => "store-error",
+            Self::DiskFull { .. } | Self::Store { .. } => "store-error",
         }
         .into()
     }
@@ -387,19 +394,25 @@ impl crate::native_log::CommandFailure for StoreError {
     }
 }
 
+impl StoreError {
+    fn disk_full(message: String) -> Self {
+        Self::DiskFull { message, kind: "localStorageFull" }
+    }
+}
+
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::sqlite_failure(&error),
-        }
+        let message = crate::native_log::sqlite_failure(&error);
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) { Self::disk_full(message) }
+        else { Self::Store { message } }
     }
 }
 
 impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
-        Self::Store {
-            message: crate::native_log::io_failure(&error),
-        }
+        let message = crate::native_log::io_failure(&error);
+        if error.kind() == std::io::ErrorKind::StorageFull { Self::disk_full(message) }
+        else { Self::Store { message } }
     }
 }
 
@@ -1908,16 +1921,10 @@ fn open_device_store(persistent_dir: &Path) -> Result<device_store::DeviceStore,
         crate::nlog!("warn", "{message}");
         match error {
             StoreError::SchemaMismatch { .. } => StoreError::SchemaMismatch { message },
+            StoreError::DiskFull { .. } => StoreError::disk_full(message),
             _ => StoreError::Store { message },
         }
     })
-}
-
-fn unavailable_device_store(error: &StoreError) -> StoreError {
-    match error {
-        StoreError::SchemaMismatch { message } => StoreError::SchemaMismatch { message: message.clone() },
-        other => StoreError::Store { message: other.to_string() },
-    }
 }
 
 pub(crate) fn register_asset_objects_at_root(
@@ -1973,7 +1980,7 @@ impl PersistentStore {
             .map_err(|failure| StoreError::Validation {
                 message: failure.to_string(),
             })?;
-        let snapshots_dir = persistent_dir.join("snapshots");
+        let snapshots_dir = snapshots_directory(app_data_dir);
         std::fs::create_dir_all(&snapshots_dir)?;
 
         let mut connection = crate::sqlite_open::open(&database_path)?;
@@ -2155,11 +2162,11 @@ impl PersistentStore {
     }
 
     pub(crate) fn device_store(&self) -> StoreResult<&device_store::DeviceStore> {
-        self.device_store.as_ref().map_err(unavailable_device_store)
+        self.device_store.as_ref().map_err(Clone::clone)
     }
 
     pub(crate) fn device_store_mut(&mut self) -> StoreResult<&mut device_store::DeviceStore> {
-        self.device_store.as_mut().map_err(|error| unavailable_device_store(error))
+        self.device_store.as_mut().map_err(|error| error.clone())
     }
 
     pub(crate) fn revision(&self) -> StoreResult<i64> {
