@@ -1,10 +1,9 @@
 import { get, writable } from "svelte/store";
 import type { character, Database } from "./storage/database.svelte";
-import type { simpleCharacterArgument } from "./parser/parser.svelte";
+import { type simpleCharacterArgument } from "./parser/parser.svelte";
 export { alertStore } from "./alertQueue";
 import { moduleUpdate } from "./process/modules";
 import { resetScriptCache } from "./process/scripts";
-import { isTauri } from "./platform";
 import type { hubType } from "./characterCards";
 import type { CapturedChatMessageTarget } from "./chatMessageUi";
 
@@ -212,18 +211,8 @@ $effect.root(() => {
         selIdState.selId = v
         if (v < 0 && get(MobileSideBar) !== 0) MobileSideBar.set(0)
     })
-    let edits = 0
-    const moduleEdits = $derived.by(() => {
-        $state.snapshot(DBState.db.modules)
-        return ++edits
-    })
-    let shown: { db: Database, edits: number } | undefined
     $effect(() => {
-        const current = { db: DBState.db, edits: moduleEdits }
-        if (isTauri && shown?.db === current.db && shown.edits !== current.edits) {
-            void import('./process/moduleDisplayRefresh').then(({ refreshDisplayAfterModuleSave }) => refreshDisplayAfterModuleSave())
-        }
-        shown = current
+        $state.snapshot(DBState.db.modules)
         DBState?.db?.enabledModules
         DBState?.db?.enabledModules?.length
         DBState?.db?.characters?.[selIdState.selId]?.chats?.[DBState?.db?.characters?.[selIdState.selId]?.chatPage]?.modules?.length

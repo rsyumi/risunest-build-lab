@@ -9,8 +9,8 @@ import { DBState, selIdState } from '../stores.svelte';
 import { aiWatermarkingLawApplies, getFileSrc, getFileImageSource } from '../globalApi.svelte';
 import { isTauri } from "src/ts/platform"
 import { getChatVar, setChatVar, getGlobalChatVar } from './chatVar.svelte';
-import { noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads, type DisplayReadRecord } from '../process/scriptVariableReads';
-import { peekActiveConversationSession, peekDisplayRecordRevision, processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
+import { DisplayReadRecord, noteChatVariableRead, noteUntrackedVariableRead, recordChatVariableReads } from '../process/scriptVariableReads';
+import { processScriptFull, type ProcessScriptCaptureContext } from '../process/scripts';
 import { nextDisplayListenerOrder } from '../process/luaDisplayTimeouts';
 import { beginDisplayWork, displayRecoveryTarget } from '../displayRecovery.svelte';
 import { untrack } from 'svelte';
@@ -24,8 +24,10 @@ import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlay
 import { supportsImageReservation } from '../process/files/imageGeometryRender';
 import { routesDisplayNatively } from './nativeDisplayRouting';
 import { nativeDisplayContext, nativeDisplayStyles, prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
-    type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayRunner, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
-import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection';
+    type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
+import { openDisplayHistory } from './displayHistory';
+import { flushPendingDataLocally, peekActiveConversationSession, peekDisplayRecordRevision, peekSelectedConversationAuthority } from '../storage/persistentDataRuntime.svelte';
+import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from '../selectedConversationLiveParserProjection';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
 import hljs from 'highlight.js/lib/core'
 import 'highlight.js/styles/atom-one-dark.min.css'
@@ -830,8 +832,10 @@ function displayContextFor(
     char: character | simpleCharacterArgument, chatID: number, renderContext: ParseMarkdownRenderContext, conditions: CbsConditions,
 ) {
     return untrack(() => nativeDisplayContext(char, chatID, renderContext, conditions, getCurrentCharacter(),
-        () => getEffectivePresetId(), () => peekActiveConversationSession(),
-        (characterId, conversationId) => peekDisplayRecordRevision(characterId, conversationId)))
+        () => getEffectivePresetId(), (characterId, conversationId) => openDisplayHistory({
+            captureSelectedConversationAuthority: peekSelectedConversationAuthority, getActiveConversationSession: peekActiveConversationSession,
+            peekDisplayRecordRevision, flushPendingDataLocally,
+        }, characterId, conversationId)))
 }
 
 function displayPluginModel(context: ParseMarkdownRenderContext) {
@@ -846,10 +850,40 @@ export async function prepareNativeLiveDisplay(projection: BoundedLiveChatParser
     if (!projection.liveDelivery || !projection.context.transientReply) return null
     const message = projection.messages[projection.projectedChatID]
     if (!message || !routesDisplayNatively(message.data)) return null
-    const renderContext = { parserProjection: projection, scriptContext: projection.context }
-    const context = displayContextFor(projection.context.parserContext.character, projection.chatID, renderContext,
-        { chatRole: message.role, firstmsg: false })
-    return context ? prepareDisplayNatively(context, displayPluginModel(renderContext), signal) : null
+    return prepareNativeDisplaySource(projection, message.data, false, signal)
+}
+
+/**
+ * The CBS of a row's text, or of the markup around it, over a conversation the page does not hold. Where the app core
+ * has no answer, the page runs it over the messages it has, and shows the source when those are not enough.
+ */
+export async function prepareNativeDisplaySource(
+    projection: BoundedLiveChatParserProjection, source: string, markup: boolean, signal?: AbortSignal,
+): Promise<PreparedDisplaySource> {
+    const { chatID, projectedChatID, context: scriptContext } = projection
+    const renderContext = { parserProjection: projection, scriptContext }
+    const cbsConditions: CbsConditions = {
+        firstmsg: chatID < 0, chatRole: chatID < 0 ? 'char' : projection.messages[projectedChatID]?.role,
+    }
+    const context = displayContextFor(scriptContext.parserContext.character, chatID, renderContext, cbsConditions)
+    const prepared = context && await prepareDisplayNatively(context, displayPluginModel(renderContext), signal,
+        projection.liveDelivery && !markup ? undefined : { text: source, markup })
+    const reads = new DisplayReadRecord()
+    if (prepared) {
+        for (const key of prepared.reads) reads.note(key)
+        if (prepared.untracked) reads.markUntracked()
+        return { source, text: prepared.text, reads }
+    }
+    reads.markUntracked()
+    try {
+        const text = untrack(() => risuChatParser(source, {
+            ...capturedParserArguments(scriptContext.parserContext), chatID, projectedChatID, cbsConditions, ...(!markup && { rmVar: true, visualize: true }),
+        }))
+        return { source, text, reads }
+    } catch (error) {
+        if (!(error instanceof CbsHistoryAccessError)) throw error
+        return { source, text: source, reads }
+    }
 }
 
 /** What the native display render reads before the host answers anything, as the TS stages read it. */
@@ -865,9 +899,7 @@ function nativeDisplayRequest(
     return {
         text: data,
         mode,
-        context: char && (!renderContext.scriptContext || renderContext.parserProjection)
-            ? displayContextFor(char, chatID, renderContext, cbsConditions)
-            : undefined,
+        context: char ? displayContextFor(char, chatID, renderContext, cbsConditions) : undefined,
         character: char ? {
             assetWidth: renderContext.assetWidth ?? DBState.db.assetWidth ?? null,
             chatId: chatID,
@@ -976,10 +1008,10 @@ async function parseMarkdownForDisplay(
     let firstParsed = ''
     const additionalAssetMode = (mode === 'back') ? 'back' : 'normal'
     let char = (typeof(charArg) === 'string') ? (findCharacterbyId(charArg)) : (charArg)
-    // A stale first asset pass can restart here. Keep checking the original row under the lock.
-    let displayTarget: NativeDisplayRunner | undefined
+    // The app core reads the conversation of this row. A stage it cannot run is left out: the page would load every message for it.
+    let nativeHistory = !!renderContext.scriptContext?.parserContext.displayHistory
     const displayScripts: NativeDisplayHost['scripts'] = async (text, nativeDisplay) => {
-        displayTarget ??= nativeDisplay
+        if (nativeHistory && !nativeDisplay) return text
         if (!renderContext.scriptContext) renderContext.onLiveScripts?.()
         return (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
             captureContext: renderContext.scriptContext,
@@ -988,11 +1020,11 @@ async function parseMarkdownForDisplay(
             signal: renderContext.signal,
             variableReads: renderContext.variableReads,
             displayRequestOrder: renderContext.displayRequestOrder,
-            nativeDisplay: displayTarget,
+            nativeDisplay,
         })).data
     }
     const trimDisplay = async (data:string, styleHistory:boolean) => {
-        if (prepareStyleHistory && styleHistory && native?.kind !== 'done') {
+        if (prepareStyleHistory && styleHistory && native?.kind !== 'done' && !nativeHistory) {
             const context = renderContext.scriptContext!
             const historyAccess = await prepareStyleHistory(data, chatID, false)
             renderContext = { ...renderContext, scriptContext: { ...context,
@@ -1025,6 +1057,7 @@ async function parseMarkdownForDisplay(
     if (routesDisplayNatively(data)) {
         const reads = firstAssetPassReads(data, char, renderContext)
         const request = nativeDisplayRequest(data, char, mode, chatID, renderContext, reads, cbsConditions)
+        nativeHistory ||= !!request.context
         if (!renderContext.parserProjection?.liveDelivery || request.context?.live) {
             native = await renderDisplayNatively(request,
                 nativeDisplayHost(char, displayScripts, renderContext.deferredInlays!, renderContext, reads), recordStored)
@@ -1157,7 +1190,7 @@ export async function trimNativeMarkdown(data: string, context: TrimMarkdownRend
     if (!elements.length) return root.innerHTML
     const payloads = elements.map(el => el.textContent ?? '')
     const parser = context.parserContext
-    if (parser?.prepareHistory) {
+    if (parser?.prepareHistory && !parser.displayHistory) {
         const source = payloads.map(payload => `<risu-style>${payload}</risu-style>`).join('\n')
         const historyAccess = await parser.prepareHistory(source, context.chatID ?? -1, false)
         signal?.throwIfAborted()
@@ -1166,7 +1199,7 @@ export async function trimNativeMarkdown(data: string, context: TrimMarkdownRend
     const returnCssError = context.returnCSSError ?? DBState.db.returnCSSError ?? false
     let table: NativeStyleTable | undefined
     if (styles) {
-        const result = await styles.resolve(payloads, returnCssError, context.parserContext?.historyAccess)
+        const result = await styles.resolve(payloads, returnCssError)
         table = result.styles
         if (result.untracked) reads?.markUntracked()
         for (const key of result.reads) reads?.note(key)
@@ -1410,6 +1443,24 @@ subscribeRuntimePerformanceProfile(() => {
     scopedStyleCache = createScopedStyleCache()
 })
 
+function capturedParserArguments(parser: ProcessScriptCaptureContext['parserContext']) {
+    return {
+        historyOffset: parser.historyOffset,
+        historyAccess: parser.historyAccess,
+        db: parser.database,
+        chara: parser.chara ?? parser.character,
+        userName: parser.userName,
+        personaPrompt: parser.personaPrompt,
+        modules: parser.modules,
+        moduleLorebooks: parser.moduleLorebooks,
+        selectedCharID: parser.selectedCharID,
+        chatVariables: parser.chatVariables,
+        globalChatVariables: parser.globalChatVariables,
+        currentTime: parser.currentTime,
+        triggerId: parser.triggerId,
+    }
+}
+
 /**
  * Decodes one <risu-style> body into scoped CSS. Returns the CSS on its own so
  * the caller can put it into a real <style> element instead of a markup string.
@@ -1425,22 +1476,10 @@ function decodeStyleContent(
         let text = decoded ?? Buffer.from(hexText, 'hex').toString('utf-8')
         const parser = renderContext.parserContext
         text = risuChatParser(text, parser ? {
+            ...capturedParserArguments(parser),
             chatID: renderContext.chatID,
             projectedChatID: renderContext.projectedChatID,
-            historyOffset: parser.historyOffset,
-            historyAccess: parser.historyAccess,
             cbsConditions: renderContext.cbsConditions,
-            db: parser.database,
-            chara: parser.chara ?? parser.character,
-            userName: parser.userName,
-            personaPrompt: parser.personaPrompt,
-            modules: parser.modules,
-            moduleLorebooks: parser.moduleLorebooks,
-            selectedCharID: parser.selectedCharID,
-            chatVariables: parser.chatVariables,
-            globalChatVariables: parser.globalChatVariables,
-            currentTime: parser.currentTime,
-            triggerId: parser.triggerId,
         } : undefined)
         const cached = scopedStyleCache.get(text)
         if (cached !== undefined) {
@@ -1461,7 +1500,8 @@ function decodeStyleContent(
         scopedStyleCache.set(text, scoped)
         return { css: scoped }
     } catch (error) {
-        if (error instanceof CbsHistoryAccessError) throw error
+        // A row whose messages the app core reads shows without a style that needs more of them than the page has.
+        if (error instanceof CbsHistoryAccessError && !renderContext.parserContext?.displayHistory) throw error
         if(renderContext.returnCSSError ?? DBState.db.returnCSSError){
             return { fallback: `CSS ERROR: ${error}` }
         }
