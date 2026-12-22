@@ -18,7 +18,6 @@ import {
     type NativeGenerationHoldOutcome,
     type NativeGenerationSettlement,
 } from './nativeGenerationGuard'
-import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
@@ -44,7 +43,7 @@ import {
     type WindowedChatListEditResult,
     type WindowedConversationMutationController,
 } from './activeWorkingSet.svelte'
-import type { ActiveConversationMutationEvent, ActiveConversationSession } from './activeConversationSession'
+import type { ActiveConversationSession } from './activeConversationSession'
 import type { ConversationViewportSource } from '../conversationViewportSource'
 import type {
     CharacterDetail,
@@ -85,7 +84,6 @@ import {
     type SaveCoordinatorClock,
     type SaveCoordinatorDependencies,
     type WindowedConversationPersistenceAuthority,
-    recordedConversationWrite,
 } from './saveCoordinator'
 import {
     type WorkingSetResidencyRegistry,
@@ -402,8 +400,6 @@ export interface PersistentDataRuntimeDependencies {
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
     startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
-    /** The page state of a send that outlived the page which started it; `stop` cancels it as Stop does. */
-    restoreGeneration?(stop: () => void): RestoredGeneration
     /** Reads of native generation state before giving up, and the first backoff delay. */
     nativeGenerationRetry?: { readonly attempts: number; readonly delayMs: number }
     /**
@@ -907,7 +903,6 @@ export function createPersistentDataRuntime(
         pinRevision: DataRevision | null
         releaseLiveReply?: () => void
         unwatchBans?: () => void
-        page?: RestoredGeneration
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /**
@@ -988,7 +983,6 @@ export function createPersistentDataRuntime(
         record.releaseLiveReply?.()
         record.unwatchBans?.()
         record.unwatchBans = undefined
-        record.page?.release()
     }
     const pruneNativeTickets = () => {
         const guarded = new Set(nativeGuard.snapshot().map((entry) => nativeTicketId(entry.ticket)))
@@ -1081,9 +1075,10 @@ export function createPersistentDataRuntime(
         },
         onError: (error) => dependencies.onBackgroundError?.(error),
     })
-    /** A journal edit of a guarded target pins the baseline it was made against and, unless it only writes variables, cancels its ticket at once. */
-    const holdRecordedConversationMutation = (event: ActiveConversationMutationEvent) => {
-        nativeGuard.holdWrite({ conversations: [recordedConversationWrite(event)] }, 'edit')
+    /** A journal edit of a guarded target cancels its ticket at once and pins the baseline it was made against. */
+    const holdRecordedConversationMutation = (event: { characterId: string; conversationId: string }) => {
+        const write = { conversations: [{ type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId }] }
+        if (!nativeGuard.holdWrite(write, 'edit')) return
         for (const record of nativeTickets.values()) {
             if (record.target.characterId === event.characterId && record.target.conversationId === event.conversationId) pinNativeBaseline(record)
         }
@@ -1195,7 +1190,6 @@ export function createPersistentDataRuntime(
             try {
                 await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys] }, baseline, false,
                     observer, { owner, lease, baselineLease, allowLocalFields: true })
-                coordinator.refreshPendingConversationMetadata(characterId, conversationId)
             } finally {
                 adoptingNativeTarget = null
             }
@@ -1576,10 +1570,6 @@ export function createPersistentDataRuntime(
         const port = initial.phase === 'running' ? dependencies.getNativeGenerationPort?.() : undefined
         const record = nativeTickets.get(id)!
         if (newlyFollowed) record.restored = 'following'
-        const page = newlyFollowed && port ? dependencies.restoreGeneration?.(() => {
-            void port.cancel(initial.ticket, 'user').catch(error => dependencies.onBackgroundError?.(error))
-        }) : undefined
-        if (page) record.page = page
         // Dispatch or settlement can commit between loading the working set and listing the tickets.
         // A refresh retry already reloads the store under its own fence.
         const missedCommit = newlyFollowed && initial.committedRevision != null && initial.committedRevision > coordinator.revision &&
@@ -1633,12 +1623,11 @@ export function createPersistentDataRuntime(
                     }
                 }
                 followNativeGenerationStream(status)
-                page?.follow(status)
                 const settled = await settleNativeGeneration(status)
                 if (settled !== 'pending') {
-                    if (settled === 'released' && newlyFollowed && coordinator.storageAuthorityEpoch === authorityEpoch) {
-                        if (status.phase === 'failed') port?.reportRestoredHostFailure?.(status)
-                        else if (status.phase === 'completed') page?.completed(status)
+                    if (settled === 'released' && newlyFollowed && status.phase === 'failed'
+                        && coordinator.storageAuthorityEpoch === authorityEpoch) {
+                        port?.reportRestoredHostFailure?.(status)
                     }
                     return
                 }
@@ -1677,7 +1666,6 @@ export function createPersistentDataRuntime(
         })().catch((error) => dependencies.onBackgroundError?.(error)).finally(() => {
             readyForDrain?.()
             stopWatchingBans()
-            page?.release()
             host?.abort()
         })
         return startup

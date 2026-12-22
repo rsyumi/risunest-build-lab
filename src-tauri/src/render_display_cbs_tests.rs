@@ -81,21 +81,24 @@ fn style_payloads(encoded: &str) -> Vec<&str> {
 
 struct Passes { output: TextOutput, styles: Vec<StyleOutcome> }
 
-fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, messages: &[Value], return_css_error: bool,
+// Without `messages` the context loads what it reads.
+fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, messages: Option<&[Value]>, return_css_error: bool,
     budget: &Budget) -> Result<Passes, StageError> {
-    let output = cbs.run(text, row, complete_history(messages, budget)?, budget)?;
+    let history = || messages.map(|messages| complete_history(messages, budget)).transpose();
+    let output = cbs.run(text, row, history()?, budget)?;
     let encoded = string(&encode_style(&output.text, budget)?);
     let payloads = style_payloads(&encoded).into_iter().map(|payload| Text::from_str(payload, budget)).collect::<Result<Vec<_>, _>>()?;
-    let styles = cbs.styles(&payloads, row, return_css_error, || complete_history(messages, budget), budget)?;
+    let styles = cbs.styles(&payloads, row, return_css_error, history, budget)?;
     Ok(Passes { output, styles })
 }
 
 // One bounded case against what TS recorded; each difference as a line.
-fn replay(file: &Json, case: &Json, expected: &Json) -> Vec<String> {
+fn replay(file: &Json, case: &Json, expected: &Json, on_demand: bool) -> Vec<String> {
     let budget = budget();
     let database = database(file, case);
     let (_directory, store, _) = stored(&database);
-    let records = match read_display_records(&store, &TARGET, None, &budget) {
+    let records = if on_demand { history::opened(store, &TARGET, &budget) } else { read_display_records(&store, &TARGET, None, &budget) };
+    let records = match records {
         Ok(records) => records,
         Err(error) => return vec![format!("read: {error:?}")],
     };
@@ -110,6 +113,7 @@ fn replay(file: &Json, case: &Json, expected: &Json) -> Vec<String> {
         Ok(index) => DisplayRow { index: Some(index), role: database["characters"][0]["chats"][0]["message"][index]["role"].as_str(), first_message: false },
         Err(_) => DisplayRow { index: None, role: Some("char"), first_message: true },
     };
+    if let Some(history) = &records.history { cbs.set_history(history.clone(), row.index); }
     let mut found = Vec::new();
     let projection = match row.index {
         Some(_) => json!({"chatID": index, "projectedChatID": 0, "historyOffset": index}),
@@ -117,7 +121,7 @@ fn replay(file: &Json, case: &Json, expected: &Json) -> Vec<String> {
     };
     if expected["projection"] != projection { found.push(format!("projection {} != {projection}", expected["projection"])); }
     let text = Text::from_str(case["text"].as_str().unwrap(), &budget).unwrap();
-    let result = passes(&mut cbs, &text, &row, &records.messages, database["returnCSSError"] == true, &budget);
+    let result = passes(&mut cbs, &text, &row, (!on_demand).then_some(&records.messages[..]), database["returnCSSError"] == true, &budget);
     if let Some(decline) = case.get("rustDecline").and_then(Json::as_str).filter(|name| !matches!(*name, "style-duplicate" | "model-info")) {
         match result {
             Err(StageError::Unsupported(name)) if name == decline => {}
@@ -162,7 +166,9 @@ fn display_cbs_replays_the_typescript_display() {
                 continue;
             }
             bounded += 1;
-            mismatches.extend(replay(&file, case, result).into_iter().map(|line| format!("{}: {line}", case["id"])));
+            for on_demand in [false, true] {
+                mismatches.extend(replay(&file, case, result, on_demand).into_iter().map(|line| format!("{} on demand {on_demand}: {line}", case["id"])));
+            }
         }
         assert!(mismatches.is_empty(), "{} of {bounded} cases differ:\n{}", mismatches.len(), mismatches.join("\n"));
         assert_eq!((bounded, complete), (85, 5));
@@ -205,7 +211,7 @@ fn display_model_metadata_tracks_live_custom_and_registered_plugin_models() {
             let rng = Tape::new(Vec::new());
             let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
                 else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
-            let output = cbs.run(&text, &row, complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
+            let output = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
             assert_eq!(string(&output.text), expected, "{model} live={live}");
         }
     });
@@ -222,7 +228,7 @@ fn display_writes_stay_text_and_return_no_effects() {
         let records = base_records(&store, &budget);
         let mut cbs = DisplayCbs::new(&records, &base_host(), Tape::new(Vec::new()), &budget).unwrap();
         let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
-        let history = || complete_history(&records.messages, &budget);
+        let history = || complete_history(&records.messages, &budget).map(Some);
         let text = Text::from_str(concat!("{{setvar::mood::changed}}|{{addvar::count::2}}|",
             "<style>{{#pure}}.w::after{content:\"{{setvar::mood::styled}}{{getvar::mood}}\"}{{/pure}}</style>"), &budget).unwrap();
         let output = cbs.run(&text, &row, history().unwrap(), &budget).unwrap();
@@ -251,7 +257,7 @@ fn row_message_times_decline_without_the_locale() {
         let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
         for source in ["{{messagetime}}", "{{messagedate}}"] {
             let text = Text::from_str(source, &budget).unwrap();
-            let result = cbs.run(&text, &row, complete_history(&records.messages, &budget).unwrap(), &budget);
+            let result = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget);
             assert_eq!(result.unwrap_err(), StageError::Unsupported("locale-format".into()), "{source}");
         }
     });
