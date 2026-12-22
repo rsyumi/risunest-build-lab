@@ -247,6 +247,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
+    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -450,6 +451,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
+                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -508,6 +510,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
+        observedRedraws: () => observedRedraws,
+        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -544,8 +548,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             await this.finish('checkpoint', true, content)
             publish()
         },
-        finishEmptyChoices(resendChat?: boolean) {
-            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1', resendChat,
+        finishEmptyChoices(resendChat?: boolean, phase: 'completed' | 'stale' = 'completed') {
+            status = { ...status, phase, output: 'emptyChoices', checkpoint: '1', resendChat,
                 ...(options.onEmotion && { emotionPending: true as const }) }
             publish()
         },
@@ -604,6 +608,13 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 conversations: [{ type: 'replace-range', characterId, conversationId,
                     start: rows.length - 1, deleteCount: 1, messages: [{ ...rows.at(-1)!, data }] }] })
             listenerEdited = true
+            status = { ...status, committedRevision: revision }
+        },
+        /** An output trigger's message after the reply. */
+        async appendRow(row: Message) {
+            const count = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
+            const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
+                conversations: [{ type: 'replace-range', characterId, conversationId, start: count, deleteCount: 0, messages: [row] }] })
             status = { ...status, committedRevision: revision }
         },
         async visibleTail() {
@@ -5065,10 +5076,44 @@ describe('ordinary native Send', () => {
         }
     })
 
+    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
+        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
+        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
+        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            h.setRedraws({ count: 3, rows: ['7', 900] })
+            h.refreshStatus()
+            await h.pending()
+            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
+            expect(h.observedRedraws()).toBe(3)
+            const adopted: number[] = []
+            const unsubscribe = ReloadChatPointer.subscribe(() => {
+                if (drawn('901')) adopted.push(h.runtime.getActiveConversationViewportSource()!.snapshot().totalMessages)
+            })
+            // The row the page drew before comes again, behind a new one.
+            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            unsubscribe()
+            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
+            expect(adopted[0]).toBe(3)
+            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
     it.each([
-        { phase: 'stale', result: false, message: 'generationConversationChanged' },
-        { phase: 'interrupted', result: 'Native generation interrupted', message: null },
-    ] as const)('shows a native run that ended $phase without sending again', async ({ phase, result, message }) => {
+        { phase: 'stale', result: false, message: 'generationConversationChanged', choices: true },
+        // The output trigger of a reply without choices removed the last message.
+        { phase: 'stale', result: false, message: null, choices: false },
+        { phase: 'interrupted', result: 'Native generation interrupted', message: null, choices: true },
+    ] as const)('shows a native run that ended $phase without sending again (choices=$choices)', async ({ phase, result, message, choices }) => {
         const h = await fixture()
         const { language } = await import('../../lang')
         const alerts = h.current.stores.alertStore
@@ -5076,7 +5121,8 @@ describe('ordinary native Send', () => {
         const provider = h.stubProvider()
         const sending = h.sendChat({ nativeIntent: 'ordinary' }).catch((error: Error) => error.message)
         await h.pending()
-        await h.finish(phase, false)
+        if (choices) await h.finish(phase, false)
+        else h.finishEmptyChoices(undefined, 'stale')
         // TS alerts a reply the conversation lost and returns false; an interrupted run has no TS counterpart.
         expect(await sending).toBe(result)
         expect(get(alerts)).toMatchObject(message ? { type: 'error', msg: language[message] } : { type: 'none' })
@@ -5504,6 +5550,26 @@ describe('ordinary native Send', () => {
             expect(provider).not.toHaveBeenCalled()
             expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
                 .toEqual(reason === 'settings' ? ['Synthetic unfinished reply'] : [])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await sending.catch(() => {})
+        }
+    })
+
+    it('continues the message an output trigger left after the reply', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.database.autoContinueChat = true
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await h.finish('checkpoint', true, 'Synthetic unfinished reply')
+            await h.appendRow({ chatId: 'trigger-row', role: 'char', data: 'Added by the trigger' })
+            await h.finish(false, false, undefined, { kind: 'continue', usedContinueTokens: 8, unfinished: true })
+            await Promise.race([h.pending(), sending])
+            expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' },
+                { kind: 'continue', usedContinueTokens: 8, parentTicket: { epoch: '1', sequence: '1' } }])
+            await h.finish(false, true, 'Added by the trigger and continued.')
+            await expect(sending).resolves.toBe(true)
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
@@ -7970,7 +8036,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it('preview summary uses only the captured Prompt body interceptor', async () => {
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -7981,8 +8047,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
-                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
+            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
+                const { value } = JSON.parse(answer.text)
+                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
+            })
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()

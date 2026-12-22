@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Chat, Message, character, customscript } from '../storage/database.svelte'
+import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
 import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
@@ -37,10 +37,6 @@ import {
 } from '../storage/activeConversationSession'
 import { createMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
-import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
-import type { SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
-import type { AnchoredChatMessageUiContext } from '../chatMessageUi'
-import { editScriptMessage } from './scriptMessageEdit'
 
 const mocks = vi.hoisted(() => {
     const state = {
@@ -1459,7 +1455,7 @@ describe('live display script ordering', () => {
 
     const openRow = (characterId: string, conversationId: string) => openDisplayHistory({
         captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
+        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocallyForCheckpoint: async () => true,
     }, characterId, conversationId)
 
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
@@ -1734,15 +1730,38 @@ describe('live display script ordering', () => {
     })
 
     it.each([
+        'an open session', 'an open session whose pass fails after the rules', 'a chat without a session',
+    ])('stops writing a message once ten displays in a row changed it: %s', async (kind) => {
+        const f = fixture()
+        const fails = kind.includes('fails')
+        if (kind.includes('without')) mocks.state.session = null
+        f.char.customscript = [{ ...makeScript('^x\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' }]
+        if (fails) {
+            Object.assign(mocks.database, { dynamicAssets: true, dynamicAssetsEditDisplay: true })
+            f.char.additionalAssets = [['portrait', 'portrait.png', 'png']]
+            mocks.state.onHypaAddText = () => { throw new Error('No embedding model') }
+        }
+        try {
+            for (let pass = 0; pass < 12; pass++) {
+                const shown = processScriptFull(f.char, f.chat.message[0].data, 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false })
+                if (fails) await expect(shown).rejects.toThrow('No embedding model')
+                else await shown
+            }
+            expect(f.chat.message[0].data).toBe('x++++++++++')
+        } finally {
+            Object.assign(mocks.database, { dynamicAssets: false, dynamicAssetsEditDisplay: false })
+            mocks.state.onHypaAddText = null
+            f.cleanup()
+        }
+    })
+
+    it.each([
         ['stored', 'injected', ['injected']], ['typed', 'injected', []], ['the same', 'x', []],
-        ['meanwhile changed', 'injected', []],
     ])('puts an @@inject into a message the page has not loaded, over %s text', async (shown, injected, expected) => {
         const f = fixture()
         const row = { ...f.chat.message[0] }
         const text = shown === 'typed' ? shown : row.data
-        // The message is disabled while the page reads it.
-        const held: Message = { ...row, disabled: true, ...(shown === 'meanwhile changed' && { data: 'received' }) }
-        const written: Message[] = []
+        const written: string[] = []
         const release = vi.fn()
         f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
         mocks.state.currentChat = f.char.chats[0]
@@ -1752,7 +1771,7 @@ describe('live display script ordering', () => {
             getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: { ...row, data: text } }) }) }) as never,
             getNativeGenerationGuards: () => [],
             captureWindowedMessageMutation: async () => ({
-                chat: { ...f.chat, message: [held] }, bindTarget: () => ({ replace: (next: Message) => { written.push(next) } }), release,
+                bindTarget: () => ({ replace: (next: { data: string }) => { written.push(next.data) } }), release,
             }) as never,
         } satisfies Partial<PersistentDataRuntime>
         try {
@@ -1766,10 +1785,57 @@ describe('live display script ordering', () => {
                 history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
             })
             expect((await processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: run })).data).toBe('shown')
-            expect(written).toEqual(expected.map((data) => ({ ...held, data })))
+            expect(written).toEqual(expected)
             expect(f.char.chats[0].scriptstate).toEqual({ $scratch: 'listener' })
-            expect(release).toHaveBeenCalledTimes(shown === 'typed' || injected === 'x' ? 0 : 1)
+            expect(release).toHaveBeenCalledTimes(expected.length)
         } finally {
+            mocks.state.runtime = null
+            f.cleanup()
+        }
+    })
+
+    it.each((['TypeScript', 'native'] as const).flatMap(route =>
+        (['stays', 'left'] as const).flatMap(chat => ['an open session', 'a chat without a session', 'a message the page has not loaded'].map(target => [route, chat, target] as const)),
+    ))('hides what an @@inject rule matched when its write fails: %s, %s, %s', async (route, then, target) => {
+        const f = fixture()
+        const row = { ...f.chat.message[0] }
+        const fail = () => {
+            if (then === 'left') mocks.state.currentChat = { ...f.chat, id: 'other' }
+            throw new Error('Not written')
+        }
+        mocks.pluginV2.editdisplay.clear()
+        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
+        f.char.customscript = [{ ...makeScript('^x$', 'shown secret'), type: 'editdisplay' }, { ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        if (target === 'an open session') vi.spyOn(f.session, 'applyOperation').mockImplementation(fail)
+        else mocks.state.session = null
+        if (target === 'a chat without a session') mocks.state.runtime = { getNativeGenerationGuards: fail } satisfies Partial<PersistentDataRuntime>
+        if (target === 'a message the page has not loaded') {
+            f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
+            mocks.state.currentChat = f.char.chats[0]
+            mocks.state.runtime = {
+                captureSelectedConversationTarget: () => ({ characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 }) as never,
+                getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: row }) }) }) as never,
+                getNativeGenerationGuards: () => [],
+                captureWindowedMessageMutation: async () => fail(),
+            } satisfies Partial<PersistentDataRuntime>
+        }
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const pass = { history: { revision: 1, totalMessages: 1, edits: [] }, read() {} }
+        const nativeDisplay = route === 'TypeScript' ? undefined : Object.assign(async () => ({
+            text: 'shown', edits: [{ index: 0, data: 'shown secret' }], emotions: [], reads: [], untracked: false, variables: [],
+        }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
+            characterId: f.char.chaId, conversationId: f.chat.id!, index: 0, message: row,
+            history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
+        })
+        try {
+            const display = processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false, nativeDisplay })
+            // The rule runner of the page goes on after a rule that throws.
+            if (then === 'stays' || (route === 'TypeScript' && target !== 'an open session')) expect((await display).data).toBe('shown')
+            else await expect(display).rejects.toThrow('inactive')
+            if (then === 'stays') expect(logged).toHaveBeenCalledWith(new Error('Not written'))
+            expect(f.chat.message[0].data).toBe('x')
+        } finally {
+            logged.mockRestore()
             mocks.state.runtime = null
             f.cleanup()
         }
@@ -1793,47 +1859,6 @@ describe('live display script ordering', () => {
             expect(f.char.chats[1]).toEqual({ id: 'other', message: [], fmIndex: -1 })
         } finally {
             vi.mocked(invoke).mockReset()
-            f.cleanup()
-        }
-    })
-
-    it.each([
-        ['was disabled', { disabled: true as const }, 'written'], ['got another text', { data: 'received' }, 'dropped'],
-        ['belongs to a chat that was left', { data: 'received' }, 'ended'],
-    ])('writes an edited message the page has not loaded onto its stored row, which %s meanwhile', async (_change, change, outcome) => {
-        const f = fixture()
-        const message = { ...f.chat.message[0] }
-        const held = { ...message, ...change }
-        const written: Message[] = []
-        const release = vi.fn()
-        const conversation = createMetadataOnlySelectedConversation(f.chat)
-        let open = conversation
-        const selection = { characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 } as SelectedConversationTarget
-        mocks.state.runtime = {
-            captureWindowedMessageMutation: async () => {
-                if (outcome === 'ended') open = { ...conversation }
-                return {
-                    chat: { ...f.chat, message: [held] }, release,
-                    applyRange: (_index: number, _count: number, [next]: Message[]) => { written.push(next); return true },
-                } as never
-            },
-        } satisfies Partial<PersistentDataRuntime>
-        const context: AnchoredChatMessageUiContext = {
-            captureCurrent: () => ({ character: f.char, conversation: open }), getCurrentSession: () => null,
-            captureSelectedConversationTarget: () => selection, acquirePersistentRevision: vi.fn(), acquireCompleteConversation: vi.fn(),
-        }
-        try {
-            const edited = editScriptMessage(
-                { kind: 'persistent', absoluteIndex: 0, character: f.char, conversation, message, session: null, locator: null, selection },
-                context,
-                'injected',
-            )
-            if (outcome === 'ended') await expect(edited).rejects.toThrow(ConversationSessionInactiveError)
-            else await edited
-            expect(written).toEqual(outcome === 'written' ? [{ ...held, data: 'injected' }] : [])
-            expect(release).toHaveBeenCalledOnce()
-        } finally {
-            mocks.state.runtime = null
             f.cleanup()
         }
     })
@@ -2135,6 +2160,14 @@ describe('regex history actions over a history window', () => {
         expect(result.data).toBe('')
         expect(store[950].data).toBe('x')
         expect(store.slice(0, 900)).toEqual(historyMessages(900))
+    })
+
+    it('keeps the text of an @@inject whose message is not in the window yet', async () => {
+        const { store, char } = windowedCharacter([makeScript('x', '@@inject')])
+        // A reply that did not stream runs its scripts before its message is added.
+        const result = await processScriptFull(char, 'x y', 'editoutput', 1000, {}, { cache: 'bypass', regexWorker: false })
+        expect(result.data).toBe('x y')
+        expect(store).toEqual(historyMessages(1000))
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {

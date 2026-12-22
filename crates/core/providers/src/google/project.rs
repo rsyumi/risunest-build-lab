@@ -5,7 +5,7 @@ use crate::catalog::{self, Source};
 use crate::common::attempts::{AttemptRule, DEFAULT_REQUEST_RETRYS};
 use crate::common::reformat::SystemReplacement;
 use crate::common::settings::SamplingSettings;
-use crate::common::{js, params};
+use crate::common::js;
 use crate::stored::{self, Reader};
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
@@ -78,25 +78,6 @@ impl Projected {
     }
 }
 
-// With no offered tools, the request starts with tools undefined. Apply only edits to that field, in order.
-fn declares_functions(params: &[(Text, Text)], budget: &Budget) -> Result<bool, BuildError> {
-    let mut body = js::new_object();
-    let mut headers = js::new_object();
-    for pair in params {
-        if pair.0.equals_ascii(b"tools") || js::starts_with(&pair.0, "tools.") {
-            params::apply_additional_parameters(&mut body, &mut headers, std::slice::from_ref(pair), budget)?;
-        }
-    }
-    let declares = |tool: &js::J| ["functionDeclarations", "function_declarations"].iter().any(|key| {
-        matches!(js::get(tool, key), Some(js::J::Arr(items)) if !items.is_empty())
-    });
-    Ok(match js::get(&body, "tools") {
-        Some(js::J::Arr(tools)) => tools.iter().any(declares),
-        Some(tool) => declares(tool),
-        None => false,
-    })
-}
-
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let model = reader.text("aiModel")?;
@@ -144,7 +125,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let key = if custom { empty()? } else { stored::text(stored::named(google, "accessToken"), budget)?.unwrap_or(empty()?) };
         (key, empty()?, empty()?, None)
     };
-    let projected = Projected {
+    Ok(Projected {
         vertex,
         descriptor,
         attempts: AttemptRule {
@@ -171,9 +152,5 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         sampling: reader.sampling_settings()?,
         system_content: reader.optional_text("systemContentReplacement")?,
         system_role: reader.role("systemRoleReplacement")?,
-    };
-    if !reverse && !custom && declares_functions(&projected.settings.additional_params, budget)? {
-        return Err(BuildError::Unsupported("tools"));
-    }
-    Ok(projected)
+    })
 }
