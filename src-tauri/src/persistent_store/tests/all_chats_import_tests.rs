@@ -8,6 +8,7 @@ use std::cell::Cell;
 fn source() -> (tempfile::TempDir, PersistentStore, Vec<u8>) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.seed_previous_binding();
     let generation = stage_root(&mut store, "Synthetic import");
     let messages: Vec<Value> = (0..649).map(|index| json!({
         "role": "user", "data": format!("row {index}"), "time": index,
@@ -47,7 +48,8 @@ fn exported_chats_round_trip_with_collision_and_reopen() {
     let committed = store.import_all_chats(&parsed, "destination", revision, &generation, &digest, || Ok(()), || Ok(())).unwrap();
     assert_eq!(committed.revision, revision + 1);
     drop(store);
-    let store = PersistentStore::open(directory.path()).unwrap();
+    // The next process start forgets this import's receipt, which is read below.
+    let store = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
     let reopened = store.materialize(None).unwrap();
     assert_eq!(original["characters"][0], reopened["characters"][0]);
     let previous = &original["characters"][1];

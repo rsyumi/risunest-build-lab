@@ -1,12 +1,13 @@
 <script module lang="ts">
     import type { loreBook as LoreBookEntry } from "src/ts/storage/database.svelte";
-    import { getContext, setContext, type Component } from 'svelte'
+    import { getContext, setContext } from 'svelte'
+    import type { createEditorHistory } from '../editorHistory.svelte'
 
-    // Nested folders share the character editor's history gate. Module lists have none.
+    // Nested folders share the character editor's conversation. Module lists have none.
     const tokenHistoryKey = Symbol('lore-token-history')
-    type TokenHistory = (source: string) => Component | null
-    export function provideLoreTokenHistory(resolve: TokenHistory) {
-        setContext(tokenHistoryKey, resolve)
+    type TokenHistory = (source: () => string | null) => ReturnType<typeof createEditorHistory>
+    export function provideLoreTokenHistory(create: TokenHistory) {
+        setContext(tokenHistoryKey, create)
     }
     export function getLoreTokenHistory() {
         return getContext<TokenHistory | undefined>(tokenHistoryKey)

@@ -3372,10 +3372,15 @@
                         "indent": 0
                       },
                       {
+                        "type": "v2GetLastMessage",
+                        "outputVar": "shown",
+                        "indent": 0
+                      },
+                      {
                         "type": "v2ModifyChat",
                         "index": "{{lastmessageid}}",
                         "indexType": "value",
-                        "value": "{{lastmessage}} {{getvar::order}}",
+                        "value": "{{getvar::shown}} {{getvar::order}}",
                         "valueType": "value",
                         "indent": 0
                       }
@@ -3418,7 +3423,8 @@
         "replaced": false,
         "futureMessage": "keep me",
         "scriptstate": {
-          "$order": "seedLCM"
+          "$order": "seedLCM",
+          "$shown": "The boat drifted   across. The river 한강.[The boat drifted   across.[   The boat drifted] M] M"
         }
       }
     }
