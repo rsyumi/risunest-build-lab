@@ -104,7 +104,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
             Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(&mut session.offered)),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
             _ => {}
         }
     }
@@ -113,7 +113,7 @@ impl CompatibleProvider {
         session.offered = match self {
             Self::OpenAiCompatible(config) => config.take_offered(),
             Self::Gemini(config) => config.take_offered(),
-            Self::Anthropic(config) if config.offers_tools() => config.take_offered(),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
             _ => return,
         };
     }
