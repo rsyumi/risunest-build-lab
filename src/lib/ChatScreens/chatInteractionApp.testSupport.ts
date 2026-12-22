@@ -5,22 +5,10 @@ import type { Database, Message, character } from 'src/ts/storage/database.svelt
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
 
-export async function bootChatInteractionApp(options: {
-    realChat?: boolean
-    messageCount?: number
-    messages?: Message[]
-    root?: Partial<Database>
-    hypaV3?: boolean
-    hypaV3Summary?: boolean
-    escapeOutput?: boolean
-    emotionImages?: [string, string][]
-    customscript?: character['customscript']
-    extraCharacters?: readonly { characterId: string; conversationId: string }[]
-} = {}) {
+export async function bootChatInteractionApp() {
     vi.resetModules()
     // Each boot needs the probe compiled against its own Svelte module graph.
-    if (options.realChat) vi.doUnmock('./Chat.svelte')
-    else vi.doMock('./Chat.svelte', async () => ({ default: (await import('./ChatMountProbe.test.svelte')).default }))
+    vi.doMock('./Chat.svelte', async () => ({ default: (await import('./ChatMountProbe.test.svelte')).default }))
     // Vite evaluates cyclic imports asynchronously. Flush root effects only once
     // the graph is initialized, as in the synchronously bundled application.
     vi.useFakeTimers({ toFake: ['queueMicrotask'] })
@@ -42,32 +30,21 @@ export async function bootChatInteractionApp(options: {
     vi.useRealTimers()
     resetChatMountProbe()
 
-    const messages: Message[] = options.messages ?? Array.from({ length: options.messageCount ?? 5000 }, (_, index) => ({
+    const messages: Message[] = Array.from({ length: 5000 }, (_, index) => ({
         role: index % 2 ? 'char' : 'user', data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
     }))
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
-        firstMessage: options.hypaV3Summary ? 'Synthetic greeting' : '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: options.emotionImages ?? [], additionalAssets: [], globalLore: [],
-        customscript: options.customscript ?? [], triggerscript: [],
-        ...(options.hypaV3 ? { supaMemory: true } : {}),
-        ...(options.escapeOutput ? { escapeOutput: true } : {}),
+        firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
+        emotionImages: [], additionalAssets: [], globalLore: [], customscript: [], triggerscript: [],
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
-            ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
-                text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
-            }] } }),
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
     } as unknown as character
-    const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({
-        ...structuredClone(owner), chaId: characterId, name: 'Synthetic navigation target', chatFolders: [],
-        chats: [{ id: conversationId, name: 'Synthetic other chat', note: '', localLore: [], message: [] }],
-    }))]
     const raw = factory.getRawPersistentDataStore()
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
-        characters: seededCharacters, characterOrder: seededCharacters.map(value => value.chaId), streamingDisplayOptimizationMode: 'balanced',
-        ...(options.hypaV3 ? { hypaV3: true } : {}), ...options.root,
+        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced',
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()

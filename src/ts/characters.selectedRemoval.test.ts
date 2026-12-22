@@ -1,3 +1,4 @@
+import { languageEnglish } from 'src/lang/en'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PersistentDataStore } from './storage/persistentDataStore'
 import { openProductionLibrary } from './storage/tests/productionLibraryFixture'
@@ -8,10 +9,7 @@ const state = vi.hoisted(() => ({
 }))
 
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
-vi.mock('./tokenizer', () => ({
-    tokenizeAccurate: vi.fn(async () => 0),
-    tokenizeAccurateList: vi.fn(async (texts: readonly string[]) => texts.map(() => 0)),
-}))
+vi.mock('./tokenizer', () => ({ tokenizeAccurate: vi.fn(async () => 0) }))
 vi.mock('./gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: vi.fn(async () => undefined) }))
 vi.mock('./storage/persistentDataStoreFactory', async (importOriginal) => ({
     ...await importOriginal<typeof import('./storage/persistentDataStoreFactory')>(),
@@ -170,7 +168,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
                 return unmount(body)
             })
             await tick()
-            await vi.waitFor(() => expect(target.querySelector('input[placeholder="Character Name"]')).not.toBeNull())
+            await vi.waitFor(() => expect(target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)).not.toBeNull())
         } else {
             const { default: ChatScreen } = await import('src/lib/ChatScreens/ChatScreen.svelte')
             const screen = mount(ChatScreen, { target })
@@ -236,7 +234,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
             const sidebar = mount(Sidebar, { target })
             state.cleanup.push(() => unmount(sidebar))
         }
-        const editor = () => target.querySelector('input[placeholder="Character Name"]')
+        const editor = () => target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)
         const hasButton = (label: string) => [...target.querySelectorAll('button')].some(button => button.textContent?.trim() === label)
         await vi.waitFor(() => expect(editor()).not.toBeNull())
         expect(hasButton(language.Chat)).toBe(true)
@@ -349,13 +347,9 @@ describe('leaving a selected character with the real chat view open', { timeout:
         const { language } = await import('src/lang')
         const { reserveGeneration } = await import('./process/generationState')
         opened.stores.CharConfigSubMenu.set(6)
-        // This page opens once the whole conversation has loaded.
-        const remove = await vi.waitFor(() => {
-            const button = [...opened.target.querySelectorAll('button')]
-                .find((button) => button.textContent?.trim() === language.removeCharacter)
-            expect(button).toBeDefined()
-            return button!
-        })
+        await opened.tick()
+        const remove = [...opened.target.querySelectorAll('button')]
+            .find((button) => button.textContent?.trim() === language.removeCharacter)!
         const alerts = opened.stores.alertStore
         if (timing === 'during') {
             remove.click()
@@ -401,7 +395,7 @@ describe('leaving a selected character with the real chat view open', { timeout:
         expect((await opened.store.readCharacter(opened.selected.chaId))?.value.trashTime).toBeUndefined()
         expect(opened.selectedIndex()).toBe(0)
         expect(opened.mobileSideBar()).toBe(2)
-        await vi.waitFor(() => expect(opened.target.querySelector<HTMLInputElement>('input[placeholder="Character Name"]')?.value)
+        await vi.waitFor(() => expect(opened.target.querySelector<HTMLInputElement>(`input[placeholder="${languageEnglish.editorText.charName}"]`)?.value)
             .toBe(opened.selected.name))
     })
 
@@ -413,6 +407,6 @@ describe('leaving a selected character with the real chat view open', { timeout:
 
         expect(opened.selectedIndex()).toBe(-1)
         expect(opened.mobileSideBar()).toBe(0)
-        expect(opened.target.querySelector('input[placeholder="Character Name"]')).toBeNull()
+        expect(opened.target.querySelector(`input[placeholder="${languageEnglish.editorText.charName}"]`)).toBeNull()
     })
 })
