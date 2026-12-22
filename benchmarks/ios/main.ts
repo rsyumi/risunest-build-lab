@@ -12,6 +12,7 @@ import {
 } from "../../src/ts/iosNative";
 import { isTauriIOS, isTauriDesktop } from "../../src/ts/platform";
 import { nativeDataPath } from "../../src/ts/storage/nativePaths";
+import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
 import { persistence, reload, regex, guard, check, pause } from "./contracts";
 import { PersistentBenchmarkMarker } from "./persistentMarker";
 import { showNativeHarness } from "../nativeAppLock";
@@ -43,7 +44,7 @@ async function resetLegacyMeasurementProfile() {
     pluginCustomStorage: {}, modules: [], loadouts: [], plugins: [], syntheticMeasurementResetId: resetId } });
   await invoke("pds_replace_put_presets", { stagingId, presets: [] });
   const committed = await invoke<{ revision: number }>("pds_replace_commit", { stagingId, expectedRevision: opened.revision });
-  const root = await invoke<{ value: { syntheticMeasurementResetId?: string } }>("pds_read_root");
+  const root = await new SqlitePersistentDataStore().readRoot() as unknown as { value: { syntheticMeasurementResetId?: string } };
   check(root.value.syntheticMeasurementResetId === resetId, "Synthetic profile reset identity mismatch");
   for (const trash of [false, true]) {
     const page = await invoke<{ items: unknown[]; nextCursor?: string }>("pds_query_characters", {
@@ -79,9 +80,16 @@ async function oauthCallbackContract() {
   return result;
 }
 async function main() {
-  await guard();
   check(isTauriIOS && !isTauriDesktop, "iOS runtime classification");
   const phase = await invoke<string>("ios_bench_phase");
+  // The normal profile guard opens a fresh database before installing the fixture.
+  if (phase === "schema-upgrade" || phase === "schema-restart") {
+    const { schemaUpgrade } = await import("./productContracts");
+    await initializeIOSNative();
+    await schemaUpgrade(phase);
+    return;
+  }
+  await guard();
   if (/^app-lock-(immediate|timed|immediate-mutant|timed-mutant|ui|inactive)$/.test(phase)) {
     const { appLockFixture } = await import('../appLock/fixture');
     const { initialize } = await import('./contracts');
@@ -100,6 +108,7 @@ async function main() {
     phase !== "app-restart" &&
     phase !== "onboarding" &&
     phase !== "settings" &&
+    phase !== "sidebar-exit" &&
     phase !== "sync" &&
     phase !== "sync-restart" &&
     phase !== "sync-publish" &&
@@ -184,6 +193,25 @@ async function main() {
   if (phase === "settings") {
     const { productSettings } = await import("./productContracts");
     await report(phase, await productSettings());
+    return;
+  }
+  if (phase === "sidebar-exit") {
+    const { productSidebarExit } = await import("./productContracts");
+    await report(phase, await productSidebarExit());
+    return;
+  }
+  if (phase === "sidebar-exit-restart") {
+    const { productSidebarExitRestart } = await import("./productContracts");
+    const { displayRecovery } = await productSidebarExitRestart();
+    const departures = await invoke<number>("ios_bench_sidebar_exit_departures");
+    await report(phase, { passed: true, departures });
+    const recovery = document.createElement("pre");
+    recovery.textContent = "sidebar-exit-display-recovery:" + JSON.stringify(displayRecovery ?? null);
+    const background = document.createElement("pre");
+    background.textContent = "sidebar-exit-departures:" + departures;
+    const result = document.createElement("pre");
+    result.textContent = "sidebar-exit-result:passed";
+    document.getElementById("benchmark")!.append(recovery, background, result);
     return;
   }
   if (phase === "ui" || phase === "general-files") {

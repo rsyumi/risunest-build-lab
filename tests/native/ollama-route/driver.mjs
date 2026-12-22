@@ -708,6 +708,7 @@ export class UiDriver {
     invoke(command, args = {}) {
         return this.evaluate(`globalThis.__risunestOllamaUi.witness.inspect(${q(command)}, ${q(args)})`)
     }
+    rootFields(...fields) { return this.invoke('pds_read_root_selection', { selection: { fields }, lease: null }) }
     async seed(origin, enabled, unsupported, historyLimit = false, lore = null, triggerscript = null, historyRows = 2, plugin = null, historyCharacters = 0, responseVariables = null, seedFixture = null, rootOverrides = {}, customscript = null) {
         this.diagnostic({ event: 'seed-started' })
         await this.invoke('native_startup_status')
@@ -1661,7 +1662,7 @@ export async function startScenario(driver, name, origin) {
         return
     } else if (name === coldModuleScenario) {
         await driver.seed(origin, false, false)
-        const { value } = await driver.invoke('pds_read_root', { lease: null })
+        const value = (await driver.rootFields('modules')).fields
         assert.deepEqual(value.modules ?? [], [], 'The fresh synthetic profile contains no module')
         await driver.begin({ captureOpenedModule: true })
     } else if (name === inputScenario) {
@@ -3156,9 +3157,9 @@ async function nativeStreamUpdate(driver, ticket, append, keep, have) {
 }
 
 async function changeUnrelatedSetting(driver, ticket) {
-    const readRoot = () => driver.invoke('pds_read_root', { lease: null })
+    const readRoot = () => driver.rootFields('showMenuChatList')
     const original = await readRoot()
-    assert.equal(original.value.showMenuChatList, true, 'Initial setting is persisted and enabled')
+    assert.equal(original.fields.showMenuChatList, true, 'Initial setting is persisted and enabled')
     const clickButtonText = (label, scope) => until(() => driver.evaluate(`(() => {
         const buttons = [...document.querySelectorAll(${q(scope)})].filter(button =>
             button.getClientRects().length && !button.disabled && button.textContent.trim() === ${q(label)})
@@ -3174,7 +3175,7 @@ async function changeUnrelatedSetting(driver, ticket) {
     await driver.click(settingsGear)
     await clickButtonText('Accessibility', '.rs-setting-cont button')
     await driver.click('label:has(input[alt="Show Menu Chat List"]:checked)')
-    const persisted = await until(readRoot, root => root.value.showMenuChatList === false, 'unrelated setting flushed')
+    const persisted = await until(readRoot, root => root.fields.showMenuChatList === false, 'unrelated setting flushed')
     assert.ok(persisted.revision > original.revision, 'Midstream setting did advance the library revision')
     assert.equal((await driver.status(ticket)).phase, 'running', 'Setting saves while the provider is held')
     await driver.click('.rs-setting-cont-2 > button')
@@ -3422,7 +3423,7 @@ async function runStreamScenario({ name, driver, fixture, manifest, restart, cra
         if (name === 'STREAM-EDIT') await current.shown('message-a', edited, { exactBody: true })
         if (otherBefore) assert.deepEqual(await current.messages('conversation-other'), otherBefore)
         if (settingRevision !== null) {
-            assert.equal((await current.invoke('pds_read_root', { lease: null })).value.showMenuChatList, false)
+            assert.equal((await current.rootFields('showMenuChatList')).fields.showMenuChatList, false)
         }
     })
     assert.equal(fixture.requestCount, 1, 'Restart does not redispatch the stream')
@@ -3815,7 +3816,7 @@ export function verifyColdModuleImport(openedModules, module) {
 }
 
 async function runColdModuleScenario({ name, driver, fixture, restart }) {
-    const modules = async current => (await current.invoke('pds_read_root', { lease: null })).value.modules
+    const modules = async current => (await current.rootFields('modules')).fields.modules
     const witness = await until(() => driver.witness(), value => value.openedModules.some(event =>
         event.command === 'native_file_job_forget'), 'cold-open native module import finalized')
     const imported = await until(() => modules(driver), value => Array.isArray(value) && value.length > 0,

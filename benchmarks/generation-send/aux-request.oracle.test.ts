@@ -33,6 +33,8 @@ type Case = {
     settings: Partial<Database>
     options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins' | 'schema'>
         & { expectedModel?: string }
+    /** Set by the caller, which then reads the whole reply. The native command takes it as given with a schema. */
+    extractJson?: Args[0]['extractJson']
     direct?: boolean
     messages: Args[0]['formated']
     replies: Reply[]
@@ -111,7 +113,7 @@ const requestContext = {
     chat: { scriptstate: { $prefix: 'high' }, message: [{ role: 'user', data: 'Tide', chatId: 'last' }] },
     triggerscript: [{ type: 'request', comment: '', conditions: [], effect: [
         { type: 'v2GetRequestState', index: '0', indexType: 'value', outputVar: 'current', indent: 0 },
-        { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' {{lastmessage}}', source2Type: 'value', outputVar: 'edited', indent: 0 },
+        { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' {{getvar::prefix}}{{lastmessageid}}', source2Type: 'value', outputVar: 'edited', indent: 0 },
         { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
     ] }] satisfies triggerscript[],
 }
@@ -126,8 +128,8 @@ const translated = { content: 'Tide', translation: 'Marée' }
 const regions = JSON.stringify([{ ...translated, x_min: 0, y_min: 0, x_max: 1, y_max: 1, bg_hex_color: '#ffffff', text_hex_color: '#000000' }])
 
 function imageTranslation(id: string, mode: 'auto' | 'manual', settings: Case['settings'], reply: Reply): Case {
-    const { formated, bias, schema } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
-    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), messages: formated }
+    const { formated, bias, schema, extractJson } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
+    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), extractJson, messages: formated }
 }
 
 function novelList(id: string, body: Reply['body'], status = 200): Case {
@@ -374,21 +376,21 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         const messages = structuredClone(entry.messages)
         const pending = viaPlugin
             ? (await loadSyntheticPlugin()).runLLMModel({ mode: entry.mode, messages, staticModel: options.staticModel })
-            : request({ currentChar, formated: messages, ...options }, entry.mode, caller.signal)
+            : request({ currentChar, formated: messages, extractJson: entry.extractJson, ...options }, entry.mode, caller.signal)
         const outcome = await pending.then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
         if (entry.id === 'schema-selected' || entry.id === 'direct-schema-selected') {
             expect(requests[0].body).toMatchObject({
-                messages: [{ content: entry.direct ? 'The tide rose.' : 'The tide rose. Tide' }],
+                messages: [{ content: entry.direct ? 'The tide rose.' : 'The tide rose. high0' }],
                 response_format: { json_schema: { schema: { required: ['highTide'], properties: { highTide: { type: 'string' } } } } },
             })
             expect(outcome).toEqual({ result: { type: 'success', result: 'Full tide.' } })
         }
         if (entry.id === 'trigger-retry-reset') {
             expect(requests.map(request => request.body)).toMatchObject([
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide' }] },
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide! Tide' }] },
-                { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! Tide' }] },
+                { model: 'gpt-4o', messages: [{ content: '{hello}! high0' }] },
+                { model: 'gpt-4o', messages: [{ content: '{hello}! high0! high0' }] },
+                { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! high0' }] },
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
         }
@@ -403,7 +405,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
                 contents: [{ parts: [{ text: 'Translate into French.' }, { inlineData: { mimeType: 'image/png', data: png.split(',')[1] } }] }],
                 generation_config: { response_schema: { properties: { translation: { type: 'string' } } } },
             })
-            expect(outcome).toEqual({ result: { type: 'success', result: translated.translation } })
+            expect(outcome).toEqual({ result: { type: 'success', result: JSON.stringify(translated) } })
         }
         if (entry.id === 'image-translation-claude') {
             expect(requests[0].body).toMatchObject({ messages: [{ content: [

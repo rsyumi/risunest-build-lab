@@ -44,6 +44,7 @@ export interface NativeGenerationTargetWrite {
         readonly type: string
         readonly characterId: string
         readonly conversationId?: string
+        readonly patch?: { readonly set: readonly (readonly [string, unknown])[]; readonly delete: readonly string[] }
     }[]
     readonly deleteCharacterIds?: readonly string[]
 }
@@ -291,7 +292,8 @@ export class NativeGenerationGuard<S extends NativeGenerationGuardStatus = Nativ
             entry.scope.target.characterId !== characterId || entry.scope.target.conversationId !== conversationId) return false
         const variables = JSON.stringify(['conversation', characterId, conversationId, 'scriptstate'])
         if (write.unitMutations?.some(unit => unit.key !== variables) || write.conversations?.some(range =>
-            range.type !== 'replace-range' || range.characterId !== characterId || range.conversationId !== conversationId)) return false
+            range.type !== 'replace-range' || range.characterId !== characterId || range.conversationId !== conversationId ||
+            range.patch && (range.patch.set.some(([field]) => field !== 'scriptstate') || range.patch.delete.some(field => field !== 'scriptstate')))) return false
         for (const other of this.guarded.values()) {
             if (other !== entry && writeTouches(write, other.scope)) return false
         }
