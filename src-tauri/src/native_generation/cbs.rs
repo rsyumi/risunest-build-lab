@@ -153,7 +153,7 @@ impl HostCapture {
             .min_by_key(|provider| provider.model.is_some())
     }
 
-    pub(super) fn has_request_provider(&self) -> bool {
+    fn has_request_provider(&self) -> bool {
         self.plugins.as_ref().is_some_and(|plugins| plugins.request_provider.is_some()
             || plugins.provider.is_some() || !plugins.fallback_providers.is_empty())
     }

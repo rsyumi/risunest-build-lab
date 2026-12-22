@@ -4,6 +4,7 @@ use std::cell::Cell;
 fn fixture_start() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    store.seed_previous_binding();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &json!({"username":"synthetic","modules":[],"plugins":[]})).unwrap();
     store.replace_put_presets(&staging, &[]).unwrap();
