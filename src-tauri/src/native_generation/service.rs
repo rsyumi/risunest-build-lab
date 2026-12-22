@@ -223,7 +223,8 @@ impl CapturedOllama {
 
 pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
-        let cloud = CloudRequest::new(text(settings, "ollamaApiKey", "")?);
+        let key = text(settings, "ollamaApiKey", "")?;
+        let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
         (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
     } else {
         (text(settings, "ollamaURL", "")?.to_owned(), None, text(settings, "ollamaModel", "")?, "ollamaModelName")
@@ -318,18 +319,6 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
     let dynamic = |text: &str| has_cbs_syntax(&text.encode_utf16().collect::<Vec<_>>());
     let Some(sources) = SchemaSources::select(&snapshot.preset, dynamic) else { return false };
     sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
-}
-
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
 }
 
 /// The stored schema texts a request can render, by what renders them.
@@ -465,10 +454,12 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
+    // here, so a tokenizer that runs in the page does not count them either.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
+    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?
@@ -1055,15 +1046,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
-            // Preparation already selected the effective scripts. Keep the embedding port for output
-            // and reuse the preparation cache when either stage also runs a similarity search.
+            // Preparation already selected the effective scripts. Keep the embedding port for output when either stage
+            // also runs a similarity search. A script enabled during the request can still bring one, so the reply
+            // always has the cache, which opens nothing before a search.
             let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
-            let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
+            let cache = match cache { Some(cache) => cache, None => access.memory_cache()? };
             let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
-            if output_search {
-                if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }
-            }
+            if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(Some(cache), embedding.filter(|_| output_search)); }
             Ok(result)
         }
     }

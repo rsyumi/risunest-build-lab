@@ -2548,7 +2548,7 @@
       }
     },
     {
-      "id": "param-header-non-ascii-name",
+      "id": "param-header-non-ascii-name-declines",
       "model": "anthropic.claude-opus-4-6-v1",
       "customModels": [],
       "messages": [
@@ -2567,11 +2567,12 @@
         "applyAdditionalParamsToAll": true,
         "additionalParams": [
           [
-            "header::x-Café",
+            "header::x-café",
             "v"
           ]
         ]
-      }
+      },
+      "declines": "header-name-non-ascii"
     },
     {
       "id": "param-body-and-header",

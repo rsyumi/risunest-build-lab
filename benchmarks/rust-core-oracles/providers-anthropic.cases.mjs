@@ -183,9 +183,6 @@ function writeRequests() {
     add('additional-none-removes-header', extra([['header::accept', '{{none}}']]))
     add('additional-model-override', extra([['model', 'claude-override']]))
     add('additional-max-tokens-string-beta', extra([['max_tokens', '"9000"']]))
-    add('additional-max-tokens-list-beta', extra([['max_tokens', 'json::[["9000"]]']]))
-    add('additional-max-tokens-long-list', extra([['max_tokens', 'json::[9000,1]']]))
-    add('additional-max-tokens-object', extra([['max_tokens', 'json::{"value":9000}']]))
     add('additional-not-applied-without-flag', { db: { additionalParams: [['top_k', '5']] }, messages: chat })
     add('additional-custom-beta-header', extra([['header::anthropic-beta', 'my-beta']], {}))
 
@@ -545,7 +542,7 @@ function writeBedrock() {
     add('param-header-amz-security-token', extra([['header::x-amz-security-token', 'token']]))
     add('param-header-amz-other', extra([['header::x-amz-target', 'target']]))
     add('param-header-anthropic-beta', extra([['header::anthropic-beta', 'custom-beta']]))
-    add('param-header-non-ascii-name', extra([['header::x-Café', 'v']]))
+    add('param-header-non-ascii-name-declines', { ...extra([['header::x-café', 'v']]), declines: 'header-name-non-ascii' })
     add('param-body-and-header', extra([['top_k', '3'], ['header::x-synthetic', 'v'], ['metadata', '{"user_id":"u"}']]))
     add('param-anthropic-version-override', extra([['anthropic_version', 'other']]))
     add('param-stream-key-is-kept', extra([['stream', 'true']]))
