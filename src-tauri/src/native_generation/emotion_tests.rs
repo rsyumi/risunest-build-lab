@@ -79,7 +79,7 @@ async fn classify(database: &Value, case: &Value, recent: &[String], server: &wi
     let text = Text::from_str(case["reply"].as_str().unwrap(), operation.budget()).unwrap();
     let names: Vec<String> = serde_json::from_value(case["names"].clone()).unwrap();
     let mut tape = Tape::new(serde_json::from_value(case["tape"].clone()).unwrap());
-    let name = bounded(plan.run(&text, &names, recent, &mut tape, &operation, None)).await.unwrap();
+    let name = bounded(plan.run(&text, &names, recent, &mut tape, &operation)).await.unwrap();
     (name, tape.consumed())
 }
 

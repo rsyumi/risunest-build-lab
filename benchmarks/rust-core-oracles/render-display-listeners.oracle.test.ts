@@ -30,6 +30,7 @@ import { ActiveConversationSession } from '../../src/ts/storage/activeConversati
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { CharEmotion, CurrentTriggerIdStore, DBState, selectedCharID } from '../../src/ts/stores.svelte'
 import { processScriptFull, resetScriptCache } from '../../src/ts/process/scripts'
+import { createStreamingDisplayController } from '../../src/ts/process/streamingDisplayScheduler'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { installDisplayRecovery } from '../../src/ts/displayRecovery.svelte'
 
@@ -42,6 +43,7 @@ type ListenerCase = OracleCase & {
     recovery?: boolean
     plugins?: number
     repeat?: number
+    stream?: [at: number, text: string][]
 }
 type Base = { root: RecordValue & { modules: RecordValue[] }; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 
@@ -53,6 +55,7 @@ const tsSources = [
     'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts', 'src/ts/process/triggers.ts',
     'src/ts/process/regexExecutionPlan.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts',
     'src/ts/displayRecovery.svelte.ts', 'src/ts/parser/parser.svelte.ts', 'src/ts/parser/chatVar.svelte.ts', 'src/ts/cbs.ts',
+    'src/ts/process/streamingDisplayScheduler.ts',
 ]
 
 const listener = (code: string) => ({ comment: 'lua', type: 'start', conditions: [], lowLevelAccess: false, effect: [{ type: 'triggerlua', code }] })
@@ -97,6 +100,38 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
+/** Shows the texts as a streamed reply's display does. Only the stream moves its clock, so the times are the interval's. */
+async function streamTexts(texts: [at: number, text: string][], show: (text: string, at: number) => Promise<void>) {
+    let now = 0
+    let timer: { at: number, run(): void } | null = null
+    const controller = createStreamingDisplayController<string>({
+        mode: 'balanced',
+        clock: {
+            now: () => now,
+            setTimeout: (run, delay) => {
+                timer = { at: now + delay, run }
+                return 0 as never
+            },
+            clearTimeout: () => { timer = null },
+        },
+        processSemantic: ({ value }) => show(value, now),
+        processPreview: async () => { throw new Error('Unexpected preview') },
+    })
+    const shown = async () => { while (controller.inspect().activeCount) await new Promise(resolve => setTimeout(resolve)) }
+    for (const [at, text] of texts) {
+        for (await shown(); timer && timer.at <= at; await shown()) {
+            const { at: due, run }: { at: number, run(): void } = timer
+            timer = null
+            now = due
+            run()
+        }
+        now = at
+        await controller.submit(text)
+    }
+    await shown()
+    await controller.finish()
+}
+
 async function display(entry: ListenerCase) {
     setDatabaseLite(prepared(databaseFor(entry)))
     selectedCharID.set(0)
@@ -111,25 +146,32 @@ async function display(entry: ListenerCase) {
     })
     for (const hook of hooks) pluginV2.editdisplay.add(hook)
     if (entry.recovery) await markRecovery()
-    const runs = []
-    try {
-        for (let run = 0; run < (entry.repeat ?? 1); run++) {
-            live.timeouts = 0
-            CharEmotion.set({})
-            const role = entry.index < 0 ? 'char' : chat.message[entry.index].role
-            const result = await processScriptFull(character, entry.text, 'editdisplay', entry.index, { firstmsg: entry.index < 0, chatRole: role })
-            runs.push({
-                ...result, plugins: plugins.splice(0), timedOut: live.timeouts > 0,
-                state: Object.fromEntries(Object.entries(chat.scriptstate ?? {}).sort(([left], [right]) => left < right ? -1 : 1)),
-                // The rows the display changed.
-                rows: (entry.messages ?? file.base.messages).flatMap((row, index) => {
-                    const before = index === entry.index ? entry.text : row.data
-                    return chat.message[index].data === before && chat.message[index].role === row.role ? [] : [[index, chat.message[index].data]]
-                }),
-                length: chat.message.length,
-                emotions: (get(CharEmotion)[character.chaId] ?? []).map(([name, image]) => [name, image]),
-            })
+    const pass = async (text: string) => {
+        live.timeouts = 0
+        CharEmotion.set({})
+        const role = entry.index < 0 ? 'char' : chat.message[entry.index].role
+        const result = await processScriptFull(character, text, 'editdisplay', entry.index, { firstmsg: entry.index < 0, chatRole: role })
+        return {
+            ...result, plugins: plugins.splice(0), timedOut: live.timeouts > 0,
+            state: Object.fromEntries(Object.entries(chat.scriptstate ?? {}).sort(([left], [right]) => left < right ? -1 : 1)),
+            // The rows the display changed. A streamed reply is listed apart.
+            rows: (entry.messages ?? file.base.messages).flatMap((row, index) => {
+                if (entry.stream && index === entry.index) return []
+                const before = index === entry.index ? text : row.data
+                return chat.message[index].data === before && chat.message[index].role === row.role ? [] : [[index, chat.message[index].data]]
+            }),
+            length: chat.message.length,
+            emotions: (get(CharEmotion)[character.chaId] ?? []).map(([name, image]) => [name, image]),
         }
+    }
+    const runs: unknown[] = []
+    try {
+        if (entry.stream) {
+            await streamTexts(entry.stream, async (text, at) => {
+                session.edit(session.locate(entry.index), { ...chat.message[entry.index], data: text })
+                runs.push({ at, text, ...await pass(text), row: chat.message[entry.index].data })
+            })
+        } else for (let run = 0; run < (entry.repeat ?? 1); run++) runs.push(await pass(entry.text))
     } finally {
         for (const hook of hooks) pluginV2.editdisplay.delete(hook)
         await installDisplayRecovery(null)

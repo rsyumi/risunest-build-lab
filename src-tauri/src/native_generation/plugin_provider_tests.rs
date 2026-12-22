@@ -700,10 +700,7 @@ async fn plugin_provider_continues_the_user_row_without_retrying_an_implicit_str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugin_provider_checks_both_modes_and_reports_parameter_failure_without_dispatching_a_callback() {
-    let (harness, mut host) = setup_plugin(false, json!({"seperateParametersEnabled":true,"seperateParameters":{}}));
-    host["plugins"]["editDisplay"] = json!(1);
-    assert_eq!(harness.reservation_with_host(host.clone()).await, Reservation::Unsupported { unsupported:"plugins.editDisplay".into() });
-    host["plugins"]["editDisplay"] = json!(0);
+    let (harness, host) = setup_plugin(false, json!({"seperateParametersEnabled":true,"seperateParameters":{}}));
     let ticket = reserve(&harness, host).await;
     let execute = spawn_execute(&harness, &ticket);
     let reply = commands::host_exchange(harness.handle(), ticket.clone(), uuid::Uuid::new_v4().to_string(), true, None, None, Some(25_000)).await.unwrap();

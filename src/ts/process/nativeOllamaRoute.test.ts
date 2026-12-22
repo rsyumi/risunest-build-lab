@@ -2004,6 +2004,49 @@ describe('ordinary native Send', () => {
         }
     }, 30_000)
 
+    it('stores the @@inject text of the message it sends only after the native Send', async () => {
+        const rule = (input: string, out: string) => ({ comment: '', in: input, out, type: 'editdisplay', ableFlag: false })
+        const h = await fixture({ realChat: true, messageCount: 2, customscript: [rule(' RAW$', ' DONE'), rule(' DONE$', '@@inject')] })
+        // No app core displays rows here.
+        ;(await import('../storage/deviceSettings')).updateNativeDisplayRender(false)
+        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
+        const generation = await import('./generationState')
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = h.current.svelte.mount(DefaultChatScreen, { target })
+        const sent = async () => (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: 2, limit: 1 }))!.value.messages[0].data
+        // A display must hold its write from here on, before a ticket guards the chat.
+        let reserved = false
+        h.options.onReserve = () => { reserved = generation.isNativeSendReserved(characterId, conversationId) }
+        try {
+            const input = await vi.waitFor(() => {
+                const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
+                expect(element).not.toBeNull()
+                return element!
+            })
+            input.value = 'Synthetic question RAW'
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await h.current.svelte.tick()
+            target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+            await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
+            await h.pending()
+            expect(reserved).toBe(true)
+            await vi.waitFor(() => expect([...target.querySelectorAll('.chattext')].map(row => row.textContent!.trim())).toContain('Synthetic question'))
+            expect(await sent()).toBe('Synthetic question RAW')
+            await h.finish()
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
+            await vi.waitFor(async () => {
+                await h.runtime.flushPendingDataLocally('display-inject')
+                expect(await sent()).toBe('Synthetic question DONE')
+            })
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            expect(h.cancelReasons).toEqual([])
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
+        }
+    }, 30_000)
+
     it.each([false, true])('refuses to save an older message while a native Send runs, then saves the kept draft (popup=%s)', async popup => {
         const h = await fixture({ realChat: true })
         h.database.risunestChatEditPopup = popup
@@ -3621,7 +3664,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })
@@ -7506,56 +7549,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
         expect(answers).toEqual([])
         expect(await h.storedReply()).toBeUndefined()
-    })
-
-    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
-        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
-        const name = 'synthetic-view'
-        const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
-        const watcher = deferred<NativeHostExchange>()
-        const answered = deferred<unknown>()
-        const ports: unknown[] = []
-        if (kind === 'replacer') await plugin!.api.addRisuReplacer('beforeRequest', (input: OpenAIChat[]) => [...input, { role: 'user', content: 'added' }])
-        if (kind === 'provider') {
-            plugin!.api.addProvider(name, async () => ({ success: true, content: 'happy' }))
-            h.database.seperateModelsForAxModels = true
-            h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
-        }
-        if (plugin) settlePlugin()
-        h.options.onEmotion = async () => {
-            if (plugin) await answered.promise
-            return { name: 'happy' }
-        }
-        h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
-            if (!emotion) return serve ? { state: 'closed' } : watcher.promise
-            if (!serve) return watcher.promise
-            if (answer) {
-                answered.resolve(JSON.parse(answer.text))
-                return { state: 'closed' }
-            }
-            ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
-            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
-                ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
-                : { kind: 'provider', name, argument: {
-                    prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
-                    presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
-                } }) } }
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
-            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
-                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
-            expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
-        } finally {
-            answered.resolve(undefined)
-            watcher.resolve({ state: 'closed' })
-            await sending.catch(() => {})
-            await plugin?.unload()
-        }
     })
 
     it('keeps a complete history edit between a V3 request patch commit and its acknowledgement', async () => {
