@@ -3,7 +3,7 @@
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::stage::{
-    ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner,
+    ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner,
     StageError, Step, TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, Text, Value as Ir};
@@ -212,10 +212,6 @@ impl RouteScripts {
             Err(error) => return Err(script_error(error)),
         };
         let report = self.0.report();
-        if !output.effects.iter().all(is_injection) {
-            self.2 = output.effects;
-            return Err(StageError::Unsupported(Cow::Borrowed("regex.effect")));
-        }
         // A search past the native limits, which TS finishes.
         if report.skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_))) {
             self.2 = output.effects;
@@ -233,16 +229,9 @@ impl RouteScripts {
     }
 }
 
-// Script CBS runs without run_var. Only inject writes the rule input back to the conversation.
-fn is_injection(effect: &Effect) -> bool {
-    matches!(effect, Effect::Message(MessageEdit::SetData { data: Ir::Text(_), .. }))
-}
-
 impl ScriptRunner for RouteScripts {
     fn take_failure_effects(&mut self) -> Vec<Effect> {
-        let mut effects = if self.2.is_empty() { self.0.take_failure_effects() } else { std::mem::take(&mut self.2) };
-        effects.retain(is_injection);
-        effects
+        if self.2.is_empty() { self.0.take_failure_effects() } else { std::mem::take(&mut self.2) }
     }
 
     fn set_prompt_message(&mut self, count: usize, index: usize) -> bool { self.0.set_prompt_message(count, index) }
@@ -329,15 +318,6 @@ mod tests {
     use risunest_ir::Limits;
     use std::sync::atomic::AtomicBool;
 
-    // CBS that writes a chat variable on every parse, which the route's processor does only under `run_var`.
-    struct Writes;
-    impl TextProcessor for Writes {
-        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-            Ok(TextOutput { text: input.copy(budget)?, effects: vec![Effect::ChatVariable { name: Text::from_str("seen", budget)?, value: Ir::Undefined }] })
-        }
-        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
-    }
-
     fn budget() -> Budget {
         Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
             max_depth: 64, max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap()
@@ -359,15 +339,5 @@ mod tests {
             }
             assert_eq!(emotions.take(), expected, "{kind}");
         }
-    }
-
-    #[test]
-    fn a_run_that_writes_declines() {
-        let budget = budget();
-        let mut scripts = RouteScripts::new(&[], &Ir::Null, SharedText::new(Box::new(Writes)), &budget).unwrap();
-        let request = |input: &str| ScriptRequest { mode: ScriptMode::EditProcess, input: Text::from_str(input, &budget).unwrap(), chat_index: -1,
-            conditions: CbsConditions::default() };
-        assert!(matches!(scripts.run(request("plain"), &budget), Ok(Step::Done(_))));
-        assert_eq!(scripts.run(request("{{x}}"), &budget).err(), Some(StageError::Unsupported(Cow::Borrowed("regex.effect"))));
     }
 }

@@ -2805,7 +2805,7 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
         "character":{"customscript":[output_rule("^Raw", "{{screenwidth}}x{{screenheight}} {{metadata::language}} {{triggerid}}")]}}));
     harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
         screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-        trigger_id: Some("reply-click".into()),
+        trigger_id: Some("reply-click".into()), locale_formats: None,
     });
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
@@ -4344,7 +4344,7 @@ async fn request_trigger_reads_the_captured_click_but_output_trigger_has_no_id()
         ]}}));
         harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
             screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-            trigger_id: click.map(String::from),
+            trigger_id: click.map(String::from), locale_formats: None,
         });
         let ready = harness.ready().await;
         let execution = finish(harness.execute(ready)).await;
@@ -6132,7 +6132,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 39);
+    assert_eq!(compared, 40);
 }
 
 #[tokio::test]
@@ -6369,7 +6369,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 30);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6434,6 +6434,13 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         if case["id"] == "output-trigger-v2-regex-errors" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "preserve":"value", "$absent":"No match: ", "$invalid":"0", "$unchanged":"Keep me"
+            }), "{}", case["id"]);
+        }
+        if case["id"] == "output-trigger-cbs-forms" {
+            let messages = harness.messages();
+            let rows = format!("{} seed {}", messages.len() - 1, messages[0]["data"].as_str().unwrap());
+            assert_eq!(harness.conversation()["scriptstate"], json!({
+                "$mood":"calm", "$name":"picked", "$picked":"seed for Synthetic user", "$rows":rows
             }), "{}", case["id"]);
         }
         if case["id"] == "output-lua-listener-order" {
@@ -6725,7 +6732,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 40);
+    assert_eq!(scoped.len(), 41);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6867,7 +6874,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 41);
 }
 
 #[test]
@@ -7487,32 +7494,6 @@ async fn plugin_records_changed_after_reservation_do_not_reject_the_captured_sen
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
     assert_output_row(&harness, &ticket, &execution, "Synthetic response.");
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn editoutput_keeps_the_reply_when_dynamic_assets_lost_their_search() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    // The first script is enabled during dispatch, so the send retained no search adapter.
-    let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}},
-        "root":{"dynamicAssets":true,"hypaModel":"custom","hypaCustomSettings":{"url":server.origin,"model":"synthetic-embedding","key":""}},
-        "character":{"additionalAssets":[["Night","assets/night.png","png"]]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    preset["regex"] = json!([output_rule("absent", "safe")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    let rows = harness.messages();
-    assert_eq!(rows.len(), harness.message_count + 1, "missing paid reply for regex.dynamicAssets");
-    assert_eq!(rows[harness.message_count]["data"], "seed");
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.dynamicAssets"), Some("output")));
-    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
     assert_eq!(server.requests().len(), 1);
 }
 
