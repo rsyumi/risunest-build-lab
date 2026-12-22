@@ -9,12 +9,13 @@ use super::{
 };
 use risunest_ir::{
     chat::{PromptMessage, Role},
-    provider::{FailureCategory, ProviderFailure},
+    provider::{FailureCategory, OutputShape, ProviderFailure},
     stage::{HostReply, StageError, SubRequest},
     Budget, Text, Value as Ir,
 };
 use risunest_providers::{
-    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, openai_compatible::project as openai,
+    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, novellist::project as novellist,
+    openai_compatible::project as openai,
 };
 use risunest_records::preset::{MIRRORS, PROTECTED};
 use risunest_regex::engine::{CompiledPattern, DEFAULT_MATCH_LIMITS};
@@ -29,7 +30,7 @@ pub(super) fn settings(snapshot: &PreparationSnapshot) -> serde_json::Result<Str
 }
 
 fn expected_settings(snapshot: &PreparationSnapshot, renamed: Option<&Text>) -> serde_json::Result<String> {
-    let fields: [&[&str]; 8] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS,
+    let fields: [&[&str]; 9] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, novellist::FIELDS,
         openai::OLLAMA_CLOUD_FIELDS, anthropic::OLLAMA_CLOUD_FIELDS, &risunest_services::image::DATABASE_KEYS,
         &["subModel", "customModels", "ollamaURL", "ollamaModel", "ollamaThinkingMode", "banCharacterset",
             "requestRetrys", "claudeRetrivalCaching", "jsonSchema", "cipherChat", "modelTools", "protectedPresetValues",
@@ -145,7 +146,7 @@ impl Request {
         let reply = aux_request::run(&mut prompt.plan, &request, context, cancel).await?;
         if cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         match reply {
-            HostReply::Llm(Ok(output)) => {
+            HostReply::Llm(Ok(output)) if output.shape == OutputShape::Text => {
                 let [answer] = output.texts.as_slice() else { return Err(Failure::Returned("Unexpected response type".into())); };
                 let visible = replace(answer, r"<Thoughts>[\s\S]*?</Thoughts>", &[], budget)?.trim(budget)?;
                 let filled = replace(&prompt.template, r"\{\{slot\}\}", &visible.units().collect::<Vec<_>>(), budget)?;

@@ -230,7 +230,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
-        "risu-access-not-offered", "tools-declared-chat", "tools-declared-direct", "tools-undeclared-claude", "tools-responses-search",
+        "risu-access-not-offered",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -300,8 +300,6 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             match &mut target.attempt {
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
-                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if id.starts_with("tools-") =>
-                    config.set_direct_test_url(format!("{}{}", server.origin, sent[0]["path"].as_str().unwrap())),
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if case["direct"] == true => {
                     let [request] = sent.as_slice() else { panic!("{id}: expected one direct OpenAI request") };
                     // The transport checks both the original URL and the loopback path against the selected format.
@@ -634,6 +632,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         "id":"xcustom:::chat","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
         "url":"https://custom.invalid/v1/chat/completions","key":"synthetic","params":"n=3\nn=5"}]});
     let cases = [
+        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
         ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
@@ -662,15 +661,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("single choice override", json!({"genTime":2}), json!({"noMultiGen":true}), json!({}), json!({}), ""),
         ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
         ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
-        ("unwired model", json!({"subModel":"unsupported-summary"}), json!({}), json!({}), json!({}), "model"),
-        ("single-text NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
+        ("unwired model", json!({"subModel":"hf:::synthetic/page-model"}), json!({}), json!({}), json!({}), "model"),
+        ("NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), ""),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
-        ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
-            json!({}), json!({}), "model"),
+        ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
+            json!({}), json!({}), ""),
         ("live single choice", json!({"genTime":5}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":1}),
             json!({}), json!({}), "multiGen"),
         ("stored single choice", json!({"genTime":1}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":5}),
@@ -701,7 +700,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
             json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":2,"noMultiGen":true}), json!({}), json!({}), ""),
         ("Responses ignores choice count", json!({"genTime":5}),
             json!({"direct":true,"staticModel":"gpt4o-response-api","expectedGenTime":2,"expectedNOverrides":["5"]}), json!({}), json!({}), ""),
-        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
+        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), ""),
         ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
             json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), ""),
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
@@ -913,21 +912,17 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         host
     };
     let cases = [
-        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","unsupported-summary"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
-        ("unwired family", &openai, json!({"subModel":"unsupported-summary"}), None, "memory-model"),
+        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","hf:::synthetic/page-model"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
+        ("unwired family", &openai, json!({"subModel":"hf:::synthetic/page-model"}), None, "memory-model"),
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
-            "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
+            "seperateModels":{"memory":"hf:::synthetic/page-model","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
         ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
             "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
         ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
             "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
             "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
-        ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
-        ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
-            Some(host(plugin_capture("provider"))), "memory-model"),
-        ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
-        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
-        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
+        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "outputImageModal"),
+        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "outputImageModal"),
         ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
         ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),

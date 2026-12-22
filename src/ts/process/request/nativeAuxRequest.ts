@@ -69,7 +69,6 @@ function unsentArgument(arg: Parameters<typeof requestChatData>[0], direct: bool
     if (arg.imageResponse) return 'imageResponse'
     if (arg.useEmotion) return 'useEmotion'
     if (arg.rememberToolUsage) return 'rememberToolUsage'
-    if (arg.tools?.length && !arg.risuAccess) return 'tools'
     if (arg.PresensePenalty != null || arg.frequencyPenalty != null) return 'penalty'
     if (!direct && arg.staticModel) return 'staticModel'
 }
@@ -210,11 +209,11 @@ async function sendNativeAux(
                 }),
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
-                ...(arg.risuAccess && { risuAccess: true }),
+                hasTools: !!arg.tools?.length && !arg.risuAccess, ...(arg.risuAccess && { risuAccess: true }),
                 ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode),
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
                 ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins

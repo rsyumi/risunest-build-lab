@@ -10,6 +10,7 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
+import { LLMModels } from '../model/modellist'
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
 import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
@@ -65,6 +66,30 @@ describe('native host capture', () => {
             expect(captureNativeHost().cbs?.language).toBe('7')
         } finally {
             db.language = previous
+        }
+    })
+
+    it('reports the selected models only the running list decides', () => {
+        const db = getDatabase()
+        const previous = structuredClone({ aiModel: db.aiModel, subModel: db.subModel, seperateModels: db.seperateModels, fallbackModels: db.fallbackModels })
+        const listed = LLMModels.length
+        const record = { name: 'Synthetic', shortName: 'Synthetic', internalID: 'synthetic-9', provider: LLMProvider.Anthropic, format: LLMFormat.Anthropic,
+            flags: [LLMFlags.hasStreaming], parameters: ['temperature' as const], tokenizer: LLMTokenizer.Claude }
+        try {
+            LLMModels.push({ ...record, id: 'dynamic_anthropic_synthetic-9', fullName: 'Synthetic', recommended: true })
+            db.aiModel = 'gpt4o'
+            db.subModel = 'dynamic_anthropic_synthetic-9'
+            db.seperateModels = { memory: '', emotion: 'horde:::synthetic', translate: 'pluginmodel:::gone', otherAx: 'xcustom:::gone' }
+            db.fallbackModels = { model: ['gpt-0-removed', '', 'gpt4o'], memory: ['dynamic_anthropic_synthetic-9'], emotion: ['hf:::synthetic/model'], translate: [], otherAx: [] }
+            expect(captureNativeHost().models).toEqual([
+                { id: 'dynamic_anthropic_synthetic-9', live: record }, { id: 'pluginmodel:::gone' }, { id: 'gpt-0-removed' },
+            ])
+            LLMModels.length = listed
+            Object.assign(db, { subModel: 'gpt4o', seperateModels: null, fallbackModels: null })
+            expect(captureNativeHost()).not.toHaveProperty('models')
+        } finally {
+            LLMModels.length = listed
+            Object.assign(db, previous)
         }
     })
 
@@ -225,11 +250,14 @@ describe('native plugin participation capture', () => {
         try {
             db.currentPluginProvider = 'beta'
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
+            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
             db.aiModel = 'custom'
-            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom', tokenizerFunction: false })
+            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom' })
             db.aiModel = 'ollama-hosted'
             expect(capture()).toBeUndefined()
+            expect(captureNativeHost().plugins?.tokenizers).toEqual([
+                { name: 'alpha', registered: true, tokenizer: 'cl100k_base' }, { name: 'beta', registered: true, tokenizer: 'custom' },
+            ])
             db.subModel = 'custom'
             db.seperateModelsForAxModels = true
             const models = { ...seperateModels, memory: model.id, model: model.id }
@@ -241,7 +269,7 @@ describe('native plugin participation capture', () => {
             expect(send()?.requestProvider).toBeUndefined()
             Object.assign(db.seperateModels, { model: 'custom' })
             const split = send()
-            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
+            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
             expect(split?.requestProvider).toEqual({ name: 'beta', registered: true })
             db.seperateModelsForAxModels = false
             expect(send()?.requestProvider).toBeUndefined()
@@ -275,7 +303,7 @@ describe('native plugin participation capture', () => {
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: false, tokenizerFunction: false })
+            expect(capture()).toEqual({ name: 'alpha', registered: false })
         } finally {
             db.aiModel = aiModel
             db.currentPluginProvider = currentPluginProvider

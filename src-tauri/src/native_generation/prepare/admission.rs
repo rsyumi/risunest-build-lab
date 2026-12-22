@@ -69,15 +69,6 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
             profile::send_targets(issued)?;
             profile::send_targets(snapshot)?;
         }
-        for send in std::iter::once(snapshot).chain(issued) {
-            // A separate request target can use a different provider from the base tokenizer.
-            if let Some(base) = send.preset["aiModel"].as_str().filter(|id| profile::is_plugin_model(id)) {
-                if !send.host.as_ref().and_then(HostCapture::provider)
-                    .is_some_and(|provider| provider.matches_model(base, &send.preset, &send.root)) {
-                    return Err(unsupported("tokenizer"));
-                }
-            }
-        }
         // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
         if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
             return Err(unsupported("autoContinue.reroll"));
@@ -115,6 +106,10 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
+    if matches!(stage, AdmissionStage::Preview)
+        && targets.iter().any(|target| target.uses_responses(snapshot)) {
+        super::tool_entries::admit_model_tools(db)?;
+    }
     let banned = BannedScripts::compile(db)?;
     Ok((scripts, streaming, banned))
 }
@@ -202,7 +197,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
     let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     names(snapshot, &db, &budget)?;
-    let (output_page, tokenize, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    let (output_page, _, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     // Prompt and Body previews have no response to rewrite.
     let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
         && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
@@ -212,7 +207,6 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     if preview && lua.request { return Err(unsupported("lua-host:request")); }
     let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
-    if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, preview, &budget)?;

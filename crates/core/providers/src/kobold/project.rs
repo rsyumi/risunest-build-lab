@@ -1,7 +1,8 @@
-//! Stored database values for a request of the stock `kobold` model.
+//! Stored database values for a request of the stock `kobold` model or of a custom model in that format. The request of a
+//! custom model also goes to `db.koboldURL`, without its key.
 
 use super::{KoboldInputs, KoboldSettings};
-use crate::catalog::{self, Source};
+use crate::catalog::Source;
 use crate::common::params;
 use crate::common::reformat::SystemReplacement;
 use crate::common::settings::SamplingSettings;
@@ -68,7 +69,7 @@ impl std::fmt::Debug for Projected {
     }
 }
 
-/// Projects the stored settings onto a main-model Kobold request. Any model but the stock `kobold` declines as `model`.
+/// Projects the stored settings onto a main-model Kobold request. A model of another format declines as `model`.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     project_in_mode(source, &Text::from_str("model", budget)?, budget)
 }
@@ -77,9 +78,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
 pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
-    if !ai_model.equals_ascii(b"kobold") { return Err(BuildError::Unsupported("model")); }
-    let descriptor = catalog::describe(&ai_model, source, budget)?;
-    if descriptor.format != LlmFormat::Kobold { return Err(BuildError::Unsupported("format")); }
+    let (descriptor, _) = reader.text_model(&ai_model, &[LlmFormat::Kobold])?;
 
     let sampling = reader.sampling_settings()?;
     // `applyParameters` throws for a missing model-specific set before any request is made.
@@ -89,8 +88,7 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
     let settings = KoboldSettings {
         kobold_url: reader.text("koboldURL")?,
         max_context: reader.number("maxContext", f64::NAN)?,
-        additional_params: params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
-            reader.flag("applyAdditionalParamsToAll"), None, budget)?,
+        additional_params: reader.additional_parameters(&ai_model)?,
     };
     Ok(Projected {
         descriptor,

@@ -86,11 +86,15 @@ impl TextTemplateConfig {
 
     fn legacy(&self) -> bool { matches!(&self.family, Family::Ooba(projected) if projected.legacy()) }
 
-    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let call = ProviderCall {
+    fn call(&self, budget: &Budget) -> Result<ProviderCall, BuildError> {
+        Ok(ProviderCall {
             model: self.descriptor(budget)?, messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
-        };
+        })
+    }
+
+    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let call = self.call(budget)?;
         match &self.family {
             Family::Horde(projected) => horde::build_request(&call, &projected.inputs(prompt), budget),
             Family::Kobold(projected) => {
@@ -138,6 +142,10 @@ impl TextTemplateConfig {
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         if matches!(self.family, Family::Horde(_)) {
             return Text::from_str(horde::PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error));
+        }
+        if let Some(projected) = self.mancer_stream() {
+            let (prompt, _) = self.render(messages, budget)?;
+            return self.call(budget).and_then(|call| legacy::preview(&call, &projected.inputs(&prompt), true, budget)).map_err(build_failure);
         }
         self.built(messages, budget)?.request.preview(budget).map_err(build_failure)
     }

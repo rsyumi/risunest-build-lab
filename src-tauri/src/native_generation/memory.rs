@@ -264,7 +264,8 @@ fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Res
     aux_request::resolve_summary(snapshot, db, "")
         .map(drop).map_err(|error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
-            _ => decline("memory-model"),
+            PreparationError::Invalid(field) => StageError::Invalid(Cow::Owned(field)),
+            _ => invalid("memory-config"),
         })
 }
 

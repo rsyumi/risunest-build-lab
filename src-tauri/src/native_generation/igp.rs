@@ -13,6 +13,7 @@ use super::{
 use risunest_ir::{
     chat::PromptMessage,
     chat_ml::parse_chat_ml,
+    provider::OutputShape,
     stage::{HostReply, StageError, SubRequest, TextContext},
     Budget, Text, Value as Ir,
 };
@@ -86,7 +87,7 @@ impl Request {
     pub(super) async fn send(mut self, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Option<String> {
         let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false, plugin_port: None };
         match aux_request::run(&mut self.plan, &self.request, context, cancel).await {
-            Ok(HostReply::Llm(Ok(output))) if !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
+            Ok(HostReply::Llm(Ok(output))) if output.shape == OutputShape::Text && !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
             _ => None,
         }
     }
