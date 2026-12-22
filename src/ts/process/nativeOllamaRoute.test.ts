@@ -4312,7 +4312,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4327,7 +4327,6 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
-        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
@@ -6757,7 +6756,7 @@ describe('ordinary native Send', () => {
 
     it('stores the auxiliary IGP reply after native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
         h.database.subModel = 'ollama-hosted'
         const primary = 'Synthetic primary reply'
@@ -6775,9 +6774,9 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ role: 'char', data: primary + auxiliary })
     })
 
-    it('sends on the TypeScript route after a native refusal', async () => {
+    it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
         const { generatingConversations } = await import('../storage/generatingConversationRegistry')
@@ -8181,7 +8180,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const stale = new SelectedConversationPromotionStaleError()
         const plugin = await loadSendChatPlugin()
         const provider = h.stubProvider()
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         h.options.onReserve = () => {
             h.current.completeLeases.mockImplementationOnce(async () => {
                 if (navigate) h.runtime.fenceNavigation()
@@ -8207,7 +8206,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             preset.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted'] }
         })
         h.current.selected().chats[0].promptPresetId = bound
-        h.options.unsupported = 'memory'
+        h.options.unsupported = 'historyReadLimit'
         const plugin = await loadSendChatPlugin('sendChatWithProvider')
         const provider = h.stubProvider()
         try {

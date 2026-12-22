@@ -9504,6 +9504,217 @@
           "output": "Synthetic summary A.!"
         }
       ]
+    },
+    {
+      "id": "gemini-image-output",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash",
+        "outputImageModal": true
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide."
+      }
+    },
+    {
+      "id": "gemini-image-output-stream",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash",
+        "outputImageModal": true
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "frames": [
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Low "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "tide."
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=synthetic-google&alt=sse",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Low tide."
+      }
     }
   ]
 }

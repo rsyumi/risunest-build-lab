@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, service, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 
@@ -41,7 +41,7 @@ pub(super) use tokens::*;
 pub(super) use schema::*;
 pub(super) use machine::*;
 
-// One send's stored records; the store already bounds the bytes of the history.
+// One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
 

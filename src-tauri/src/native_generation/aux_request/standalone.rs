@@ -66,7 +66,6 @@ impl Response {
     pub(super) fn refused(error: PreparationError) -> Self {
         let unsupported = match error {
             PreparationError::Unsupported(field) => field,
-            PreparationError::Invalid(field) if field.starts_with("limit:") => field,
             _ => "requestBuild".into(),
         };
         Self::Unsupported { unsupported }
@@ -190,7 +189,7 @@ impl Request {
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;
-        if media > limit - limit / 16 { return Err(budget_error(Error::Limit("json-bytes"))); }
+        if media > limit - limit / 16 { return Err(unsupported("requestBudget")); }
         let Some(schema) = self.options.schema.as_deref() else {
             let served = |item: &Value| matches!(item["type"].as_str(), Some("image" | "audio" | "video")) && inline_media(item).is_some();
             if !self.messages.iter().all(|raw| array(&raw["multimodals"]).iter().all(served)) { return Err(unsupported("requestBuild")); }
@@ -257,7 +256,7 @@ impl Request {
             if let Err(error) = super::request_triggers::admit_selected(&snapshot, &prepared.budget) {
                 let reason = match error {
                     StageError::Unsupported(name) => unsupported(&name),
-                    error @ StageError::Limit(_) => budget_error(error),
+                    StageError::Limit(_) => unsupported("requestBudget"),
                     _ => unsupported("triggers"),
                 };
                 return Ok(Err(reason.into()));
@@ -276,7 +275,7 @@ impl Request {
     fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
         let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
             .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
-        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
+        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
@@ -294,14 +293,14 @@ impl Request {
         plan.progress = self.progress.take();
         let mut messages = Vec::new();
         for raw in std::mem::take(&mut self.messages) {
-            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_error)?;
+            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }
-        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_error)?, messages, options: Ir::Undefined,
+        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined,
             collect_plugin_stream: self.options.accept_stream };
         let names = prepare::names(snapshot, &db, &budget)?;
-        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
-        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_error)?;
+        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_refusal)?;
+        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_refusal)?;
         Ok((Prepared { plan, request, budget, user_name, character_name, schema: None, edits: None }, edits))
     }
 }

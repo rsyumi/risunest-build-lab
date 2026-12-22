@@ -503,9 +503,7 @@ it('cancels the V3 native request when its sandbox unloads', async () => {
     }
 })
 
-it('runs the TypeScript loop after a static native refusal, but not for a request past the limits', async () => {
-    bridge(() => ({ unsupported: 'limit:json-bytes' }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'fail', result: language.risuNest.nativeGeneration.unsupported })
+it('runs the TypeScript loop after a static native refusal', async () => {
     bridge(() => ({ unsupported: 'model' }))
     await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())

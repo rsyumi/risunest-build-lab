@@ -441,7 +441,7 @@ fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
     let image = json!({"type":"image","base64":"data:image/png;base64,AAAA"});
     messages[0]["multimodals"] = json!([image, image]);
     let request = page_request("large-image", intent.target.expected_revision, "translate", &messages, &json!({"noMultiGen":true}));
-    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"limit:json-bytes"})))] {
+    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"requestBudget"})))] {
         let limits = risunest_ir::Limits { max_json_bytes, ..super::PREPARATION_LIMITS };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(request.screen_media(&budget).err().map(|error| json!(super::Response::refused(error))), refusal, "{max_json_bytes}");
@@ -927,8 +927,6 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
         ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
         ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
-        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
-        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("dynamic fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},
             "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
