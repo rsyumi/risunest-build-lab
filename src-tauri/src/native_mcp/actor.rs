@@ -70,6 +70,8 @@ pub(super) struct Links {
     pub(super) login: Arc<Mutex<()>>,
     /// Whether the client has a session.
     pub(super) session: Arc<AtomicBool>,
+    /// Whether the client was closed. The message that closes it can still wait in the inbox.
+    pub(super) closed: Arc<AtomicBool>,
 }
 
 pub(super) struct Actor {
@@ -87,7 +89,6 @@ pub(super) struct Actor {
     logins: HashSet<u64>,
     /// The page of a login, which opens together with its prompt.
     login_url: Option<String>,
-    closed: Arc<AtomicBool>,
     tasks: HashMap<Task, AbortHandle>,
     detached: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
@@ -131,7 +132,7 @@ impl Actor {
     pub(super) fn new(client: Client, budget: Budget, entry: String, inbox: mpsc::Receiver<Msg>, out: mpsc::WeakSender<Msg>,
         links: Links, on_exit: Box<dyn FnOnce() + Send>) -> Self {
         Self { client, budget, entry, inbox, out, links, ops: HashMap::new(), last_op: 0, logins: HashSet::new(), login_url: None,
-            closed: Arc::default(), tasks: HashMap::new(), detached: false,
+            tasks: HashMap::new(), detached: false,
             #[cfg(desktop)]
             process: None,
             on_exit: Some(on_exit) }
@@ -194,10 +195,7 @@ impl Actor {
                         Call::Connect
                     }
                     StartCall::ListTools => Call::ListTools,
-                    StartCall::Close => {
-                        self.closed.store(true, Ordering::Release);
-                        Call::Close
-                    }
+                    StartCall::Close => Call::Close,
                     StartCall::CallTool(json) => match tool_call(&json, budget) {
                         Ok(call) => call,
                         Err(message) => {
@@ -295,7 +293,7 @@ impl Actor {
             Action::OpenUrl { url } => self.login_url = Some(url),
             Action::Prompt { prompt, message } => {
                 let url = self.login_url.take();
-                let (page, login, closed) = (self.links.page.clone(), self.links.login.clone(), self.closed.clone());
+                let (page, login, closed) = (self.links.page.clone(), self.links.login.clone(), self.links.closed.clone());
                 self.spawn(Task::Prompt(prompt), async move {
                     let _turn = login.lock().await;
                     let mut text = None;

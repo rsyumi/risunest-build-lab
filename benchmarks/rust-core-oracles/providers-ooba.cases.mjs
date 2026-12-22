@@ -4,6 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/ooba')
 mkdirSync(out, { recursive: true })
@@ -83,6 +84,7 @@ function shared(add) {
     add('additional-header', extra([['header::Authorization', 'Bearer synthetic'], ['header::X-Test', 'on']]))
     add('template-alpaca', { db: { instructChatTemplate: 'alpaca' }, messages: talk })
     add('system-content-replacement', { db: { systemContentReplacement: 'Sys: {{slot}}', systemRoleReplacement: 'user' } })
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
 }
 
 function writeRequests() {

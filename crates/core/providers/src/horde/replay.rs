@@ -8,7 +8,7 @@ use crate::common::js::tests::budget;
 use crate::common::owner::{settle, Progress, Settled};
 use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
 use crate::common::BuildError;
-use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply_bytes, s};
+use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply_bytes, s, threw_in_template};
 use risunest_ir::provider::{FailureStage, HttpRequestSpec, ProviderCall, ResponseKind};
 
 const CASES: [&[u8]; 2] = [
@@ -47,6 +47,7 @@ fn replay(set: usize) -> (usize, usize, usize) {
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
         let result = record.need("result");
+        if threw_in_template(&id, result) { thrown += 1; continue; }
         let outcome = result.need("outcome");
         let wanted = result.need("requests").list();
         let common = common(&fixture, entry, result.need("model"), &b);
@@ -69,7 +70,7 @@ fn replay(set: usize) -> (usize, usize, usize) {
                 temperature: db.num("temperature"), top_k: db.num("top_k"), top_p: db.num("top_p"), additional_params: common.additional_params,
             })
         };
-        let prompt = result.need("prompts").list().first().map(|value| value.text(&b)).unwrap_or_else(|| panic!("{id}: no rendered template"));
+        let prompt = result.need("prompts").list().first().expect("a rendered template").text(&b);
         let names = result.need("names");
         let (char_name, user_name) = (names.need("char").text(&b), names.need("user").text(&b));
         let call = ProviderCall {
@@ -152,7 +153,7 @@ fn replay(set: usize) -> (usize, usize, usize) {
 fn create_requests_match_the_typescript_requests() {
     let b = budget();
     assert!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines").is_empty());
-    assert_eq!(replay(0), (24, 1, 0));
+    assert_eq!(replay(0), (29, 2, 0));
 }
 
 #[test]

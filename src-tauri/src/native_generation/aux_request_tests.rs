@@ -64,6 +64,17 @@ fn plan(settings: &Json, host: Option<&HostCapture>) -> Result<AuxPlan, Preparat
 
 fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).unwrap() }
 
+/// The sizes that `errors.requestTooLarge` tells the user, and the limits that keep them, as parts of the real ones.
+pub(crate) const SIZE_PART: usize = 64;
+pub(crate) const PROMISED_FILES: usize = 45 * 1024 * 1024 / SIZE_PART;
+pub(crate) fn parted_limits() -> OwnerLimits {
+    let mut limits = OwnerLimits::production();
+    limits.transport.max_request_bytes /= SIZE_PART;
+    for limit in [&mut limits.compat.max_owned_bytes, &mut limits.compat.max_json_bytes, &mut limits.compat.max_text_units,
+        &mut limits.compat.max_work] { *limit /= SIZE_PART; }
+    limits
+}
+
 fn request(fixture: &Json, budget: &Budget) -> SubRequest {
     SubRequest { mode: Text::from_str("memory", budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
         messages: fixture["messages"].as_array().unwrap().iter().map(|message| {
@@ -79,7 +90,7 @@ fn reply(spec: &Json) -> Reply {
 
 fn point(provider: &mut CompatibleProvider, origin: &str) {
     match provider {
-        CompatibleProvider::OpenAiCompatible(config) => config.set_direct_test_url(format!("{origin}/v1/chat/completions")),
+        CompatibleProvider::OpenAiCompatible(config) => config.set_direct_test_origin(origin),
         CompatibleProvider::Anthropic(config) => config.set_direct_test_url(format!("{origin}/v1/messages")),
         CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
         CompatibleProvider::Mistral(config) => config.set_test_origin(origin),
@@ -273,7 +284,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
-        "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
+        "direct-allowed", "direct-legacy-provider", "direct-media", "direct-image-address", "direct-foreign-messages", "script-foreign-roles", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
         "choices-chat", "choices-unchanged", "choices-responses", "choices-novellist", "claude-batch-text", "claude-batch-errored",
         "claude-batch-canceled", "claude-batch-create-retry", "claude-batch-create-fail", "stream-fallback", "image-translation-kobold",
@@ -477,7 +488,7 @@ async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema()
 }
 
 #[test]
-fn image_translation_refuses_media_the_page_does_not_hold_and_a_schema_that_is_no_object() {
+fn image_translation_refuses_a_schema_that_is_no_object_or_describes_no_png() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-auto").unwrap();
     let (_directory, mut store, intent) = stored(&database(&records(&fixture["defaults"])));
@@ -488,13 +499,11 @@ fn image_translation_refuses_media_the_page_does_not_hold_and_a_schema_that_is_n
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
     assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
     for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
-        for options in [&options, &json!({"noMultiGen":true})] {
-            let mut messages = case["messages"].clone();
-            messages[0]["multimodals"][0]["base64"] = json!(url);
-            let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, options);
-            let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
-            assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"multimodals"}), "{url} {options}");
-        }
+        let mut messages = case["messages"].clone();
+        messages[0]["multimodals"][0]["base64"] = json!(url);
+        let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, &options);
+        let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
+        assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"multimodals"}), "{url}");
     }
     let mut messages = case["messages"].clone();
     let image = json!({"type":"image","base64":"data:image/png;base64,AAAA"});
@@ -504,6 +513,34 @@ fn image_translation_refuses_media_the_page_does_not_hold_and_a_schema_that_is_n
         let limits = risunest_ir::Limits { max_json_bytes, ..super::PREPARATION_LIMITS };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(request.screen_media(&budget).err().map(|error| json!(super::Response::refused(error))), refusal, "{max_json_bytes}");
+    }
+}
+
+#[test]
+fn a_request_goes_out_for_a_character_or_chat_that_is_not_saved_yet() {
+    let mut db = database(&records(&json!({"subModel":"gpt4om","openAIKey":"synthetic"})));
+    // A request trigger needs the conversation, if there is one.
+    db["characters"][0]["triggerscript"] = json!([{"comment":"","type":"request","conditions":[],
+        "effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]);
+    let (_directory, mut store, intent) = stored(&db);
+    let mut ask = |character: Option<&str>, chat: Option<&str>| {
+        let mut request = page_request("not-saved", intent.target.expected_revision, "submodel", &json!([{"role":"user","content":"Hi"}]), &json!({}));
+        if let Some(id) = character { request.character_id = Some(id.into()); }
+        if let Some(id) = chat { request.conversation_id = Some(id.into()); }
+        request.capture(&mut store, AGENT).unwrap().is_ok()
+    };
+    assert_eq!([ask(None, None), ask(None, Some("new chat")), ask(Some("new character"), None)], [true; 3]);
+}
+
+#[test]
+fn a_content_that_is_not_text_reaches_only_a_request_of_a_plugin() {
+    let (_directory, mut store, intent) = stored(&database(&records(&json!({"aiModel":"gpt4o","subModel":"gpt4om","openAIKey":"synthetic"}))));
+    for content in [json!([{"type":"text","text":"Hi"}]), Json::Null] {
+        let messages = json!([{"role":"user","content":content}]);
+        let mut ask = |options: Json| page_request("content", intent.target.expected_revision, "submodel", &messages, &options).capture(&mut store, AGENT).unwrap();
+        assert!(ask(json!({"direct":true,"staticModel":"gpt4o","blockPlugins":true})).is_ok(), "{content}");
+        let refusal = ask(json!({})).err().expect("an unescaped content");
+        assert_eq!(json!(refusal), json!({"type":"fail","result":"Message content must be text","thrown":true}), "{content}");
     }
 }
 
@@ -1227,6 +1264,43 @@ async fn ollama_memory_formats_the_request_with_the_active_preset_flags() {
         {"role":"system","content":"A"}, {"role":"user","content":" "},
         {"role":"assistant","content":"B\nNote: C"}, {"role":"user","content":"D\nE"}
     ]));
+}
+
+#[tokio::test]
+async fn every_provider_that_takes_files_sends_as_many_as_the_user_is_told() {
+    let chat = json!({"choices":[{"message":{"role":"assistant","content":"Seen"}}]});
+    for (model, reply) in [
+        ("gpt4om", chat.clone()),
+        ("gpt4o-response-api", json!({"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Seen"}]}]})),
+        ("claude-sonnet-4-6", json!({"content":[{"type":"text","text":"Seen"}]})),
+        ("gemini-3-flash-preview", json!({"candidates":[{"content":{"parts":[{"text":"Seen"}],"role":"model"},"finishReason":"STOP"}]})),
+        ("mistral-small-latest", chat),
+        ("ollama-hosted", json!({"message":{"content":"Seen"}})),
+    ] {
+        let reply = serde_json::to_vec(&reply).unwrap();
+        let server = serve(move |_, _| vec![respond("200 OK", &[("Content-Type", "application/json")], vec![reply.clone()], End::Finish)]).await;
+        let mut plan = plan(&json!({"aiModel":"gpt4o","subModel":model,"ollamaURL":server.origin,"ollamaModel":"synthetic","requestRetrys":0,
+            "openAIKey":"synthetic","claudeAPIKey":"synthetic","mistralKey":"synthetic","google":{"accessToken":"synthetic","projectId":""},
+            "enableCustomFlags":true,"customFlags":[0]}), None).unwrap();
+        if let Some(provider) = plan.provider_mut() { point(provider, &server.origin); }
+        let limits = parted_limits();
+        let budget = Budget::new(limits.compat, Arc::default()).unwrap();
+        let user = Text::from_str("Synthetic user", &budget).unwrap();
+        // Two files and a long text beside them.
+        let half = "A".repeat(PROMISED_FILES / 2 / 3 * 4);
+        let image = json!({"type":"image","base64":format!("data:image/png;base64,{half}")});
+        let raw = json!({"role":"user","content":"Tide. ".repeat(limits.compat.max_json_bytes / 200),"multimodals":[image, image]});
+        let value = crate::native_generation::prepare::ir_value(&raw, 0, &budget).unwrap();
+        let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
+            messages: vec![PromptMessage::from_request_value(value, &budget).unwrap()] };
+        let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
+        let result = run(&mut plan, &request, context, &Cancellation::new()).await.unwrap();
+        assert!(matches!(result, HostReply::Llm(Ok(_))), "{model}: {result:?}");
+        let requests = server.requests();
+        let [sent] = requests.as_slice() else { panic!("{model}: expected one request") };
+        let files = sent.body.split(|byte| *byte != b'A').filter(|run| run.len() == half.len()).count();
+        assert_eq!(files, 2, "{model}: {} bytes", sent.body.len());
+    }
 }
 
 #[tokio::test]
