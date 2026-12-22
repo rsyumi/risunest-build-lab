@@ -37,8 +37,9 @@ pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Optio
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
+        // The page always samples its plugins. Without a report their hooks would be skipped silently.
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
-            Err(unsupported("plugins")),
+            Err(PreparationError::Invalid("plugins".into())),
         _ => Ok(()),
     }
 }
@@ -155,30 +156,16 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
-pub(super) fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row: &Value, budget: &Budget)
-    -> Result<(), StageError> {
-    let Some(source) = row["data"].as_str() else { return Ok(()); };
-    let _charge = budget.reserve_owned(source.len().saturating_mul(2))?;
-    let units = source.encode_utf16().collect::<Vec<_>>();
-    if !risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) { return Ok(()); }
-    super::cbs::admit_output_source(input, snapshot.host.as_ref(), &units, budget).map_err(|error| match error {
-        StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("continue.base")),
-        error => error,
-    })
-}
-
 pub(super) fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan) -> Result<(), PreparationError> {
     let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
     let offset = snapshot.history.offset();
     // The failure still keeps the writes that removed the target.
     if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
     if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
-    let row = edits.rows.last().or_else(|| {
+    edits.rows.last().or_else(|| {
         edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
     }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
-    let (budget, evaluation) = evaluation(snapshot)?;
-    admit_continue_base(snapshot, &evaluation.input, row, &budget)
-        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
+    Ok(())
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.

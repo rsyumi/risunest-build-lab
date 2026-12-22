@@ -6,8 +6,8 @@ use super::optional;
 use crate::render_display::{WireText, WireUnicode};
 use risunest_ir::stage::StageError;
 use risunest_ir::Budget;
-use risunest_render::{find_math, locate_highlights, post_translation_lines, render_display_markdown, render_markdown, splice_highlights,
-    Engine, HighlightKind, JsEngine, QuoteSettings, UnicodeVersion};
+use risunest_render::{find_math, locate_highlights, post_translation_lines, render_display_markdown, splice_highlights, Engine,
+    HighlightKind, JsEngine, QuoteSettings, UnicodeVersion};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -46,9 +46,6 @@ pub struct TextMarkdownRequest {
     /// Trims the lines that start with a tag, as `postTranslationParse` does.
     #[serde(default)]
     post_translation: bool,
-    /// Renders release notes, which have no formulas, highlighting or quote settings.
-    #[serde(default)]
-    release_notes: bool,
     error: Option<WireText>,
     quotes: MarkdownQuotes,
     js: MarkdownEngine,
@@ -91,9 +88,6 @@ fn render_one(request: &TextMarkdownRequest, text: &MarkdownText, engine: Engine
     -> Result<RenderedMarkdown, StageError> {
     let given = |values: &[Option<WireText>]| values.iter().map(|value| optional(value, budget)).collect::<Result<Vec<_>, _>>();
     let mut source = text.text.text(budget)?;
-    if request.release_notes {
-        return Ok(RenderedMarkdown::Html { html: WireText::of(&render_markdown(&source, Engine::Notes, js, budget)?) });
-    }
     if request.post_translation { source = post_translation_lines(&source, budget)?; }
     let math = match &text.math {
         Some(math) => given(math)?,

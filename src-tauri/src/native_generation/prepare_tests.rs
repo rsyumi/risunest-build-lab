@@ -146,7 +146,6 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"triggerscript":[cut]}}), "triggers"),
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
-        (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","trigger":[request]}]}}), "triggers"),
         (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
@@ -1636,10 +1635,11 @@ fn plugin_participation_uses_the_reservation_capture() {
     use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service::{self, GenerationError}};
     let empty = PluginCapture { settled: true, ..Default::default() };
     let cases = [
-        ("no host", true, None, Some("plugins")),
-        ("no plugin report", true, Some(None), Some("plugins")),
+        ("no host", true, None, Some(PreparationError::Invalid("plugins".into()))),
+        ("no plugin report", true, Some(None), Some(PreparationError::Invalid("plugins".into()))),
         ("empty report", true, Some(Some(empty.clone())), None),
-        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })), Some("plugins.starting")),
+        ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })),
+            Some(PreparationError::Unsupported("plugins.starting".into()))),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
         ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
@@ -1649,7 +1649,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("body interceptors", true, Some(Some(PluginCapture { body_intercepters: 1, ..empty.clone() })), None),
         ("large counts", false, Some(Some(PluginCapture { edit_process: u32::MAX, edit_output: u32::MAX, ..empty.clone() })), None),
     ];
-    for (name, enabled, plugins, unsupported) in cases {
+    for (name, enabled, plugins, refusal) in cases {
         let streaming = name.starts_with("streamed");
         let card = database(&json!({"root":{"plugins":[{"name":"synthetic", "enabled":enabled, "version":"3.0"}], "useStreaming": streaming}}));
         let (_directory, mut store, mut intent) = stored(&card);
@@ -1661,8 +1661,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         let result = admit_ollama(&snapshot).map(|_| ());
         let reservation = service::reserve_ollama(&mut store, &intent);
-        if let Some(field) = unsupported {
-            let refusal = PreparationError::Unsupported(field.into());
+        if let Some(refusal) = refusal {
             assert_eq!(result, Err(refusal.clone()), "{name}");
             assert!(matches!(reservation, Err(GenerationError::Preparation(error)) if error == refusal), "{name}");
             assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
@@ -1878,8 +1877,8 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
     // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 13] = [
-        "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
+    const BUILT: [&str; 12] = [
+        "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
         "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2988,35 +2987,16 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     let host = |excluded| HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000)
         .with_regex_excluded(excluded);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
-    let predicate = "{{greater::{{chatindex}}::0}}";
-    let cases = [
-        (rule(predicate, "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{screenwidth}}", "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{getvar::unsafe}}", "@@emo happy", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{setvar::x::value}}", "safe", "g<cbs>"), "regex.replacementCbs"),
+    let mut cases: Vec<_> = [
         (rule("{{char}}", "safe", "gv<cbs>"), "regex.engine"),
         (rule("absent", "@@inject", ""), "regex.inject"),
         (rule("absent", "safe", "g<inject>"), "regex.inject"),
         (rule("absent", "safe", "gv"), "regex.engine"),
-        (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{description}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", ""), "regex.replacementCbs"),
-        (rule("(absent)", "{{setvar::mood::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{setvar::mood::{{user}}}}", ""), "regex.replacementCbs"),
-    ];
-    let mut cases: Vec<_> = cases.into_iter().map(|(script, name)| (vec![script], name)).collect();
-    // A stored <cbs> still parses the cache key with Custom Flag off, even for an invalid static pattern.
-    for pattern in ["({{setvar::x::value}}", predicate] {
-        let mut cache_only = rule(pattern, "safe", "g<cbs>");
-        cache_only["ableFlag"] = json!(false);
-        cases.push((vec![cache_only], "regex.replacementCbs"));
-    }
+    ].into_iter().map(|(script, name)| (vec![script], name)).collect();
     let large_nan_plan: Vec<_> = (0..64).map(|index| rule("absent", "safe", if index == 0 { "g<order NaN>" } else { "g" })).collect();
     cases.push((large_nan_plan, "regex.engine"));
     for (scripts, name) in cases {
-        let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$safe":"literal","$unsafe":"{{screenwidth}}"}}});
+        let patch = json!({"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -3025,27 +3005,21 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty());
     }
-    // Invalid/empty patterns cannot execute their replacement, while the supported rules retain their order.
-    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""),
-        rule("{{char}}", predicate, "g<cbs>"), rule("absent", "@@repeat_back end", ""),
-        rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
-    let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$key":"safe","$safe":"literal","$unused":"{{screenwidth}}"}}});
-    let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(false));
-    assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
-    // `@@emo` names an emotion with the rest of its replacement, which is never parsed.
+    // What the CBS of a rule does is left to the reply, whether or not the rule matches.
+    let mut cache_only = rule("({{setvar::x::value}}", "safe", "g<cbs>");
+    cache_only["ableFlag"] = json!(false);
+    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""), cache_only,
+        rule("{{screenwidth}}", "safe", "g<cbs>"), rule("absent", "@@repeat_back end", ""), rule("absent", "@@emo {{screenwidth}}", ""),
+        rule("(seed)", "{{getvar::$1}} {{setvar::mood::$1}}{{#if 0}}{{settempvar::x::1}}{{/if}}{{description}}", "g")]);
     for streaming in [false, true] {
-        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":[
-            rule("absent", "@@emo {{screenwidth}}", ""),
-            rule("seed", "{{setvar::mood::bright}}{{addvar::n::1}}{{setdefaultvar::color::blue}}bright", "g")
-        ]}});
+        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{patch}");
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
     }
-    // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
-    for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
+    // Exclusion removes a refused preset rule; the engine admits property classes and a small NaN-order plan.
+    for patch in [json!({"preset":{"regex":[rule("absent", "@@inject", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),
         json!({"character":{"customscript":[rule("absent", "safe", "g<order NaN>")]}})] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -3056,7 +3030,6 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         (json!({"root":{"dynamicAssets":true},"character":{"customscript":[rule("absent", "safe", "")],"additionalAssets":[["asset","synthetic-path","txt"]]}}), "memory-local-embedding"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatRole(id, 0, 'user') end"}]}]}}), "lua-output"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
-        (json!({"root":{"plugins":[{"enabled":true,"version":"3.0","name":"synthetic"}]}}), "plugins"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));

@@ -114,10 +114,14 @@ export interface NativePluginParticipation {
     fallbackProviders?: NativeProviderReference[]
     auxProviders?: NativeProviderReference[]
     scriptProviders?: NativeProviderReference[]
+    viewProviders?: NativeProviderReference[]
 }
 
-/** Triggers and summaries can invoke the same request callbacks as the main response, before adoption. */
-export type NativeHostCall = { preparing?: true } & (
+/**
+ * Triggers and summaries can invoke the same request callbacks as the main response, before adoption (`preparing`).
+ * So can the requests that follow a stored reply (`followUp`).
+ */
+export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
     | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
     | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }

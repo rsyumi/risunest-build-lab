@@ -142,11 +142,6 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         evaluation.dynamic_assets = truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
             && !array(&chara["additionalAssets"]).is_empty()
             && super::scripts::has_scripts(snapshot, db, &evaluation.modules, budget)?;
-        if snapshot.mode.is_continue() {
-            if let Some(row) = snapshot.history.messages.last() {
-                admit_continue_base(snapshot, &evaluation.input, row, budget)?;
-            }
-        }
         let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
         let modules = (has_module_lua || evaluation.module_output).then_some(&evaluation.modules);
         let requirements = if !matches!(scope, OutputScope::EditOnly) && (modules.is_some() || super::triggers::has_card_output(chara)) {
@@ -154,15 +149,9 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
             super::triggers::BufferedOutput::admit_selected(&evaluation.input, modules, snapshot.host.as_ref(), lua, budget)?
         } else { (false, false, Vec::new()) };
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        let admit_pattern = |pattern: &[u16]| {
-            super::cbs::admit_output_source(&evaluation.input, snapshot.host.as_ref(), pattern, budget)
-        };
-        let admit_replacement = |replacement: &[u16]| {
-            super::cbs::admit_output_replacement(&evaluation.input, snapshot.host.as_ref(), replacement, budget)
-        };
         let total = snapshot.history.total() as i64;
-        scripts.admit_output(total, budget, admit_pattern, admit_replacement)?;
-        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget, admit_pattern, admit_replacement)?; }
+        scripts.admit_output(total, budget)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget)?; }
         Ok(requirements)
     };
     let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
