@@ -175,12 +175,13 @@ fn mirrors(connection: &Connection, target: &Target, proposed: &BTreeMap<i64, &V
 pub(super) struct Validated {
     pub(super) units: BTreeSet<ListenerUnit>,
     pub(super) graph_changed: bool,
-    // The replacement range and its original last row, read under the same lease as validation.
-    pub(super) changed_tail: Option<(usize, Value)>,
+    // The replacement range, the place in it and the original of the row the reply continues, read under the same lease
+    // as validation.
+    pub(super) changed_tail: Option<(usize, usize, Value)>,
 }
 
 pub(super) fn validate(connection: &Connection, target: &Target, commit: &WorkingSetCommit,
-    conversation: &Value, total_messages: i64, mut script: Option<&mut ScriptDelta>) -> StoreResult<Validated> {
+    conversation: &Value, total_messages: i64, tail: i64, mut script: Option<&mut ScriptDelta>) -> StoreResult<Validated> {
     let mut written = BTreeSet::new();
     let mut graph_changed = false;
     match commit.unit_mutations.as_deref().unwrap_or_default() {
@@ -216,7 +217,7 @@ pub(super) fn validate(connection: &Connection, target: &Target, commit: &Workin
                 edits(index, &original, replacement, &mut targets)?;
                 if replacement != &original {
                     if let Some(script) = &mut script { script.patched_rows.push(index as usize); }
-                    if index == total_messages - 1 { changed_tail = Some((range, original)); }
+                    if index == tail { changed_tail = Some((range, (index - *start) as usize, original)); }
                 }
                 Ok(true)
             })?;
