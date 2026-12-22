@@ -17,5 +17,4 @@ export const fileMessages = {
     folderImage: "Ảnh thư mục",
     folderImageFile: "Tệp ảnh thư mục",
     presetImage: "Ảnh preset",
-    poLinesTranslated: (done: number, total: number) => `Đã dịch và lưu ${done} dòng đầu trong tổng số ${total} dòng.`,
 }

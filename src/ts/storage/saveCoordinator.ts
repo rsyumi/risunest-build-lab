@@ -3483,13 +3483,11 @@ export class SaveCoordinator {
                 ...(conversationProjection?.unitMutations?.length ? { unitMutations: conversationProjection.unitMutations } : {}) }
             const materialized = await this.captureMaterializedChanges(commit, windowedCapture?.authority.characterId)
             const presetRecords = new Map<string, botPreset>()
-            const removedPresetRecords = new Set<string>()
             for (const value of this.dependencies.capturePresetRecords?.() ?? []) {
                 const id = value['id']
                 if (typeof id !== 'string' || !id) throw new TypeError('Preset requires stable ID')
                 const previous = this.presetRecordBaselines.get(id) ?? (await this.dependencies.store.readPreset(id))?.value
-                // A record whose stored row is gone was removed elsewhere.
-                if (!previous) { removedPresetRecords.add(id); continue }
+                if (!previous) continue
                 const next = canonicalClone(value)
                 commit.unitMutations = [...(commit.unitMutations ?? []), ...diffFields(['preset', id], previous, next, new Set(['id']))]
                 presetRecords.set(id, next)
@@ -3771,8 +3769,7 @@ export class SaveCoordinator {
                 this.presetsMatchBaseline(current.presets) &&
                 this.selectedCaptureMatchesBaseline(current) &&
                 this.materializedCaptureMatchesBaseline() &&
-                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => removedPresetRecords.has(value['id'] as string) ||
-                    canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
+                (this.dependencies.capturePresetRecords?.() ?? []).every((value) => canonicalValuesEqual(value, this.presetRecordBaselines.get(value['id'] as string) ?? null)) &&
                 (!currentAddition ||
                     (currentAddition.pending.locallyAdded &&
                         currentAddition.canonical === currentAddition.pending.baseline))
@@ -4265,6 +4262,9 @@ export class SaveCoordinator {
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
+        // The working set still names the old revision and its row positions until this runs, so it
+        // follows the installed rows without a wait in between.
+        const publish = () => this.publishWindowedRevision(baseline, authority, overlay, revision)
         if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
@@ -4289,15 +4289,22 @@ export class SaveCoordinator {
                     return
                 }
                 this.assertReadRevision(revision, metadata.revision)
-                if (this.windowedCharacterBaseline !== baseline ||
-                    !await overlay.rebase(pinned, metadata.value.totalMessages) ||
-                    this.windowedCharacterBaseline !== baseline) return
-                this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
-                this.pendingWindowedMetadata = undefined
+                if (this.windowedCharacterBaseline !== baseline) return
+                await overlay.rebase(pinned, metadata.value.totalMessages, () => {
+                    if (this.windowedCharacterBaseline !== baseline) return
+                    this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
+                    this.pendingWindowedMetadata = undefined
+                    publish()
+                })
             }
             if (reader) await install(reader)
             else await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), install)
         }
+        publish()
+    }
+
+    private publishWindowedRevision(baseline: WindowedSelectedCharacterCapture, authority: WindowedConversationPersistenceAuthority,
+        overlay: WindowedConversationOverlay, revision: DataRevision): void {
         if (this.windowedCharacterBaseline !== baseline || overlay.revision !== revision) return
         this.currentRevision = revision
         const live = this.dependencies.captureSelectedConversationAuthority?.()

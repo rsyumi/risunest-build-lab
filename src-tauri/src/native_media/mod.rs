@@ -625,8 +625,7 @@ fn encode_animated_inlay_image(
     let encoded = if frames.len() == 1 {
         let (buffer, _) = &frames[0];
         webp::Encoder::from_rgba(buffer.as_raw(), width, height)
-            .encode_simple(false, f32::from(options.quality))
-            .map_err(|error| format!("failed to encode the Inlay image: {error:?}"))?
+            .encode(f32::from(options.quality))
             .to_vec()
     } else {
         encode_animated_webp(&frames, width, height, options.quality, loop_count)?
@@ -755,20 +754,18 @@ fn encode_inlay_image<'a>(
             (value, "image/png", "png")
         }
         InlayEncodeFormat::Webp => {
-            let encoded = if decoded.color().has_alpha() {
+            let value = if decoded.color().has_alpha() {
                 let rgba = decoded.into_rgba8();
                 webp::Encoder::from_rgba(rgba.as_raw(), output_width, output_height)
-                    .encode_simple(false, options.quality as f32)
+                    .encode(options.quality as f32)
+                    .to_vec()
             } else {
                 let rgb = decoded.into_rgb8();
                 webp::Encoder::from_rgb(rgb.as_raw(), output_width, output_height)
-                    .encode_simple(false, options.quality as f32)
+                    .encode(options.quality as f32)
+                    .to_vec()
             };
-            // WebP holds no side over 16383 pixels.
-            let Ok(value) = encoded else {
-                return Ok(preserved_inlay_image(id, data, name, Some((width, height))));
-            };
-            (value.to_vec(), "image/webp", "webp")
+            (value, "image/webp", "webp")
         }
     };
     let metadata = InlayImageMetadata {

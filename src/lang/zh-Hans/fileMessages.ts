@@ -17,5 +17,4 @@ export const fileMessages = {
     folderImage: "文件夹图片",
     folderImageFile: "文件夹图片文件",
     presetImage: "预设图片",
-    poLinesTranslated: (done: number, total: number) => `共 ${total} 行，已翻译并保存前 ${done} 行。`,
 }

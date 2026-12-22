@@ -17,5 +17,4 @@ export const fileMessages = {
     folderImage: "資料夾圖片",
     folderImageFile: "資料夾圖片檔",
     presetImage: "預設集圖片",
-    poLinesTranslated: (done: number, total: number) => `共 ${total} 行，已翻譯並儲存前 ${done} 行。`,
 }

@@ -296,21 +296,9 @@ async function saveLocalBackupSnapshot(blobStore: BlobStore, pinned: PinnedRisuS
         await writePinnedLocalBackupDatabase(writer, pinned)
     }
 
-    if (!await closeBackup(writer)) return
+    await writer.close()
 
     reportBackupResult(language.risuNest.backup.localBackupSaved, missingAssets, assetMap)
-}
-
-/** iOS asks for the destination when the file is closed. Resolves false when that is cancelled. */
-async function closeBackup(writer: LocalWriter): Promise<boolean> {
-    try {
-        await writer.close()
-        return true
-    } catch (error) {
-        if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
-        alertNormal(language.risuNest.importDialog.resultExportCancelled)
-        return false
-    }
 }
 
 /**
@@ -392,7 +380,7 @@ async function writePartialLocalBackup(
 
     alertWait(language.fileMessages.savingDatabase)
     await writePinnedLocalBackupDatabase(writer, pinned)
-    if (!await closeBackup(writer)) return
+    await writer.close()
 
     reportBackupResult(language.fileMessages.partialBackupSaved, missingAssets, assetMap)
 }

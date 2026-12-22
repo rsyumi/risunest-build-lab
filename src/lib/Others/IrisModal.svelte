@@ -200,7 +200,6 @@
         const res = await requestChatData({
             formated: chat,
             bias: {},
-            noMultiGen: true,
             tools: await (new RisuAccessClient()).getToolList(),
         }, 'otherAx');
         if(res.type === 'success') {

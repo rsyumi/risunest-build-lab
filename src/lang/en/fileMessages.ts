@@ -17,5 +17,4 @@ export const fileMessages = {
     folderImage: "Folder image",
     folderImageFile: "Folder image file",
     presetImage: "Preset image",
-    poLinesTranslated: (done: number, total: number) => `Translated and saved the first ${done} of ${total} lines.`,
 }

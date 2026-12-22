@@ -30,7 +30,6 @@ const state = vi.hoisted(() => ({
     fullReadFile: vi.fn(async () => new Uint8Array([99])),
     restoreEvents: [] as string[],
     writerInits: 0,
-    saveCancelled: false,
     replacePersistentDatabase: vi.fn(async (_database: Database, _reason: string, _options?: import('../storage/saveCoordinator').PersistentReplacementOptions) => ({
         kind: 'committed', revision: 1, projection: 'applied',
     } as const)),
@@ -79,9 +78,7 @@ vi.mock('../globalApi.svelte', () => ({
             state.written.set(name, value)
         }
 
-        async close() {
-            if (state.saveCancelled) throw new DOMException('cancelled', 'AbortError')
-        }
+        async close() {}
     },
 }))
 
@@ -647,13 +644,6 @@ describe('local backup persistent snapshot', () => {
         expect(alertMd).not.toHaveBeenCalled()
         const { language } = await import('../../lang')
         expect(alertNormal).toHaveBeenCalledWith(language.fileMessages.partialBackupSaved)
-
-        // The iOS save sheet opens only when the file is closed.
-        state.saveCancelled = true
-        vi.mocked(alertNormal).mockClear()
-        await SavePartialLocalBackup()
-        state.saveCancelled = false
-        expect(vi.mocked(alertNormal).mock.calls).toEqual([[language.risuNest.importDialog.resultExportCancelled]])
 
         // Expiry stops the backup before it writes another entry.
         state.written.clear()

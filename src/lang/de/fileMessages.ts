@@ -17,5 +17,4 @@ export const fileMessages = {
     folderImage: "Ordnerbild",
     folderImageFile: "Bilddatei des Ordners",
     presetImage: "Bild der Voreinstellung",
-    poLinesTranslated: (done: number, total: number) => `Die ersten ${done} von ${total} Zeilen wurden übersetzt und gespeichert.`,
 }

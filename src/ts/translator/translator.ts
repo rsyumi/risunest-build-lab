@@ -465,38 +465,68 @@ export async function translateHTML(
     console.log(html)
 
     let promises: Promise<void>[] = [];
-    const batchDeepLX = needSuperChunkedTranslate(db)
-    const separator = '\n■\n'
-    let batch: Node[] = []
-    let batchLength = 0
+    let translationChunks: {
+        chunks: string[],
+        resolvers: ((text:string) => void)[]
+    }[] = [{
+        chunks: [],
+        resolvers: []
+    }]
+    
 
-    async function flushDeepLX() {
-        const nodes = batch
-        batch = []
-        batchLength = 0
-        if(nodes.length === 0) return
-        const text = nodes.map(node => node.textContent).join(separator)
-        const translated = await translateText(text)
-        signal?.throwIfAborted()
-        if(translated === text) return
-        const parts = nodes.length === 1 ? [translated] : translated.split('■')
-        if(parts.length === nodes.length){
-            nodes.forEach((node, index) => { node.textContent = parts[index] })
+    async function translateTranslationChunks(force:boolean = false, additionalChunkLength = 0){
+        if(translationChunks.length === 0 || !needSuperChunkedTranslate(db)){
             return
         }
-        // The text or the server's answer holds other separators, so the nodes are translated one by one.
-        for(const node of nodes){
-            node.textContent = await translateText(node.textContent)
-            signal?.throwIfAborted()
+
+        const currentChunk = translationChunks[translationChunks.length-1]
+        const text: string = currentChunk.chunks.join('\n■\n')
+
+        if(!force && text.length + additionalChunkLength < 5000){
+            return
         }
+
+        translationChunks.push({
+            chunks: [],
+            resolvers: []
+        })
+
+        if(!text){
+            return
+        }
+
+        const translated = await translateText(text)
+
+        const split = translated.split('■')
+
+        console.log(split.length, currentChunk.chunks.length)
+
+        if(split.length !== currentChunk.chunks.length){
+            //try translating one by one
+            for(let i = 0; i < currentChunk.chunks.length; i++){
+                currentChunk.resolvers[i](
+                    await translateText(currentChunk.chunks[i]))
+            }
+        }
+        
+        for(let i = 0; i < split.length; i++){
+            console.log(split[i])
+            currentChunk.resolvers[i](split[i])
+        }
+
+
     }
 
     async function translateNodeText(node:Node, reprocessDisplayScript:boolean = false) {
         if(node.textContent.trim().length !== 0){
-            if(batchDeepLX){
-                if(batchLength + node.textContent.length >= 5000) await flushDeepLX()
-                batchLength += (batch.length ? separator.length : 0) + node.textContent.length
-                batch.push(node)
+            if(needSuperChunkedTranslate(db)){
+                const prm = new Promise<string>((resolve) => {
+                    translateTranslationChunks(false, node.textContent.length)
+                    translationChunks[translationChunks.length-1].resolvers.push(resolve)
+                    translationChunks[translationChunks.length-1].chunks.push(node.textContent)
+                })
+    
+                node.textContent = await prm
                 return
             }
 
@@ -557,8 +587,6 @@ export async function translateHTML(
                 if(parentName === 'script' || parentName === 'style'){
                     return
                 }
-                // A full batch is sent before the next node joins one.
-                if(batchDeepLX) return translateNodeText(node)
                 if(promises.length > 10){
                     await Promise.all(promises)
                     promises = []
@@ -618,7 +646,7 @@ export async function translateHTML(
     // Start translation from the body element
     await translateNode(dom.body);
 
-    await flushDeepLX()
+    await translateTranslationChunks(true, 0)
 
     await Promise.all(promises)
     signal?.throwIfAborted()

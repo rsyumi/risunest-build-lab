@@ -14,7 +14,6 @@ export const editor = {
     generate: "Tạo",
     fontSize: "Cỡ chữ",
     selectImage: "Hãy chọn ảnh trước.",
-    selectArea: "Hãy chọn vùng cần dịch.",
     canvasError: "Không thể tạo ngữ cảnh canvas.",
     unsupportedModel: "Playground không hỗ trợ mô hình này.",
     metadata: "Siêu dữ liệu",
