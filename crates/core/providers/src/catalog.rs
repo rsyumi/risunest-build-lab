@@ -1,14 +1,12 @@
-//! `getModelInfo(id)` (`src/ts/model/modellist.ts`) for the model ids the native route serves, and the settings
-//! [`Source`] the catalog and the projectors read.
+//! `getModelInfo(id)` (`src/ts/model/modellist.ts`), and the settings [`Source`] the catalog and the projectors read.
 //!
-//! An id the catalog does not hold is [`BuildError::Unsupported`] `model`, where TS would
-//! return a generic fallback descriptor. Ids that depend on stored settings (`xcustom:::` from `customModels`) resolve
-//! before the static table, so adding them, `openrouter` or a generated table does not change callers.
+//! The static table is the model list as the app starts. The running page adds the models its registry finds later, so
+//! an id outside the table is answered by [`Source::reported_model`]. Without an answer the list holds no such id.
 
-use crate::common::BuildError;
+use crate::common::{js, BuildError};
 use crate::stored;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor};
-use risunest_ir::{Budget, OwnedVec, Text, Value};
+use risunest_ir::{Budget, Error, OwnedVec, Text, Value};
 
 mod anthropic;
 mod cohere;
@@ -21,6 +19,7 @@ mod text_template;
 mod novelai;
 mod novellist;
 mod echo;
+mod web_llm;
 
 /// The stored database fields a projector reads, by their TS names ([`crate::openai_compatible::project::FIELDS`]).
 pub trait Source {
@@ -32,13 +31,37 @@ pub trait Source {
     fn default(&self, name: &str) -> Option<&Value>;
     /// Flags from the registered V3 provider for the stored `aiModel`, when it is a plugin model.
     fn main_plugin_flags(&self) -> Option<&[LlmFlag]> { None }
+    /// What the running page holds for a selected id outside the static catalog. `None` when it was not asked.
+    fn reported_model(&self, _: &Text) -> Option<Reported<'_>> { None }
+}
+
+/// A model `registerModelDynamic` added to the running page's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveModel {
+    pub name: String,
+    pub short_name: String,
+    pub internal_id: String,
+    /// The `LLMProvider` number.
+    pub provider: u8,
+    pub format: LlmFormat,
+    pub flags: Vec<LlmFlag>,
+    pub parameters: Vec<String>,
+    /// The `LLMTokenizer` number.
+    pub tokenizer: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Reported<'a> {
+    Live(&'a LiveModel),
+    /// The page's list holds no such id, so `getModelInfo` ends in its OpenAI-compatible record.
+    Unlisted,
 }
 
 /// `LLMProvider` (`src/ts/model/types.ts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Provider { OpenAI = 0, Anthropic = 1, GoogleCloud = 2, VertexAI = 3, AsIs = 4, Mistral = 5, Cohere = 7, Aws = 11, DeepSeek = 12, DeepInfra = 13, NanoGPT = 15, Ollama = 16,
-    NovelList = 6, NovelAI = 8, Horde = 10, Echo = 14 }
+    NovelList = 6, NovelAI = 8, WebLLM = 9, Horde = 10, Echo = 14 }
 
 /// One `LLMModels` entry with the fields [`ModelDescriptor`] does not carry.
 pub(crate) struct Entry {
@@ -56,6 +79,7 @@ pub(crate) struct Entry {
 
 const CUSTOM_PARAMETERS: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty", "repetition_penalty",
     "min_p", "top_a", "top_k", "thinking_tokens"];
+const OPENAI_PARAMETERS: &[&str] = &["temperature", "top_p", "frequency_penalty", "presence_penalty"];
 
 const ENTRIES: &[Entry] = &[Entry {
     id: "custom",
@@ -151,7 +175,7 @@ const FORMATS: [LlmFormat; 24] = [
 ];
 
 /// The `LLMFormat` with this TS number, compared as the `switch` in `requestChatDataMain` compares it.
-pub(crate) fn format_of(number: f64) -> Option<LlmFormat> {
+pub fn format_of(number: f64) -> Option<LlmFormat> {
     (number.fract() == 0.0 && (0.0..FORMATS.len() as f64).contains(&number)).then(|| FORMATS[number as usize])
 }
 
@@ -168,7 +192,7 @@ fn direct_vertex_entry(id: &str) -> Option<&'static Entry> {
 pub(crate) fn entry(id: &Text) -> Option<&'static Entry> {
     ENTRIES.iter().chain(anthropic::ENTRIES).chain(deepseek::ENTRIES).chain(deepinfra::ENTRIES).chain(google::ENTRIES)
         .chain(openai::CHAT).chain(mistral::ENTRIES).chain(text_template::ENTRIES).chain(novelai::ENTRIES).chain(novellist::ENTRIES)
-        .chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES).chain(cohere::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
+        .chain(openai::LEGACY_INSTRUCT).chain(echo::ENTRIES).chain(cohere::ENTRIES).chain(web_llm::ENTRIES).find(|entry| id.equals_ascii(entry.id.as_bytes()))
         .or_else(|| id.as_unicode().and_then(direct_responses_entry))
         .or_else(|| id.as_unicode().and_then(direct_vertex_entry))
 }
@@ -236,15 +260,20 @@ const HORDE_PREFIX: &str = "horde:::";
 
 pub fn is_horde(id: &str) -> bool { id.starts_with(HORDE_PREFIX) }
 
-fn horde_id(id: &Text) -> bool { id.units().take(HORDE_PREFIX.len()).eq(HORDE_PREFIX.encode_utf16()) }
+/// Hugging Face models that run in the page.
+const WEB_LLM_PREFIX: &str = "hf:::";
 
+/// The `LLMTokenizer` number of an id the static catalog or its prefix describes. The stored record of a custom model
+/// holds its own.
 pub fn model_tokenizer(id: &Text) -> Option<u8> {
-    if horde_id(id) { return Some(0); }
-    entry(id).map(|entry| entry.tokenizer)
+    if let Some(entry) = entry(id) { return Some(entry.tokenizer); }
+    if js::starts_with(id, WEB_LLM_PREFIX) { return Some(12); }
+    // An empty id and a deleted custom model have the fallback record.
+    (id.len_units() == 0 || js::starts_with(id, HORDE_PREFIX) || js::starts_with(id, "xcustom:::")).then_some(0)
 }
 
 pub(crate) fn custom_model<'a>(id: &Text, source: &'a dyn Source) -> Option<&'a Value> {
-    if !crate::common::js::starts_with(id, "xcustom:::") { return None; }
+    if !js::starts_with(id, "xcustom:::") { return None; }
     stored::items(source.get("customModels")).iter().find(|record|
         matches!(stored::named(Some(record), "id"), Some(Value::Text(key)) if key.equals(id)))
 }
@@ -263,122 +292,167 @@ fn model_format(model_id: &Text, entry: &Entry) -> LlmFormat {
     else { entry.format }
 }
 
-/// `getModelInfo(id)`: the catalog entry, with `db.customFlags` as its flags when `db.enableCustomFlags` is set. A
-/// stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
+/// Where `getModelInfo` finds an id, in its order.
+pub(crate) enum Model<'a> {
+    Static(&'static Entry),
+    Live(&'a LiveModel),
+    WebLlm,
+    Horde,
+    Custom(&'a Value),
+    /// The OpenAI-compatible record named after the id.
+    Unlisted,
+}
+
+impl Model<'_> {
+    pub(crate) fn provider(&self) -> u8 {
+        match self {
+            Self::Static(entry) => entry.provider as u8,
+            Self::Live(model) => model.provider,
+            Self::WebLlm => Provider::WebLLM as u8,
+            Self::Horde => Provider::Horde as u8,
+            Self::Custom(_) | Self::Unlisted => Provider::AsIs as u8,
+        }
+    }
+}
+
+pub(crate) fn resolve<'a>(id: &Text, source: &'a dyn Source) -> Model<'a> {
+    if let Some(entry) = entry(id) { return Model::Static(entry); }
+    if let Some(Reported::Live(model)) = source.reported_model(id) { return Model::Live(model); }
+    if js::starts_with(id, WEB_LLM_PREFIX) { return Model::WebLlm; }
+    if js::starts_with(id, HORDE_PREFIX) { return Model::Horde; }
+    custom_model(id, source).map_or(Model::Unlisted, Model::Custom)
+}
+
+/// The projectors take a model of their own formats, which the caller has selected them by.
+pub(crate) fn require(format: LlmFormat, formats: &[LlmFormat]) -> Result<(), BuildError> {
+    if formats.contains(&format) { Ok(()) } else { Err(BuildError::Unsupported("format")) }
+}
+
+/// `getModelInfo(id).flags`, with `db.customFlags` in place of those of a listed model when `db.enableCustomFlags` is
+/// set. A stored flag that is not one of the `LLMFlags` numbers matches no flag, as `flags.includes` finds none for it.
+pub fn model_flags(model_id: &Text, source: &dyn Source) -> Vec<LlmFlag> {
+    let listed = |own: Vec<LlmFlag>| if stored::truthy(source.get("enableCustomFlags")) { flags(source.get("customFlags")) } else { own };
+    match resolve(model_id, source) {
+        Model::WebLlm | Model::Horde | Model::Unlisted => Vec::new(),
+        Model::Custom(record) => flags(stored::named(Some(record), "flags")),
+        Model::Live(model) => listed(model.flags.clone()),
+        Model::Static(entry) => {
+            let mut own = entry.flags.to_vec();
+            if model_format(model_id, entry) == LlmFormat::OpenAIResponseAPI { own.push(LlmFlag::HasPrefill); }
+            listed(own)
+        }
+    }
+}
+
+/// `getModelInfo(id)` with its [`model_flags`]. A custom model whose stored format is no `LLMFormat` number declines as
+/// `format`.
 pub fn describe(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<ModelDescriptor, BuildError> {
-    // Dynamic models bypass the custom flags override in getModelInfo.
-    if horde_id(model_id) {
-        return Ok(ModelDescriptor {
-            id: model_id.copy(budget)?, internal_id: Some(model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?),
-            format: LlmFormat::Horde, flags: Vec::new(), endpoint: None,
-            parameters: ["temperature", "top_p", "frequency_penalty", "presence_penalty"].into_iter()
-                .map(|key| Text::from_str(key, budget)).collect::<Result<_, _>>()?,
-        });
-    }
-    if let Some(record) = custom_model(model_id, source) {
-        let field = |key| stored::named(Some(record), key);
-        let format = match field("format") {
-            Some(Value::Number(number)) => format_of(*number),
-            _ => None,
-        }.ok_or(BuildError::Unsupported("model"))?;
-        return Ok(ModelDescriptor {
-            id: model_id.copy(budget)?,
-            internal_id: stored::text(field("internalId"), budget)?,
-            format, flags: flags(field("flags")),
-            parameters: CUSTOM_PARAMETERS.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
-            endpoint: None,
-        });
-    }
-    let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
-    let format = model_format(model_id, entry);
-    let flags = if stored::truthy(source.get("enableCustomFlags")) {
-        flags(source.get("customFlags"))
-    } else {
-        let mut flags = entry.flags.to_vec();
-        if format == LlmFormat::OpenAIResponseAPI { flags.push(LlmFlag::HasPrefill); }
-        flags
+    let texts = |names: &[&str]| names.iter().map(|name| Text::from_str(name, budget)).collect::<Result<Vec<_>, _>>();
+    let flags = model_flags(model_id, source);
+    let id = model_id.copy(budget)?;
+    let generated = |internal_id: Text, format: LlmFormat| -> Result<ModelDescriptor, BuildError> {
+        Ok(ModelDescriptor { id: model_id.copy(budget)?, internal_id: Some(internal_id), format, flags: Vec::new(), endpoint: None,
+            parameters: texts(OPENAI_PARAMETERS)? })
     };
-    Ok(ModelDescriptor {
-        id: model_id.copy(budget)?,
-        internal_id: Some(Text::from_str(entry.internal_id.unwrap_or(entry.id), budget)?),
-        format,
-        flags,
-        parameters: entry.parameters.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
-        endpoint: match entry.provider {
-            Provider::DeepSeek => Some(Text::from_str(deepseek::ENDPOINT, budget)?),
-            Provider::DeepInfra => Some(Text::from_str(deepinfra::ENDPOINT, budget)?),
-            _ => None,
+    Ok(match resolve(model_id, source) {
+        Model::WebLlm => generated(model_id.slice(WEB_LLM_PREFIX.len(), model_id.len_units(), budget)?, LlmFormat::WebLLM)?,
+        Model::Horde => generated(model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?, LlmFormat::Horde)?,
+        Model::Unlisted => generated(model_id.copy(budget)?, LlmFormat::OpenAICompatible)?,
+        Model::Custom(record) => {
+            let field = |key| stored::named(Some(record), key);
+            let format = match field("format") {
+                Some(Value::Number(number)) => format_of(*number),
+                _ => None,
+            }.ok_or(BuildError::Unsupported("format"))?;
+            ModelDescriptor { id, internal_id: stored::text(field("internalId"), budget)?, format, flags,
+                parameters: texts(CUSTOM_PARAMETERS)?, endpoint: None }
+        }
+        Model::Live(model) => ModelDescriptor {
+            id, internal_id: Some(Text::from_str(&model.internal_id, budget)?), format: model.format,
+            flags, parameters: model.parameters.iter().map(|name| Text::from_str(name, budget)).collect::<Result<_, _>>()?,
+            endpoint: None,
         },
+        Model::Static(entry) => {
+            ModelDescriptor {
+                id, internal_id: Some(Text::from_str(entry.internal_id.unwrap_or(entry.id), budget)?), format: model_format(model_id, entry),
+                flags, parameters: texts(entry.parameters)?,
+                endpoint: match entry.provider {
+                    Provider::DeepSeek => Some(Text::from_str(deepseek::ENDPOINT, budget)?),
+                    Provider::DeepInfra => Some(Text::from_str(deepinfra::ENDPOINT, budget)?),
+                    _ => None,
+                },
+            }
+        }
     })
 }
 
 /// The fields read by the CBS model functions. Custom flags retain the stored array, including values that do
 /// not match a request flag. The reverse proxy's format changes only when the request is built.
-pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, BuildError> {
-    if let Some(custom) = custom_model(model_id, source) {
-        let mut record = Value::Object(OwnedVec::new(budget)?);
-        for (key, field) in [("id", "id"), ("name", "name"), ("shortName", "name"), ("internalID", "internalId"),
-            ("format", "format"), ("flags", "flags"), ("tokenizer", "tokenizer")] {
-            if let Some(value) = stored::named(Some(custom), field) {
-                record.define(Text::from_str(key, budget)?, stored::copy(value, 0, budget)?, budget)?;
-            }
-        }
-        record.define(Text::from_str("provider", budget)?, Value::Number(Provider::AsIs as u8 as f64), budget)?;
-        return Ok(record);
-    }
-    let text = |value| Text::from_str(value, budget).map(Value::Text);
-    if horde_id(model_id) {
-        let name = model_id.slice(HORDE_PREFIX.len(), model_id.len_units(), budget)?;
-        let mut record = Value::Object(OwnedVec::new(budget)?);
-        for (key, value) in [
-            ("id", Value::Text(model_id.copy(budget)?)), ("name", Value::Text(name.copy(budget)?)),
-            ("shortName", Value::Text(name.copy(budget)?)), ("internalID", Value::Text(name)), ("provider", Value::Number(Provider::Horde as u8 as f64)),
-            ("format", Value::Number(LlmFormat::Horde as u8 as f64)), ("flags", Value::Array(OwnedVec::new(budget)?)),
-            ("tokenizer", Value::Number(0.0)),
-        ] {
-            record.define(Text::from_str(key, budget)?, value, budget)?;
-        }
-        return Ok(record);
-    }
-    let entry = entry(model_id).ok_or(BuildError::Unsupported("model"))?;
-    let format = model_format(model_id, entry);
-    let responses = format == LlmFormat::OpenAIResponseAPI;
-    let vertex = format == LlmFormat::VertexAIGemini;
-    let flags = if stored::truthy(source.get("enableCustomFlags")) {
-        match source.get("customFlags") {
-            Some(value @ Value::Array(_)) => stored::copy(value, 0, budget)?,
-            _ => Value::Array(OwnedVec::new(budget)?),
-        }
-    } else {
-        let mut flags = OwnedVec::new(budget)?;
-        for flag in entry.flags { flags.push(Value::Number(*flag as u8 as f64))?; }
-        if responses { flags.push(Value::Number(LlmFlag::HasPrefill as u8 as f64))?; }
-        Value::Array(flags)
+pub fn model_record(model_id: &Text, source: &dyn Source, budget: &Budget) -> Result<Value, Error> {
+    let model = resolve(model_id, source);
+    let text = |value: &str| Text::from_str(value, budget).map(Value::Text);
+    let number = |value: u8| Value::Number(f64::from(value));
+    let numbers = |values: &[LlmFlag]| -> Result<Value, Error> {
+        let mut output = OwnedVec::new(budget)?;
+        for flag in values { output.push(number(*flag as u8))?; }
+        Ok(Value::Array(output))
     };
-    let twin_name;
-    let name = if responses {
-        twin_name = format!("{} (Response API)", entry.name);
-        twin_name.as_str()
-    } else if vertex {
-        twin_name = format!("{} Vertex", entry.name);
-        twin_name.as_str()
-    } else { entry.name };
-    let provider = if vertex { Provider::VertexAI } else { entry.provider };
+    let listed_flags = |own: &[LlmFlag]| match source.get("customFlags") {
+        _ if !stored::truthy(source.get("enableCustomFlags")) => numbers(own),
+        Some(value @ Value::Array(_)) => stored::copy(value, 0, budget),
+        _ => numbers(&[]),
+    };
+    let provider = model.provider();
+    // name, shortName, internalID, provider, format, flags, tokenizer
+    let generated = |name: Text, internal_id: Text, format: LlmFormat, tokenizer: u8| -> Result<[Value; 7], Error> {
+        Ok([Value::Text(name.copy(budget)?), Value::Text(name), Value::Text(internal_id), number(provider), number(format as u8), numbers(&[])?,
+            number(tokenizer)])
+    };
+    let suffix = |prefix: &str| model_id.slice(prefix.len(), model_id.len_units(), budget);
+    let fields = match model {
+        Model::Custom(custom) => {
+            let mut record = Value::Object(OwnedVec::new(budget)?);
+            for (key, field) in [("id", "id"), ("name", "name"), ("shortName", "name"), ("internalID", "internalId"),
+                ("format", "format"), ("flags", "flags"), ("tokenizer", "tokenizer")] {
+                if let Some(value) = stored::named(Some(custom), field) {
+                    record.define(Text::from_str(key, budget)?, stored::copy(value, 0, budget)?, budget)?;
+                }
+            }
+            record.define(Text::from_str("provider", budget)?, number(provider), budget)?;
+            return Ok(record);
+        }
+        Model::WebLlm => generated(suffix(WEB_LLM_PREFIX)?, suffix(WEB_LLM_PREFIX)?, LlmFormat::WebLLM, 12)?,
+        Model::Horde => generated(suffix(HORDE_PREFIX)?, suffix(HORDE_PREFIX)?, LlmFormat::Horde, 0)?,
+        Model::Unlisted => {
+            let name = if model_id.len_units() == 0 { Text::from_str("Unknown", budget)? } else { model_id.copy(budget)? };
+            generated(name, model_id.copy(budget)?, LlmFormat::OpenAICompatible, 0)?
+        }
+        Model::Live(model) => [text(&model.name)?, text(&model.short_name)?, text(&model.internal_id)?, number(provider), number(model.format as u8),
+            listed_flags(&model.flags)?, number(model.tokenizer)],
+        Model::Static(entry) => {
+            let format = model_format(model_id, entry);
+            let mut own = entry.flags.to_vec();
+            if format == LlmFormat::OpenAIResponseAPI { own.push(LlmFlag::HasPrefill); }
+            let name = match format {
+                LlmFormat::OpenAIResponseAPI => text(&format!("{} (Response API)", entry.name))?,
+                LlmFormat::VertexAIGemini => text(&format!("{} Vertex", entry.name))?,
+                _ => text(entry.name)?,
+            };
+            let provider = if format == LlmFormat::VertexAIGemini { Provider::VertexAI as u8 } else { provider };
+            [name, text(entry.short_name.unwrap_or(entry.name))?, text(entry.internal_id.unwrap_or(entry.id))?, number(provider), number(format as u8),
+                listed_flags(&own)?, number(entry.tokenizer)]
+        }
+    };
     let mut record = Value::Object(OwnedVec::new(budget)?);
-    for (key, value) in [
-        ("id", Value::Text(model_id.copy(budget)?)),
-        ("name", text(name)?),
-        ("shortName", text(entry.short_name.unwrap_or(entry.name))?),
-        ("internalID", text(entry.internal_id.unwrap_or(entry.id))?),
-        ("provider", Value::Number(provider as u8 as f64)),
-        ("format", Value::Number(format as u8 as f64)),
-        ("flags", flags),
-        ("tokenizer", Value::Number(f64::from(entry.tokenizer))),
-    ] {
+    record.define(Text::from_str("id", budget)?, Value::Text(model_id.copy(budget)?), budget)?;
+    for (key, value) in ["name", "shortName", "internalID", "provider", "format", "flags", "tokenizer"].into_iter().zip(fields) {
         record.define(Text::from_str(key, budget)?, value, budget)?;
     }
     Ok(record)
 }
+
+#[cfg(test)]
+mod replay;
 
 #[cfg(test)]
 mod tests {
@@ -426,14 +500,16 @@ mod tests {
     }
 
     #[test]
-    fn reverse_proxy_is_described_and_other_ids_decline() {
+    fn reverse_proxy_is_described_and_other_ids_have_the_fallback_record() {
         let b = budget();
         let model = describe(&Text::from_str("reverse_proxy", &b).unwrap(), &Fields(Vec::new()), &b).unwrap();
         assert_eq!(model.format, LlmFormat::OpenAICompatible);
         assert_eq!(model.flags, [LlmFlag::HasFullSystemPrompt, LlmFlag::HasStreaming]);
         assert_eq!(model.parameters.len(), 9);
-        for id in ["gpt-unregistered-response-api", "instructgpt35-response-api", "", "Reverse_proxy", "xcustom:::one"] {
-            assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &Fields(Vec::new()), &b), Err(BuildError::Unsupported("model"))), "{id}");
+        for id in ["gpt-unregistered-response-api", "instructgpt35-response-api", "Reverse_proxy", "pluginmodel:::one"] {
+            let model = describe(&Text::from_str(id, &b).unwrap(), &Fields(Vec::new()), &b).unwrap();
+            assert_eq!((model.internal_id.as_ref().and_then(Text::as_unicode), model.format, model.flags.as_slice(), model.endpoint.is_none()),
+                (Some(id), LlmFormat::OpenAICompatible, [].as_slice(), true), "{id}");
         }
     }
 
@@ -491,7 +567,7 @@ mod tests {
         }
         for id in ["deepinfra_", "deepinfra_unlisted/model", "deepseek-ai/DeepSeek-V3"] {
             assert!(!is_direct_deepinfra(id), "{id}");
-            assert!(matches!(describe(&Text::from_str(id, &b).unwrap(), &source, &b), Err(BuildError::Unsupported("model"))), "{id}");
+            assert!(describe(&Text::from_str(id, &b).unwrap(), &source, &b).unwrap().endpoint.is_none(), "{id}");
         }
     }
 

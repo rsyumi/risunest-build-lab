@@ -1,3 +1,4 @@
+use super::paid_memory::PaidMemory;
 use super::ollama_decode::{self as decode, CancelOrigin, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline};
 use bytes::Bytes;
 use reqwest::{header::{self, HeaderMap, HeaderValue}, Method, Response};
@@ -19,6 +20,7 @@ pub(crate) fn arc_bytes<T>() -> Result<usize, Failure> {
 struct OperationState {
     budget: Budget,
     cancel: Cancellation,
+    paid: Arc<PaidMemory>,
     _charge: Charge,
     _permit: OwnedSemaphorePermit,
     _liveness: Option<Arc<()>>,
@@ -48,10 +50,11 @@ impl Operation {
         let witness_bytes = if witness.is_some() { arc_bytes::<()>()? } else { 0 };
         let charge = budget.reserve_owned(arc_bytes::<OperationState>()?.checked_add(controls)
             .and_then(|bytes| bytes.checked_add(witness_bytes)).ok_or_else(limit)?)?;
-        Ok(Self(Arc::new(OperationState { budget, cancel, _permit: permit, _charge: charge, _liveness: witness })))
+        Ok(Self(Arc::new(OperationState { budget, cancel, paid: Arc::default(), _permit: permit, _charge: charge, _liveness: witness })))
     }
     pub fn budget(&self) -> &Budget { &self.0.budget }
     pub fn cancel(&self) -> &Cancellation { &self.0.cancel }
+    pub(super) fn paid_memory(&self) -> &Arc<PaidMemory> { &self.0.paid }
     pub fn same(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
     pub fn check(&self) -> Result<(), Failure> { self.budget().check().map_err(Into::into) }
 }

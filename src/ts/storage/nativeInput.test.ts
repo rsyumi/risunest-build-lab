@@ -1,15 +1,18 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 
-const native = vi.hoisted(() => ({ invoke: vi.fn() }))
+const native = vi.hoisted(() => ({ invoke: vi.fn(), scripts: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
+vi.mock('../process/nativeInteraction', () => ({ runInputInteraction: native.scripts } satisfies Partial<typeof import('../process/nativeInteraction')>))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { alertStore, CharEmotion, CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
+import { alertStore, CharEmotion, CurrentTriggerIdStore, ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import { captureNativeInputHost, runNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
+import { ConversationSessionInactiveError } from './activeConversationSession'
 import type { PersistentDataStore } from './persistentDataStore'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
@@ -29,6 +32,7 @@ interface InputRequest { requestId: string; expectedRevision: number; [field: st
 afterEach(() => {
     vi.restoreAllMocks()
     native.invoke.mockReset()
+    native.scripts.mockReset()
     workingSetResidency.clear()
     CharEmotion.set({})
     alertStore.set({ type: 'none', msg: '' })
@@ -158,6 +162,13 @@ describe('runNativeInput', () => {
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
     })
 
+    it('tells the user that a limit left an input rule out of the stored row', async () => {
+        const { store, runtime } = await inputRuntime()
+        native.invoke.mockImplementation(async (_command, { request }) => ({ ...await commitInput(store, request), regexTimeoutNotice: true }))
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
+        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
+    })
+
     it('runs once more under a new request ID after another revision landed first', async () => {
         const { store, runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
@@ -187,6 +198,42 @@ describe('runNativeInput', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
             message: language.risuNest.nativeGeneration.receiveInterrupted })
         expect(native.invoke).not.toHaveBeenCalled()
+    })
+})
+
+describe('runNativeInput with scripts that need the page', () => {
+    const interactive = { kind: 'interactive', name: 'trigger-effect-showAlert' }
+
+    it('runs the scripts as an interaction, then the rest of the stage over their text', async () => {
+        const { store, runtime } = await inputRuntime()
+        native.invoke.mockResolvedValueOnce(interactive).mockImplementation(async (_command, { request }) => commitInput(store, request))
+        native.scripts.mockResolvedValue({ kind: 'ended', text: '' })
+        const generation = { signal: new AbortController().signal, reservation: { isCurrent: () => true, release: () => {} } }
+        await expect(runNativeInput(runtime, { ...SUBMIT, ...generation })).resolves.toEqual({ kind: 'stored' })
+        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', generation]])
+        expect(requests().map(request => [request.phase, request.text])).toEqual([[undefined, 'hello {{user}}'], ['chained', '']])
+        expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
+    })
+
+    it.each([
+        ['the interaction declines too', async () => ({ kind: 'declined', name: 'lua-std:collectgarbage' }), { kind: 'declined', name: 'lua-std:collectgarbage' }],
+        ['a script throws', async () => { throw new Error('Synthetic boom') }, { kind: 'ended', stored: false, message: 'Synthetic boom' }],
+        ['the conversation was left', async () => { throw new ConversationSessionInactiveError() }, { kind: 'ended', stored: false, message: null }],
+    ])('does not store the input when %s', async (_name, scripts, outcome) => {
+        const { runtime } = await inputRuntime()
+        native.invoke.mockResolvedValueOnce(interactive)
+        native.scripts.mockImplementation(scripts)
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(outcome)
+        expect(requests()).toHaveLength(1)
+    })
+
+    it('ends without the input when the send stops during a script', async () => {
+        const { runtime } = await inputRuntime()
+        native.invoke.mockResolvedValueOnce(interactive)
+        const stop = new AbortController()
+        native.scripts.mockImplementation(async () => { stop.abort(); return { kind: 'ended', text: 'late' } })
+        await expect(runNativeInput(runtime, { ...SUBMIT, signal: stop.signal })).resolves.toEqual({ kind: 'ended', stored: false, message: null })
+        expect(requests()).toHaveLength(1)
     })
 })
 
@@ -260,11 +307,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
         const seen: unknown[] = []
+        const drawnOver: unknown[] = []
+        ReloadChatPointer.set({})
+        const stopWatching = ReloadChatPointer.subscribe(rows => { if (rows[900]) drawnOver.push([rows[900], chat().scriptstate?.$a]) })
         pluginV2.editinput.add(text => {
             seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a, text, get(alertStore).msg])
             chat().scriptstate = { $a: 'h' }
@@ -273,7 +323,10 @@ describe('runNativeInput with editinput plugin handlers', () => {
         })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        stopWatching()
         expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
+        expect(drawnOver[0]).toEqual([1, '1'])
+        expect(get(ReloadChatPointer)[900]).toBe(1)
         alertStore.set({ type: 'none', msg: '' })
         expect(alertStore.hasDialogs()).toBe(false)
         const [trigger, retry, handlers, chained, last] = inputRequests()
@@ -300,6 +353,20 @@ describe('runNativeInput with editinput plugin handlers', () => {
         expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
     })
 
+    // The Rust replay of these recorded cases holds the native reply to the same `text`.
+    const recorded = (JSON.parse(readFileSync('tests/fixtures/rust-core/input/stage.expected.json', 'utf8')) as
+        { cases: { id: string, result: { lua?: { text: string } } }[] }).cases.flatMap(({ id, result }) => result.lua ? [{ id, text: result.lua.text }] : [])
+    it.each(recorded)('gives the plugin handlers the text the input listeners of $id returned', async ({ text }) => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text })
+        const seen: string[] = []
+        pluginV2.editinput.add(value => { seen.push(value); return `${value}:plugin` })
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([text])
+        expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: `${text}:plugin` })
+    })
+
     it('runs the handlers outside the paused writes, then the stage over their text', async () => {
         const { store, runtime } = await inputRuntime()
         handlersNative(store)
@@ -324,7 +391,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
             language: getDatabase().language, browserLanguage: navigator.language }
         for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs: { ...cbs, triggerId: 'clicked-input' } } })
-        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
+        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390, localeFormats: host.cbs?.localeFormats })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })
@@ -332,6 +399,17 @@ describe('runNativeInput with editinput plugin handlers', () => {
         expect(rest).toMatchObject({ phase: 'chained', text: 'hello {{user}} [first] [second]' })
         expect(inputRequests()).toHaveLength(3)
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
+    })
+
+    it('hands the text of scripts that ran as an interaction to the handlers', async () => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        native.invoke.mockResolvedValueOnce({ kind: 'interactive', name: 'trigger-effect-showAlert' })
+        native.scripts.mockResolvedValue({ kind: 'ended', text: 'scripted' })
+        pluginV2.editinput.add(text => `${text} [handled]`)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['trigger', 'hello {{user}}'], ['handlers', 'scripted'],
+            ['chained', 'scripted [handled]']])
     })
 
     it('allows only the initial static decline to return the submit to TypeScript', async () => {

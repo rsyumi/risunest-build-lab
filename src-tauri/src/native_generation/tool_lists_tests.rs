@@ -111,7 +111,7 @@ async fn send(result: &Value, first: &Value, page_calls: bool, stop: bool) -> (H
     capture.plugins = Some(PluginCapture {
         settled: true, mcp_ids: vec!["plugin:synthetic".into()],
         provider: result["pluginModel"].is_object().then(|| PluginProvider { name: "synthetic".into(), registered: true,
-            tokenizer: None, tokenizer_function: false, model: Some(result["pluginModel"].clone()) }),
+            tokenizer: None, model: Some(result["pluginModel"].clone()) }),
         ..Default::default()
     });
     harness.intent.host = Some(capture);
@@ -198,6 +198,16 @@ async fn a_stop_during_the_listing_never_reaches_the_plugin() {
     let (harness, _, execution, lists, providers) = send(result, result, true, true).await;
     assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
     assert_eq!((lists, providers), (vec![0], 0));
+    assert_eq!(harness.messages().len(), harness.message_count);
+}
+
+#[tokio::test]
+async fn a_send_whose_page_serves_no_tools_fails_before_its_first_request() {
+    let (_, oracle) = oracle();
+    let result = &list(&oracle, "cases")[0]["result"];
+    let (harness, server, execution, lists, providers) = send(result, result, false, false).await;
+    assert_eq!(phase(&execution), Phase::Failed, "{execution:?}");
+    assert_eq!((server.requests().len(), lists, providers), (0, vec![], 0));
     assert_eq!(harness.messages().len(), harness.message_count);
 }
 

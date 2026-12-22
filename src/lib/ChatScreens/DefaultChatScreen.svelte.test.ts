@@ -511,7 +511,8 @@ it('sends a natively stored input under the reserved generation without the Type
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
-        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal), stopped: expect.any(Function) })
+        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal),
+        reservation: mocks.generate.mock.calls[0][1], stopped: expect.any(Function) })
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.process).not.toHaveBeenCalled()
