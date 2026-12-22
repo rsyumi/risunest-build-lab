@@ -355,7 +355,7 @@ fn display_greeting_follows_the_normalized_index() {
             let mut scripts = DisplayScripts::new(&records, &base_host(), &PLAIN, OsEntropy, &budget).unwrap();
             let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
             let index = scripts.cbs().run(&Text::from_str("{{firstmsgindex}}", &budget).unwrap(), &row,
-                Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
+                complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
             let text = Text::from_str("Hi", &budget).unwrap();
             let mut live = LiveDisplayScripts::new(records, &base_host(), &PLAIN, None, OsEntropy, &budget).unwrap();
             let Step::Done(result) = live.start(DisplayScriptRow::Stored(1), &text, &budget).unwrap() else { panic!("host request") };

@@ -86,7 +86,7 @@ fn passes(cbs: &mut DisplayCbs<Tape>, text: &Text, row: &DisplayRow<'_>, message
     let output = cbs.run(text, row, complete_history(messages, budget)?, budget)?;
     let encoded = string(&encode_style(&output.text, budget)?);
     let payloads = style_payloads(&encoded).into_iter().map(|payload| Text::from_str(payload, budget)).collect::<Result<Vec<_>, _>>()?;
-    let styles = cbs.styles(&payloads, row, return_css_error, || complete_history(messages, budget).map(Some), budget)?;
+    let styles = cbs.styles(&payloads, row, return_css_error, || complete_history(messages, budget), budget)?;
     Ok(Passes { output, styles })
 }
 
@@ -205,7 +205,7 @@ fn display_model_metadata_tracks_live_custom_and_registered_plugin_models() {
             let rng = Tape::new(Vec::new());
             let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
                 else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
-            let output = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
+            let output = cbs.run(&text, &row, complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
             assert_eq!(string(&output.text), expected, "{model} live={live}");
         }
     });
@@ -222,7 +222,7 @@ fn display_writes_stay_text_and_return_no_effects() {
         let records = base_records(&store, &budget);
         let mut cbs = DisplayCbs::new(&records, &base_host(), Tape::new(Vec::new()), &budget).unwrap();
         let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
-        let history = || complete_history(&records.messages, &budget).map(Some);
+        let history = || complete_history(&records.messages, &budget);
         let text = Text::from_str(concat!("{{setvar::mood::changed}}|{{addvar::count::2}}|",
             "<style>{{#pure}}.w::after{content:\"{{setvar::mood::styled}}{{getvar::mood}}\"}{{/pure}}</style>"), &budget).unwrap();
         let output = cbs.run(&text, &row, history().unwrap(), &budget).unwrap();
@@ -251,7 +251,7 @@ fn row_message_times_decline_without_the_locale() {
         let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
         for source in ["{{messagetime}}", "{{messagedate}}"] {
             let text = Text::from_str(source, &budget).unwrap();
-            let result = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget);
+            let result = cbs.run(&text, &row, complete_history(&records.messages, &budget).unwrap(), &budget);
             assert_eq!(result.unwrap_err(), StageError::Unsupported("locale-format".into()), "{source}");
         }
     });
