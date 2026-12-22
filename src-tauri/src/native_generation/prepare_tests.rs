@@ -31,7 +31,7 @@ fn messages_after(rows: &[Value], plan: &crate::native_generation::preparation_e
     let mut rows = rows.to_vec();
     if let Some(edits) = &plan.messages {
         assert_eq!(edits.base_count, rows.len());
-        rows.splice(edits.start..edits.start + edits.delete_count, edits.rows.iter().cloned());
+        rows.splice(edits.start..edits.start + edits.base.len(), edits.rows.iter().cloned());
     }
     rows
 }
