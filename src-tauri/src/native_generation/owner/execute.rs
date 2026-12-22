@@ -3,8 +3,8 @@
 use super::*;
 use super::request_triggers::{RequestView, Rules};
 
-fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
-    let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
+fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
+    let limit = |detail| Diagnostic { failure: descriptor("limit", Some(detail), Some("preflight")), message: None, prefix: None };
     let transport = &limits.transport;
     if transport.decode.validate().is_err() { return Err(limit("invalid-decode-limits")); }
     if [transport.max_request_bytes, transport.max_url_bytes, transport.max_user_agent_bytes, transport.max_buffered_bytes,
@@ -18,9 +18,9 @@ fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) 
         // Check the Ollama URL before a claim. Cancellation is decided by the lifecycle.
         let scratch = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).map_err(|_| limit("invalid-compat-limits"))?;
         if let Err(error) = transport::endpoint(&config.host, *transport, &scratch) {
-            let mut failure = transport_failure(&error).failure;
-            failure.stage = Some("preflight".into());
-            return Err(failure);
+            let mut diagnostic = transport_failure(&error);
+            diagnostic.failure.stage = Some("preflight".into());
+            return Err(diagnostic);
         }
     }
     let context = TransportContext::new(limits.compat, cancel.clone()).map_err(|_| limit("invalid-compat-limits"))?;
@@ -47,14 +47,12 @@ struct PreparedData {
 }
 
 impl PreparedData {
-    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
+    // The address of a fallback is checked when the send gets to it.
+    fn preflight(&mut self, limits: &OwnerLimits, cancel: &Cancellation) -> Result<(TransportContext, Budget), Diagnostic> {
         let checked = preflight(limits, &self.config, cancel)?;
-        for target in &self.fallbacks.remaining {
-            preflight(limits, &target.config, cancel)?;
-        }
         if self.fallbacks.has_next() {
             self.fallbacks.prompt.bind(&mut self.prepared, &mut self.config, &checked.0.budget, true)
-                .map_err(|error| transport_failure(&error).failure)?;
+                .map_err(|error| transport_failure(&error))?;
         }
         Ok(checked)
     }
@@ -427,8 +425,9 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     };
     let (mut context, budget) = match checked {
         Ok(value) => value,
-        Err(failure) => {
-            execution.diagnostic = Some(Diagnostic { failure: failure.clone(), message: None, prefix: None });
+        Err(diagnostic) => {
+            let failure = diagnostic.failure.clone();
+            execution.diagnostic = Some(diagnostic);
             execution.result = settle_now(&access, &owner, lifecycle, TerminalDecision::Failed { failure }).await;
             return execution;
         }

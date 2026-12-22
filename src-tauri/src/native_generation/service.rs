@@ -507,20 +507,8 @@ pub(crate) fn history_window_row(
 
 pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, host: Option<&super::cbs::HostCapture>) -> Result<(), GenerationError> {
     // Check delivery at admission, after reading the character's `escapeOutput`.
-    let mut hosted_seen = false;
-    for (index, target) in super::profile::targets_for(preset, root, host, mode, false)?.into_iter().enumerate() {
-        if !target.profile.is_ollama() { continue; }
-        let config = capture_ollama(root, target.streaming, target.profile)?;
-        // Hosted targets share one URL. Keep the initial target's transport diagnostic.
-        if target.profile == Profile::Ollama && !hosted_seen {
-            hosted_seen = true;
-            if index != 0 {
-                let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(super::inputs::budget_error)?;
-                super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
-                    .map_err(|_| super::inputs::unsupported("requestBuild"))?;
-            }
-        }
+    for target in super::profile::targets_for(preset, root, host, mode, false)? {
+        if target.profile.is_ollama() { capture_ollama(root, target.streaming, target.profile)?; }
     }
     Ok(())
 }

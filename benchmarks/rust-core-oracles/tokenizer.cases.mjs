@@ -437,25 +437,6 @@ write('web-encode', [
     ...limitCases,
 ])
 
-// --- long-runs: the counts of a text around a run that the native encoders take only in pieces ---
-// One tokenizer for each pattern and normalizer. `letters` draws the run's characters from its alphabet.
-const longRuns = {
-    letters: { repeat: 'a', count: 150000 },
-    'mixed-letters': { letters: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', count: 150000 },
-    spaces: { repeat: ' ', count: 150000 },
-    lines: { repeat: '\n', count: 150000 },
-    punctuation: { repeat: '!', count: 150000 },
-    korean: { repeat: '가나다라마바사', count: 21500 },
-}
-const longRun = (tokenizer, name, run) => ({ id: `${tokenizer}:${name}`, tokenizer, before: 'Look:', run, after: 'end.' })
-write('long-runs', [
-    ...['claude', 'cohere', 'llama3', 'deepseek'].flatMap(tokenizer =>
-        Object.entries(longRuns).map(([name, run]) => longRun(tokenizer, name, run))),
-    // Runs whose length changes in the normalizer.
-    longRun('claude', 'ligatures', { repeat: 'ﬀ', count: 75000 }),
-    longRun('cohere', 'decomposed-letters', { repeat: 'e\u0301', count: 150000 }),
-])
-
 // --- google-cloud: tokenizeGoogleCloud's countTokens requests, how it reads each answer, and its memo ---
 // Each case runs its steps in order against one TS session, so the memo carries from step to step. A step names the
 // model (an index into `models`, the internalIDs) and the call; the API answers each request with the next entry of

@@ -177,7 +177,7 @@ async fn auxiliary_requests_cancel_independently_and_use_the_named_revision() {
     let aborted = bounded(call(&request_id, revision, true)).await.unwrap();
     assert_eq!(json!(aborted), json!({"type":"fail","result":"Aborted"}));
     let stale = bounded(call("aux-stale", revision - 1, true)).await.unwrap();
-    assert_eq!(json!(stale), json!({"unsupported":"requestBuild"}));
+    assert_eq!(json!(stale), json!({"stale":true}));
     let answer = bounded(call("aux-current", revision, true)).await.unwrap();
     assert_eq!(json!(answer), json!({"type":"success","result":"Accepted","model":"ollama-hosted"}));
     let without_character = bounded(call("aux-no-character", revision, false)).await.unwrap();

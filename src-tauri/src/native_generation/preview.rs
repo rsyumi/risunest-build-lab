@@ -315,6 +315,7 @@ async fn body(provider: &mut CompatibleProvider, mut messages: Vec<PromptMessage
         CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,
         CompatibleProvider::Plugin(_) | CompatibleProvider::BlockedPlugin(_) =>
             return Ok(r#"{"error":"Plugin is not supported in preview mode"}"#.to_owned()),
+        CompatibleProvider::Unbuilt(target) => return Err(target.failure()),
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }

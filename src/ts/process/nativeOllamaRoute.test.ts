@@ -6958,7 +6958,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const api = await load(plugin.name)
         return {
             api, name: plugin.name, load,
-            sendChat: (message: string) => api.sendChat(message),
+            sendChat(message: string) {
+                settlePlugin()
+                return api.sendChat(message)
+            },
             async unload() {
                 boundary.native = false
                 try { await v3.loadV3Plugins([]) } finally { installPluginPermissionStore(null) }

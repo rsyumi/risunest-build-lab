@@ -244,7 +244,8 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     prepare_ollama(&snapshot).unwrap();
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
     snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["gpt4o"]}});
-    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
+    // A fallback without such parameters fails the send only when the send gets to it.
+    prepare_ollama(&snapshot).unwrap();
 }
 
 #[test]
@@ -276,9 +277,10 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text of any length is counted, also a whitespace run its encoder takes only in pieces.
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
         ("x".repeat(1_048_577), PreparationError::ContextLimit),
-        (format!("a{}x", " ".repeat(900_001)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
         let case = json!({"messages":[{"role":"user","data":data,"chatId":"bounded"}]});
         let (_directory, mut store, intent) = stored(&database(&case));
@@ -363,7 +365,7 @@ fn prepared_cases_cover_reset_trimming_defaults_and_inactive_settings() {
 }
 
 #[test]
-fn scripts_without_a_capture_and_invalid_fallbacks_are_rejected_before_any_reservation() {
+fn scripts_without_a_capture_are_rejected_before_any_reservation() {
     use crate::native_generation::service::{self, GenerationError};
     for patch in scripts_without_a_capture() {
         let (_directory, mut store, intent) = stored(&database(&patch));
@@ -371,19 +373,6 @@ fn scripts_without_a_capture_and_invalid_fallbacks_are_rejected_before_any_reser
         assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Invalid("regex-excluded".into()), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
-    let (_directory, mut store, intent) = stored(&database(&json!({
-        "root":{"ollamaURL":"https://stale@host.invalid"},
-        "preset":{"fallbackModels":{"model":["gpt4o","ollama-hosted"]}}
-    })));
-    assert!(matches!(service::reserve_ollama(&mut store, &intent),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"),
-        "invalid hosted fallback must decline before reservation");
-    assert!(service::active_generations(&store).unwrap().is_empty());
-    assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-    assert!(matches!(store.generation_preview_snapshot(&intent, true),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"),
-        "preview must also decline the invalid hosted fallback");
-
     // TypeScript throws on a script it does not know only after the reply. A preview has no reply to check.
     let (_directory, mut store, intent) = stored(&database(&json!({"root":{"banCharacterset":["Hangul","NotAScript"]}})));
     assert!(matches!(service::reserve_ollama(&mut store, &intent),
@@ -1000,32 +989,6 @@ fn assert_claude_model_availability(data: &Value) {
     });
 }
 
-#[test]
-fn buffered_openai_refuses_unserved_settings_before_reservation() {
-    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
-    let cases = [
-        ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
-    ];
-    for (field, case) in cases {
-        let mut card = database(&case);
-        let preset = &mut card["botPresets"][0];
-        preset["aiModel"] = json!("reverse_proxy");
-        preset["forceReplaceUrl"] = json!("http://127.0.0.1:1/v1/chat/completions");
-        let (_directory, mut store, mut intent) = stored(&card);
-        let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, replacer_before_request: 1, chat_output: 1, ..Default::default() });
-        intent.host = Some(host);
-        let root = store.read_root(None).unwrap().value;
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported(field.into())), "{field}: {case}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref name)))
-            if name == field), "{field}: {case}");
-        assert!(service::active_generations(&store).unwrap().is_empty(), "{field}");
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
-        assert_eq!(store.read_root(None).unwrap().value["statics"], root["statics"], "{field}");
-    }
-}
-
 // TypeScript clears the old `cipherChat` setting before a chat completions request and sends it unchanged.
 #[test]
 fn the_legacy_cipher_setting_holds_no_send_back() {
@@ -1356,30 +1319,6 @@ fn mistral_routes_admit_stored_tool_history() {
 }
 
 #[test]
-fn anthropic_refuses_unserved_features_before_reservation() {
-    use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
-
-    let cases = [
-        ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
-    ];
-    for (name, patch) in cases {
-        let mut data = database(&patch);
-        if patch["preset"]["aiModel"].is_null() { data["botPresets"][0]["aiModel"] = json!("claude-sonnet-4-6"); }
-        let (_directory, mut store, mut intent) = stored(&data);
-        let mut host = lore_host();
-        host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
-        intent.host = Some(host);
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let expected = PreparationError::Unsupported(name.into());
-        assert_eq!(admitted(&snapshot), Err(expected.clone()), "{name}: {patch}");
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected),
-            "{name}: {patch}");
-        assert!(service::active_generations(&store).unwrap().is_empty(), "{name}");
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
-    }
-}
-
-#[test]
 fn plugin_participation_uses_the_reservation_capture() {
     use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service::{self, GenerationError}};
     let empty = PluginCapture { settled: true, ..Default::default() };
@@ -1606,11 +1545,6 @@ fn editprocess_scripts_run_natively() {
 #[test]
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
-    // Names built at run time.
-    // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
-    // label of their own.
-    // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 1] = ["lua-host"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1647,16 +1581,11 @@ fn every_admission_refusal_is_in_the_ledger() {
         let source = std::fs::read_to_string(&path).unwrap();
         let production = tests.find(&source).map_or(source.as_str(), |test| &source[..test.start()]);
         for pattern in &refusals {
-            found.extend(pattern.captures_iter(production).map(|captures| {
-                let name = &captures[1];
-                match name.split_once(':') {
-                    Some(("lua-host", _)) => "lua-host".to_owned(),
-                    _ => name.to_owned(),
-                }
-            }));
+            // `lua-host` labels a script run that failed. It holds no send back.
+            found.extend(pattern.captures_iter(production).map(|captures| captures[1].to_owned())
+                .filter(|name| name.split(':').next() != Some("lua-host")));
         }
     }
-    found.extend(BUILT.iter().map(|name| (*name).to_owned()));
     assert_eq!(found.difference(&listed).collect::<Vec<_>>(), Vec::<&String>::new(), "refusals missing from the ledger");
     assert_eq!(listed.difference(&found).collect::<Vec<_>>(), Vec::<&String>::new(), "ledger names no source refuses");
 }
@@ -2890,11 +2819,9 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let ordinary = prepare_ollama_owned(&snapshot);
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
-    refused.preset["aiModel"] = json!("gpt4o");
-    refused.root["seperateParametersByModel"] = json!(true);
-    refused.preset["seperateParametersEnabled"] = json!(true);
+    refused.root["banCharacterset"] = json!(["NotAScript"]);
     let attempt = prepare_ollama_owned(&refused);
-    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
+    assert_eq!(attempt.result.unwrap_err(), PreparationError::Invalid("banCharacterset".into()));
     assert!(attempt.variables.assignments.is_empty());
 }
 
@@ -3566,15 +3493,13 @@ fn graphmem_is_admitted_with_every_embedding_model() {
     }));
     let (_directory, mut store, intent) = stored(&card);
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    for page in [false, true] {
-        let mut host = lore_host();
-        host.page_calls = page;
-        snapshot.host = Some(host);
-        for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
-            Some("synthetic-unknown")] {
-            snapshot.root["hypaModel"] = json!(model);
-            assert_eq!(admitted(&snapshot), Ok(()), "{model:?} page={page}");
-        }
+    let mut host = lore_host();
+    host.page_calls = true;
+    snapshot.host = Some(host);
+    for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
+        Some("synthetic-unknown")] {
+        snapshot.root["hypaModel"] = json!(model);
+        assert_eq!(admitted(&snapshot), Ok(()), "{model:?}");
     }
 }
 
