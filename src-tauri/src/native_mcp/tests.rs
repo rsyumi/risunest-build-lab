@@ -264,7 +264,6 @@ fn serve_page(owner: Arc<McpOwner>, page: Arc<TestPage>, code: &'static str) -> 
                         page.stored.lock().unwrap().push((entry, serde_json::from_str(record.get()).unwrap()));
                     }
                     WireRequest::LoadGoogleSearch { .. } | WireRequest::StoreGoogleSearch { .. } => panic!("unexpected search settings request"),
-                    WireRequest::TokenizeLocal { .. } | WireRequest::GenerateLocal { .. } => panic!("unexpected local model request"),
                     WireRequest::Unhandled { error, .. } => panic!("unhandled rejection {}", error.get()),
                 }
             }

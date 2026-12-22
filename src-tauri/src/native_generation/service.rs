@@ -466,12 +466,10 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
-    // here, so a tokenizer that runs in the page does not count them either.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?

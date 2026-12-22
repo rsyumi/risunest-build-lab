@@ -519,7 +519,7 @@ async fn a_script_sends_no_request_after_stop() {
         let mut database = oracle.database(result);
         database["characters"][0]["triggerscript"] = json!([{ "comment": "", "type": "input", "conditions": [], "lowLevelAccess": true, "effect": [
             { "type": "impersonate", "role": "char", "value": "Kept." },
-            { "type": "triggerlua", "code": "onInput = async(function(id) alertInput(id, 'Name?'):await() setChatVar(id, 'a', '1') \
+            { "type": "triggerlua", "code": "onInput = async(function(id) alertInput(id, 'Name?'):await() setChatVar(id, 'a', '1') addChat(id, 'char', 'Added.') \
                 request(id, 'https://example.com/'):await() setChatVar(id, 'b', '2') end)" },
             { "type": "setvar", "operator": "=", "var": "later", "value": "3" },
         ] }]);
@@ -539,7 +539,8 @@ async fn a_script_sends_no_request_after_stop() {
         let saved = conversation(&lock(&store));
         assert_eq!(saved["scriptstate"], variables, "{during:?}");
         let added: Vec<&Value> = saved["message"].as_array().unwrap()[before..].iter().map(|row| &row["data"]).collect();
-        assert_eq!(added, [&json!("Kept.")], "{during:?}");
+        assert_eq!(added, [&json!("Kept."), &json!("Added.")], "{during:?}");
+        assert!(page.events.lock().unwrap().iter().all(|event| event["type"] != "error"), "{during:?}");
     }
 }
 

@@ -80,8 +80,8 @@ declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate
 model_info={"id":"ollama-cloud","name":"Cloud","fullName":"Ollama Cloud","provider":16,"format":15,"flags":[6,8],"parameters":["temperature","top_p","frequency_penalty","presence_penalty"],"tokenizer":0,"recommended":true,"shortName":"Cloud","internalID":"ollama-cloud"}
 declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare"]
 ## model "unknown-model"
-model_info={"id":"unknown-model","name":"unknown-model","shortName":"unknown-model","internalID":"unknown-model","provider":4,"format":0,"flags":[],"tokenizer":0}
-declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare"]
+model_info=<none>
+declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare", "metadata"]
 ## model 17
 model_info=<none>
 declined=["screenwidth", "screenheight", "lorebook", "messagetime", "messagedate", "messageunixtimearray", "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist", "declare", "metadata"]

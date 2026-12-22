@@ -6956,10 +6956,10 @@ async fn editoutput_reads_response_time_variables() {
 }
 
 #[tokio::test]
-async fn output_scripts_count_with_the_model_and_provider_selected_during_the_request() {
+async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
     use super::cbs::{PluginCapture, PluginProvider};
     #[derive(Debug)]
-    enum Delivery { Buffered, TerminalOnly, Preview, Repeat, Listener }
+    enum Delivery { Buffered, TerminalOnly, Preview, Repeat, Deferred }
     use Delivery::*;
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let tokenize = json!([{"type":"output","conditions":[],"effect":[
@@ -6973,24 +6973,21 @@ async fn output_scripts_count_with_the_model_and_provider_selected_during_the_re
     let listener = lua("listenEdit('editOutput', function(id, s) return s .. getTokens(id, 'Hello friend'):await() end)");
     let empty = json!([]);
     let rewrite = lua("listenEdit('editOutput', function(id, s) return (s:gsub('^Raw', 'Paid')) end)");
-    let provider = |name: &str| PluginProvider { name: name.into(), registered: true, tokenizer: Some("custom".into()), model: None };
-    // A provider the page did not capture counts as one without options.
-    for (delivery, selected, triggers, module, tokens, text, sequence) in [
-        (Buffered, "fixture", &tokenize, None, Some("1"), "Paid reply.", 1),
-        (Buffered, "", &tokenize, None, Some("2"), "Paid reply.", 1),
-        (Buffered, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
-        (Buffered, "listed", &tokenize, None, Some("1"), "Paid reply.", 1),
-        (TerminalOnly, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
-        (TerminalOnly, "gemini-flash-latest", &tokenize, None, Some("7"), "Paid reply.", 2),
-        (Preview, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
-        (Preview, "other", &output, None, Some("2"), "Paid reply.", 2),
-        (Preview, "other", &empty, Some(&output), Some("2"), "Paid reply.", 2),
-        (Repeat, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
-        (Repeat, "other", &rewrite, Some(&output), Some("2"), "Paid reply.", 2),
-        (Repeat, "other", &rewrite, Some(&commented), Some("2"), "Paid reply.", 2),
-        (Repeat, "other", &rewrite, Some(&request), Some("1"), "Paid reply.", 2),
-        (Listener, "other", &listener, None, None, "Paid reply.2", 1),
-        (Listener, "other", &empty, Some(&listener), None, "Paid reply.2", 2),
+    for (delivery, selected, triggers, module, expected) in [
+        (Buffered, "fixture", &tokenize, None, Some("1")),
+        (Buffered, "", &tokenize, None, Some("2")),
+        (Buffered, "other", &tokenize, None, None),
+        (TerminalOnly, "other", &tokenize, None, None),
+        (TerminalOnly, "gemini-flash-latest", &tokenize, None, None),
+        (Preview, "other", &tokenize, None, None),
+        (Preview, "other", &output, None, None),
+        (Preview, "other", &empty, Some(&output), None),
+        (Repeat, "other", &tokenize, None, None),
+        (Repeat, "other", &rewrite, Some(&output), None),
+        (Repeat, "other", &rewrite, Some(&commented), None),
+        (Repeat, "other", &rewrite, Some(&request), Some("1")),
+        (Deferred, "other", &listener, None, None),
+        (Deferred, "other", &empty, Some(&listener), None),
     ] {
         let streaming = !matches!(delivery, Buffered);
         let google = selected == "gemini-flash-latest";
@@ -7005,11 +7002,9 @@ async fn output_scripts_count_with_the_model_and_provider_selected_during_the_re
             TerminalOnly => Reply::Stream(vec![(stream_line(&json!({"message":{"content":"Paid reply."},"done":true})), None)]),
             Preview => split("Paid", " reply."),
             Repeat => split("Raw reply.", ""),
-            Listener => split("Paid reply.", ""),
+            Deferred => split("Paid reply.", ""),
         };
-        let mut replies = vec![gated(&release, response)];
-        if google { replies.extend((0..2).map(|_| Reply::Respond { status: "200 OK", body: br#"{"totalTokens":7}"#.to_vec() })); }
-        let server = serve(replies).await;
+        let server = serve(vec![gated(&release, response)]).await;
         let mut root = json!({"useStreaming":streaming,"googleClaudeTokenizing":google,"google":{"accessToken":"synthetic"}});
         let mut character = json!({"triggerscript":triggers});
         if let Some(script) = module {
@@ -7025,7 +7020,8 @@ async fn output_scripts_count_with_the_model_and_provider_selected_during_the_re
             "character":character
         }));
         harness.intent.host.as_mut().unwrap().plugins = Some(PluginCapture {
-            settled: true, provider: Some(provider("fixture")), tokenizers: vec![provider("listed")], ..Default::default()
+            settled: true, provider: Some(PluginProvider { name: "fixture".into(), registered: true,
+                tokenizer: Some("custom".into()), tokenizer_function: false, model: None }), ..Default::default()
         });
         let mut ready = harness.ready().await;
         if google { ready.set_google_count_test_origin(&server.origin); }
@@ -7037,24 +7033,37 @@ async fn output_scripts_count_with_the_model_and_provider_selected_during_the_re
             preset[if google { "aiModel" } else { "currentPluginProvider" }] = json!(selected);
             harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
         }
-        if matches!(delivery, Preview | Repeat | Listener) {
+        if matches!(delivery, Preview | Repeat | Deferred) {
             let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+            if matches!(delivery, Deferred) {
+                // The edit listener cannot publish a preview. Release EOF after its response snapshot is read.
+                let eof = terminal.clone();
+                harness.faults(vec![Some(Fault::After(Box::new(move |_| eof.notify_one())))]);
+            }
             release.notify_one();
             live.read(Some(0), std::time::Duration::from_secs(20), None).await;
-            let shown = match delivery { Preview => "Paid", Listener => "Paid reply.2", _ => "Paid reply." };
-            assert_eq!(live.newest().as_deref(), Some(shown), "{delivery:?} {triggers} {module:?}");
-            terminal.notify_one();
+            let shown = match delivery { Preview => Some("Paid"), Repeat => Some("Paid reply."), _ => None };
+            assert_eq!(live.newest().as_deref(), shown, "{delivery:?} {triggers} {module:?}");
+            if shown.is_some() { terminal.notify_one(); }
         } else {
             release.notify_one();
         }
         let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Completed, "{delivery:?} {selected:?} {triggers} {module:?}: {:?}", execution.diagnostic);
-        assert_eq!(harness.conversation()["scriptstate"].get("$tokens").and_then(Value::as_str), tokens, "{delivery:?} {selected:?} {triggers} {module:?}");
-        // The reply is stored before an output trigger waits, then again with its result.
-        assert_output_row_at(&harness, &ticket, &execution, text, sequence);
+        if let Some(count) = expected {
+            assert_eq!(phase(&execution), Phase::Completed, "{selected:?}: {:?}", execution.diagnostic);
+            assert_eq!(harness.conversation()["scriptstate"]["$tokens"], count, "{selected:?}");
+        } else {
+            let expected = failure("unsupported-output", Some("tokenizer"), Some("output"));
+            assert_eq!(phase(&execution), Phase::Failed, "{delivery:?} {triggers} {module:?}");
+            assert_eq!(execution.diagnostic.as_ref().map(|diagnostic| &diagnostic.failure), expected.as_ref(), "{delivery:?} {triggers} {module:?}");
+            assert_eq!(harness.evidence(&ticket).failure, expected, "{delivery:?} {triggers} {module:?}");
+            assert!(harness.conversation()["scriptstate"].get("$tokens").is_none(), "{delivery:?} {triggers} {module:?}");
+        }
+        // The reply is stored before the module's Lua joins the output triggers, then again with their result.
+        let sequence = if module.is_some() && expected.is_some() { 2 } else { 1 };
+        assert_output_row_at(&harness, &ticket, &execution, "Paid reply.", sequence);
         let requests = server.requests();
-        let counts = requests.iter().filter(|request| request.path.starts_with("/v1beta/models/gemini-flash-latest:countTokens?key=")).count();
-        assert_eq!((requests.len() - counts, counts != 0), (1, google), "{delivery:?} {selected:?} {triggers} {module:?}");
+        assert_eq!(requests.len(), 1, "{delivery:?} {selected:?} {triggers} {module:?}");
         assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["stream"], streaming, "{delivery:?}");
     }
 }

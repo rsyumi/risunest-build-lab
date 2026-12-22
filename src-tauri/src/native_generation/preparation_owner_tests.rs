@@ -486,9 +486,8 @@ async fn whole_core_supa_uses_real_summary_subrequest_and_returns_actual_effects
             vec![serde_json::to_vec(&json!({"message":{"content":"OWNED_SUMMARY"}})).unwrap()], End::Finish)).collect()).await;
         let (operation, slots, weak) = operation_fixture();
         let mut snapshot = memory_snapshot(false);
-        snapshot.root["subModel"] = json!("gpt4o");
-        snapshot.root["cipherChat"] = json!(true);
-        assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
+        snapshot.root["subModel"] = json!("unsupported-summary");
+        assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-model".into()));
         let (core, config) = supa_core(&snapshot, state, &server.origin, &operation);
         let user = Cancellation::new();
         user.cancel_as(CancelOrigin::Caller);

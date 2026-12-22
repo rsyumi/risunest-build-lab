@@ -641,6 +641,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         if needs.similarity { search(true)?; }
         super::lua_models::admit(&needs.models, snapshot, budget).map_err(admission_error)?;
+        if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -691,7 +692,8 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 _ => None,
             };
             let counter = if runner::reaches_tokenize(&trigger, &first, budget)? {
-                Counter::Counted(Box::new(prepare::script_counter(snapshot, budget).map_err(admission_error)?))
+                super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?;
+                Counter::Counted(Box::new(prepare::lua_counter(snapshot, budget).map_err(admission_error)?))
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
@@ -752,6 +754,8 @@ struct Thread {
     rows: Option<Vec<Value>>,
     timed_out: Arc<AtomicBool>,
     listener_failed: Arc<AtomicBool>,
+    /// A script made a paid call after Stop, which failed.
+    refused: bool,
 }
 
 /// Whether a script's call can cost money, so that none starts after Stop.
@@ -789,11 +793,6 @@ impl Thread {
                 Err(StageError::Host(message)) => Verdict::Whole(Some(String::from_utf16_lossy(&message))),
                 Err(error) => Verdict::WithoutMessages(error),
             },
-        };
-        let verdict = match verdict {
-            // Stop came before a paid call of a script. The run keeps what it did, as between two effects.
-            Verdict::WithoutMessages(StageError::Cancelled) if self.run.halt.load(Ordering::Acquire) => Verdict::Whole(None),
-            verdict => verdict,
         };
         let mut end = End { ran, timed_out: self.timed_out.load(Ordering::Acquire), text,
             listener_failed: self.listener_failed.load(Ordering::Acquire), ..End::default() };
@@ -915,6 +914,7 @@ impl Thread {
         let operation = self.env.operation.clone();
         let budget = operation.budget();
         for handler in handlers {
+            if self.refused { break; }
             let mut payload = OwnedVec::new(budget)?;
             for text in data { payload.push(Ir::Text(Text::from_str(text, budget)?))?; }
             let call = HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), payload: Ir::Array(payload), view: LuaView::default(),
@@ -928,7 +928,7 @@ impl Thread {
 
     /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
     fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
-        let Self { env, run, ledger, timed_out, listener_failed, .. } = self;
+        let Self { env, run, ledger, timed_out, listener_failed, refused, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
         let edits = matches!(&call, HostRequest::Lua { trigger: LuaTrigger::Edit { .. }, .. });
@@ -972,13 +972,22 @@ impl Thread {
                 ledger.redraw.push(row);
                 return Served::Now(HostAnswer::Elapsed);
             }
+            // The error a refused call ends its script with is not one of the script.
+            if *refused && matches!(call, HostCall::Page(PageCall::Error(_))) { return Served::Now(HostAnswer::Elapsed); }
             ledger.acted = true;
             if !matches!(call, HostCall::Page(PageCall::Normal(_) | PageCall::Error(_)) | HostCall::Tokens(_)) {
                 if let Err(error) = ledger.flush(env, run, std::mem::take(&mut handed)) {
                     return Served::Failed(error);
                 }
             }
-            if paid(&call) && run.halt.load(Ordering::Acquire) { return Served::Failed(StageError::Cancelled); }
+            if paid(&call) && run.halt.load(Ordering::Acquire) {
+                // The call raises in the script, so that the run keeps what the script and the effects before it did.
+                *refused = true;
+                return match Text::from_str("The run was stopped", budget) {
+                    Ok(message) => Served::Now(HostAnswer::Page(HostReply::Failed { message })),
+                    Err(error) => Served::Failed(error.into()),
+                };
+            }
             services.serve(call)
         })
     }
@@ -1242,7 +1251,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     let run = Arc::new(Run { target, existence, fence, rows, operation, halt: Arc::default(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
     let mut thread = Thread { env, run: Arc::clone(&run), ledger: Ledger::default(), rows: None, timed_out: Arc::default(),
-        listener_failed: Arc::default() };
+        listener_failed: Arc::default(), refused: false };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;

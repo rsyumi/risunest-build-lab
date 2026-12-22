@@ -6,18 +6,17 @@ use super::*;
 pub(super) fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
     match profile {
         // A Messages batch returns a stream even for a caller that requested a buffered sub-request.
-        Profile::Anthropic => if id != "ollama-cloud" && !profile::is_bedrock(id, &snapshot.root) && truth(&db["claudeBatching"]) {
+        Profile::Anthropic => if id != "ollama-cloud" && !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) {
             return Err(unsupported("useStreaming"));
         },
         Profile::OpenAiCompatible => {
-            if id != "reverse_proxy" && truth(&db["cipherChat"])
-                && !profile::uses_responses(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()) {
+            if id != "reverse_proxy" && truth(&db["cipherChat"]) && !profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
                 return Err(unsupported("cipherChat"));
             }
         }
         Profile::Gemini => {
             // Sub-requests have no destination for generated inlays.
-            if profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()).0 { return Err(unsupported("outputImageModal")); }
+            if truth(&snapshot.preset["outputImageModal"]) { return Err(unsupported("outputImageModal")); }
         }
         Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
             | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
