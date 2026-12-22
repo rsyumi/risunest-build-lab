@@ -247,7 +247,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
-    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -451,7 +450,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
-                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -510,8 +508,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
-        observedRedraws: () => observedRedraws,
-        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -2005,6 +2001,49 @@ describe('ordinary native Send', () => {
             await h.runtime.flushPendingDataLocally('screen-editor-save')
             expect(await storedEditedRow(h)).toBe('Edited after the screen Send action')
             expect(await h.storedReply()).toBe('Synthetic native reply')
+        } finally {
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
+        }
+    }, 30_000)
+
+    it('stores the @@inject text of the message it sends only after the native Send', async () => {
+        const rule = (input: string, out: string) => ({ comment: '', in: input, out, type: 'editdisplay', ableFlag: false })
+        const h = await fixture({ realChat: true, messageCount: 2, customscript: [rule(' RAW$', ' DONE'), rule(' DONE$', '@@inject')] })
+        // No app core displays rows here.
+        ;(await import('../storage/deviceSettings')).updateNativeDisplayRender(false)
+        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
+        const generation = await import('./generationState')
+        const target = document.createElement('div')
+        document.body.append(target)
+        mounted = h.current.svelte.mount(DefaultChatScreen, { target })
+        const sent = async () => (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: 2, limit: 1 }))!.value.messages[0].data
+        // A display must hold its write from here on, before a ticket guards the chat.
+        let reserved = false
+        h.options.onReserve = () => { reserved = generation.isNativeSendReserved(characterId, conversationId) }
+        try {
+            const input = await vi.waitFor(() => {
+                const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
+                expect(element).not.toBeNull()
+                return element!
+            })
+            input.value = 'Synthetic question RAW'
+            input.dispatchEvent(new Event('input', { bubbles: true }))
+            await h.current.svelte.tick()
+            target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
+            await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
+            await h.pending()
+            expect(reserved).toBe(true)
+            await vi.waitFor(() => expect([...target.querySelectorAll('.chattext')].map(row => row.textContent!.trim())).toContain('Synthetic question'))
+            expect(await sent()).toBe('Synthetic question RAW')
+            await h.finish()
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
+            await vi.waitFor(async () => {
+                await h.runtime.flushPendingDataLocally('display-inject')
+                expect(await sent()).toBe('Synthetic question DONE')
+            })
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            expect(h.cancelReasons).toEqual([])
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
@@ -3628,7 +3667,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })
@@ -5021,39 +5060,6 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             alerts.set({ type: 'none', msg: '' })
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
-        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
-        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
-        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            h.setRedraws({ count: 3, rows: ['7', 900] })
-            h.refreshStatus()
-            await h.pending()
-            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
-            expect(h.observedRedraws()).toBe(3)
-            const adopted: unknown[] = []
-            const unsubscribe = ReloadChatPointer.subscribe(() => {
-                const shown = h.runtime.getActiveConversationViewportSource()!.snapshot()
-                if (drawn('901')) adopted.push(shown.rowAt(shown.totalMessages - 1)?.message.data)
-            })
-            // The row the page drew before comes again, behind a new one.
-            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            unsubscribe()
-            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
-            expect(adopted[0]).toBe('Synthetic native reply')
-            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
-        } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
         }

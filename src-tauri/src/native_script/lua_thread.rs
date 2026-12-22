@@ -2,7 +2,6 @@
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
 pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
-pub(crate) use super::lua_model_call::{ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.

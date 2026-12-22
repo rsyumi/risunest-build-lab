@@ -15,7 +15,7 @@ use crate::render_display_cbs::history::History;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaReply, LuaTrigger, PageCall, ScopedTextProcessor};
 use risunest_ir::{Budget, Charge, Text, Value};
 use risunest_lorebook::selector::LoreInput;
-use risunest_native_lua_experimental::{Cancellation, DateRead, Limits, Scalar, ValueLimits, VariableValue};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, ValueLimits, VariableValue};
 use risunest_records::edits::window_at_index;
 use serde_json::Value as Json;
 use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, ops::Range, rc::Rc,
@@ -41,10 +41,12 @@ pub(crate) struct ListenerRow {
     pub conversation_id: String,
     pub index: i64,
     pub message_id: String,
+    /// The send that streams the row, while no record holds it.
+    pub reply: Option<(String, u64)>,
 }
 
 /// The listeners that timed out: the displays asked for before the timeout skip them, and so do later ones of the same
-/// row with the same text.
+/// row with the same text. Each partial text of a streamed reply is another one, so there the whole reply counts as one text.
 #[derive(Default)]
 struct Timeouts {
     engines: VecDeque<(u64, f64)>,
@@ -237,7 +239,7 @@ pub(super) fn listener(host: &mut LuaHost, mut turn: Box<Turn>) -> ControlFlow<L
         triggers: &job.triggers[*at..=*at], source: &source, cancellation: &display.cancellation, budget: &job.budget };
     let engine = hash((&job.owner, &job.triggers[*at]));
     let row = match listeners.data(&batch.content) {
-        Value::Text(text) => hash((engine, &display.row, text.units().collect::<Vec<_>>())),
+        Value::Text(text) if display.row.reply.is_none() => hash((engine, &display.row, text.units().collect::<Vec<_>>())),
         _ => hash((engine, &display.row)),
     };
     let timeouts = || display.timeouts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -366,7 +368,6 @@ impl Conversation for DisplaySource {
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> { self.overlay.lore_input(budget) }
     fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> { self.overlay.expand_cbs(input, budget) }
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> { self.overlay.persona_description(budget) }
-    fn date(&self, read: DateRead) -> Option<f64> { self.overlay.date(read) }
 
     fn length(&self) -> Result<i64, String> { i64::try_from(self.rows.len()).map_err(|_| "history length exceeds the index range".into()) }
 

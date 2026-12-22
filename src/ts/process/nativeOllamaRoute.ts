@@ -3,7 +3,6 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
@@ -24,8 +23,8 @@ import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
-import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noteNativeSend } from './generationState'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -309,7 +308,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let servePageCalls = false
     let providerPins: ReturnType<typeof pinNativeProviders>
     let shownToolAlerts = 0
-    let shownRedraws = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -466,14 +464,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         return current
     }
-    // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
-    const showRedraws = () => {
-        const redraw = status?.redraw
-        if (!redraw || redraw.count <= shownRedraws || !hasAuthority()) return
-        const unseen = redraw.rows.slice(shownRedraws - redraw.count)
-        shownRedraws = redraw.count
-        applyScriptRedraws(unseen)
-    }
     const readStatus = async () => {
         assertAuthority()
         if (signal?.aborted || (cancelReason && !cancellation)) abort()
@@ -600,6 +590,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     try {
         // The reply could not be stored either, so end the send before its request.
         if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
+        noteNativeSend(target)
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
             if (signal?.aborted) return
@@ -625,7 +616,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
-                displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
                 localMiniLM: true as const,
@@ -766,7 +756,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
         await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
-        showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -797,7 +786,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
-                showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
@@ -811,7 +799,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         assertAuthority()
         const settlement = await settle(status)
-        showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
@@ -974,7 +961,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                         host: {
                             ...host,
                             monthNames: templateMonthNames(),
-                            displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
                             pageCalls: true,

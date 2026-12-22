@@ -374,6 +374,22 @@ describe('native generation guard in the save path', () => {
         })
     })
 
+    it('keeps a preparation over writes of the chat variables alone and stores them after it', async () => {
+        const { runtime, store } = await nativeRuntime()
+        const lease = await runtime.acquireCompleteConversation('display-variables')
+        const { session } = lease
+        await runtime.withPausedPersistentWrites('native-prepare-variables', async token => {
+            session.updateChatVariables(new Map([['mood', 'calm']]), { origin: 'display' })
+            runtime.assertNativeGenerationPreparationCurrent(token)
+            session.edit(session.locate(0), { ...session.materializeCompatibilityArray()[0], data: 'edited' })
+            expect(() => runtime.assertNativeGenerationPreparationCurrent(token)).toThrow(PersistentMutationFencedError)
+        })
+        lease.release()
+        await runtime.flushPendingDataLocally('display-variables')
+        expect((await store.readConversation(TARGET.characterId, TARGET.conversationId))!.value.scriptstate).toEqual({ $mood: 'calm' })
+        await runtime.withPausedPersistentWrites('native-prepare-again', async token => runtime.assertNativeGenerationPreparationCurrent(token))
+    })
+
     it('adopts older rows and variables from the reply commit before the next renderer save', async () => {
         const { store, runtime, native } = await nativeRuntime()
         runtime.installNativeGenerationGuard(ticket(), TARGET)

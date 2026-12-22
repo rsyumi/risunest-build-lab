@@ -1883,12 +1883,12 @@ fn editprocess_scripts_run_natively_or_decline() {
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
     // Names built at run time include boolean options, host refusals and pattern-engine limits.
-    // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
-    // label of their own.
+    // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
+    // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 12] = [
+    const BUILT: [&str; 13] = [
         "lua", "plugins", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form",
+        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
@@ -1930,7 +1930,7 @@ fn every_admission_refusal_is_in_the_ledger() {
             found.extend(pattern.captures_iter(production).map(|captures| {
                 let name = &captures[1];
                 match name.split_once(':') {
-                    Some(("lua-host", _)) => "lua-host".to_owned(),
+                    Some((family @ ("lua-host" | "lua-std"), _)) => family.to_owned(),
                     _ => name.to_owned(),
                 }
             }));
@@ -2781,6 +2781,7 @@ fn a_screened_lua_source_declines_the_reservation() {
         {"type":"triggerlua","code":code}]}]}});
     let long = "-".repeat(risunest_native_lua_experimental::Limits::default().source_bytes + 1);
     for (card, name, without_thread) in [
+        (lua("function onStart(id) os.time() end"), "lua-std:os", false),
         (lua("function onStart(id) _G['get' .. 'Tokens'](id, 'x') end"), "lua-host:_G", false),
         (lua(&long), "lua-host:source-bytes", false),
         (lua("function onStart(id) end"), "lua-host:thread", true),
@@ -3843,6 +3844,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-edit-request"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
             "lua-host:_G"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
         // `mcp.startsWith` throws on a truthy URL that is not text.
         (json!({"mcp":{"url":5}}), "modules"),
     ] {

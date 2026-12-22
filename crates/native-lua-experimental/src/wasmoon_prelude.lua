@@ -1,17 +1,16 @@
 -- The globals a main-thread Wasmoon 1.16 engine created with injectObjects adds (Promise, Error, null), print,
--- `require` for the mounted files, and the parts of the standard libraries this VM does not open.
+-- `require` for the mounted files, and stand-ins for the standard libraries this VM does not open.
 --
 -- Promise values are held as JS holds them: undefined is nil, null is the null userdata, and a Lua value stays as it
 -- entered JS until it reaches Lua again, where `into_lua` converts it as Wasmoon's pushValue would. A Lua function
 -- JS calls runs here as a protected call on the calling thread; a yield inside one fails as it does across
 -- Wasmoon's pcall.
-local make_metatable, new_userdata, new_array, js_text, decline, is_entry, is_memory, loaders, wait_until,
-    read_date, elapsed, traceback, used_memory = ...
-local type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable =
-    type, rawequal, rawget, select, tostring, tonumber, error, next, setmetatable
+local make_metatable, new_userdata, new_array, js_text, decline, is_entry, is_memory, loaders, wait_until = ...
+local type, rawequal, rawget, select, tostring, error, next, setmetatable =
+    type, rawequal, rawget, select, tostring, error, next, setmetatable
 local math_type, tointeger, floor, huge = math.type, math.tointeger, math.floor, math.huge
 local running, yield = coroutine.running, coroutine.yield
-local sub, rep, find, gsub, gmatch, concat = string.sub, string.rep, string.find, string.gsub, string.gmatch, table.concat
+local sub = string.sub
 local weak = { __mode = 'k' }
 
 -- Wasmoon's heap grows where this VM meets its memory limit, so an allocation failure is declined wherever Lua code
@@ -88,9 +87,8 @@ Error = {
 local promise_meta = make_metatable('js_promise')
 -- Each crossing into Lua makes a new userdata; equality compares the promise it refers to.
 local records = setmetatable({}, weak)
--- Arrays JS built, with their length, and its plain objects.
+-- Arrays JS built, with their length.
 local js_arrays = setmetatable({}, weak)
-local js_objects = setmetatable({}, weak)
 local function wrap(record)
     local value = new_userdata('js_promise')
     records[value] = record
@@ -123,11 +121,6 @@ function into_lua(value)
             local items = {}
             for index = 1, count do items[index] = into_lua(value[index]) end
             return new_array(items, count)
-        end
-        if js_objects[value] then
-            local fields = {}
-            for key, field in next, value do fields[key] = into_lua(field) end
-            return fields
         end
     end
     -- Wasmoon copies a table or wraps a function on the way through JS.
@@ -330,288 +323,39 @@ Promise = {
     resolve = function(...) return wrap(resolved(to_js(select('#', ...) > 0, (...)))) end,
 }
 
--- The rest of the standard library as Wasmoon runs it, without its file system and its process.
-local function bad_argument(index, name, message, level)
-    error('bad argument #' .. index .. " to '" .. name .. "' (" .. message .. ')', level or 3)
+-- Unsupported declined the invocation, so a bounded label is enough.
+local function label(key)
+    if type(key) == 'string' then return sub(key, 1, 48) end
+    return type(key)
 end
--- luaL_checkinteger.
-local function checked_integer(value, count, index, name)
-    local number = tonumber(value)
-    if not number then bad_argument(index, name, 'number expected, got ' .. (index > count and 'no value' or type(value)), 4) end
-    return tointeger(number) or bad_argument(index, name, 'number has no integer representation', 4)
+local function unsupported(name)
+    return setmetatable({}, {
+        __index = function(_, key) decline('lua-std:' .. name .. '.' .. label(key)) end,
+        __newindex = function(_, key) decline('lua-std:' .. name .. '.' .. label(key)) end,
+        __pairs = function() decline('lua-std:' .. name) end,
+    })
 end
-
--- A read the host leaves unanswered has no zone to answer from.
-local function date(read, value)
-    local result = read_date(read, value)
-    if result == nil then decline('lua-host-capability:os') end
-    return result
-end
-local function now() return floor(date('now') / 1000) end
-local day_ms <const> = 86400000.0
-
--- The days from the epoch to the first of a month, 0 for January.
-local function day_number(year, month)
-    year, month = year + month // 12, month % 12
-    if month < 2 then year = year - 1 end
-    local of_era = year % 400
-    return year // 400 * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + (153 * ((month + 10) % 12) + 2) // 5 - 719468
-end
--- `struct tm` of an instant whose zone is `offset` milliseconds ahead of UTC, with a year of four digits.
-local function broken_down(instant, offset)
-    -- The getters of an invalid Date are NaN, which the C fields hold as 0.
-    if instant ~= instant then return { year = 1900, month = 0, day = 0, hour = 0, min = 0, sec = 0, wday = 0, yday = 0, offset = 0 } end
-    local seconds = floor((instant + offset) / 1000)
-    local days, second = seconds // 86400, seconds % 86400
-    local shifted = days + 719468
-    local of_era = shifted % 146097
-    local year = (of_era - of_era // 1460 + of_era // 36524 - of_era // 146096) // 365
-    local of_year = of_era - (365 * year + year // 4 - year // 100)
-    local month = (5 * of_year + 2) // 153
-    local day = of_year - (153 * month + 2) // 5 + 1
-    year = year + shifted // 146097 * 400 + (month < 10 and 0 or 1)
-    return { year = year, month = (month + 2) % 12, day = day, hour = second // 3600, min = second // 60 % 60, sec = second % 60,
-        wday = (days + 4) % 7, yday = days - day_number(year, 0), offset = offset }
-end
--- `new Date(year, month, day, 0, 0, seconds)`.
-local function local_instant(year, month, day, seconds)
-    if year >= 0 and year <= 99 then year = year + 1900 end
-    local written = (day_number(year, month) + day - 1) * day_ms + seconds * 1000.0
-    if written > 8.65e15 or written < -8.65e15 then return 0 / 0 end
-    return date('instant', written)
-end
-local function offset_at(instant) return instant == instant and date('offset', instant) or 0 end
--- The offsets of a year's January and July, the larger one first.
-local function year_offsets(year)
-    local january, july = offset_at(local_instant(year, 0, 1, 0)), offset_at(local_instant(year, 6, 1, 0))
-    if january < july then return july, january end
-    return january, july
-end
-local function local_time(instant)
-    local tm = broken_down(instant, offset_at(instant))
-    local summer, winter = year_offsets(tm.year)
-    tm.isdst = summer ~= winter and tm.offset == summer
-    return tm
-end
-local function set_fields(target, tm)
-    target.year, target.month, target.day = tm.year, tm.month + 1, tm.day
-    target.hour, target.min, target.sec = tm.hour, tm.min, tm.sec
-    target.yday, target.wday, target.isdst = tm.yday + 1, tm.wday + 1, tm.isdst
-end
-
-local function padded(value, width, fill)
-    local text = tostring(value)
-    return rep(fill or '0', width - #text) .. text
-end
--- The Monday that starts the first ISO week of a year.
-local function first_week(year)
-    local fourth = day_number(year, 0) + 3
-    return fourth - (fourth + 3) % 7
-end
-local function week_year(tm)
-    local day = day_number(tm.year, 0) + tm.yday
-    if day < first_week(tm.year) then return tm.year - 1 end
-    return day < first_week(tm.year + 1) and tm.year or tm.year + 1
-end
-local months = { 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December' }
-local weekdays = { 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday' }
--- The conversions of Emscripten's `strftime`, which has its own readings of `%z` and `%Ec`. A string holds other conversions.
-local conversions = {
-    a = function(tm) return sub(weekdays[tm.wday + 1], 1, 3) end,
-    A = function(tm) return weekdays[tm.wday + 1] end,
-    b = function(tm) return sub(months[tm.month + 1], 1, 3) end,
-    B = function(tm) return months[tm.month + 1] end,
-    c = '%a %b %d %H:%M:%S %Y', D = '%m/%d/%y', F = '%Y-%m-%d', h = '%b', r = '%I:%M:%S %p', R = '%H:%M', T = '%H:%M:%S',
-    x = '%m/%d/%y', X = '%H:%M:%S',
-    C = function(tm) return padded(tm.year // 100, 2) end,
-    d = function(tm) return padded(tm.day, 2) end,
-    e = function(tm) return padded(tm.day, 2, ' ') end,
-    g = function(tm) return sub(tostring(week_year(tm)), 3) end,
-    G = week_year,
-    H = function(tm) return padded(tm.hour, 2) end,
-    I = function(tm) return padded((tm.hour + 11) % 12 + 1, 2) end,
-    j = function(tm) return padded(tm.yday + 1, 3) end,
-    m = function(tm) return padded(tm.month + 1, 2) end,
-    M = function(tm) return padded(tm.min, 2) end,
-    n = function() return '\n' end,
-    p = function(tm) return tm.hour < 12 and 'AM' or 'PM' end,
-    S = function(tm) return padded(tm.sec, 2) end,
-    t = function() return '\t' end,
-    u = function(tm) return tm.wday == 0 and 7 or tm.wday end,
-    U = function(tm) return padded((tm.yday + 7 - tm.wday) // 7, 2) end,
-    V = function(tm)
-        return padded((day_number(tm.year, 0) + tm.yday - first_week(week_year(tm))) // 7 + 1, 2)
-    end,
-    w = function(tm) return tm.wday end,
-    W = function(tm) return padded((tm.yday + 7 - (tm.wday + 6) % 7) // 7, 2) end,
-    y = function(tm) return sub(tostring(tm.year), 3) end,
-    Y = function(tm) return tm.year end,
-    z = function(tm)
-        local minutes = floor(tm.offset / 60000)
-        local size = minutes < 0 and -minutes or minutes
-        return (minutes < 0 and '-' or '+') .. sub('0000' .. size * 100 // 60 + size % 60, -4)
-    end,
-    Z = function() return 'GMT' end,
-    ['%'] = function() return '%' end,
-    Ec = function() return '%c' end,
-}
-for modifier, options in next, { E = 'CxXyY', O = 'deHImMSuUVwWy' } do
-    for option in gmatch(options, '.') do conversions[modifier .. option] = conversions[option] end
-end
-local function converted(tm, conversion)
-    if type(conversion) == 'function' then return conversion(tm) end
-    return (gsub(conversion, '%%(%a)', function(option) return converted(tm, conversions[option]) end))
-end
-
-os = {
-    clock = elapsed,
-    time = function(parts)
-        if parts == nil then return now() end
-        if type(parts) ~= 'table' then bad_argument(1, 'time', 'table expected, got ' .. type(parts)) end
-        local function field(name, default, delta)
-            local value = parts[name]
-            local number = tointeger(tonumber(value))
-            if not number then
-                if value ~= nil then error("field '" .. name .. "' is not an integer", 3) end
-                return default or error("field '" .. name .. "' missing in date table", 3)
-            end
-            if number - delta > 2147483647 or number < delta - 2147483648 then error("field '" .. name .. "' is out-of-bound", 3) end
-            return number
-        end
-        local year, month, day = field('year', nil, 1900), field('month', nil, 1), field('day', nil, 0)
-        local hour, minute, second, isdst = field('hour', 12, 0), field('min', 0, 0), field('sec', 0, 0), parts.isdst
-        local instant = local_instant(year, month - 1, day, hour * 3600 + minute * 60 + second)
-        local tm = local_time(instant)
-        if isdst ~= nil then
-            isdst = not not isdst
-            local summer, winter = year_offsets(tm.year)
-            if isdst ~= (tm.offset == summer) then
-                instant = instant + tm.offset - (isdst and summer or winter)
-                tm = local_time(instant)
-            end
-            tm.isdst = isdst
-        end
-        set_fields(parts, tm)
-        if instant ~= instant or instant == -1000 then error('time result cannot be represented in this installation', 2) end
-        return floor(instant / 1000)
-    end,
-    date = function(...)
-        local count, format, time = select('#', ...), ...
-        if format == nil then format = '%c'
-        elseif type(format) == 'number' then format = tostring(format)
-        elseif type(format) ~= 'string' then bad_argument(1, 'date', 'string expected, got ' .. type(format)) end
-        time = time == nil and now() or checked_integer(time, count, 2, 'date')
-        local instant = time * 1000.0
-        if instant > 8.64e15 or instant < -8.64e15 then instant = 0 / 0 end
-        local tm
-        if sub(format, 1, 1) == '!' then
-            format, tm = sub(format, 2), broken_down(instant, 0)
-            tm.isdst = false
-        else
-            tm = local_time(instant)
-        end
-        if format == '*t' then
-            local parts = {}
-            set_fields(parts, tm)
-            return parts
-        end
-        local parts, count, at = {}, 0, 1
-        while true do
-            local start = find(format, '%', at, true)
-            parts[count + 1] = sub(format, at, (start or 0) - 1)
-            if not start then return concat(parts) end
-            local option = sub(format, start + 1, start + 1)
-            if option == 'E' or option == 'O' then option = sub(format, start + 1, start + 2) end
-            local conversion = conversions[option]
-            if not conversion then bad_argument(1, 'date', "invalid conversion specifier '%" .. sub(format, start + 1) .. "'") end
-            parts[count + 2] = converted(tm, conversion)
-            count, at = count + 2, start + 1 + #option
-        end
-    end,
-    difftime = function(...)
-        local count, left, right = select('#', ...), ...
-        return checked_integer(left, count, 1, 'difftime') - checked_integer(right, count, 2, 'difftime') + 0.0
-    end,
-}
-
--- Output goes where `print` writes.
-local output = {}
-local function write(first, ...)
-    for index = 1, select('#', ...) do
-        local kind = type((select(index, ...)))
-        if kind ~= 'string' and kind ~= 'number' then bad_argument(index, 'write', 'string expected, got ' .. kind) end
-    end
-    return first
-end
-output.write = function(...) return write(...) end
-output.flush = function() return output end
-io = { stdout = output, stderr = output, write = function(...) return write(output, ...) end }
-
-debug = {
-    traceback = function(...)
-        local message, level = ...
-        if type(message) == 'thread' then message, level = select(2, ...) end
-        if message ~= nil and type(message) ~= 'string' and type(message) ~= 'number' then return message end
-        local trace = traceback((tointeger(tonumber(level)) or 1) + 1)
-        return message == nil and trace or message .. '\n' .. trace
-    end,
-}
+os, io, debug, package = unsupported('os'), unsupported('io'), unsupported('debug'), unsupported('package')
+dofile = function() decline('lua-std:dofile') end
+loadfile = function() decline('lua-std:loadfile') end
 -- Text-only chunks: raise Lua's error for a function it cannot dump.
 string.dump = function() error('unable to dump given function', 0) end
-
--- The memory limit needs the collector, so only its reports follow the other options.
+-- Only a full collection returns the same here as in Wasmoon's heap.
 local collect = collectgarbage
-local collector = { mode = 'incremental', running = true, setpause = 200, setstepmul = 100 }
-collectgarbage = function(option, value)
-    if option == nil or option == 'collect' then return collect('collect') end
-    if option == 'count' then return used_memory() / 1024 end
-    if option == 'step' then collect('collect') return true end
-    if option == 'isrunning' then return collector.running end
-    if option == 'stop' or option == 'restart' then
-        collector.running = option == 'restart'
-        return 0
-    end
-    if option == 'incremental' or option == 'generational' then
-        local previous = collector.mode
-        collector.mode = option
-        return previous
-    end
-    if option == 'setpause' or option == 'setstepmul' then
-        local previous = collector[option]
-        -- Lua keeps a quarter of the value.
-        collector[option] = (tointeger(tonumber(value)) or 0) // 4 * 4
-        return previous
-    end
-    if type(option) ~= 'string' then bad_argument(1, 'collectgarbage', 'string expected, got ' .. type(option)) end
-    bad_argument(1, 'collectgarbage', "invalid option '" .. option .. "'")
+collectgarbage = function(option, ...)
+    if option ~= nil and option ~= 'collect' then decline('lua-std:collectgarbage') end
+    return collect('collect')
 end
 
--- The files Wasmoon mounts are the only ones.
-local function mounted(name) return type(name) == 'string' and loaders[gsub(name, '%.lua$', '')] end
-loadfile = function(name)
-    local loader = mounted(name)
-    if loader then return loader end
-    return nil, 'cannot open ' .. tostring(name) .. ': No such file or directory'
-end
-dofile = function(name)
-    local loader, message = loadfile(name)
-    if not loader then error(message, 0) end
-    return loader()
-end
-local loaded = { _G = _G, coroutine = coroutine, debug = debug, io = io, math = math, os = os, string = string, table = table, utf8 = utf8 }
-local preload = {}
-package = { loaded = loaded, preload = preload, path = './?.lua', cpath = '' }
-loaded.package = package
+-- The files Wasmoon mounts; the standard `require` would search the file system for any other name.
+local loaded = {}
 require = function(name)
-    if type(name) == 'number' then name = tostring(name) end
-    if type(name) ~= 'string' then bad_argument(1, 'require', 'string expected, got ' .. type(name)) end
-    if loaded[name] then return loaded[name] end
-    local loader = preload[name] or loaders[name]
-    if not loader then
-        error("module '" .. name .. "' not found:\n\tno field package.preload['" .. name .. "']\n\tno file './" .. gsub(name, '%.', '/') .. ".lua'", 2)
+    local loader = type(name) == 'string' and loaders[name]
+    if not loader then decline('lua-std:require') end
+    if loaded[name] == nil then
+        local module = loader(name)
+        if loaded[name] == nil then loaded[name] = module == nil or module end
     end
-    local module = loader(name)
-    if module ~= nil then loaded[name] = module elseif loaded[name] == nil then loaded[name] = true end
     return loaded[name]
 end
 
@@ -621,7 +365,6 @@ end
 
 local function host_promise(value, rejected)
     if not rejected then return wrap(resolved(value)) end
-    if rejected == 'error' then value = make_error(value) end
     local record = new_record()
     settle(record, 'rejected', value)
     return wrap(record)
@@ -645,13 +388,6 @@ local function interaction(id)
     return wrap(record)
 end
 
--- A table the host built holds a JS array, or an object by its field names.
-local function from_host(value)
-    if type(value) ~= 'table' then return end
-    if type(next(value)) == 'string' then js_objects[value] = true else js_arrays[value] = #value end
-    for _, item in next, value do from_host(item) end
-end
-
 -- Wait for a reply or the earliest timer, equal timers in start order.
 local function run_pending()
     local earliest
@@ -668,7 +404,7 @@ local function run_pending()
         if not record then decline('lua-host-reply') end
         interactions[id] = nil
         if rejected == 'error' then value = make_error(value) end
-        from_host(value)
+        if type(value) == 'table' then js_arrays[value] = #value end
         settle(record, rejected and 'rejected' or 'fulfilled', value)
     else
         timers[earliest] = nil

@@ -43,7 +43,7 @@ pub(in crate::native_generation) fn resolve_summary(snapshot: &PreparationSnapsh
 
 // Reopening a proposed suffix must still consider the full-history plan.
 pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    summary_plan(snapshot, db, "", true).is_ok_and(|plan| plan.defers_schema())
+    summary_plan(snapshot, db, "", true).is_ok_and(|plan| plan.targets.iter().any(|target| target.deferred_schema))
 }
 
 fn summary_plan(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, full: bool) -> Result<AuxPlan, PreparationError> {

@@ -1099,6 +1099,8 @@ export class SaveCoordinator {
         }
     }
     private activePausedWriteToken: PersistentMutationToken | null = null
+    /** Edits since the pause began that change nothing but chat variables. */
+    private pausedVariableEdits = 0
     private activatedLibraryGuardOwner: symbol | null = null
     private selectedConversationTransitionActive = false
     private persistenceWasBusy = false
@@ -1644,7 +1646,7 @@ export class SaveCoordinator {
         const windowed = this.windowedCharacterBaseline?.authority
         if (windowed?.overlay && event.sessionToken === windowed.sessionToken &&
             event.characterId === windowed.characterId && event.conversationId === windowed.conversationId) {
-            this.markPersistentDataDirty(estimatedBytes)
+            this.markConversationDirty(event, estimatedBytes)
             this.windowedDirtySince ??= this.currentTime()
             try { this.dependencies.onConversationMutationRecorded?.(event) }
             catch (error) { this.reportBackgroundError(error) }
@@ -1653,7 +1655,7 @@ export class SaveCoordinator {
 
         const { conversation, ...evidence } = event
         const detached = { ...safeStructuredClone(evidence), conversation: cloneOwnPropertiesExcept(conversation, 'message') }
-        this.markPersistentDataDirty(estimatedBytes)
+        this.markConversationDirty(event, estimatedBytes)
         const newest = this.pendingConversationMutations.at(-1)
         if (!newest || !foldConversationMutation(newest, detached, [detached.sessionVersion])) {
             this.pendingConversationMutations.push({
@@ -1665,6 +1667,11 @@ export class SaveCoordinator {
         }
         try { this.dependencies.onConversationMutationRecorded?.(detached) }
         catch (error) { this.reportBackgroundError(error) }
+    }
+
+    private markConversationDirty(event: ActiveConversationMutationEvent, estimatedBytes: number): void {
+        this.markPersistentDataDirty(estimatedBytes)
+        if (recordedConversationWrite(event).variablesOnly) this.pausedVariableEdits++
     }
 
     /** Folds adjacent uncaptured entries, so retries after a failed save do not pile up entries. */
@@ -6264,6 +6271,7 @@ export class SaveCoordinator {
             await this.flushIterations(reason, false)
             const token = { revision: this.revision, mutationGeneration: this.dirtyGeneration }
             this.activePausedWriteToken = token
+            this.pausedVariableEdits = 0
             try {
                 return await operation(token)
             } catch (error) {
@@ -6292,10 +6300,11 @@ export class SaveCoordinator {
         if (this.activePausedWriteToken !== token) throw new PersistentMutationFencedError()
     }
 
+    /** Chat variables may change under a preparation, as under the running send: native merges them by name. */
     assertNativeGenerationPreparationCurrent(token: PersistentMutationToken): void {
         this.assertPersistentMutationAllowed()
         this.assertPausedPersistentWrites(token)
-        if (token.revision !== this.revision || token.mutationGeneration !== this.dirtyGeneration) {
+        if (token.revision !== this.revision || token.mutationGeneration + this.pausedVariableEdits !== this.dirtyGeneration) {
             throw new PersistentMutationFencedError()
         }
     }

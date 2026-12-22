@@ -7,7 +7,6 @@ use crate::render_display_cbs::history::History;
 use crate::render_display_cbs::{complete_history, DisplayCbs, DisplayHost, DisplayPrepared, DisplayRecords, DisplayRow};
 use crate::script_records;
 use risunest_cbs_experimental::cbs::processor::HistoryRead;
-use risunest_ir::clock::LocalDate;
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::stage::{CbsConditions, ConversationRead, Effect, HostReply, HostRequest, LuaReply, LuaView, PageCall, ScopedTextProcessor,
     ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step, TextContext, TextOutput, TextProcessor, TextScope, TextVariables,
@@ -528,10 +527,6 @@ impl<R: Rng + Send + Clone> LiveText<R> {
         Ok(self.input.conversation.get(b"message", budget)?.unwrap_or(&Value::Undefined).stored_list())
     }
 
-    fn len(&self, budget: &Budget) -> Result<usize, StageError> {
-        match self.cbs.history() { Some(history) => Ok(history.len()), None => Ok(self.messages(budget)?.len()) }
-    }
-
     // Whether the display goes on without the step that failed: no other engine displays a row that loads what it reads.
     fn leaves_out(&self, error: &StageError) -> bool { self.latest.is_some() && !matches!(error, StageError::Cancelled) }
 
@@ -613,21 +608,25 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
     pub(crate) fn start(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget)
         -> Result<Step<DisplayScriptOutput>, StageError> {
         let live = self.runner.processor();
-        let count = live.len(budget)?;
-        let (chat_index, role) = match row {
-            DisplayScriptRow::Greeting => (-1, Some(Text::from_str("char", budget)?)),
-            DisplayScriptRow::Stored(index) if index < count => {
-                let role = |row: &Value| row.get(b"role", budget)?.unwrap_or(&Value::Undefined).stored_text(budget);
-                let role = match live.cbs.history() {
-                    Some(history) => role(&history.value(index, budget)?)?,
-                    None => role(&live.messages(budget)?[index])?,
-                };
-                (index as i64, role)
-            }
+        let mut history = live.cbs.history().cloned();
+        // A reply that no record holds yet is the last message while its pass runs.
+        if let (DisplayScriptRow::Transient(message), Some(history)) = (row, &mut history) { history.push(message, budget)?; }
+        let count = match &history { Some(history) => history.len(), None => live.messages(budget)?.len() };
+        let index = match row {
+            DisplayScriptRow::Greeting => None,
+            DisplayScriptRow::Stored(index) if index < count => Some(index),
+            DisplayScriptRow::Transient(_) if history.is_some() => count.checked_sub(1),
             _ => return Err(StageError::Invalid("display-row".into())),
         };
-        if let Some(history) = live.cbs.history().cloned() {
-            live.cbs.set_history(history, usize::try_from(chat_index).ok());
+        let role = |row: &Value| row.get(b"role", budget)?.unwrap_or(&Value::Undefined).stored_text(budget);
+        let role = match (index, &history) {
+            (None, _) => Some(Text::from_str("char", budget)?),
+            (Some(index), Some(history)) => role(&history.value(index, budget)?)?,
+            (Some(index), None) => role(&live.messages(budget)?[index])?,
+        };
+        let chat_index = index.map_or(-1, |index| index as i64);
+        if let Some(history) = history {
+            live.cbs.set_history(history, index);
             live.latest = Some(text.copy(budget)?);
         }
         if !self.runner.set_message_count(Some(count)) { return Err(StageError::Invalid("script-runner-busy".into())); }
@@ -968,7 +967,6 @@ impl ScopedTextProcessor for ListenerCbs {
         let mut variables = ObservedVariables { variables: scope.variables, observe: &self.observe };
         (&mut self.cbs).process_scoped(input, context, TextScope { variables: &mut variables, trigger_id: scope.trigger_id }, budget)
     }
-    fn local_date(&self) -> Option<&dyn LocalDate> { self.cbs.local_date() }
 }
 
 /// Where a pass runs its row's Lua listeners.
@@ -1230,17 +1228,6 @@ impl DisplayPass {
     }
 
     pub(crate) fn take_reads(&mut self) -> WireReads { DisplayReads::take(&self.reads) }
-
-    pub(crate) fn transient_text(&mut self, budget: &Budget) -> Result<Option<Text>, StageError> {
-        let PassKind::Capture { scripts, .. } = &mut self.kind else { return Ok(None) };
-        let processor = scripts.runner.processor();
-        if let (Some(stored), Some(history)) = (&scripts.history, processor.cbs.history()) {
-            if history.len() == stored.len() { return Ok(None); }
-            return Ok(history.value(stored.len(), budget)?.get(b"data", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?);
-        }
-        let Some(message) = processor.messages.get(scripts.stored) else { return Ok(None) };
-        Ok(message.get(b"data", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?)
-    }
 
     pub(crate) fn replace_history(&mut self, messages: Vec<Value>, prepared: DisplayPrepared) {
         if let PassKind::Capture { scripts, .. } = &mut self.kind {

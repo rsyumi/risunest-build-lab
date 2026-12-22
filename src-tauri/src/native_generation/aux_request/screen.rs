@@ -35,7 +35,12 @@ fn screen_triggers(triggers: &[Value], standalone: bool) -> Result<bool, Prepara
             if !standalone || lua { return Err(unsupported("triggers")); }
             edits |= !effects.is_empty();
         }
-        if lua && effects.len() > 1 { return Err(unsupported("triggers")); }
+        if lua {
+            if effects.len() > 1 { return Err(unsupported("triggers")); }
+            if super::lua_admission::has_request_listener(effects[0]["code"].as_str().unwrap_or_default()) {
+                return Err(unsupported("lua-edit-request"));
+            }
+        }
     }
     Ok(edits)
 }
@@ -45,7 +50,7 @@ pub(in crate::native_generation) fn screen_request(snapshot: &PreparationSnapsho
 }
 
 pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
-    prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
+    prepare::plugin_participation(db, snapshot.host.as_ref(), false)?;
     // A page request states its tools itself and is never offered those of the conversation's MCP modules.
     if !standalone && snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));

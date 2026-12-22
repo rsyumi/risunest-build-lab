@@ -8,6 +8,8 @@ export const interactionConversationId = 'synthetic-interaction-chat'
 export async function bootChatInteractionApp(options: {
     realChat?: boolean
     messageCount?: number
+    messages?: Message[]
+    root?: Partial<Database>
     hypaV3?: boolean
     hypaV3Summary?: boolean
     escapeOutput?: boolean
@@ -40,7 +42,7 @@ export async function bootChatInteractionApp(options: {
     vi.useRealTimers()
     resetChatMountProbe()
 
-    const messages: Message[] = Array.from({ length: options.messageCount ?? 5000 }, (_, index) => ({
+    const messages: Message[] = options.messages ?? Array.from({ length: options.messageCount ?? 5000 }, (_, index) => ({
         role: index % 2 ? 'char' : 'user', data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
     }))
     const owner = {
@@ -65,7 +67,7 @@ export async function bootChatInteractionApp(options: {
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
         characters: seededCharacters, characterOrder: seededCharacters.map(value => value.chaId), streamingDisplayOptimizationMode: 'balanced',
-        ...(options.hypaV3 ? { hypaV3: true } : {}),
+        ...(options.hypaV3 ? { hypaV3: true } : {}), ...options.root,
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()

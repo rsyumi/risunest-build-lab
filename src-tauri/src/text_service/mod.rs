@@ -4,6 +4,7 @@
 //! message edits come back in order and the page applies the ones its caller wants.
 
 mod cbs;
+mod chat_template;
 pub(crate) mod display;
 mod lore;
 mod markdown;
@@ -70,14 +71,15 @@ pub struct MessageTime {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct TextFailure {
     /// `stale` for a pinned revision the store has left, `missing` for a record that is not stored, `unsupported` for a
-    /// text the engine declines, `limit` for one past the resource limits, and `failed`.
+    /// text the engine declines, `limit` for one past the resource limits, `rejected` for a chat template that throws, with
+    /// its message, and `failed`.
     code: &'static str,
     name: Option<String>,
 }
 
 impl CommandFailure for TextFailure {
     fn code(&self) -> Cow<'_, str> { Cow::Borrowed(self.code) }
-    fn expected(&self) -> bool { matches!(self.code, "stale" | "missing") }
+    fn expected(&self) -> bool { matches!(self.code, "stale" | "missing" | "rejected") }
 }
 
 impl From<DisplayReadError> for TextFailure {
@@ -169,6 +171,14 @@ pub async fn text_lore(mut app: tauri::AppHandle, request: Box<lore::TextLoreReq
 }
 
 #[tauri::command]
+pub async fn text_chat_template(request: Box<chat_template::TextChatTemplateRequest>) -> Result<WireText, TextFailure> {
+    logged_without_detail("text_chat_template", on_text_thread(move || {
+        let budget = Budget::new(limits(), Arc::new(AtomicBool::new(false))).map_err(|error| DisplayReadError::from(StageError::from(error)))?;
+        chat_template::render(&request, &budget)
+    }).await)
+}
+
+#[tauri::command]
 pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Result<Vec<markdown::RenderedMarkdown>, TextFailure> {
     logged_without_detail("text_markdown", on_text_thread(move || {
         attempt(true, |budget| Ok(markdown::render(&request, budget)?))
@@ -178,4 +188,4 @@ pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Resul
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

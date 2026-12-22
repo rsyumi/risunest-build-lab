@@ -749,7 +749,7 @@ async fn streaming_previews_skip_display_listeners() {
         "type": "triggerlua", "code": "listenEdit('editDisplay', function(id, value) return 'display only' end)"
     }] }]);
     let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
-        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "editDisplay": 1, "replacerBeforeRequest": 0,
+        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "replacerBeforeRequest": 0,
             "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
     let harness = setup(&root, &preset, &character);
     let before = harness.stored().await;

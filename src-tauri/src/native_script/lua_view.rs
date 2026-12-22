@@ -12,7 +12,7 @@ use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
-use risunest_native_lua_experimental::{DateRead, Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
+use risunest_native_lua_experimental::{Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
@@ -266,8 +266,6 @@ pub(super) trait Conversation {
     }
     fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
-    /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
-    fn date(&self, _read: DateRead) -> Option<f64> { None }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
     fn length(&self) -> Result<i64, String>;
     fn first_loaded_index(&self) -> i64 { 0 }
@@ -1269,16 +1267,6 @@ impl Conversation for Overlay {
 
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
         process_persona(self, budget)
-    }
-
-    fn date(&self, read: DateRead) -> Option<f64> {
-        let processor = self.processor.as_ref()?.borrow();
-        let date = processor.local_date()?;
-        match read {
-            DateRead::Now => Some(date.now_ms()),
-            DateRead::Offset(instant) => date.offset(instant),
-            DateRead::Instant(local) => date.instant(local),
-        }
     }
 
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String> {

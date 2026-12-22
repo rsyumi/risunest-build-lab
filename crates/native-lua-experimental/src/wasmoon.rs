@@ -1,8 +1,8 @@
 //! The main-thread Wasmoon engine profile: its injected globals, the JS string crossing and the listener and handler
 //! entries.
-use super::{HostValue, InteractionReply, ValueLimits};
+use super::{InteractionReply, ValueLimits};
 use mlua::{ffi, Function, Lua, MultiValue, TerminalReason, Value};
-use std::{cell::RefCell, ffi::c_int, rc::Rc, sync::OnceLock, time::Instant};
+use std::{cell::RefCell, ffi::c_int, rc::Rc};
 
 const PRELUDE: &str = include_str!("wasmoon_prelude.lua");
 const LABEL_BYTES: usize = 96;
@@ -97,14 +97,8 @@ pub(super) fn is_memory_error(error: &mlua::Error) -> bool {
     }
 }
 
-/// `os.clock()`: the seconds since its first call in the process, as every engine of the page shares one Wasm module.
-fn elapsed() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as f64 / 1000.0
-}
-
 pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<std::cell::Cell<usize>>,
-    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function, read_date: Function) -> mlua::Result<Profile> {
+    panicked: &Rc<std::cell::Cell<bool>>, modules: &[(&str, &str)], wait_until: Function) -> mlua::Result<Profile> {
     let decline_slot = slot.clone();
     let decline_panicked = panicked.clone();
     let decline = lua.create_function(move |lua, label: mlua::LuaString| -> mlua::Result<()> {
@@ -134,14 +128,10 @@ pub(super) fn install(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, entry: &Rc<
         Value::Error(error) => is_memory_error(error),
         _ => false,
     })))?;
-    let clock = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(elapsed()))?;
-    let traceback = lua.create_function(|lua, level: i64| lua.traceback(None, usize::try_from(level).unwrap_or(0)))?;
-    let used_memory = lua.create_function(|lua, ()| Ok(lua.used_memory() as f64))?;
     let loaders = lua.create_table()?;
     for (name, source) in modules { loaders.raw_set(*name, lua.load(*source).set_name(format!("@{name}.lua")).into_function()?)?; }
     let (listen, handle, host_promise, timer, interaction) = lua.load(PRELUDE).set_name("wasmoon")
-        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until,
-            read_date, clock, traceback, used_memory))?;
+        .call::<(Function, Function, Function, Function, Function)>((make, create, array, js_text, decline, is_entry, memory, loaders, wait_until))?;
     let null=lua.globals().raw_get::<mlua::AnyUserData>("null")?;
     Ok(Profile { listen, handle, host_promise, timer, interaction, null })
 }
@@ -166,10 +156,6 @@ pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, l
     -> mlua::Result<(Option<u32>, Value, Option<&'static str>)> {
     let limit = || decline_error(lua, slot, b"lua-host-limit");
     let mut room = limits.utf8_bytes;
-    if let InteractionReply::Value(id, value) = reply {
-        let mut room = limits;
-        return Ok((Some(id), host_value(lua, value, &mut room, &limit)?, None));
-    }
     let mut text = |units: Vec<u16>| {
         let bytes = js_string_bytes(&units);
         room = room.checked_sub(bytes.len()).ok_or_else(limit)?;
@@ -189,33 +175,8 @@ pub(super) fn interaction_reply(lua: &Lua, slot: &Rc<RefCell<Option<String>>>, l
         }
         InteractionReply::Rejected(id, message) => (Some(id), text(message)?, Some("value")),
         InteractionReply::Error(id, message) => (Some(id), text(message)?, Some("error")),
-        InteractionReply::Value(..) => unreachable!("a value has returned"),
         InteractionReply::Timer => (None, Value::Nil, None),
         InteractionReply::Cancelled => unreachable!("a cancelled wait retires the VM"),
-    })
-}
-
-fn host_value(lua: &Lua, value: HostValue, room: &mut ValueLimits, limit: &impl Fn() -> mlua::Error) -> mlua::Result<Value> {
-    room.nodes = room.nodes.checked_sub(1).ok_or_else(limit)?;
-    Ok(match value {
-        HostValue::Boolean(value) => Value::Boolean(value),
-        HostValue::Text(units) => {
-            let bytes = js_string_bytes(&units);
-            room.utf8_bytes = room.utf8_bytes.checked_sub(bytes.len()).ok_or_else(limit)?;
-            Value::String(lua.create_string(bytes)?)
-        }
-        HostValue::List(items) => {
-            let table = lua.create_table()?;
-            for (index, item) in items.into_iter().enumerate() {
-                table.raw_set(index + 1, host_value(lua, item, room, limit)?)?;
-            }
-            Value::Table(table)
-        }
-        HostValue::Fields(fields) => {
-            let table = lua.create_table()?;
-            for (name, value) in fields { table.raw_set(name, host_value(lua, value, room, limit)?)?; }
-            Value::Table(table)
-        }
     })
 }
 
