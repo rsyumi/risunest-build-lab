@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
     import { Template } from '@huggingface/jinja';
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     let input = $state("");
@@ -23,7 +22,7 @@
         } catch (e) {
             //log error stack of e
             console.error(e.stack);
-            output = `${language.error}: ${e}`
+            output = `Error: ${e}`
         }
     }
 </script>
@@ -34,10 +33,10 @@
 
 <TextAreaInput onInput={onInput} bind:value={input} />
 
-<span class="text-textcolor text-lg">{language.editorText.data} (JSON)</span>
+<span class="text-textcolor text-lg">Data (JSON)</span>
 
 <TextAreaInput onInput={onInput} bind:value={json} />
 
-<span class="text-textcolor text-lg">{language.editorText.result}</span>
+<span class="text-textcolor text-lg">Result</span>
 
 <TextAreaInput value={output} />

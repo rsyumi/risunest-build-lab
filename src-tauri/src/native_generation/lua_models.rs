@@ -1,0 +1,243 @@
+//! The model calls of card and module Lua (`LLM`, `axLLM`, `simpleLLM`): what a send or a press needs for them before it
+//! starts, and the calls themselves.
+
+use super::{aux_request::{self, AuxPlan, Overrides}, host_port::HostPort, inlay_read,
+    inputs::{effective_settings, unsupported, PreparationError, PreparationSnapshot}, lua_admission::Served, memory_http::Operation,
+    ollama_decode::{CancelOrigin, Cancellation}, ollama_transport::TransportLimits, owner::{OutputLua, OwnerHost},
+    preparation_effects::saved_text, preparation_owner::{self, AuxConfig, OwnerError}, prepare};
+use crate::native_script::lua_thread::{HostAnswer, ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
+use futures::{future::LocalBoxFuture, FutureExt};
+use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage};
+use risunest_ir::stage::{HostReply, InlayAnswer, InlayMedia, StageError, SubRequest};
+use risunest_ir::{json, provider::OutputShape, Budget, OwnedVec, Text, Value as Ir};
+use risunest_native_lua_experimental::HostValue;
+use serde_json::Value;
+use std::{borrow::Cow, cell::OnceCell, future::Future, pin::Pin, rc::Rc, sync::Arc, task::{Context, Poll}};
+
+type Answer = Result<HostAnswer, StageError>;
+
+/// The models a script's calls can reach.
+#[derive(Debug, Default)]
+pub(super) struct Models { modes: Vec<&'static str>, streaming: bool }
+
+impl Models {
+    pub(super) fn is_empty(&self) -> bool { self.modes.is_empty() }
+
+    /// A call of `LLM` or `simpleLLM` in `source`.
+    pub(super) fn chat(&mut self, source: &str) { self.add("model", source); }
+
+    /// A call of `axLLM` in `source`, whose options name the model by one of the mode names.
+    pub(super) fn auxiliary(&mut self, source: &str) {
+        for mode in AUXILIARY_MODES {
+            if mode == "otherAx" || ['"', '\''].iter().any(|quote| source.contains(&format!("{quote}{mode}{quote}"))) {
+                self.add(mode, source);
+            }
+        }
+    }
+
+    fn add(&mut self, mode: &'static str, source: &str) {
+        if !self.modes.contains(&mode) { self.modes.push(mode); }
+        self.streaming |= source.contains("streaming");
+    }
+}
+
+fn plan(snapshot: &PreparationSnapshot, db: &Value, mode: &'static str, streaming: bool, user_agent: &str) -> Result<AuxPlan, PreparationError> {
+    let options = Overrides { no_multi_gen: true, use_streaming: streaming, force_streaming: streaming, ..Default::default() };
+    let plan = aux_request::resolve_script(mode, options, snapshot, db, snapshot.host.as_ref(), user_agent)?;
+    // The request is sent without a schema that is rendered from the conversation.
+    if plan.defers_schema() { return Err(unsupported("jsonSchema")); }
+    Ok(plan)
+}
+
+/// Refuses what no call of `models` can send, and returns whether a call needs the page.
+pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<bool, PreparationError> {
+    if models.is_empty() { return Ok(false); }
+    let db = effective_settings(snapshot)?;
+    aux_request::screen_request(snapshot, &db, budget)?;
+    let mut page = false;
+    for mode in &models.modes {
+        page |= plan(snapshot, &db, mode, false, "")?.needs_plugin_port();
+        if models.streaming { page |= plan(snapshot, &db, mode, true, "")?.needs_plugin_port(); }
+    }
+    Ok(page)
+}
+
+/// [`admit`] for calls after the reply, which cannot use the page.
+pub(super) fn admit_output(models: &Models, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<(), PreparationError> {
+    if admit(models, snapshot, budget)? { Err(unsupported("plugins")) } else { Ok(()) }
+}
+
+/// What a model call uses of the run it belongs to.
+#[derive(Clone, Copy)]
+pub(super) struct ModelHost<'a> {
+    pub host: &'a OwnerHost,
+    pub port: Option<&'a HostPort>,
+    pub lost: Option<&'a (dyn Fn() + Send + Sync)>,
+}
+
+/// One request of a running script. Dropping it ends the request, and takes back a call the page still holds.
+struct Request<'a> { operation: Rc<OnceCell<Operation>>, pending: Option<LocalBoxFuture<'a, Answer>> }
+
+impl Future for Request<'_> {
+    type Output = Answer;
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Answer> {
+        let Some(pending) = &mut self.pending else { return Poll::Pending; };
+        let answer = std::task::ready!(pending.as_mut().poll(context));
+        self.pending = None;
+        Poll::Ready(answer)
+    }
+}
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        let (Some(pending), Some(operation)) = (&mut self.pending, self.operation.get()) else { return; };
+        operation.cancel().cancel_as(CancelOrigin::Owner);
+        let _ = pending.as_mut().now_or_never();
+    }
+}
+
+pub(super) fn serve<'a>(call: ModelCall, snapshot: &'a PreparationSnapshot, host: ModelHost<'a>, budget: &Budget, transport: TransportLimits,
+    cancel: &'a Cancellation, output: Option<&'a OutputLua<'a>>) -> Served<'a> {
+    let planned = || -> Result<(AuxPlan, String), PreparationError> {
+        let db = effective_settings(snapshot)?;
+        aux_request::screen_request(snapshot, &db, budget)?;
+        let plan = plan(snapshot, &db, call.mode, call.streaming, host.host.user_agent())?;
+        if plan.needs_plugin_port() && host.port.is_none() { return Err(unsupported("plugins")); }
+        Ok((plan, prepare::names(snapshot, &db, budget)?.user_name))
+    };
+    let (mut plan, user_name) = match planned() {
+        Ok(planned) => planned,
+        Err(PreparationError::Unsupported(name)) => return Served::Failed(StageError::Unsupported(Cow::Owned(name))),
+        Err(_) => return Served::Failed(StageError::Invalid("lua-model-config".into())),
+    };
+    if let Some(name) = &call.character_name { plan.set_template_names(&saved_text(name), &user_name); }
+    let page = plan.needs_plugin_port();
+    let operation = Rc::new(OnceCell::new());
+    let started = operation.clone();
+    let pending = async move {
+        let operation = preparation_owner::admit(Arc::new(())).map_err(|_| StageError::Limit("lua-model".into()))?;
+        let _ = started.set(operation.clone());
+        request(call, plan, &user_name, host, transport, &operation).await
+    }.boxed_local();
+    let mut request = Request { operation, pending: Some(pending) };
+    let pending = std::future::poll_fn(move |context| {
+        if cancel.is_cancelled() || output.is_some_and(OutputLua::stop_requested) { return Poll::Ready(Err(StageError::Cancelled)); }
+        Pin::new(&mut request).poll(context)
+    }).boxed_local();
+    if page { Served::PagePending(pending) } else { Served::Pending(pending) }
+}
+
+async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHost<'_>, transport: TransportLimits, operation: &Operation) -> Answer {
+    let budget = operation.budget();
+    let mut messages = Vec::with_capacity(call.messages.len());
+    for message in call.messages {
+        match prompt_message(message, host.host, operation).await.map_err(stage_error)? {
+            Ok(message) => messages.push(message),
+            Err(message) => return Ok(HostAnswer::ModelError(message)),
+        }
+    }
+    let request = SubRequest { mode: Text::from_str(call.mode, budget)?, messages, options: Ir::Undefined,
+        collect_plugin_stream: call.form == ModelReplyForm::Json };
+    let mut config = AuxConfig::new(&Text::from_str(user_name, budget)?, plan, budget)?;
+    let reply = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
+        .map_err(stage_error)?;
+    let (success, result) = match reply {
+        HostReply::Llm(Ok(mut output)) if output.texts.len() == 1 => match output.shape {
+            OutputShape::Text => (true, output.texts.pop()),
+            OutputShape::Streamed if call.form == ModelReplyForm::Json => (true, output.texts.pop()),
+            // `simpleLLM` returns the `ReadableStream` itself, which reaches Lua as an empty table.
+            OutputShape::Streamed => (false, None),
+            _ => return Err(StageError::Invalid("lua-model-reply".into())),
+        },
+        HostReply::Llm(Err(failure)) => {
+            let mut text = Text::from_str("Error: ", budget)?;
+            text.append(&failure.sdk_message.ok_or_else(|| StageError::Invalid("lua-model-failure-text".into()))?)?;
+            (false, Some(text))
+        }
+        HostReply::Failed { message } => return Ok(HostAnswer::ModelError(message)),
+        HostReply::Cancelled => return Err(StageError::Cancelled),
+        HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
+        _ => return Err(StageError::Invalid("lua-model-reply".into())),
+    };
+    if call.form == ModelReplyForm::Object {
+        let result = result.map_or(HostValue::List(Vec::new()), |text| HostValue::Text(text.units().collect()));
+        return Ok(HostAnswer::ModelObject { success, result });
+    }
+    let mut answer = Ir::Object(OwnedVec::new(budget)?);
+    answer.define(Text::from_str("success", budget)?, Ir::Bool(success), budget)?;
+    answer.define(Text::from_str("result", budget)?, result.map_or(Ir::Undefined, Ir::Text), budget)?;
+    Ok(HostAnswer::Model(json::stringify(&answer, budget)?.ok_or_else(|| StageError::Invalid("lua-model-reply".into()))?))
+}
+
+/// The message with the inlays it names, as they are stored, or the message of a failed read.
+async fn prompt_message(message: ModelMessage, host: &OwnerHost, operation: &Operation) -> Result<Result<PromptMessage, Text>, OwnerError> {
+    let mut prompt = PromptMessage::new(message.role, message.content);
+    let mut media = Vec::new();
+    for id in message.inlays {
+        let (kind, data, width, height) = match inlay_read::original(id, host.inlays.as_ref(), operation).await? {
+            InlayAnswer::Image { data, width, height } => (MultimodalKind::Image, data, width, height),
+            InlayAnswer::Media { kind: InlayMedia::Audio, data } => (MultimodalKind::Audio, data, None, None),
+            InlayAnswer::Media { kind: InlayMedia::Video, data } => (MultimodalKind::Video, data, None, None),
+            InlayAnswer::Signature { text } => (MultimodalKind::Signature, text, None, None),
+            InlayAnswer::Failed { message } => return Ok(Err(message)),
+            InlayAnswer::Missing | InlayAnswer::Caption { .. } => continue,
+            _ => return Err(StageError::Invalid("lua-model-inlay".into()).into()),
+        };
+        media.push(Multimodal { kind, data: MultimodalData::Inline(data), width, height, extra: Vec::new() });
+    }
+    if !media.is_empty() { prompt.multimodals = Some(media); }
+    Ok(Ok(prompt))
+}
+
+fn stage_error(error: OwnerError) -> StageError {
+    match error {
+        OwnerError::Http(error) => super::memory_retrieval::terminal_failure(error),
+        OwnerError::Stage(error) => error,
+        OwnerError::Join => StageError::Invalid("lua-model-join".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_generation::{aux_request::tests::plugin_capture, cbs::{HostCapture, PluginCapture}, host_port::HostExchange,
+        owner::OwnerLimits, prepare::PREPARATION_LIMITS};
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use risunest_ir::chat::Role;
+    use serde_json::json;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_call_its_script_has_left_gives_the_page_back() {
+        let (_directory, mut store, mut intent) = stored(&database(&json!({"preset":{"subModel":"pluginmodel:::synthetic"}})));
+        let mut capture = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        capture.page_calls = true;
+        capture.plugins = Some(PluginCapture { settled: true, script_providers: plugin_capture("provider").aux_providers, ..Default::default() });
+        intent.host = Some(capture);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+        let (host, port, cancel) = (OwnerHost::new("Synthetic").unwrap(), HostPort::default(), Cancellation::new());
+        let page = uuid::Uuid::new_v4();
+        let (mut asked, mut ended) = (Vec::new(), Vec::new());
+        for _ in 0..2 {
+            let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None,
+                messages: vec![ModelMessage { role: Role::User, content: Text::from_str("Hi.", &budget).unwrap(), inlays: Vec::new() }] };
+            let served = serve(call, &snapshot, ModelHost { host: &host, port: Some(&port), lost: None }, &budget,
+                OwnerLimits::production().transport, &cancel, None);
+            let Served::PagePending(mut answer) = served else { panic!("a plugin model answers on the page") };
+            asked.push(loop {
+                let offer = tokio::select! {
+                    answer = &mut answer => panic!("answered before the page: {answer:?}"),
+                    offer = port.exchange(page, true, None, None, Duration::from_secs(20)) => offer.unwrap(),
+                };
+                match offer {
+                    HostExchange::Call { id, .. } => break id.0,
+                    HostExchange::Cancelled { id } => ended.push(id.0),
+                    other => panic!("expected the plugin's call: {other:?}"),
+                }
+            });
+        }
+        assert_eq!(ended, [asked[0]]);
+        assert_ne!(asked[0], asked[1]);
+    }
+}
