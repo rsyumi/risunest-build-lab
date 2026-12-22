@@ -21,6 +21,7 @@ import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../pl
 import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
 import { registerDisplayRow } from '../process/scriptVariableReads'
 import { writeAuthorNote } from '../authorNotePresets'
+import { characterFormatUpdate } from '../characters'
 import { processMultiCommand } from '../process/command'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
@@ -30,7 +31,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -1534,7 +1535,7 @@ describe('received removal of the selected character or conversation', () => {
     const character = (chaId: string, chats: string[]) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: chats.map(chat) })
 
     async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2'],
-        beforeStartup?: (store: PersistentDataStore) => void, content: object = {}) {
+        beforeStartup?: (store: PersistentDataStore) => void | Promise<void>, content: object = {}) {
         workingSetResidency.setEvictionAllowed(windowed)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
@@ -1552,16 +1553,19 @@ describe('received removal of the selected character or conversation', () => {
         const store = await openStore() as PersistentDataStore
         const { revision } = await store.replaceFromDatabase(initial)
         const selectedId = initial.characters[selected].chaId
-        beforeStartup?.(store)
+        await beforeStartup?.(store)
         setDatabaseLite(projectCompleteScalableWorkingSet(initial, selectedId, revision, new Set([selectedId])))
         selectedCharID.set(selected)
         const saveFailures: unknown[] = []
+        const backgroundErrors: unknown[] = []
         const state = createProductionStateAdapter()
         let conflict: PersistentReceiveConflict | null = null
         const runtime = createPersistentDataRuntime({
             store, state, prepareDatabase: async (value) => value,
+            onBackgroundError: error => { backgroundErrors.push(error) },
             onReceiveConflictChanged: value => { conflict = value },
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
+            nativeGenerationRetry: { attempts: 4, delayMs: 0 },
         })
         await runtime.initializeActiveWorkingSet(getDatabase())
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
@@ -1588,8 +1592,27 @@ describe('received removal of the selected character or conversation', () => {
             }
             await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
         }
-        return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
+        return { store, runtime, receive, saveFailures, backgroundErrors, atProjection, state, openStore, conflict: () => conflict }
     }
+
+    /**
+     * As in the app core, an open receive refuses every commit but its own, which go through the returned function.
+     * So does a kept receive whose records cannot be read.
+     */
+    function refuseCommitsBesideReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
+        const write = store.commit.bind(store)
+        store.commit = async commit => {
+            const kept = await ipc('pds_native_receive_recover') as { state: { phase: string }; damaged?: boolean }[]
+            if (kept.some(({ damaged }) => damaged)) throw { code: 'validation', message: 'native-receive-library-manifest-missing' }
+            if (kept.some(({ state }) => ['admitting', 'producing', 'finalizing'].includes(state.phase))) throw { code: 'commit-busy' }
+            return write(commit)
+        }
+        return write
+    }
+    const leaveReceiveOpen = async (ipc: ReturnType<typeof nativeReceiveIpc>, source: NativeReceiveSource) => {
+        await ipc('pds_native_receive_begin', { request: { source, candidate: await ipc('pds_native_receive_prepare', { request: source }) } })
+    }
+    const storedPage: NativeReceiveSource = { mode: 'stored', header: { bindingAuthority: '1', requestId: 'interrupted-page' } }
 
     it.each(['receive', 'write'] as const)('keeps a saved streaming flag off the open conversation after a %s', async route => {
         const saved = route === 'receive'
@@ -1678,6 +1701,268 @@ describe('received removal of the selected character or conversation', () => {
         expect((await store.readRoot()).value.username).toBe('Typed after rejected admission')
     })
 
+    it.each(['drain', 'stored'] as const)('completes a %s receive that finds the store busy at every step', async mode => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const before = runtime.revision
+        const width = !getDatabase().classicMaxWidth
+        const refused = new Map<string, number>()
+        const refuse = (command: string) => {
+            const times = refused.get(command) ?? 0
+            if (times === 2) return
+            refused.set(command, times + 1)
+            throw mode === 'stored' ? { code: 'library-operation-busy', status: 409, retryable: true } : { code: 'commit-busy' }
+        }
+        const steps = ['pds_native_receive_advance', 'pds_native_receive_read_page', 'pds_native_receive_acknowledge_delivery', 'pds_native_receive_retire',
+            ...(mode === 'stored' ? ['pds_lww_finish_receive'] : ['pds_native_receive_begin', 'pds_native_receive_cleanup'])]
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        installNativeReceive(store, async (command, args) => {
+            if (steps.includes(command)) refuse(command)
+            return ipc(command, args)
+        })
+        store.readNativeReceiveEvidence = async lease => {
+            if (lease.revision !== before) refuse('projection')
+            return nativeReceiveEvidence(lease.revision)
+        }
+        if (mode === 'drain') await runtime.drainLwwDeferred()
+        else await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'busy-store', incomingKeys: ['["root","classicMaxWidth"]'] })
+        await vi.waitFor(async () => {
+            expect(getDatabase().classicMaxWidth).toBe(width)
+            expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
+        }, 5_000)
+        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after a busy receive'
+        await runtime.flushPendingDataLocally('after-busy-receive')
+        expect((await store.readRoot()).value.username).toBe('Typed after a busy receive')
+    })
+
+    it('keeps the texts of a new character that is opened between a stopped receive and the next one', async () => {
+        const { runtime, store } = await receiveRuntime(true, 0)
+        const texts = { desc: 'Remote description', firstMessage: 'Remote greeting', personality: 'Remote personality' }
+        const read = async () => (await store.readCharacter('new'))?.value as unknown as Record<string, unknown> | undefined
+        let online = false
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const expectedRevision = async () => (await store.readRoot()).revision
+                // As in the app core, a new character arrives together with all its rows.
+                if (!await read()) {
+                    await write({ expectedRevision: await expectedRevision(), addCharacter: { ...character('new', ['new-chat']), ...texts } as never })
+                }
+                if (!online) throw { code: 'server-unreachable', status: 503, retryable: true }
+                // What this device stored in the meantime is newer than the page.
+                const stored = (await read())!
+                const missing = Object.entries(texts).filter(([field]) => stored[field] === undefined)
+                const committed = await write({ expectedRevision: await expectedRevision(), rootMutations: [{ type: 'set', key: 'theme', value: 'received' }],
+                    unitMutations: missing.map(([field, value]) => ({ key: JSON.stringify(['character', 'new', field]), type: 'set', value })) })
+                return { ...committed, affectedKeys: ['["exists","character","new"]', '["root","theme"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        installNativeReceive(store, ipc)
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).rejects.toMatchObject({ status: 503 })
+
+        await runtime.activateCharacter('new', { normalize: candidate => characterFormatUpdate(candidate, { updateInteraction: true }) })
+        const opened = getDatabase().characters.find(value => value.chaId === 'new')!
+        expect(opened).toMatchObject(texts)
+        opened.name = 'Typed between the receives'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('between-receives')
+
+        online = true
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: [] })).resolves.toMatchObject({ outcome: 'processed' })
+        await runtime.flushPendingDataLocally('after-both-receives')
+        expect(await read()).toMatchObject({ ...texts, name: 'Typed between the receives' })
+        expect(getDatabase().characters.find(value => value.chaId === 'new')).toMatchObject({ ...texts, name: 'Typed between the receives' })
+        expect((await store.readRoot()).value.theme).toBe('received')
+    })
+
+    it('tells once that saving is delayed while the store stays busy, and completes the receive when it is free', async () => {
+        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1)
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const committed = await write({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
+                return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        const now = Date.now
+        let waited = 0
+        const refused = { pds_native_receive_advance: 0, pds_native_receive_retire: 0 }
+        installNativeReceive(store, async (command, args) => {
+            if (command in refused && refused[command as keyof typeof refused]++ < 2) {
+                waited += 40_000
+                throw { code: 'commit-busy' }
+            }
+            return ipc(command, args)
+        })
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + waited)
+        try {
+            getDatabase().username = 'Typed before the busy receive'
+            await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })).resolves.toMatchObject({ outcome: 'processed' })
+        } finally { clock.mockRestore() }
+        expect(backgroundErrors).toEqual([{ code: 'saving-delayed' }])
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        await runtime.flushPendingDataLocally('after-delayed-receive')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed before the busy receive', theme: 'received' })
+    })
+
+    it.each(['drain', 'stored'] as const)('finishes the %s receive that an earlier process left open before it saves an edit', async mode => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const width = !getDatabase().classicMaxWidth
+        let busy = 2
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            stageStored: async () => { if (busy-- > 0) throw { code: 'library-operation-busy', status: 409, retryable: true } },
+            apply: async () => {
+                const committed = await write({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        await leaveReceiveOpen(ipc, mode === 'stored' ? storedPage : { mode, bindingAuthority: '1' })
+        installNativeReceive(store, ipc)
+        getDatabase().username = 'Typed before the first drain'
+        runtime.markPersistentDataDirty(1)
+        await runtime.drainLwwDeferred()
+        await vi.waitFor(async () => expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? []
+            : [expect.objectContaining({ finished: true, state: expect.objectContaining({ outcome: 'processed' }) })]), 5_000)
+        expect(getDatabase()).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
+        await runtime.flushPendingDataLocally('after-leftover-receive')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it.each([
+        { code: 'server-unreachable', status: 503, retryable: true },
+        { code: 'validation', message: 'synthetic-damaged-body' },
+    ])('starts with working saves when an interrupted receive cannot go on ($code), and takes its page again', async failure => {
+        let failing = true
+        let ipc!: ReturnType<typeof nativeReceiveIpc>
+        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
+            ipc = nativeReceiveIpc({
+                revision: async () => (await store.readRoot()).revision,
+                stageStored: async () => { if (failing) throw failure },
+                apply: async source => {
+                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+                    const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
+                    return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
+                },
+            })
+            const write = refuseCommitsBesideReceive(store, ipc)
+            await leaveReceiveOpen(ipc, storedPage)
+            installNativeReceive(store, ipc)
+        })
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(await runtime.receiveInterrupted()).toBe(false)
+        expect(backgroundErrors).toEqual([])
+        getDatabase().username = 'Typed after the start'
+        await runtime.flushPendingDataLocally('after-interrupted-receive')
+        expect((await store.readRoot()).value.username).toBe('Typed after the start')
+        const receive = () => runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })
+        await expect(receive()).rejects.toMatchObject(failure)
+        failing = false
+        await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
+        expect(getDatabase()).toMatchObject({ username: 'Typed after the start', theme: 'received' })
+    })
+
+    it.each(['records', 'seal'] as const)('gives up an interrupted receive with a damaged history (%s), reports it once and takes the page again', async damage => {
+        let damaged: 'records' | 'seal' | null = damage
+        let ipc!: ReturnType<typeof nativeReceiveIpc>
+        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
+            ipc = nativeReceiveIpc({
+                revision: async () => (await store.readRoot()).revision,
+                damaged: () => damaged,
+                apply: async source => {
+                    if (damaged) throw { code: 'validation', message: 'native-receive-record-integrity' }
+                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+                    const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
+                    return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
+                },
+            })
+            const write = refuseCommitsBesideReceive(store, ipc)
+            await leaveReceiveOpen(ipc, storedPage)
+            installNativeReceive(store, ipc)
+        })
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(await runtime.receiveInterrupted()).toBe(false)
+        expect(backgroundErrors).toHaveLength(1)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after the damage'
+        await runtime.flushPendingDataLocally('after-damaged-receive')
+        expect((await store.readRoot()).value.username).toBe('Typed after the damage')
+        damaged = null
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })).resolves.toMatchObject({ outcome: 'processed' })
+        expect(getDatabase()).toMatchObject({ username: 'Typed after the damage', theme: 'received' })
+        expect(backgroundErrors).toHaveLength(1)
+    })
+
+    it.each(['drain', 'receive'] as const)('gives up a damaged history that a %s finds while an edit waits, and stores the edit', async found => {
+        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1)
+        let damaged = false
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            damaged: () => damaged ? 'records' : null,
+            apply: async () => ({ revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }),
+        })
+        refuseCommitsBesideReceive(store, ipc)
+        await leaveReceiveOpen(ipc, storedPage)
+        installNativeReceive(store, ipc)
+        damaged = true
+        getDatabase().username = 'Typed beside the damage'
+        runtime.markPersistentDataDirty(1)
+        if (found === 'drain') {
+            await runtime.drainLwwDeferred()
+            expect(backgroundErrors).toEqual([{ code: 'native-receive-damaged' }])
+        } else {
+            await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'next-page', incomingKeys: [] }))
+                .rejects.toEqual({ code: 'native-receive-damaged' })
+        }
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(await runtime.receiveInterrupted()).toBe(false)
+        await runtime.flushPendingDataLocally('beside-damaged-receive')
+        expect((await store.readRoot()).value.username).toBe('Typed beside the damage')
+        expect(getDatabase().username).toBe('Typed beside the damage')
+    })
+
+    it('shows and finishes a receive whose list of changes is damaged', async () => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            damaged: () => 'pages',
+            apply: async () => {
+                const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
+                return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        installNativeReceive(store, ipc)
+        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })).resolves.toMatchObject({ outcome: 'processed' })
+        expect(getDatabase().theme).toBe('received')
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it('reports a row that a startup drain cannot apply and keeps saving', async () => {
+        const failure = { code: 'validation', message: 'synthetic-damaged-row' }
+        let ipc!: ReturnType<typeof nativeReceiveIpc>
+        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, store => {
+            ipc = nativeReceiveIpc({ revision: async () => (await store.readRoot()).revision, apply: async () => { throw failure } })
+            refuseCommitsBesideReceive(store, ipc)
+            installNativeReceive(store, ipc)
+        })
+        expect(backgroundErrors).toEqual([expect.objectContaining(failure)])
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        getDatabase().username = 'Typed after the refused row'
+        await runtime.flushPendingDataLocally('after-refused-row')
+        expect((await store.readRoot()).value.username).toBe('Typed after the refused row')
+    })
+
     it('recovers lost native admission and advance replies without duplicating the receive', async () => {
         const { runtime, store } = await receiveRuntime(false, 1)
         const before = runtime.revision
@@ -1712,32 +1997,86 @@ describe('received removal of the selected character or conversation', () => {
     it.each([
         { code: 'invalid-device-token', status: 401, retryable: false },
         { code: 'server-unreachable', status: 503, retryable: true },
-    ])('preserves edits until a disconnected producer retires after $code', async failure => {
+        { code: 'validation', message: 'synthetic-damaged-row' },
+        { code: 'validation', message: 'synthetic-damaged-history', damaged: 'seal' as const },
+        { code: 'cancelled' },
+    ])('ends a receive that stops with $code, saves edits at once and takes the page again', async ({ damaged, ...failure }) => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const width = !getDatabase().classicMaxWidth
+        const sync = new AbortController()
+        let failing = true
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            damaged: () => failing && damaged || null,
+            apply: async () => {
+                const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                if (failing) {
+                    getDatabase().username = 'Typed during the receive'
+                    runtime.markPersistentDataDirty(1)
+                    if (failure.code === 'cancelled') sync.abort()
+                    throw failure
+                }
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        installNativeReceive(store, ipc)
+        const receive = (signal?: AbortSignal) => runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","classicMaxWidth"]'] }, undefined, signal)
+        await expect(receive(sync.signal)).rejects.toMatchObject(failure.code === 'cancelled' ? { name: 'AbortError' } : failure)
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        // The step before the failure stays stored and shown.
+        expect(getDatabase()).toMatchObject({ username: 'Typed during the receive', classicMaxWidth: width })
+        await runtime.flushPendingDataLocally('after-ended-receive')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed during the receive', classicMaxWidth: width })
+        failing = false
+        await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
+        expect(getDatabase().username).toBe('Typed during the receive')
+    })
+
+    it('leaves a receive that another window began in between open, and finishes it on the retry', async () => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async source => {
+                expect(source).toEqual(storedPage)
+                const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
+                return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        const write = refuseCommitsBesideReceive(store, ipc)
+        let begun = false
+        installNativeReceive(store, async (command, args) => {
+            if (command !== 'pds_native_receive_begin' || begun) return ipc(command, args)
+            begun = true
+            await leaveReceiveOpen(ipc, storedPage)
+            const [{ state }] = await ipc('pds_native_receive_recover') as { state: unknown }[]
+            return { status: 'recovery', state }
+        })
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'own-page', incomingKeys: [] })).rejects.toMatchObject({ code: 'commit-busy' })
+        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ source: storedPage, state: { phase: 'producing' } }])
+        await runtime.retryCommittedWorkingSetRefresh()
+        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ source: storedPage, finished: true, state: { outcome: 'processed' } }])
+        expect(getDatabase().theme).toBe('received')
+    })
+
+    it('preserves edits when a disconnect retires a receive that is still open', async () => {
         const { runtime, store } = await receiveRuntime(false, 1)
         const previous = (await store.readRoot()).value.username
         let disconnected = false
         const ipc = nativeReceiveIpc({
             revision: async () => (await store.readRoot()).revision,
             outcome: source => disconnected && source.mode === 'stored' ? 'superseded' : 'processed',
-            apply: async () => {
-                if (!disconnected) throw failure
-                return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
-            },
+            apply: async () => ({ revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }),
         })
+        refuseCommitsBesideReceive(store, ipc)
+        await leaveReceiveOpen(ipc, storedPage)
         installNativeReceive(store, ipc)
         store.readNativeReceiveEvidence = async lease => {
             const evidence = nativeReceiveEvidence(lease.revision, disconnected ? '2' : '1')
             if (disconnected) evidence.identity.selectionEpoch = '2'
             return evidence
         }
-        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'revoked', incomingKeys: [] }))
-            .rejects.toMatchObject(failure)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        // Releasing a send triggers both the terminal announcement and the send's own drain.
-        await expect(Promise.all([
-            runtime.drainLwwDeferred(), runtime.drainLwwDeferred(runtime.getStorageAuthorityEpoch()),
-        ])).resolves.toEqual([undefined, undefined])
-        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ finished: false, state: { phase: 'producing' } }])
         expect(await runtime.receiveInterrupted()).toBe(true)
         getDatabase().username = 'Typed while disconnected'
         runtime.markPersistentDataDirty(1)
@@ -1855,7 +2194,7 @@ describe('received removal of the selected character or conversation', () => {
         expect(runtime.revision).toBe(before + 1)
     })
 
-    it.each([true, false])('projects a received archive without reading archived detail (windowed=%s)', async (windowed) => {
+    it.each([true, false])('projects a received archive without reading archived detail, and opens the character when it returns (windowed=%s)', async (windowed) => {
         const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
         let archived = false
         const acquire = store.acquireRevision.bind(store)
@@ -1887,6 +2226,37 @@ describe('received removal of the selected character or conversation', () => {
         getDatabase().username = 'Local root after archive'
         await runtime.flushPendingDataLocally('after-received-archive')
         expect((await store.readRoot()).value.username).toBe('Local root after archive')
+
+        // The send of a reply has not been released yet, so nothing can be opened.
+        doingChat.set(true)
+        try {
+            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'return-selected', incomingKeys: ['["archive","char-b"]'] }, async () => {
+                const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ type: 'set', key: '["character","char-b","creatorNotes"]', value: 'Returned' }] })
+                archived = false
+                return { ...committed, affectedKeys: ['["archive","char-b"]'], heldKeys: [], deferredKeys: [] }
+            })
+            await new Promise(resolve => setTimeout(resolve, 30))
+            expect(runtime.captureSelectedConversationTarget()).toBeNull()
+            if (windowed) {
+                // A save during the read makes it read again, and then the end of the next reply comes in between.
+                const read = store.readCharacter.bind(store)
+                vi.spyOn(store, 'readCharacter').mockImplementationOnce(async id => {
+                    await runtime.commitPersistentUnitIntent('save-during-read', [{ key: '["root","classicMaxWidth"]', type: 'set', value: !getDatabase().classicMaxWidth }])
+                    return read(id)
+                }).mockImplementationOnce(async id => {
+                    const value = await read(id)
+                    doingChat.set(true)
+                    return value
+                })
+                doingChat.set(false)
+                await vi.waitFor(() => expect(get(doingChat)).toBe(true))
+                await new Promise(resolve => setTimeout(resolve, 30))
+                expect(runtime.captureSelectedConversationTarget()).toBeNull()
+            }
+        } finally {
+            doingChat.set(false)
+        }
+        await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' }))
         expect(saveFailures).toEqual([])
     })
 
@@ -2052,7 +2422,7 @@ describe('received removal of the selected character or conversation', () => {
         expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('Unsaved row')
     })
 
-    it.each(['retry', 'selection', 'note', 'seal', 'scope', 'late-selection'] as const)('applies confirmed discard only to the current native history conflict after a %s change', async change => {
+    it.each(['retry', 'selection', 'note', 'seal', 'scope', 'late-selection', 'ended', 'given up'] as const)('applies confirmed discard only to the current native history conflict after a %s change', async change => {
         const { runtime, store, conflict } = await receiveRuntime(true, 1)
         installNativeHistoryProof(store, 'changed-single')
         const row = { role: 'char' as const, data: 'b-chat-1 message', chatId: 'b-chat-1-message' }
@@ -2061,6 +2431,7 @@ describe('received removal of the selected character or conversation', () => {
         let delivered = false
         const ipc = nativeReceiveIpc({
             revision: async () => (await store.readRoot()).revision,
+            damaged: () => change === 'given up' ? 'seal' : null,
             apply: async () => {
                 const result = await store.commit({ expectedRevision: runtime.revision, conversations: [{
                     type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1', start: 0, deleteCount: 1,
@@ -2069,6 +2440,7 @@ describe('received removal of the selected character or conversation', () => {
                 expect(controller!.applyRange(0, 1, [{ ...row, data: 'Local row' }], 'edit')).toBe(true)
                 controller!.release()
                 getDatabase().username = 'Independent edit'
+                if (change === 'ended' || change === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: () => { delivered = true },
@@ -2094,7 +2466,8 @@ describe('received removal of the selected character or conversation', () => {
         const revision = runtime.pendingWorkingSetRefreshRevision
         expect(revision).not.toBeNull()
         const discard = (id: string) => runtime.resolveStoredReceiveConflict({ id, action: 'discard-covered-edits' })
-        if (change === 'retry') {
+        const resolved = change === 'retry' || change === 'ended' || change === 'given up'
+        if (resolved) {
             await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
             expect(conflict()!.id).not.toBe(initial.id)
         } else if (change === 'selection') selectedCharID.set(0)
@@ -2106,10 +2479,10 @@ describe('received removal of the selected character or conversation', () => {
         if (change === 'selection' || change === 'late-selection') expect(get(selectedCharID)).toBe(0)
         else expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('Local row')
         if (change === 'note') expect(getDatabase().characters[1].chats[0].note).toBe('Later note')
-        if (change !== 'retry') return
+        if (!resolved) return
 
         await expect(discard(conflict()!.id)).resolves.toEqual({ kind: 'resolved' })
-        expect(delivered).toBe(true)
+        expect(delivered).toBe(change !== 'given up')
         expect(conflict()).toBeNull()
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         const source = runtime.getActiveConversationViewportSource()!
@@ -2120,7 +2493,7 @@ describe('received removal of the selected character or conversation', () => {
         expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['Received row'])
     })
 
-    type CopyCase = 'role' | 'disabled' | 'lost response' | 'archive' | 'complete archive' | 'later edit' | 'missing receipt' | 'delivered elsewhere' | 'wrong replay' | 'rejected'
+    type CopyCase = 'role' | 'disabled' | 'ended' | 'given up' | 'lost response' | 'archive' | 'complete archive' | 'later edit' | 'missing receipt' | 'delivered elsewhere' | 'wrong replay' | 'rejected'
 
     async function receiveCopyConflict(scenario: CopyCase) {
         const windowed = scenario !== 'complete archive'
@@ -2159,6 +2532,7 @@ describe('received removal of the selected character or conversation', () => {
         }
         const ipc = nativeReceiveIpc({
             revision: async () => (await store.readRoot()).revision,
+            damaged: () => scenario === 'given up' ? 'seal' : null,
             apply: async () => {
                 const result = await store.commit(archive
                     ? { expectedRevision: baseline, unitMutations: [{ type: 'set', key: '["character","char-b","creatorNotes"]', value: 'Archive revision' }] }
@@ -2172,6 +2546,7 @@ describe('received removal of the selected character or conversation', () => {
                     runtime.markPersistentDataDirty(1)
                 }
                 getDatabase().username = 'Independent edit'
+                if (scenario === 'ended' || scenario === 'given up') throw { code: 'server-unreachable', status: 503, retryable: true }
                 return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
             },
             delivered: ({ projection }) => { observed.delivered = projection.identity.revision },
@@ -2236,11 +2611,11 @@ describe('received removal of the selected character or conversation', () => {
         return { ...fixture, initial, observed, outcome, archive, windowed, local, received: archive ? row : remote }
     }
 
-    it.each(['role', 'disabled', 'lost response', 'archive', 'complete archive'] as const)('selects and saves only the separate conversation after a native conflict (%s)', async scenario => {
+    it.each(['role', 'disabled', 'ended', 'given up', 'lost response', 'archive', 'complete archive'] as const)('selects and saves only the separate conversation after a native conflict (%s)', async scenario => {
         const { runtime, store, conflict, atProjection, observed, initial, outcome, archive, windowed, local, received } = await receiveCopyConflict(scenario)
         const { targetCharacterId, targetConversationId } = observed.issued!
         let head = observed.committed
-        if (scenario === 'role' || scenario === 'disabled' || scenario === 'complete archive') expect(outcome).toEqual({ kind: 'resolved' })
+        if (['role', 'disabled', 'ended', 'given up', 'complete archive'].includes(scenario)) expect(outcome).toEqual({ kind: 'resolved' })
         else {
             expect(outcome).toEqual({ kind: 'committed-refresh-required' })
             if (!archive) {
@@ -2261,7 +2636,7 @@ describe('received removal of the selected character or conversation', () => {
             }
         }
         expect(observed.verified).toBe(head)
-        expect(observed.delivered).toBe(head)
+        expect(observed.delivered).toBe(scenario === 'given up' ? 0 : head)
         expect(runtime.revision).toBe(head)
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         expect(conflict()).toBeNull()
@@ -2929,13 +3304,26 @@ describe('received removal of the selected character or conversation', () => {
         expect((await store.readConversationMetadata('char-b', 'b-chat-2'))!.value.conversation).toMatchObject({ name: 'Renamed', note: 'Stored note', modules: ['module-a'] })
     })
 
-    it.each([true, false])('opens the first remaining conversation when the open one is removed (windowed=%s)', async (windowed) => {
+    it.each([[true, false], [false, false], [true, true], [false, true]])('opens the first remaining conversation when the open one is removed (windowed=%s, a reply ends while it is read=%s)', async (windowed, interrupted) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1, 1, ['b-chat-1', 'b-chat-2', 'b-chat-3'])
         const remaining = (await store.readConversation('char-b', 'b-chat-1'))!.value
         const commit = vi.spyOn(store, 'commit')
+        const method = (windowed ? 'readConversationMetadata' : 'readConversation') as 'readConversation'
+        const read = store[method].bind(store)
+        if (interrupted) vi.spyOn(store, method).mockImplementationOnce(async (...args) => {
+            const value = await read(...args)
+            doingChat.set(true)
+            return value
+        })
         await receive(['["exists","conversation","char-b","b-chat-2"]'])
 
         expect(atProjection[0]).toEqual({ selected: 1, character: 'char-b', conversation: 'b-chat-1' })
+        if (interrupted) {
+            await vi.waitFor(() => expect(get(doingChat)).toBe(true))
+            await new Promise(resolve => setTimeout(resolve, 30))
+            expect(runtime.captureSelectedConversationTarget()?.conversationId).not.toBe('b-chat-1')
+            doingChat.set(false)
+        }
         await vi.waitFor(() => {
             expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' })
         })

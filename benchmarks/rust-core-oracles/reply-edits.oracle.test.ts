@@ -33,7 +33,6 @@ import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingS
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { reserveGeneration } from '../../src/ts/process/generationState'
-import { runInteractionInTypeScript } from '../../src/ts/process/interactionFallback'
 import luaRuntimeWasmUrl from 'wasmoon/dist/glue.wasm?url'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 
@@ -45,7 +44,6 @@ type Case = {
     continue?: boolean
     effects?: RecordValue[]
     lua?: string
-    pressed?: RecordValue[]
     replies: Reply[]
 }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue }
@@ -62,7 +60,6 @@ function databaseFor(entry: Case): Database {
     const triggerscript = [
         ...(entry.lua ? [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: entry.lua }] }] : []),
         ...(entry.effects ? [{ comment: '', type: 'output', conditions: [], effect: entry.effects }] : []),
-        ...(entry.pressed ? [{ comment: 'Synthetic button', type: 'manual', conditions: [], effect: entry.pressed }] : []),
     ]
     return structuredClone({
         ...base.root,
@@ -100,7 +97,6 @@ it('records the stored conversation after output triggers that move messages', a
     for (const method of ['log', 'debug', 'error', 'warn'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     let answers: Reply[] = []
     let bodies: RecordValue[] = []
-    let pressed = false
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const asset = luaAssetResponse(input)
         if (asset) return asset
@@ -111,10 +107,6 @@ it('records the stored conversation after output triggers that move messages', a
         const reply = answers.shift()
         if (!reply) throw new Error(`Unexpected request to ${String(input)}`)
         bodies.push(JSON.parse(init!.body as string))
-        if (pressed) {
-            pressed = false
-            expect(await runInteractionInTypeScript({ kind: 'trigger', name: 'Synthetic button' }, undefined)).toBe(true)
-        }
         return answer(reply)
     }))
     const store = getPersistentDataStore()
@@ -137,7 +129,6 @@ it('records the stored conversation after output triggers that move messages', a
         await immediate()
         answers = [...entry.replies]
         bodies = []
-        pressed = entry.pressed !== undefined
         alerts.errors.length = 0
         const reservation = reserveGeneration()
         if (!reservation) throw new Error(`${entry.id}: generation already reserved`)

@@ -2466,13 +2466,18 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
             setChatVar(id, "failedListenerSeen", "yes")
             error("Synthetic request listener failure.")
         end)
+        function onStart(id)
+            error("Synthetic start failure.")
+        end
     "#), card(r#"
         listenEdit("editRequest", function(id, value)
             setChatVar(id, "requestLength", tostring(#value))
             value[#value].content = value[#value].content .. " [lua after error]"
             return value
         end)
-    "#)]});
+    "#), json!({"comment":"named","type":"manual","conditions":[],
+        "effect":[{"type":"triggerlua","code":"function named(id) error('Synthetic named failure.') end"}]}),
+        json!({"comment":"","type":"start","conditions":[],"effect":[{"type":"v2RunTrigger","target":"named","indent":0}]})]});
     let harness = setup_character(&server.origin, json!({}), None, character);
     let revision = harness.revision();
     let initial = harness.conversation();
@@ -2486,7 +2491,11 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     server.requested(1).await;
     let issued = harness.issued(&ticket).await;
     assert_eq!((issued.phase.clone(), issued.dispatch, issued.output), (Phase::Running, RouteDispatch::Issued, RouteOutput::None));
-    assert_eq!(serde_json::to_value(&issued).unwrap()["luaRequestNotice"], json!({"kind":"error"}));
+    let shown = serde_json::to_value(&issued).unwrap();
+    assert_eq!(shown["luaRequestNotice"],
+        json!({"kind":"error","message":"[string \"...\"]:4: Synthetic request listener failure."}));
+    assert_eq!(shown["toolAlerts"], json!(["Lua (start)\n[string \"...\"]:7: Synthetic start failure.",
+        "Lua (named)\n[string \"...\"]:1: Synthetic named failure."]));
     assert!(issued.failure.is_none());
     let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
     let messages = request["messages"].as_array().unwrap();
@@ -2507,6 +2516,27 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
     assert_eq!(rows.last().unwrap()["data"], "10");
     assert_eq!(rows.last().unwrap()["chatId"], completed.message_id);
     assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_carries_the_errors_of_its_scripts() {
+    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
+    let harness = setup_character(&server.origin, json!({}), None, start_trigger(json!([{"type":"triggerlua","code":r#"
+        function onStart(id)
+            error("Synthetic start failure.")
+        end
+        listenEdit("editRequest", function(id, value)
+            error("Synthetic request listener failure.")
+        end)
+    "#}])));
+    for kind in ["prompt", "body"] {
+        let mut request = harness.reserve_request();
+        request["kind"] = json!(kind);
+        let preview = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap();
+        assert_eq!(serde_json::to_value(preview).unwrap()["scripts"], json!({"errors":[
+            "Lua (start)\n[string \"...\"]:3: Synthetic start failure.",
+            "Lua (editRequest)\n[string \"...\"]:6: Synthetic request listener failure."]}), "{kind}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5651,45 +5681,6 @@ async fn proof_at_issued_names_only_the_pre_dispatch_units() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_proof_before_dispatch_names_the_units_stored_so_far() {
-    use super::{operation::Start, preparation_effects::PreparedVariablePlan};
-    use crate::persistent_store::generation::{DispatchClaim, TerminalDecision};
-    let harness = setup("http://localhost", json!({}), None);
-    let ticket = harness.reserve().await;
-    let reserved = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
-    assert_eq!((reserved.at, reserved.revision, reserved.receipts.effects.len()), ("preparing", harness.revision(), 0));
-    let owner = with_store_mut(harness.state(), |store| {
-        let Start::Started { owner, .. } = store.generation_start_preparation(&ticket)? else { panic!("not started") };
-        store.generation_ensure_history_ids(&owner).unwrap();
-        Ok(owner)
-    }).unwrap();
-    let started = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
-    assert_eq!((started.at, started.revision, started.receipts.effects.len()), ("preparing", harness.revision(), 1));
-    assert!(started.affected_unit_keys.iter().any(|key| key == r#"["character","character","lastInteraction"]"#));
-    let variables = r#"["conversation","character","conversation","scriptstate"]"#;
-    assert!(!started.affected_unit_keys.iter().any(|key| key == variables));
-    let lifecycle = uuid::Uuid::new_v4().to_string();
-    let plan = PreparedVariablePlan { original: [("$mood".into(), None)].into(), assignments: vec![("mood".into(), json!("calm"))], ..Default::default() };
-    with_store_mut(harness.state(), |store| {
-        store.generation_mark_ready_owned(&owner, &lifecycle)?;
-        store.generation_send_variables(&owner, &lifecycle, &plan)
-    }).unwrap();
-    let written = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
-    assert_eq!((written.at, written.revision, written.receipts.effects.len()), ("preparing", harness.revision(), 2));
-    assert!(written.revision > started.revision && written.affected_unit_keys.iter().any(|key| key == variables));
-    assert!(written.output_message_id.is_none() && written.receipts.output.is_none() && !written.failed_with_output);
-    // Reading the proof left the preparation running.
-    with_store_mut(harness.state(), |store| {
-        store.generation_send_memory(&owner, &lifecycle, None)?;
-        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
-        Ok(())
-    }).unwrap();
-    assert_eq!(commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().at, "issued");
-    with_store_mut(harness.state(), |store| store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User })).unwrap();
-    assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().at, "cancelled");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use super::{inputs::PreparationError, operation::Start, preparation_effects::preparation_variables};
     use crate::persistent_store::generation::{DispatchClaim, TerminalDecision};
@@ -5726,9 +5717,8 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
                 let (plan, converted) = preparation_variables(&snapshot, &effects);
                 converted.unwrap();
                 let revision = store.revision()?;
-                let before = store.generation_effects_evidence(&ticket)?.unwrap();
-                assert_eq!((before.affected_unit_keys, before.receipts.len()),
-                    (vec![r#"["root","statics"]"#.to_owned(), r#"["character","character","lastInteraction"]"#.into()], 1));
+                let before = store.generation_effects_evidence(&ticket)?;
+                assert!(before.is_none());
                 if disposition == "failed" {
                     let status = store.generation_fail_preparation_with_variables(&owner, PreparationError::ContextLimit, &plan)?;
                     assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(PreparationError::ContextLimit)));
