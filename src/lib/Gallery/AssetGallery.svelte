@@ -3,11 +3,11 @@
     import { XIcon, DownloadIcon, PlusIcon, SearchIcon } from '@lucide/svelte'
     import { language } from 'src/lang'
     import { DBState } from 'src/ts/stores.svelte'
-    import { saveAsset, getFileImageSource } from 'src/ts/globalApi.svelte'
+    import { getFileImageSource } from 'src/ts/globalApi.svelte'
     import { isTauri } from 'src/ts/platform'
     import { gallerySize } from 'src/ts/gallery/preferences'
-    import { selectMultipleFile, selectSingleFile } from 'src/ts/util'
-    import { imageAliases, selectedImageFormat, stripImageExtension } from 'src/ts/media/imageFormats'
+    import { selectStoredAssets } from 'src/ts/storage/nativeAssetSelection'
+    import { imageAliases } from 'src/ts/media/imageFormats'
     import { selectCharImg } from 'src/ts/characters'
     import { alertActionConfirm, alertError, alertToast } from 'src/ts/alert'
     import { commitPreparedUnitIntent, mutatePersistentCharacterDetail, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
@@ -21,7 +21,7 @@
     import { nativeFileOperation } from 'src/ts/storage/nativeFileJobManager'
     import { contentExportBusyMessage } from 'src/ts/storage/fileOperationErrorPresentation'
     import {
-        prepareGalleryModuleMutation, readPinnedAssetOwner, assetGalleryItems, assetGalleryPage, assetSectionCount, assetExtension, assertAssetSnapshots, addGalleryAssets,
+        prepareGalleryModuleMutation, readPinnedAssetOwner, assetGalleryItems, assetGalleryPage, assetSectionCount, assertAssetSnapshots, addGalleryAssets,
         deleteGalleryAssets, selectionAfterAssetDelete, renameGalleryAsset, replaceGalleryAsset, setGalleryCharacterIcon,
         setGalleryPromptExcluded, validateAssetName, AssetNameError, StaleAssetSelectionError,
         type AssetOwner, type AssetOwnerData, type AssetSection, type AssetGalleryItem,
@@ -192,14 +192,14 @@
     }
     async function report(error: unknown) {
         if (error instanceof StaleAssetSelectionError) { clear(); if (owner.kind === 'character') await readPersistentCharacterDetail(owner.id, 'gallery-stale-selection'); alertToast(text.staleAsset) }
-        else alertError(contentExportBusyMessage(error) ?? String(error))
+        else alertError(contentExportBusyMessage(error) ?? (error instanceof Error ? error : String(error)))
     }
-    async function mutate(action: string, change: (value: AssetOwnerData) => void) {
-        if (owner.kind === 'character') {
-            const found = await mutatePersistentCharacterDetail(owner.id, `gallery-${action}`, ({ character }) => change(character))
+    async function mutate(action: string, change: (value: AssetOwnerData) => void, targetOwner = owner) {
+        if (targetOwner.kind === 'character') {
+            const found = await mutatePersistentCharacterDetail(targetOwner.id, `gallery-${action}`, ({ character }) => change(character))
             if (!found) throw new StaleAssetSelectionError()
         } else {
-            await commitPreparedUnitIntent(`gallery-${action}`, reader => prepareGalleryModuleMutation(reader, owner.id, change))
+            await commitPreparedUnitIntent(`gallery-${action}`, reader => prepareGalleryModuleMutation(reader, targetOwner.id, change))
         }
     }
     async function action(operation: () => Promise<void>) {
@@ -207,21 +207,17 @@
         busy = true
         try { await operation() } catch (error) { await report(error) } finally { busy = false }
     }
-    // An identified image is stored and declared under its canonical extension, like the other asset selectors.
-    async function storeFile(file: { name: string; data: Uint8Array }) {
-        const format = selectedImageFormat(file.data, file.name)
-        const ext = format?.ext ?? assetExtension(file.name)
-        return { key: await saveAsset(file.data, '', format ? `${stripImageExtension(file.name)}.${ext}` : file.name), ext }
+    function selectGalleryAssets(targetSection: AssetSection, multiple: boolean) {
+        const image = targetSection !== 'assets'
+        return selectStoredAssets(image ? imageAliases : allExtensions, { gallery: true, image, multiple })
     }
     async function add() {
         const targetSection = section
+        const targetOwner = owner
         await action(async () => {
-            const files = targetSection === 'assets' ? await selectMultipleFile(allExtensions)
-                : await selectMultipleFile(imageAliases, { image: true })
-            if (!files?.length) return
-            const prepared: { name: string; key: string; ext: string }[] = []
-            for (const file of files) prepared.push({ name: file.name, ...await storeFile(file) })
-            await mutate('add-assets', value => addGalleryAssets(owner, value, targetSection, prepared))
+            const prepared = await selectGalleryAssets(targetSection, true)
+            if (!prepared.length) return
+            await mutate('add-assets', value => addGalleryAssets(targetOwner, value, targetSection, prepared), targetOwner)
         })
     }
     async function remove(entries: AssetGalleryItem[]) {
@@ -243,11 +239,10 @@
                 if (index >= 0) await selectCharImg(index, value => assertAssetSnapshots(owner, value, [target]))
                 return
             }
-            const file = target.section === 'assets' ? await selectSingleFile(allExtensions)
-                : await selectSingleFile(imageAliases, { image: true })
+            const targetOwner = owner
+            const [file] = await selectGalleryAssets(target.section, false)
             if (!file) return
-            const { key, ext } = await storeFile(file)
-            await mutate('replace-asset', value => replaceGalleryAsset(owner, value, target, key, ext))
+            await mutate('replace-asset', value => replaceGalleryAsset(targetOwner, value, target, file.key, file.ext), targetOwner)
         })
     }
     function startRename(target: AssetGalleryItem) { renameTarget = target; renameValue = target.name; renameError = '' }
