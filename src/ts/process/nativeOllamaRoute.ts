@@ -98,7 +98,6 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
-    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return unsupportedMessage(category, field ?? null, 'preparation')
@@ -130,7 +129,8 @@ type ViewResult = Awaited<ReturnType<typeof nativeGenerationEmotion>>
 export type FinishNativeEmotion = (run: boolean, signal?: AbortSignal) => Promise<string | ViewResult['image']>
 
 async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: NativeGenerationTicket,
-    local: boolean, imageView: boolean, run: boolean, signal = options.signal): Promise<string | ViewResult['image']> {
+    local: boolean, plugins: ReturnType<typeof capturePreparingProviders> | undefined, imageView: boolean, run: boolean,
+    signal = options.signal): Promise<string | ViewResult['image']> {
     const { runtime, target, authorityEpoch } = options
     const current = () => runtime.getStorageAuthorityEpoch() === authorityEpoch
     const cancel = (reason: 'user' | 'lifecycle' | 'authority') => {
@@ -143,7 +143,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
     let result: ViewResult
     window.addEventListener('pagehide', hide, { once: true })
     try {
-        const start = run && local ? (await import('./nativePluginHost')).startNativeEmotionHost : undefined
+        const start = run && (local || plugins) ? (await import('./nativePluginHost')).startNativeEmotionHost : undefined
         if (!run || hidden || signal?.aborted || !current()) {
             await nativeGenerationEmotion(ticket, null)
             return
@@ -155,7 +155,7 @@ async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: Na
         if (history.length > 4) history.shift()
         const reply = nativeGenerationEmotion(ticket, names)
         if (start) {
-            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch))
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch), local ? undefined : plugins)
             void host.finished.catch(() => cancel('authority'))
         }
         result = await reply
@@ -316,6 +316,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let reportedRegexTimeout = false
     let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
+    let viewPlugins: typeof preparingProviders
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
     let inferenceHost: ReturnType<typeof startNativeInferenceHost> | undefined
     let bans: ReturnType<typeof watchPreparationBans> | undefined
@@ -613,7 +614,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
                 ? options.captureSummaryAwareTotal?.(token.revision) : undefined
             const host = {
-                ...captureNativeHost(undefined, 'send', options.intent.kind === 'ordinary'),
+                ...captureNativeHost(undefined, 'send', true),
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
@@ -630,6 +631,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
+            // Native has no port for a view that reaches no plugin, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+                ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
             providerPins = pinNativeProviders(host.plugins)
@@ -796,7 +800,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const owner = ticket
             const local = status.emotionLocalEmbedding === true
             const imageView = status.imageView === true
-            options.onEmotionPending((run, signal) => finishNativeEmotion(options, owner, local, imageView, run, signal), imageView)
+            const plugins = viewPlugins
+            options.onEmotionPending((run, signal) => finishNativeEmotion(options, owner, local, plugins, imageView, run, signal), imageView)
         }
         assertAuthority()
         const settlement = await settle(status)

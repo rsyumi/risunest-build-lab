@@ -129,7 +129,6 @@ impl BufferedOutput {
         let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
         let needs_page = runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), lua,
             host.is_some_and(|host| host.page_calls), budget).map_err(route_error)?;
-        super::cbs::admit_trigger_sources(input, host, &trigger.lists, "output", budget).map_err(route_error)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         Ok((needs_page, tokenize, fields))
@@ -231,11 +230,7 @@ fn llm_error(error: PreparationError) -> StageError {
 pub(super) fn llm_plan(snapshot: &PreparationSnapshot, db: &serde_json::Value, model: &Text, streaming: bool, user_agent: &str)
     -> Result<AuxPlan, StageError> {
     let options = Overrides { no_multi_gen: true, use_streaming: streaming, ..Default::default() };
-    let plan = aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)?;
-    if plan.needs_plugin_port() && !(snapshot.mode.is_ordinary() && snapshot.host.as_ref().is_some_and(|host| host.page_calls)) {
-        return Err(StageError::Unsupported(Cow::Borrowed("plugins")));
-    }
-    Ok(plan)
+    aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
 }
 
 /// Screen the selected hooks once and each distinct request profile once, only when the start program calls a model.

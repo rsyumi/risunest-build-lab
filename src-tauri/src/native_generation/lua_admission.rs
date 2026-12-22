@@ -323,15 +323,6 @@ fn history_fits(character: &Value, modules: &[&str], history: &StoredHistory, li
     sources_fit(lua_sources(character).chain(modules.iter().copied().map(Cow::Borrowed)).chain(names), history, limits)
 }
 
-/// Whether a script of the card or of `modules` names a host function that reads or edits messages by index or as a list.
-pub(super) fn reads_rows(character: &Value, modules: &[(Text, bool)]) -> bool {
-    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
-        "setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
-    lua_sources(character).chain(modules.iter().map(|(code, _)| source_text(code)))
-        .any(|code| identifiers(&code).any(|(_, word)| names.iter().any(|name| *name == word)))
-}
-
 fn sources_fit<'a>(sources: impl Iterator<Item = Cow<'a, str>>, history: &StoredHistory, limits: Limits) -> Result<(), PreparationError> {
     static NAMES: OnceLock<(Vec<&'static str>, Vec<&'static str>)> = OnceLock::new();
     let (readers, writers) = NAMES.get_or_init(|| (reaching(&["getFullChatMain", "getRecentChatsMain"]), reaching(&["setFullChatMain"])));

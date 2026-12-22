@@ -1,10 +1,10 @@
 use super::{
     anthropic_transport,
-    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
+    cbs::{HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
-    inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
@@ -55,13 +55,11 @@ use std::{
 use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
 
 mod resolve;
-mod view;
 mod screen;
 mod run;
 mod standalone;
 
 pub(super) use resolve::*;
-pub(super) use view::*;
 pub(super) use screen::*;
 pub(super) use run::*;
 pub(crate) use standalone::*;
@@ -244,19 +242,13 @@ struct Target {
     attempt: Attempt,
 }
 
-/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
-pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
+/// Postpones rendering stored CBS (a schema, or the stop strings of a chat template) to each attempt, for a caller
+/// that holds the conversation state it reads.
+#[derive(Default)]
+pub(super) struct SchemaDeferral { used: bool }
 
-impl<'a> SchemaDeferral<'a> {
-    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
-
-    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
-    /// dispatch, after hooks and earlier paid attempts.
-    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
-        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
-        self.used = true;
-        Ok(())
-    }
+impl SchemaDeferral {
+    pub(super) fn defer(&mut self) { self.used = true; }
 }
 
 impl Target {

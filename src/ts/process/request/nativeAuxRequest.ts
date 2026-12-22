@@ -242,11 +242,7 @@ async function sendNativeAux(
             request.expectedRevision = revision
         }
         if ('unsupported' in reply) {
-            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
-                // A request past the size limits ends here instead of going out on the other route.
-                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
-                return declined(reply.unsupported)
-            }
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return declined(reply.unsupported)
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)

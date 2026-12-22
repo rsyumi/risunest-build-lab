@@ -7,6 +7,7 @@ import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import type { ModelModeExtended } from './request/shared'
+import { captureLocaleFormats } from './localeFormats'
 import { localTimeZone } from './localTimeZone'
 
 export { localTimeZone }
@@ -52,9 +53,10 @@ export function pinNativeProviders(plugins: NativeGenerationHost['plugins']): ty
     return pins
 }
 
+/** Pins the wrappers of the requests a send makes besides its own reply. */
 export function capturePreparingProviders(plugins: NativeGenerationHost['plugins']) {
     const providers: typeof pluginV2.providers = new Map()
-    for (const selected of [plugins?.scriptProviders, plugins?.auxProviders]) {
+    for (const selected of [plugins?.scriptProviders, plugins?.auxProviders, plugins?.viewProviders]) {
         for (const { name, registered } of selected ?? []) {
             const provider = registered && pluginV2.providers.get(name)
             if (provider) providers.set(name, provider)
@@ -73,6 +75,7 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
+            localeFormats: captureLocaleFormats(),
             ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),
@@ -80,14 +83,14 @@ export function captureNativeEnvironment(now: number) {
     }
 }
 
-/** The WebView state the native route reads at reservation. */
-export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', includeScriptProviders = false): NativeGenerationHost {
+/** The WebView state the native route reads at reservation. `nestedRequests` adds the models of a send's own triggers and views. */
+export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', nestedRequests = false): NativeGenerationHost {
     // Send and preview have applied the target's preset and can also request a memory summary.
     const db = mode === 'send' ? getDatabase() : undefined
     return {
         ...captureNativeEnvironment(now),
         plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode,
-            db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), includeScriptProviders),
+            db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), nestedRequests),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

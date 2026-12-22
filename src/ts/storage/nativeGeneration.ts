@@ -59,6 +59,8 @@ export interface NativeGenerationHost {
         language: string
         browserLanguage: string
         triggerId?: string
+        /** `toLocaleTimeString()` and `toLocaleDateString()`; a format these parts cannot express is left out. */
+        localeFormats?: { time?: NativeLocaleFormat; date?: NativeLocaleFormat }
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
@@ -82,6 +84,16 @@ export interface NativeGenerationHost {
     /** The page serves media reads, and trigger calls during a Send. */
     pageCalls?: true
     lowSpec?: true
+}
+
+type NativeLocaleNumber<Field extends string> = { [Key in Field]: { twoDigit: boolean } }
+
+export interface NativeLocaleFormat {
+    parts: ('year' | 'hour' | 'dayPeriod' | { literal: string } | NativeLocaleNumber<'month'> | NativeLocaleNumber<'day'>
+        | NativeLocaleNumber<'minute'> | NativeLocaleNumber<'second'>)[]
+    /** The texts of each local hour. */
+    hours?: string[]
+    dayPeriods?: string[]
 }
 
 interface NativeProviderReference {
@@ -112,10 +124,14 @@ export interface NativePluginParticipation {
     fallbackProviders?: NativeProviderReference[]
     auxProviders?: NativeProviderReference[]
     scriptProviders?: NativeProviderReference[]
+    viewProviders?: NativeProviderReference[]
 }
 
-/** Triggers and summaries can invoke the same request callbacks as the main response, before adoption. */
-export type NativeHostCall = { preparing?: true } & (
+/**
+ * Triggers and summaries can invoke the same request callbacks as the main response, before adoption (`preparing`).
+ * So can the requests that follow a stored reply (`followUp`).
+ */
+export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
     | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
     | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }

@@ -950,8 +950,8 @@ async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation
     let harness = setup(&root, &preset, &character);
     let before = harness.stored().await;
     for kind in ["prompt", "body"] {
-        let refused = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.unwrap();
-        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins" }), "{kind}");
+        let error = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.err().unwrap();
+        assert!(error.to_string().contains("invalid:plugins"), "{kind}: {error}");
     }
     assert_eq!(harness.stored().await, before);
 }

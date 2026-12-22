@@ -1,7 +1,8 @@
 use super::{
     aux_request::{self, AuxContext, AuxPlan, Overrides},
-    emotion::Failure,
-    inputs::{budget_error, PreparationError, PreparationSnapshot},
+    emotion::{self, Failure},
+    host_port::HostPort,
+    inputs::{unsupported, PreparationError, PreparationSnapshot},
     memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure,
     owner::OwnerLimits,
@@ -32,22 +33,23 @@ pub(super) struct Plan {
 }
 
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<Plan, PreparationError> {
-    let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).map_err(budget_error)?;
+    let refused = |_| unsupported("requestBudget");
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).map_err(refused)?;
     let overrides = Overrides { max_tokens: Some(30.0), has_current_char: true, ..Default::default() };
-    let aux = aux_request::resolve_view("emotion", overrides, snapshot, db, user_agent, &budget)?;
+    let aux = emotion::request_plan("emotion", overrides, snapshot, db, user_agent, &budget)?;
     let counter = profile::snapshot_counter(snapshot, &budget)?;
     let cloud = profile::google_count(snapshot, db, &budget)?;
     let prompt = prepare::stored_scalar(&db["emotionPrompt2"], &budget).and_then(|value| value.stored_text(&budget))
-        .map_err(budget_error)?.filter(|text| text.len_units() != 0).as_ref().map_or_else(|| DEFAULT_PROMPT.to_owned(), saved_text);
+        .map_err(refused)?.filter(|text| text.len_units() != 0).as_ref().map_or_else(|| DEFAULT_PROMPT.to_owned(), saved_text);
     let names = prepare::names(snapshot, db, &budget)?;
-    let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
-    let character_name = Text::from_str(&names.character_name, &budget).map_err(budget_error)?;
+    let user_name = Text::from_str(&names.user_name, &budget).map_err(refused)?;
+    let character_name = Text::from_str(&names.character_name, &budget).map_err(refused)?;
     Ok(Plan { aux, counter, cloud, prompt, user_name, character_name })
 }
 
 impl Plan {
     pub(super) fn set_character_name(&mut self, name: &Text, budget: &Budget) -> Result<(), PreparationError> {
-        self.character_name = name.copy(budget).map_err(budget_error)?;
+        self.character_name = name.copy(budget).map_err(|_| unsupported("requestBudget"))?;
         self.aux.set_template_names(&saved_text(name), &saved_text(&self.user_name));
         Ok(())
     }
@@ -55,20 +57,22 @@ impl Plan {
     #[cfg(test)]
     pub(super) fn aux_mut(&mut self) -> &mut AuxPlan { &mut self.aux }
 
+    pub(super) fn page_calls(&self) -> bool { self.aux.needs_plugin_port() }
+
     pub(super) async fn run(&mut self, result: &Text, names: &[String], recent: &[String], rng: &mut (dyn Rng + Send),
-        operation: &Operation) -> Result<Option<String>, Failure> {
+        operation: &Operation, plugin_port: Option<Arc<HostPort>>) -> Result<Option<String>, Failure> {
         let (budget, cancel) = (operation.budget(), operation.cancel());
         if cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         let bias = token_bias(&self.counter, self.cloud.as_ref(), names, recent, operation).await?;
         self.aux.set_bias(&bias, budget)?;
         let request = request(&self.prompt, names, result, rng, budget)?;
         let context = AuxContext { limits: OwnerLimits::production().transport, budget, user_name: &self.user_name,
-            character_name: Some(&self.character_name), hypa_v3: false, plugin_port: None };
+            character_name: Some(&self.character_name), hypa_v3: false, plugin_port };
         let reply = aux_request::run(&mut self.aux, &request, context, cancel).await?;
         if cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         match reply {
             HostReply::Llm(Ok(output)) => {
-                let text = output.texts.first().ok_or_else(|| StageError::Invalid("emotion-output".into()))?;
+                let text = emotion::answer_text(&output).ok_or_else(|| Failure::Returned("Unexpected response type".into()))?;
                 Ok(select(names, &saved_text(text)))
             }
             HostReply::Cancelled | HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Cancelled, .. })) =>
@@ -185,7 +189,7 @@ async fn emotion_bias_uses_google_token_ids_and_repeated_penalties() {
     let names = [String::from("synthetic-pensive")];
     let mut rng = Tape::new(Vec::new());
     let selected = OPENAI_MEMORY_LOOPBACK.scope(url::Url::parse(&counts.origin).unwrap(),
-        plan.run(&result, &names, &names, &mut rng, &operation)).await.unwrap();
+        plan.run(&result, &names, &names, &mut rng, &operation, None)).await.unwrap();
     let body: Value = serde_json::from_slice(&model.requests()[0].body).unwrap();
     assert_eq!(body["logit_bias"], json!({"0":-50}), "Google counts supply one zero ID per token");
     assert_eq!(selected, None, "no matching emotion or neutral image");

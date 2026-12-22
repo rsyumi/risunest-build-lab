@@ -605,7 +605,7 @@ function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativeP
 }
 
 export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
-    fallbackModels?: string[], includeScriptProviders = false): NativePluginParticipation {
+    fallbackModels?: string[], nestedRequests = false): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
@@ -618,7 +618,8 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const requestProvider = selected && selected !== baseModel && captureProvider(selected)
     const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = includeScriptProviders && captureAuxProviders('model', 'submodel')
+    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel')
+    const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && directLoads === 0
@@ -635,6 +636,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
         ...(fallbackProviders?.length && { fallbackProviders }),
         ...(auxProviders?.length && { auxProviders }),
         ...(scriptProviders && scriptProviders.length && { scriptProviders }),
+        ...(viewProviders && viewProviders.length && { viewProviders }),
     }
 }
 

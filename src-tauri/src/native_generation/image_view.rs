@@ -3,8 +3,9 @@
 use super::{
     aux_request::{self, AuxContext, AuxPlan, Overrides},
     cbs::HostCapture,
-    emotion::{image_enabled, Failure},
-    inputs::{budget_error, effective_settings, selected_persona, truth, PreparationError, PreparationSnapshot},
+    emotion::{self, image_enabled, Failure},
+    host_port::HostPort,
+    inputs::{effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::Operation, owner::OwnerLimits, preparation_effects::saved_text, prepare, profile::{self, Profile, TextModel},
 };
 use risunest_ir::{
@@ -14,13 +15,13 @@ use risunest_ir::{
     Budget, Text, Value as Ir,
 };
 use risunest_providers::{
-    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, openai_compatible::project as openai,
+    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, openai_compatible::project as openai, plugin,
 };
 use risunest_records::preset::{MIRRORS, PROTECTED};
 use risunest_regex::engine::{CompiledPattern, DEFAULT_MATCH_LIMITS};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 // Pin both the image service and the auxiliary request, including possible fallback providers.
 // Screen preferences can be saved while either request is in flight.
@@ -29,7 +30,7 @@ pub(super) fn settings(snapshot: &PreparationSnapshot) -> serde_json::Result<Str
 }
 
 fn expected_settings(snapshot: &PreparationSnapshot, renamed: Option<&Text>) -> serde_json::Result<String> {
-    let fields: [&[&str]; 8] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS,
+    let fields: [&[&str]; 9] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, plugin::FIELDS,
         openai::OLLAMA_CLOUD_FIELDS, anthropic::OLLAMA_CLOUD_FIELDS, &risunest_services::image::DATABASE_KEYS,
         &["subModel", "customModels", "ollamaURL", "ollamaModel", "ollamaThinkingMode", "banCharacterset",
             "requestRetrys", "claudeRetrivalCaching", "jsonSchema", "cipherChat", "modelTools", "protectedPresetValues",
@@ -67,6 +68,8 @@ impl Claim {
         Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok() }
     }
 
+    pub(super) fn page_calls(&self) -> bool { self.host.as_ref().is_some_and(HostCapture::needs_view_exchange) }
+
     pub(super) fn prepare(&mut self, snapshot: &mut PreparationSnapshot, chat: String, settings: &str)
         -> Option<Result<Request, PreparationError>> {
         if !image_enabled(&snapshot.history.character) || self.settings.as_deref()? != settings { return None; }
@@ -89,22 +92,23 @@ struct Prompt {
 
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, chat: String) -> Result<Request, PreparationError> {
     if db["sdProvider"].as_str().is_none_or(str::is_empty) { return Ok(Request(None)); }
-    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(budget_error)?;
+    let refused = |_| unsupported("requestBudget");
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(refused)?;
     let options = Overrides { no_multi_gen: true, max_tokens: Some(300.0), temperature: Some(0.2),
         has_current_char: true, ..Default::default() };
-    let plan = aux_request::resolve_view("submodel", options, snapshot, db, user_agent, &budget)?;
+    let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent, &budget)?;
     let names = prepare::names(snapshot, db, &budget)?;
     let data = &snapshot.history.character["newGenData"];
     // characterFormatUpdate supplies updateInlayScreen's defaults only when the entire object is missing.
     let field = |key: &str, default: &str| -> Result<Text, PreparationError> {
-        if !truth(data) { return Text::from_str(default, &budget).map_err(budget_error); }
-        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(budget_error)?;
-        value.map_or_else(|| Text::from_str("", &budget).map_err(budget_error), Ok)
+        if !truth(data) { return Text::from_str(default, &budget).map_err(refused); }
+        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(refused)?;
+        value.map_or_else(|| Text::from_str("", &budget).map_err(refused), Ok)
     };
     Ok(Request(Some(Box::new(Prompt {
         plan, chat,
-        user_name: Text::from_str(&names.user_name, &budget).map_err(budget_error)?,
-        character_name: Text::from_str(&names.character_name, &budget).map_err(budget_error)?,
+        user_name: Text::from_str(&names.user_name, &budget).map_err(refused)?,
+        character_name: Text::from_str(&names.character_name, &budget).map_err(refused)?,
         instructions: field("instructions", concat!("You must always output the character's image as a keyword-formatted prompts ",
             "that can be used in stable diffusion. only output the that prompt, depending on character, place, situation, etc. ",
             "keyword should be long enough."))?,
@@ -128,7 +132,7 @@ impl Request {
         if let Some(prompt) = self.0.as_mut() { prompt.plan.guard = Some(check); }
     }
 
-    pub(super) async fn run(&mut self, operation: &Operation) -> Result<Image, Failure> {
+    pub(super) async fn run(&mut self, operation: &Operation, plugin_port: Option<Arc<HostPort>>) -> Result<Image, Failure> {
         let Some(prompt) = self.0.as_mut() else { return Err(Failure::Returned("Stable diffusion is not set in settings.".into())); };
         let (budget, cancel) = (operation.budget(), operation.cancel());
         let mut user = Text::from_str("Chat:\n", budget)?;
@@ -139,13 +143,13 @@ impl Request {
         ];
         let request = SubRequest { mode: Text::from_str("submodel", budget)?, messages, options: Ir::Undefined, collect_plugin_stream: false };
         let context = AuxContext { limits: OwnerLimits::production().transport, budget, user_name: &prompt.user_name,
-            character_name: Some(&prompt.character_name), hypa_v3: false, plugin_port: None };
+            character_name: Some(&prompt.character_name), hypa_v3: false, plugin_port };
         if prompt.plan.guard.is_none() || cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         let reply = aux_request::run(&mut prompt.plan, &request, context, cancel).await?;
         if cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         match reply {
             HostReply::Llm(Ok(output)) => {
-                let [answer] = output.texts.as_slice() else { return Err(Failure::Returned("Unexpected response type".into())); };
+                let Some(answer) = emotion::answer_text(&output) else { return Err(Failure::Returned("Unexpected response type".into())); };
                 let visible = replace(answer, r"<Thoughts>[\s\S]*?</Thoughts>", &[], budget)?.trim(budget)?;
                 let filled = replace(&prompt.template, r"\{\{slot\}\}", &visible.units().collect::<Vec<_>>(), budget)?;
                 Ok(Image { prompt: saved_text(&filled), negative: saved_text(&prompt.negative) })
