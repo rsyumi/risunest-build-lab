@@ -1,0 +1,493 @@
+{
+  "schema": 1,
+  "baseDb": {
+    "usePlainFetch": true,
+    "openAIKey": "sk-synthetic-openai",
+    "username": "Mina",
+    "maxResponse": 300,
+    "temperature": 80,
+    "top_k": 40,
+    "repetition_penalty": 1.1,
+    "min_p": 0.05,
+    "top_a": 0.2,
+    "top_p": 0.9,
+    "frequencyPenalty": 20,
+    "PresensePenalty": 30,
+    "thinkingTokens": 1024,
+    "reasoningEffort": 1,
+    "verbosity": 1,
+    "seperateParametersEnabled": false,
+    "seperateParametersByModel": false,
+    "applyAdditionalParamsToAll": false,
+    "additionalParams": [],
+    "systemContentReplacement": "",
+    "systemRoleReplacement": "",
+    "proxyKey": "sk-synthetic-proxy",
+    "forceReplaceUrl": "https://proxy.example.test/v1/completions",
+    "customProxyRequestModel": "my-proxy-model",
+    "customAPIFormat": 1,
+    "enableCustomFlags": false,
+    "customFlags": [],
+    "localNetworkMode": false
+  },
+  "cases": [
+    {
+      "id": "basic",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "multi-turn",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a narrator."
+        },
+        {
+          "role": "user",
+          "content": "Open the door."
+        },
+        {
+          "role": "assistant",
+          "content": "The door creaks open."
+        },
+        {
+          "role": "user",
+          "content": "Walk in."
+        }
+      ]
+    },
+    {
+      "id": "system-trimmed",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "  Be brief.  \n"
+        },
+        {
+          "role": "user",
+          "content": "  Hello there \t"
+        }
+      ]
+    },
+    {
+      "id": "blank-filtered",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "   "
+        },
+        {
+          "role": "assistant",
+          "content": "\n\t"
+        },
+        {
+          "role": "system",
+          "content": ""
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ]
+    },
+    {
+      "id": "function-role",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "function",
+          "content": "tool output"
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "named-messages",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi",
+          "name": "Traveler"
+        },
+        {
+          "role": "assistant",
+          "content": "Hey",
+          "name": "Guide"
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "markers-in-content",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "user",
+          "content": "## Response\n##\nkeep"
+        },
+        {
+          "role": "assistant",
+          "content": "a ##\nb"
+        }
+      ]
+    },
+    {
+      "id": "unicode-and-escapes",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "日本語 😀"
+        },
+        {
+          "role": "user",
+          "content": "\"quoted\" \\ back\nline "
+        }
+      ]
+    },
+    {
+      "id": "empty-messages",
+      "model": "instructgpt35",
+      "messages": []
+    },
+    {
+      "id": "multimodals-ignored",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Look at this.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgo="
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "A picture."
+        },
+        {
+          "role": "user",
+          "content": "And this.",
+          "multimodals": [
+            {
+              "type": "audio",
+              "base64": "data:audio/wav;base64,UklGRg=="
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "max-tokens-argument",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "maxTokens": 77
+    },
+    {
+      "id": "temperature-zero",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "temperature": 0
+      }
+    },
+    {
+      "id": "penalties-zero",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "PresensePenalty": 0,
+        "frequencyPenalty": 0
+      }
+    },
+    {
+      "id": "penalties-negative",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "PresensePenalty": -1000,
+        "frequencyPenalty": -50
+      }
+    },
+    {
+      "id": "openai-key-empty",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "openAIKey": ""
+      }
+    },
+    {
+      "id": "additional-not-applied",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "seed",
+            "7"
+          ]
+        ],
+        "applyAdditionalParamsToAll": false
+      }
+    },
+    {
+      "id": "additional-number",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "seed",
+            "7"
+          ],
+          [
+            "best_of",
+            "2"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      }
+    },
+    {
+      "id": "additional-nested",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "logit_bias.50256",
+            "-100"
+          ],
+          [
+            "echo",
+            "true"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      }
+    },
+    {
+      "id": "additional-removes-prompt",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "prompt",
+            "{{none}}"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      }
+    },
+    {
+      "id": "additional-header",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "header::Authorization",
+            "Bearer other"
+          ],
+          [
+            "header::X-Test",
+            "on"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      }
+    },
+    {
+      "id": "additional-removes-content-type",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "header::Content-Type",
+            "{{none}}"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      }
+    },
+    {
+      "id": "additional-receiver-declines",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "additionalParams": [
+          [
+            "prompt.inner",
+            "1"
+          ]
+        ],
+        "applyAdditionalParamsToAll": true
+      },
+      "declines": "additional-parameter-receiver"
+    },
+    {
+      "id": "reverse-proxy-key-and-url",
+      "model": "reverse_proxy",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    }
+  ]
+}

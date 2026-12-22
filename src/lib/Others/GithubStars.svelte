@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
     import { MaximizeIcon } from "@lucide/svelte";
     import { openURL, toggleFullscreen } from "src/ts/globalApi.svelte";
     import { isTauri } from "src/ts/platform"
@@ -11,7 +10,7 @@
 
 <div class="flex gap-2 items-center mt-2">
   {#if !isTauri}
-    <a class="github-button mt-4" href="https://github.com/rsyumi/RisuNest" data-color-scheme="no-preference: dark; light: dark; dark: dark;" data-size="large" data-show-count="true" aria-label={language.dialogs.starRepo}>{language.dialogs.star}</a>
+    <a class="github-button mt-4" href="https://github.com/rsyumi/RisuNest" data-color-scheme="no-preference: dark; light: dark; dark: dark;" data-size="large" data-show-count="true" aria-label="Star rsyumi/RisuNest on GitHub">Star</a>
   {:else}
     <button onclick={() => {
       openURL("https://github.com/rsyumi/RisuNest")
