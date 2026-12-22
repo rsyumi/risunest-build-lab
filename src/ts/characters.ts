@@ -11,7 +11,7 @@ import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
 import { restoreArchivedCharacterWithConfirmation } from "./storage/characterArchive";
-import { checkNullish, findCharacterbyId, getUserName, selectSingleFile, fileAccept } from "./util";
+import { checkNullish, findCharacterbyId, getUserName, selectMultipleFile, selectSingleFile, mapSelectedFiles, fileAccept } from "./util";
 import { v4 as uuidv4, v4 } from 'uuid';
 import { DBState, MobileGUIStack, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
@@ -35,7 +35,6 @@ import {
     getPersistentNavigationGeneration,
     getPersistentStorageAuthorityEpoch,
     getSelectedConversationMode,
-    mutateCharacterDetailFields,
     mutatePersistentCharacterDetail,
     readPersistentCompleteCharacter,
     readPersistentConversation,
@@ -57,7 +56,6 @@ import {
 import { importNativeJpegAsset } from './storage/nativeJpegAssetImport'
 import { NativeFileJobError } from './storage/nativeFileJobs'
 import { runContentImport } from './storage/contentImportOperation'
-import { selectStoredAssets } from './storage/nativeAssetSelection'
 import { SelectedConversationPromotionStaleError } from './storage/activeWorkingSet.svelte'
 import { PersistentMutationFencedError } from './storage/saveCoordinator'
 import { beginNavigationActivity } from './ui/navigationActivity'
@@ -125,12 +123,6 @@ export async function getCharImage(loc:string, type:'plain'|'css'|'contain'|'lgc
 export async function selectCharImg(charIndex:number, check?: (character: CharacterDetail) => void) {
     const characterId = DBState.db.characters[charIndex]?.chaId
     if (!characterId) return
-    const epoch = getPersistentStorageAuthorityEpoch()
-    let replaced = false
-    const checkAuthority = () => {
-        replaced = getPersistentStorageAuthorityEpoch() !== epoch
-        if (replaced) throw new PersistentMutationFencedError()
-    }
     await selectCharacterImageFile(characterId, {
         isTauriDesktop,
         chooseDesktopPath: async () => {
@@ -162,13 +154,11 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
         chooseLegacyFile: async () => selectSingleFile(imageAliases, { image: true }),
         nativeImport: input => runContentImport(input.displayName, {}, options => importNativeJpegAsset(input, {
             ...options,
-            beforeStart: async () => {
-                checkAuthority()
-                if (!check) return
+            beforeStart: check ? async () => {
                 const current = await getPersistentDataStore().readCharacter(characterId)
                 if (!current) throw new Error('Character is unavailable')
                 check(current.value)
-            },
+            } : undefined,
         })),
         legacyImport: async (img) => {
             const type = imageFormatFromBytes(img)?.ext
@@ -197,10 +187,8 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
             } catch (error) {
                 console.error(error)
             }
-            checkAuthority()
             const imgp = await saveImage(img)
-            checkAuthority()
-            await mutateCharacterDetailFields(characterId, 'select-character-image', ({ character }) => {
+            await mutatePersistentCharacterDetail(characterId, 'select-character-image', ({ character }) => {
                 check?.(character)
                 archiveCurrentCharacterImage(character)
                 character.image = imgp
@@ -211,9 +199,6 @@ export async function selectCharImg(charIndex:number, check?: (character: Charac
             })
             return imgp
         },
-    }).catch(error => {
-        // A library that replaced this one meanwhile keeps its own image.
-        if (!replaced) throw error
     })
 }
 
@@ -241,14 +226,19 @@ export const addingEmotion = writable(false)
 export async function addCharEmotion(charId:number) {
     const characterId = DBState.db.characters[charId]?.chaId
     if (!characterId || get(addingEmotion)) return
-    const epoch = getPersistentStorageAuthorityEpoch()
     addingEmotion.set(true)
     try {
-        const images = await selectStoredAssets(imageAliases, { image: true })
-        if (!images.length || getPersistentStorageAuthorityEpoch() !== epoch) return
-        await mutateCharacterDetailFields(characterId, 'add-character-emotions', ({ character }) => {
-            character.emotionImages ??= []
-            for (const { name, key } of images) character.emotionImages.push([stripImageExtension(name), key])
+        const failures: string[] = []
+        const selected = await selectMultipleFile(imageAliases, { image: true, failures })
+        if (!selected?.length) return
+        const images: [string, string][] = []
+        await mapSelectedFiles(selected, async f => {
+            const imgp = await saveImage(f.data)
+            images.push([stripImageExtension(f.name), imgp])
+        }, failures)
+        if (!images.length) return
+        await mutatePersistentCharacterDetail(characterId, 'add-character-emotions', ({ character }) => {
+            character.emotionImages.push(...images)
         })
     } finally {
         addingEmotion.set(false)
