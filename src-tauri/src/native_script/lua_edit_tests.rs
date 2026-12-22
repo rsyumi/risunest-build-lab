@@ -1096,8 +1096,8 @@ fn low_level_names_decline_only_with_a_low_level_key() {
     assert!(matches!(&declined, Err(failure) if failure.reason == "lua-host:alertNormal"), "{declined:?}");
 }
 
-// Card code starts with every host name registered and no `hostAwait`. A restricted collector option declines
-// the request even under `pcall`; attempting to dump a function raises an ordinary error.
+// Card code starts with every host name registered and no `hostAwait`. Attempting to dump a function raises an ordinary
+// error.
 #[test]
 fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     let budget = budget();
@@ -1119,11 +1119,6 @@ fn card_code_meets_the_whole_host_surface_and_the_restricted_library() {
     assert!(matches!(&reply, Ok(HostReply::Lua(LuaReply { value: Value::Undefined, effects, stop_sending: false }))
         if matches!(effects.as_slice(), [effect] if matches!(variable(effect), Some(("before", value)) if text_of(value) == Some("kept")))),
         "{reply:?}");
-    for (body, label) in [("pcall(collectgarbage, 'stop') return 'continued'", "lua-std:collectgarbage"),
-        ("pcall(collectgarbage, 'count') return 'continued'", "lua-std:collectgarbage")] {
-        let reply = call(body);
-        assert!(matches!(&reply, Err(failure) if failure.reason == label), "{body}: {reply:?}");
-    }
 }
 
 // A panic in host code fails the request whether card code catches it or not, and the next request gets a new engine.

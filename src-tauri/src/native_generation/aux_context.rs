@@ -1,7 +1,9 @@
-use super::{prepare, unsupported, Budget, PersistentStore, PreparationError, PreparationSnapshot, Request, Response, StageError,
-    StoreError, StoreResult};
+use super::{has_cbs, prepare, profile, unsupported, Budget, Draws, Effect, Ir, PersistentStore, PreparationError, PreparationSnapshot,
+    Request, Response, StageError, StoreError, StoreResult, Text};
 use crate::native_generation::{cbs, scripts::SharedText, service::GenerationError};
-use risunest_records::{preset::Preset, root::Root, settings::Settings};
+use risunest_ir::stage::{TextContext, TextOutput, TextProcessor};
+
+const FIELDS: [&str; 4] = ["jsonSchemaEnabled", "jsonSchema", "extractJson", "localStopStrings"];
 
 impl Request {
     pub(super) fn load_history(&self, store: &mut PersistentStore, snapshot: &mut PreparationSnapshot)
@@ -24,17 +26,60 @@ impl Request {
     }
 }
 
-pub(super) fn schema(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<prepare::RequestSchema, PreparationError> {
-    let capture = || -> Result<Option<prepare::RequestSchema>, StageError> {
+/// The schema and stop strings of a request that nothing else renders, over the conversation of `snapshot` and `writes`.
+pub(super) fn schema(snapshot: &PreparationSnapshot, draws: &Draws, writes: &[&Effect], budget: &Budget)
+    -> Result<prepare::RequestSchema, PreparationError> {
+    let processor = || -> Result<Box<dyn TextProcessor + Send>, StageError> {
         let input = prepare::prompt_input(snapshot, budget)?;
-        let preset = input.preset.as_ref().map(Preset::new).transpose()?;
-        let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
-        let text = SharedText::new(cbs::processor(&input, budget, &cbs::Draws::Fresh, snapshot.host.as_ref())?);
-        prepare::RequestSchema::capture(&settings, &text, budget)
+        let mut text = cbs::processor(&input, budget, draws, snapshot.host.as_ref())?;
+        for write in writes { text.apply(write, budget)?; }
+        Ok(text)
     };
-    capture().map_err(|error| match error {
+    with_text(processor().map_err(refusal)?, snapshot, budget)
+}
+
+fn with_text(text: Box<dyn TextProcessor + Send>, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<prepare::RequestSchema, PreparationError> {
+    let records = profile::ProviderRecords::capture(snapshot, &FIELDS, budget)?;
+    prepare::RequestSchema::capture(&records.settings(budget)?, &SharedText::new(text), budget).map_err(refusal)?
+        .ok_or_else(|| unsupported("requestBuild"))
+}
+
+/// The stored schema and stop strings that a request renders with the conversation, as that request reads them.
+pub(in crate::native_generation) fn dynamic_texts(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Vec<Text>, PreparationError> {
+    let records = profile::ProviderRecords::capture(snapshot, &FIELDS, budget)?;
+    let settings = records.settings(budget)?;
+    let limit = |_| unsupported("requestBudget");
+    let mut texts = Vec::new();
+    if settings.truthy("jsonSchemaEnabled", budget).map_err(limit)? {
+        for field in ["jsonSchema", "extractJson"] {
+            texts.extend(settings.get(field, budget).map_err(limit)?.unwrap_or(&Ir::Undefined).stored_text(budget).map_err(limit)?);
+        }
+    }
+    // A list that is no list of text refuses the requests that read it.
+    if let Ok(Some(stops)) = profile::local_stop_strings(snapshot, budget) { texts.extend(stops); }
+    texts.retain(has_cbs);
+    Ok(texts)
+}
+
+/// Texts already rendered elsewhere, each after its stored form.
+struct Rendered(Vec<(Text, Text)>);
+
+impl TextProcessor for Rendered {
+    fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+        let text = self.0.iter().find(|(stored, _)| stored == input).map_or(input, |(_, text)| text);
+        Ok(TextOutput { text: text.copy(budget)?, effects: Vec::new() })
+    }
+    fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+}
+
+pub(super) fn rendered(texts: Vec<(Text, Text)>, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<prepare::RequestSchema, PreparationError> {
+    with_text(Box::new(Rendered(texts)), snapshot, budget)
+}
+
+fn refusal(error: StageError) -> PreparationError {
+    match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
         StageError::Limit(_) => unsupported("requestBudget"),
         _ => unsupported("requestBuild"),
-    })?.ok_or_else(|| unsupported("jsonSchema"))
+    }
 }

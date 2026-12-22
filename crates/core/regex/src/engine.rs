@@ -361,7 +361,8 @@ pub(crate) mod tests {
         let mut engine = JsPatternEngine::default();
         let text = |value: &str| Text::from_str(value, &budget).unwrap();
         assert!(matches!(engine.compile(&text("("), &text("g"), &budget), Err(StageError::Invalid(_))));
-        assert!(matches!(engine.compile(&text("a"), &text("v"), &budget), Err(StageError::Unsupported(_))));
+        let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
+        assert!(matches!(engine.compile(&text(&nested), &text("v"), &budget), Err(StageError::Unsupported(_))));
         let global = engine.compile(&text("(?<x>a)(b)?"), &text("g"), &budget).unwrap();
         let names: Vec<_> = global.group_names().iter().map(|(name, group)| (name.units().collect::<Vec<_>>(), *group)).collect();
         assert_eq!(names, [(units("x"), 1)]);

@@ -106,12 +106,15 @@ pub(crate) trait ModelAssets {
 }
 
 /// The bundled frontend assets. A release build embeds `frontendDist` in the binary on every target; a dev build with
-/// `devUrl` reads that directory from disk instead, so it finds the models only after a frontend build. A path that
-/// is not bundled resolves to `index.html`, which `Artifact::verify` refuses.
+/// `devUrl` reads that directory from disk instead. A path that is not bundled resolves to `index.html`, which
+/// `Artifact::verify` refuses.
 struct AppAssets(tauri::AppHandle);
 
 impl ModelAssets for AppAssets {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        // A development run can start before any frontend build.
+        #[cfg(debug_assertions)]
+        if let Ok(bytes) = std::fs::read(format!("{}/../public{path}", env!("CARGO_MANIFEST_DIR"))) { return Some(bytes); }
         self.0.asset_resolver().get(path.to_owned()).map(|asset| asset.bytes)
     }
 }
@@ -526,9 +529,6 @@ impl GenerationCounter {
         Self::with_models(id, &NO_MODELS)
     }
 
-    /// The missing plugin tokenizer returns `[0]` for every text. A real plugin callback needs a host.
-    pub(crate) fn counts(id: TokenizerId) -> bool { id == TokenizerId::PluginMissing || id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
-
     pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
         match id {
             TokenizerId::PluginMissing => Ok(Self::PluginMissing),
@@ -545,13 +545,8 @@ impl GenerationCounter {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let input = tiktoken_input(text);
-                if screen {
-                    if input.len() > MAX_AGGREGATE_INPUT_BYTES {
-                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
-                    }
-                    if encoding.screen(&input).is_err() {
-                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
-                    }
+                if screen && input.len() > MAX_AGGREGATE_INPUT_BYTES {
+                    return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
                 }
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
@@ -580,6 +575,7 @@ impl GenerationCounter {
                 .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
             Self::Model(model) => model.encode(text, budget).map_err(|error| match error {
                 StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                StageError::Unsupported(name) => Tokenizer(name.replace('-', "_")),
                 error => Stage(error),
             }),
         }

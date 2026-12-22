@@ -101,12 +101,14 @@ pub(super) struct BufferedOutput {
     host: Option<HostCapture>,
     runtime: RunEntropy,
     tokens: Option<super::prepare::Tokens>,
+    refresh: Option<runner::RefreshSink>,
 }
 
 impl BufferedOutput {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn capture(input: &PromptInput, modules: SelectedModules, has_module_triggers: bool,
         lua_seed: Option<Arc<OnceLock<LuaSeed>>>, host: Option<&HostCapture>, runtime: RunEntropy,
-        tokens: Option<super::prepare::Tokens>, budget: &Budget) -> Result<Self, StageError> {
+        tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
@@ -115,7 +117,7 @@ impl BufferedOutput {
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh })
     }
 
     fn trigger_modules(&self) -> Option<&SelectedModules> {
@@ -129,7 +131,6 @@ impl BufferedOutput {
         let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
         let needs_page = runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), lua,
             host.is_some_and(|host| host.page_calls), budget).map_err(route_error)?;
-        super::cbs::admit_trigger_sources(input, host, &trigger.lists, "output", budget).map_err(route_error)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         Ok((needs_page, tokenize, fields))
@@ -141,6 +142,7 @@ impl BufferedOutput {
             .for_buffered_output(self.input.history_start.is_none()).with_records();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
+        let run = match &self.refresh { Some(refresh) => run.with_refresh_sink(refresh.clone()), None => run };
         Box::new(run)
     }
 }
@@ -216,11 +218,6 @@ pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budge
     runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
 }
 
-fn llm_mode(model: &Text) -> Result<&'static str, StageError> {
-    ["model", "submodel"].into_iter().find(|mode| model.equals_ascii(mode.as_bytes()))
-        .ok_or(StageError::Unsupported(Cow::Borrowed("model")))
-}
-
 fn llm_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
@@ -231,11 +228,7 @@ fn llm_error(error: PreparationError) -> StageError {
 pub(super) fn llm_plan(snapshot: &PreparationSnapshot, db: &serde_json::Value, model: &Text, streaming: bool, user_agent: &str)
     -> Result<AuxPlan, StageError> {
     let options = Overrides { no_multi_gen: true, use_streaming: streaming, ..Default::default() };
-    let plan = aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)?;
-    if plan.needs_plugin_port() && !(snapshot.mode.is_ordinary() && snapshot.host.as_ref().is_some_and(|host| host.page_calls)) {
-        return Err(StageError::Unsupported(Cow::Borrowed("plugins")));
-    }
-    Ok(plan)
+    aux_request::resolve_script(aux_request::request_mode(model), options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
 }
 
 /// Screen the selected hooks once and each distinct request profile once, only when the start program calls a model.
@@ -246,7 +239,7 @@ pub(super) fn admit_llm(input: &TriggerInput, snapshot: &PreparationSnapshot, db
     let mut needs_port = false;
     runner::visit_llm_requests(input, &start(), budget, |model, streaming| {
         if request_triggers { return Err(StageError::Unsupported(Cow::Borrowed("triggers"))); }
-        let key = (llm_mode(model)?, streaming);
+        let key = (aux_request::request_mode(model), streaming);
         if seen.contains(&key) { return Ok(()); }
         if seen.is_empty() { aux_request::screen_request(snapshot, db, budget).map_err(llm_error)?; }
         needs_port |= llm_plan(snapshot, db, model, streaming, "")?.needs_plugin_port();
@@ -277,8 +270,9 @@ pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Resul
 /// effect asks the owner for its Lua call, an alert effect asks the page for its dialog when `page_calls` is set, and
 /// `v2Wait` asks the owner for its timer. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool) -> Box<dyn TriggerRunner + Send> {
-    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm();
+    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool, refresh: runner::RefreshSink) -> Box<dyn TriggerRunner + Send> {
+    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm()
+        .with_refresh_sink(refresh);
     let run = match search { Some(search) => run.with_similarity(search), None => run };
     let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })
