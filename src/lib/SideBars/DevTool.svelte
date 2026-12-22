@@ -27,7 +27,7 @@
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import { DevToolConversationLease } from "./devToolLease";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
-    import { chatTemplateNames, renderChatTemplate } from "src/ts/text/chatTemplate";
+    import { applyChatTemplate, chatTemplates } from "src/ts/process/templates/chatTemplate";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
   import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "src/ts/process/lorebook.svelte";
   import { getModules } from "src/ts/process/modules";
@@ -39,7 +39,7 @@
 
     const preview = () => showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
 
-    async function formatPrompt(formated: OpenAIChat[]) {
+    function formatPrompt(formated: OpenAIChat[]) {
         let md = ''
         const styledRole = {
             "function": "📐 Function",
@@ -65,7 +65,7 @@
         }
 
         if(previewMode === 'instruct'){
-            const instructed = await renderChatTemplate(formated, {
+            const instructed = applyChatTemplate(formated, {
                 type: instructType,
                 custom: instructCustom
             })
@@ -275,7 +275,7 @@
     {#if previewMode === 'instruct'}
         <span>Instruction Type</span>
         <SelectInput bind:value={instructType}>
-            {#each chatTemplateNames as template}
+            {#each Object.keys(chatTemplates) as template}
                 <OptionInput value={template}>{template}</OptionInput>
             {/each}
             <OptionInput value="jinja">Custom Jinja</OptionInput>

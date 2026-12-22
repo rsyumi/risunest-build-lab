@@ -122,9 +122,10 @@ export async function editDisplayRow(
     if (!conversation || !shown(row) || !admits(row)) return
     const controller = await runtime.captureWindowedMessageMutation(conversation, index, row)
     try {
-        // A send can begin while the row is read.
-        if (!controller || signal?.aborted || waitForNativeSend(owner, displayed(row), data)) return
-        controller.bindTarget?.(0)?.replace({ ...row, data })
+        // The row can change while it is read, and a send can begin.
+        const held = controller?.chat.message[0]
+        if (!held || held.data !== row.data || signal?.aborted || waitForNativeSend(owner, displayed(row), data)) return
+        controller.bindTarget?.(0)?.replace({ ...held, data })
     } finally {
         controller?.release()
     }

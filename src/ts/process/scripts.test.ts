@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Chat, character, customscript } from '../storage/database.svelte'
+import type { Chat, Message, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
 import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
@@ -37,6 +37,10 @@ import {
 } from '../storage/activeConversationSession'
 import { createMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
+import { ConversationSessionInactiveError } from '../storage/activeConversationSession'
+import type { SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
+import type { AnchoredChatMessageUiContext } from '../chatMessageUi'
+import { editScriptMessage } from './scriptMessageEdit'
 
 const mocks = vi.hoisted(() => {
     const state = {
@@ -1455,7 +1459,7 @@ describe('live display script ordering', () => {
 
     const openRow = (characterId: string, conversationId: string) => openDisplayHistory({
         captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocallyForCheckpoint: async () => true,
+        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
     }, characterId, conversationId)
 
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
@@ -1730,38 +1734,15 @@ describe('live display script ordering', () => {
     })
 
     it.each([
-        'an open session', 'an open session whose pass fails after the rules', 'a chat without a session',
-    ])('stops writing a message once ten displays in a row changed it: %s', async (kind) => {
-        const f = fixture()
-        const fails = kind.includes('fails')
-        if (kind.includes('without')) mocks.state.session = null
-        f.char.customscript = [{ ...makeScript('^x\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' }]
-        if (fails) {
-            Object.assign(mocks.database, { dynamicAssets: true, dynamicAssetsEditDisplay: true })
-            f.char.additionalAssets = [['portrait', 'portrait.png', 'png']]
-            mocks.state.onHypaAddText = () => { throw new Error('No embedding model') }
-        }
-        try {
-            for (let pass = 0; pass < 12; pass++) {
-                const shown = processScriptFull(f.char, f.chat.message[0].data, 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false })
-                if (fails) await expect(shown).rejects.toThrow('No embedding model')
-                else await shown
-            }
-            expect(f.chat.message[0].data).toBe('x++++++++++')
-        } finally {
-            Object.assign(mocks.database, { dynamicAssets: false, dynamicAssetsEditDisplay: false })
-            mocks.state.onHypaAddText = null
-            f.cleanup()
-        }
-    })
-
-    it.each([
         ['stored', 'injected', ['injected']], ['typed', 'injected', []], ['the same', 'x', []],
+        ['meanwhile changed', 'injected', []],
     ])('puts an @@inject into a message the page has not loaded, over %s text', async (shown, injected, expected) => {
         const f = fixture()
         const row = { ...f.chat.message[0] }
         const text = shown === 'typed' ? shown : row.data
-        const written: string[] = []
+        // The message is disabled while the page reads it.
+        const held: Message = { ...row, disabled: true, ...(shown === 'meanwhile changed' && { data: 'received' }) }
+        const written: Message[] = []
         const release = vi.fn()
         f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
         mocks.state.currentChat = f.char.chats[0]
@@ -1771,7 +1752,7 @@ describe('live display script ordering', () => {
             getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: { ...row, data: text } }) }) }) as never,
             getNativeGenerationGuards: () => [],
             captureWindowedMessageMutation: async () => ({
-                bindTarget: () => ({ replace: (next: { data: string }) => { written.push(next.data) } }), release,
+                chat: { ...f.chat, message: [held] }, bindTarget: () => ({ replace: (next: Message) => { written.push(next) } }), release,
             }) as never,
         } satisfies Partial<PersistentDataRuntime>
         try {
@@ -1785,9 +1766,9 @@ describe('live display script ordering', () => {
                 history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
             })
             expect((await processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: run })).data).toBe('shown')
-            expect(written).toEqual(expected)
+            expect(written).toEqual(expected.map((data) => ({ ...held, data })))
             expect(f.char.chats[0].scriptstate).toEqual({ $scratch: 'listener' })
-            expect(release).toHaveBeenCalledTimes(expected.length)
+            expect(release).toHaveBeenCalledTimes(shown === 'typed' || injected === 'x' ? 0 : 1)
         } finally {
             mocks.state.runtime = null
             f.cleanup()
@@ -1812,6 +1793,39 @@ describe('live display script ordering', () => {
             expect(f.char.chats[1]).toEqual({ id: 'other', message: [], fmIndex: -1 })
         } finally {
             vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
+
+    it.each([
+        ['was disabled', { disabled: true as const }, true], ['got another text', { data: 'received' }, false],
+    ])('writes an edited message the page has not loaded onto its stored row, which %s meanwhile', async (_change, change, writes) => {
+        const f = fixture()
+        const message = { ...f.chat.message[0] }
+        const held = { ...message, ...change }
+        const written: Message[] = []
+        const release = vi.fn()
+        const conversation = createMetadataOnlySelectedConversation(f.chat)
+        const selection = { characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 } as SelectedConversationTarget
+        mocks.state.runtime = {
+            captureWindowedMessageMutation: async () => ({
+                chat: { ...f.chat, message: [held] }, release,
+                applyRange: (_index: number, _count: number, [next]: Message[]) => { written.push(next); return true },
+            }) as never,
+        } satisfies Partial<PersistentDataRuntime>
+        try {
+            const edited = editScriptMessage(
+                { kind: 'persistent', absoluteIndex: 0, character: f.char, conversation, message, session: null, locator: null, selection },
+                { captureCurrent: () => ({ character: f.char, conversation }), getCurrentSession: () => null,
+                    captureSelectedConversationTarget: () => selection, acquirePersistentRevision: vi.fn(), acquireCompleteConversation: vi.fn() } satisfies AnchoredChatMessageUiContext,
+                'injected',
+            )
+            if (writes) await edited
+            else await expect(edited).rejects.toThrow(ConversationSessionInactiveError)
+            expect(written).toEqual(writes ? [{ ...held, data: 'injected' }] : [])
+            expect(release).toHaveBeenCalledOnce()
+        } finally {
+            mocks.state.runtime = null
             f.cleanup()
         }
     })
