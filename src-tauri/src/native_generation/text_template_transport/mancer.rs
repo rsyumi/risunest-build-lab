@@ -26,6 +26,8 @@ async fn open(request: &StreamRequest, limits: TransportLimits, context: &Transp
     let config = WebSocketConfig::default()
         .max_message_size(Some(limits.max_line_bytes))
         .max_frame_size(Some(limits.max_line_bytes));
+    #[cfg(test)]
+    crate::platform_tls::loopback::assert_local(&url);
     // The browser opens this socket directly. Neither HTTP body interceptors nor the buffered headers apply.
     let dial = tokio_tungstenite::connect_async_tls_with_config(url.as_str(), Some(config), false, Some(connector));
     tokio::select! { biased;

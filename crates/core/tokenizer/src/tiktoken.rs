@@ -53,7 +53,7 @@ impl Encoding {
     }
     /// The decline [`Encoding::encode`] and [`Encoding::count`] return for `text`, found in one pass without encoding.
     pub fn screen(self, text: &str) -> Result<(), Refusal> {
-        if unicode::tiktoken_cuts(text).is_empty() { Ok(()) } else { Err(Refusal::Declined("tokenizer-regex-limit")) }
+        unicode::screen_tiktoken(text).map_err(Refusal::Declined)
     }
     // Text the encoder cannot finish is declined before the special-token check, as the stage has always done.
     fn admit(self, text: &str) -> Result<(), Refusal> {
@@ -70,11 +70,5 @@ impl Encoding {
     pub fn count(self, text: &str) -> Result<usize, Refusal> {
         self.admit(text)?;
         Ok(self.bpe().count_ordinary(text))
-    }
-    /// [`Encoding::count`] of text at any length. Text it declines is counted in pieces, which can add a few tokens at
-    /// each cut.
-    pub fn count_in_pieces(self, text: &str) -> Result<usize, DisallowedSpecial> {
-        self.check(text)?;
-        Ok(unicode::pieces(text, &unicode::tiktoken_cuts(text)).map(|piece| self.bpe().count_ordinary(piece)).sum())
     }
 }

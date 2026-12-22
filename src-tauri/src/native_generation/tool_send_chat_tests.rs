@@ -154,18 +154,12 @@ async fn graphmem_writes_and_reads_in_one_round() {
     assert_graph_follow_up(&server, &graph_read(None));
 }
 
-/// The text TypeScript returned for a read whose names it could not embed.
-fn graph_failure(id: &str) -> String {
-    let oracle: Value = serde_json::from_slice(include_bytes!("../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json")).unwrap();
-    let case = oracle["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
-    let returned: Value = serde_json::from_str(case["result"]["ops"][0]["outcome"]["returned"].as_str().unwrap()).unwrap();
-    returned[0]["text"].as_str().unwrap().to_owned()
-}
-
 #[tokio::test]
 async fn graphmem_embedding_errors_reach_follow_up() {
-    for (asked, model, recorded) in [
-        (false, "custom", "fail-custom-no-url"), (false, "synthetic-unknown", "fail-unknown-model"), (true, "custom", "fail-status"),
+    for (asked, model, error) in [
+        (false, "custom", "Error: Custom model requires a Custom Server URL"),
+        (false, "synthetic-unknown", "Error: Cannot read properties of null (reading 'data')"),
+        (true, "custom", "Error: Unknown error occurred"),
     ] {
         // The provider can also fail after the tool ran. Its partial response still commits the graph.
         let follow = if asked { replies(&case("partial").1).pop().unwrap() } else { graphmem_done() };
@@ -180,7 +174,7 @@ async fn graphmem_embedding_errors_reach_follow_up() {
         assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
         assert_graph(&harness, None);
         assert_eq!(embeddings.requests().len(), usize::from(asked));
-        assert_graph_follow_up(&server, &graph_failure(recorded));
+        assert_graph_follow_up(&server, error);
     }
 }
 
