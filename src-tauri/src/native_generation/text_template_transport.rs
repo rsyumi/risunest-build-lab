@@ -108,15 +108,6 @@ impl TextTemplateConfig {
         }
     }
 
-    /// The request with an empty prompt, which reaches every refusal of the stored settings before a send starts.
-    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> {
-        let prompt = Text::from_str("", budget)?;
-        match self.mancer_stream() {
-            Some(projected) => legacy::build_stream_request(&projected.inputs(&prompt), budget).map(drop),
-            None => self.request(&prompt, budget).map(drop),
-        }
-    }
-
     fn render(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<(Text, Vec<PromptMessage>), Failure> {
         let (flags, replacement) = match &self.family {
             Family::Horde(projected) => (&projected.descriptor.flags, projected.system_replacement()),

@@ -1878,6 +1878,75 @@
       ]
     },
     {
+      "id": "additional-max-tokens-list-beta",
+      "model": "claude-opus-4-6",
+      "db": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "max_tokens",
+            "json::[[\"9000\"]]"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "additional-max-tokens-long-list",
+      "model": "claude-opus-4-6",
+      "db": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "max_tokens",
+            "json::[9000,1]"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "additional-max-tokens-object",
+      "model": "claude-opus-4-6",
+      "db": {
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "max_tokens",
+            "json::{\"value\":9000}"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
+    },
+    {
       "id": "additional-not-applied-without-flag",
       "model": "claude-opus-4-6",
       "db": {

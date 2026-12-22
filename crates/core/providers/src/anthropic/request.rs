@@ -172,7 +172,9 @@ fn exceeds_8192(value: Option<&J>, budget: &Budget) -> Result<bool, BuildError> 
         Some(J::Bool(_)) => false,
         Some(J::Num(number)) => *number > 8192.0,
         Some(J::Str(text)) => risunest_ir::num::to_number(text, budget)? > 8192.0,
-        Some(J::Arr(_) | J::Obj(_)) => return Err(BuildError::Unsupported("max-tokens-form")),
+        // A list compares as its joined text, which is a number only for a list of one.
+        Some(J::Arr(items)) => matches!(items.as_slice(), [_]) && exceeds_8192(items.first(), budget)?,
+        Some(J::Obj(_)) => false,
     })
 }
 
@@ -346,8 +348,7 @@ pub fn build_request(
     for (key, _) in additional {
         if !js::starts_with(key, "header::") { continue; }
         let name = key.slice(8, key.len_units(), budget)?;
-        if name.units().any(|unit| unit >= 128) { return Err(BuildError::Unsupported("header-name-non-ascii")); }
-        custom_beta |= name.units().map(|unit| (unit as u8).to_ascii_lowercase()).eq(b"anthropic-beta".iter().copied());
+        custom_beta |= name.as_unicode().is_some_and(|name| name.eq_ignore_ascii_case("anthropic-beta"));
     }
     if call.model.format == LlmFormat::AWSBedrockClaude && !reverse_proxy {
         return super::bedrock::build(body, &api_key, call.model.internal_id.as_ref(), additional, inputs.now_ms, budget);

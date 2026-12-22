@@ -3866,15 +3866,12 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     invalid_schema["botPresets"][0]["jsonSchema"] = json!("{");
     let cases = [
         ("invalid schema", invalid_schema, failure("type", Some("json-schema"), Some("request"))),
-        ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
-        ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
-        ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
-        ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
-        ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
+        ("openai receiver", openai(json!([["model.x","true"]])), failure("type", Some("openai-request"), Some("request"))),
+        ("custom receiver", custom(json!([["model.label","true"]]), &fixture), failure("type", Some("anthropic-request"), Some("request"))),
+        ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), failure("type", Some("header-name"), Some("request"))),
         ("custom header token", custom(json!([["header::x invalid","text"]]), &fixture), failure("type", Some("header-name"), Some("request"))),
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
-        ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
         ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),

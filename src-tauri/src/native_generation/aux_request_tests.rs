@@ -916,8 +916,6 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
         ("unwired family", &openai, json!({"subModel":"unsupported-summary"}), None, "memory-model"),
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
             "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
-        ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
-            "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
         ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
             "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
             "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
