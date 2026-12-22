@@ -114,6 +114,7 @@ pub(crate) mod tests {
     pub(crate) struct ModelPage {
         model: String,
         pub(crate) queue: Arc<PageQueue>,
+        consumer: Uuid,
         requests: watch::Receiver<Vec<serde_json::Value>>,
         serving: tokio::task::JoinHandle<()>,
     }
@@ -123,10 +124,10 @@ pub(crate) mod tests {
         pub(crate) fn serve(model: &str, answer: impl Fn(&serde_json::Value) -> Option<serde_json::Value> + Send + 'static) -> Self {
             let queue = Arc::new(PageQueue::default());
             assert!(PAGES.lock().unwrap().get_or_insert_default().insert(model.to_owned(), queue.clone()).is_none(), "one page for each model");
-            let page = queue.clone();
+            let (page, consumer) = (queue.clone(), Uuid::new_v4());
             let (seen, requests) = watch::channel(Vec::new());
             let serving = tokio::spawn(async move {
-                let (consumer, mut after) = (Uuid::new_v4(), 0);
+                let mut after = 0;
                 loop {
                     let batch = serde_json::to_value(page.next(consumer, after, Duration::from_secs(25)).await).unwrap();
                     match batch["state"].as_str().unwrap() { "requests" => {} "idle" => continue, _ => return }
@@ -137,7 +138,14 @@ pub(crate) mod tests {
                     }
                 }
             });
-            Self { model: model.to_owned(), queue, requests, serving }
+            Self { model: model.to_owned(), queue, consumer, requests, serving }
+        }
+
+        /// Answers the requests that the page has left open.
+        pub(crate) fn answer_open(&self, answer: impl Fn(&serde_json::Value) -> Option<serde_json::Value>) {
+            for request in self.requests.borrow().iter() {
+                self.queue.answer(self.consumer, request["id"].as_u64().unwrap(), answer(request).map(|answer| answer.to_string()));
+            }
         }
 
         /// The requests so far, without their ids.

@@ -8,14 +8,14 @@ use super::super::lua_variables::{RawOperation, ScopeKind, VariableFinish};
 use super::super::lua_view::{ir_value, Assigned, Conversation, Overlay, PersonaProcessor, RecordValues};
 use super::super::access::FullMessage;
 use super::{ConversationSnapshot, Deadlines, HostAnswer, HostCall, LuaFailure, LuaJob, LuaResponse, LuaThread, LuaThreadConfig, NestedCall,
-    RequestListenerNotice, RequestListenerNoticeSink, Turn, CALL_QUEUE, LIMITS};
+    RequestListenerNotice, RequestListenerNoticeSink, Turn, CALL_QUEUE};
 use crate::native_generation::lua_lore::LoreRng;
 use crate::persistent_store::script_access::owned_value_bytes;
 use crate::render_display_cbs::history::History;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaReply, LuaTrigger, PageCall, ScopedTextProcessor};
 use risunest_ir::{Budget, Charge, Text, Value};
 use risunest_lorebook::selector::LoreInput;
-use risunest_native_lua_experimental::{Cancellation, DateRead, Scalar, ValueLimits, VariableValue};
+use risunest_native_lua_experimental::{Cancellation, Limits, Scalar, ValueLimits, VariableValue};
 use risunest_records::edits::window_at_index;
 use serde_json::Value as Json;
 use std::{cell::RefCell, collections::VecDeque, hash::{DefaultHasher, Hash, Hasher}, ops::ControlFlow, ops::Range, rc::Rc,
@@ -127,7 +127,7 @@ impl DisplayLua {
         let Listen { request, owner, triggers, snapshot, processor, budget, rows, observe, requested, row } = listen;
         let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
         if thread.is_none() {
-            let config = LuaThreadConfig { limits: LIMITS, deadlines: self.deadlines, capacity: ENGINE_CACHE };
+            let config = LuaThreadConfig { limits: Limits::default(), deadlines: self.deadlines, capacity: ENGINE_CACHE };
             *thread = LuaThread::spawn(config).ok();
         }
         let (sender, calls) = mpsc::sync_channel(CALL_QUEUE);
@@ -368,7 +368,6 @@ impl Conversation for DisplaySource {
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> { self.overlay.lore_input(budget) }
     fn expand_cbs(&self, input: &Text, budget: &Budget) -> Result<Text, String> { self.overlay.expand_cbs(input, budget) }
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> { self.overlay.persona_description(budget) }
-    fn date(&self, read: DateRead) -> Option<f64> { self.overlay.date(read) }
 
     fn length(&self) -> Result<i64, String> { i64::try_from(self.rows.len()).map_err(|_| "history length exceeds the index range".into()) }
 

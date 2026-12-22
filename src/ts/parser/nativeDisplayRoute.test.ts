@@ -61,7 +61,7 @@ vi.mock(import('../process/modules'), () => ({
 
 vi.mock(import('../storage/persistentDataRuntime.svelte'), async (original) => ({
     ...await original(),
-    flushPendingDataLocallyForCheckpoint: async () => { selection.revision = ++selection.session.storeRevision; return true },
+    flushPendingDataLocally: async () => { selection.revision = ++selection.session.storeRevision },
     peekActiveConversationSession: () => selection.session as never,
     peekDisplayRecordRevision: () => selection.revision,
     peekSelectedConversationAuthority: () => null,

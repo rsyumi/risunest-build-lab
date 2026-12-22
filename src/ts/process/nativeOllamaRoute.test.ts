@@ -247,7 +247,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
-    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -451,7 +450,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
-                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -510,8 +508,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
-        observedRedraws: () => observedRedraws,
-        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -3635,10 +3631,9 @@ describe('ordinary native Send', () => {
                 screenWidth: window.innerWidth, screenHeight: window.innerHeight,
                 appVersion: h.current.database.appVer, language: h.database.language, browserLanguage: navigator.language,
                 triggerId: 'clicked-button',
-                localeFormats: { time: expect.any(Object), date: expect.any(Object) },
             },
             monthNames: expectedMonthNames(),
-            timeZone: localTimeZone(),
+            timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
             regexExcluded: false,
             hanuraiContextLimitError,
             httpErrorPrefix,
@@ -4735,38 +4730,6 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             alerts.set({ type: 'none', msg: '' })
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
-        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
-        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
-        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            h.setRedraws({ count: 3, rows: ['7', 900] })
-            h.refreshStatus()
-            await h.pending()
-            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
-            expect(h.observedRedraws()).toBe(3)
-            const adopted: number[] = []
-            const unsubscribe = ReloadChatPointer.subscribe(() => {
-                if (drawn('901')) adopted.push(h.runtime.getActiveConversationViewportSource()!.snapshot().totalMessages)
-            })
-            // The row the page drew before comes again, behind a new one.
-            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            unsubscribe()
-            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
-            expect(adopted[0]).toBe(3)
-            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
-        } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
         }
@@ -7677,7 +7640,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
+    it('preview summary uses only the captured Prompt body interceptor', async () => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -7688,10 +7651,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
-                const { value } = JSON.parse(answer.text)
-                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
-            })
+            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
+                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()

@@ -54,6 +54,7 @@ impl Plan {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn aux_mut(&mut self) -> &mut AuxPlan { &mut self.aux }
 
     pub(super) fn page_calls(&self) -> bool { self.aux.needs_plugin_port() }

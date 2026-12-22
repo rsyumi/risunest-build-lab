@@ -77,6 +77,33 @@ fn static_catalog_matches_typescript_records_and_sampling_parameters() {
 }
 
 #[test]
+fn direct_gemini_declines_only_effective_client_declarations() {
+    let b = budget();
+    let project_params = |params: &str| {
+        let stored = Stored { fields: vec![
+            ("aiModel".into(), Value::Text(t("gemini-2.5-pro", &b))),
+            ("applyAdditionalParamsToAll".into(), Value::Bool(true)),
+            ("additionalParams".into(), json::parse_json(params, &b).unwrap()),
+        ] };
+        project(&stored, &b)
+    };
+    for params in [
+        r#"[["tools","json::[{\"codeExecution\":{}},{\"functionDeclarations\":[{\"name\":\"lookup\"}]}]"]]"#,
+        r#"[["tools.functionDeclarations","json::[{\"name\":\"lookup\"}]"]]"#,
+        r#"[["tools","json::{\"function_declarations\":[{\"name\":\"lookup\"}]}"]]"#,
+    ] {
+        assert!(matches!(project_params(params), Err(BuildError::Unsupported("tools"))), "{params}");
+    }
+    for params in [
+        r#"[["tools.functionDeclarations","json::[{\"name\":\"lookup\"}]"],["tools","{{none}}"]]"#,
+        r#"[["tools","json::[{\"googleMaps\":{}},{\"functionDeclarations\":[]}]"]]"#,
+        r#"[["header::tools","json::{\"functionDeclarations\":[{}]}"],["other.functionDeclarations","json::[{}]"]]"#,
+    ] {
+        project_params(params).unwrap();
+    }
+}
+
+#[test]
 fn projected_google_requests_match_oracle() {
     let b = budget();
     let fixture = parse(REQUESTS, &b);

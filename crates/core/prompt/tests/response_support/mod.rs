@@ -6,7 +6,7 @@ use risunest_ir::budget::Limits;
 use risunest_ir::clock::Fixed;
 use risunest_ir::json::stringify;
 use risunest_ir::stage::{
-    Effect, HostReply, HostRequest, MessageEdit, PluginHookKind, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
+    Effect, HostReply, HostRequest, PluginHookKind, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
     TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -42,10 +42,9 @@ pub fn parse(source: &str, budget: &Budget) -> Value { risunest_ir::parse_json(s
 pub fn copy(value: &Value, budget: &Budget) -> Value { parse(&json(value, budget), budget) }
 
 /// `risuChatParser` for `{{char}}`, `{{getvar::name}}`, `{{setvar::name::value}}` (a write only under `runVar`) and the
-/// documentation-only `{{emotion::name}}`, which stays as written. `{{lastmessage}}` reads only the output's own row
-/// after an `@@inject` wrote it. Any other function is refused, so a case outside these fails instead of passing on a
-/// wrong reading.
-pub struct LiteralCbs { name: Vec<u16>, variables: HashMap<Vec<u16>, Vec<u16>>, injected: Option<Vec<u16>> }
+/// documentation-only `{{emotion::name}}`, which stays as written. Any other function is refused, so a case outside
+/// these fails instead of passing on a wrong reading.
+pub struct LiteralCbs { name: Vec<u16>, variables: HashMap<Vec<u16>, Vec<u16>> }
 
 impl LiteralCbs {
     /// The character's name and the stored `scriptstate` (`$name` keys).
@@ -58,7 +57,7 @@ impl LiteralCbs {
                 if let Ok(value) = value.to_text(budget) { variables.insert(key[1..].to_vec(), units(&value)); }
             }
         }
-        Self { name: units(name), variables, injected: None }
+        Self { name: units(name), variables }
     }
 }
 
@@ -93,7 +92,6 @@ impl TextProcessor for LiteralCbs {
                     Some(value) => output.extend_from_slice(value),
                     None => return Err(StageError::Unsupported(Cow::Borrowed("cbs-getvar-missing"))),
                 },
-                ("lastmessage", 1) if self.injected.is_some() => output.extend(self.injected.iter().flatten()),
                 ("setvar", 3) if context.run_var => {
                     self.variables.insert(parts[1].to_vec(), parts[2].to_vec());
                     effects.push(Effect::ChatVariable { name: Text::from_units(parts[1], budget)?, value: Value::Text(Text::from_units(parts[2], budget)?) });
@@ -107,10 +105,8 @@ impl TextProcessor for LiteralCbs {
     }
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        match effect {
-            Effect::ChatVariable { name, value } => { self.variables.insert(units(name), units(&value.to_text(budget)?)); }
-            Effect::Message(MessageEdit::SetData { data, .. }) => self.injected = Some(units(&data.to_text(budget)?)),
-            _ => {}
+        if let Effect::ChatVariable { name, value } = effect {
+            self.variables.insert(units(name), units(&value.to_text(budget)?));
         }
         Ok(())
     }

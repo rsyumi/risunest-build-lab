@@ -45,13 +45,19 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
     let check = || -> Result<(Evaluation, bool), PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
+        let streaming = snapshot.streaming.unwrap_or_else(|| issued.requested_streaming());
         // Revalidate response hosts and effects only.
         if active_triggers(&chara["triggerscript"], false) { return Err(unsupported("triggers")); }
-        super::lua_admission::screen_output(chara)?;
+        super::lua_admission::screen_output(chara, streaming)?;
+        if super::lua_admission::has_output_listener(chara) || super::lua_admission::has_output_trigger(chara) {
+            super::lua_admission::screen_history(&snapshot.history)?;
+            super::lua_admission::require_thread(chara, false)?;
+        }
         plugin_participation(&db, snapshot.host.as_ref())?;
         admit_view_screen(snapshot)?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
         admit_module_output(snapshot, &evaluation)?;
+        if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
         Ok((evaluation, trigger_page))
@@ -82,14 +88,12 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     if admit_lua_hosts(snapshot, &snapshot.root, &lua, page)? && !embedding {
         return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
-    if !lua.models.is_empty() {
-        let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;
-        super::lua_models::admit_output(&lua.models, snapshot, &budget).map_err(output_script_error)?;
-    }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
-    if evaluation.dynamic_assets && !embedding
-        && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
-        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    if evaluation.dynamic_assets {
+        if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {
+            return Err(StageError::Unsupported("memory-local-embedding".into()));
+        }
+        if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     }
     Ok(())
 }
@@ -139,7 +143,9 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
             super::triggers::BufferedOutput::admit_selected(&evaluation.input, modules, snapshot.host.as_ref(), lua, budget)?
         } else { (false, false, Vec::new()) };
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        scripts.admit_output(snapshot.history.total(), budget)?;
+        let total = snapshot.history.total() as i64;
+        scripts.admit_output(total, budget)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget)?; }
         Ok(requirements)
     };
     let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;

@@ -3,7 +3,6 @@ use super::*;
 use super::super::{
     aux_request::{self, AuxContext, Overrides},
     cbs::HostCapture,
-    host_port::HostPort,
     inputs::{effective_settings, PreparationError as Refusal},
     ollama_decode::Cancellation,
     operation::FollowUp,
@@ -14,7 +13,7 @@ use super::super::{
 };
 use risunest_ir::{stage::{HostReply, SubRequest}, Text};
 use risunest_records::preset::MIRRORS;
-use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+use std::{collections::BTreeMap, sync::atomic::{AtomicBool, Ordering}};
 
 const REQUESTS: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/requests.cases.json");
 const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/requests.expected.json");
@@ -78,6 +77,10 @@ fn recorded_settings(definitions: &Value, case: &Value, origin: &str) -> Value {
     settings.as_object_mut().unwrap().extend(case["db"].as_object().cloned().unwrap_or_default());
     if case["customModels"].is_array() { settings["customModels"] = case["customModels"].clone(); }
     settings["useStreaming"] = json!(case["stream"] == true);
+    // The selected persona names the user.
+    if let Some(name) = settings.get("username").cloned() {
+        settings["personas"] = json!([{"id":"persona-a","name":name,"personaPrompt":"","note":"","icon":""}]);
+    }
     let text = ["https://custom.example.test", "http://kobold.example.test:5001", "https://ooba.example.test"].iter()
         .fold(settings.to_string(), |text, address| text.replace(address, origin));
     serde_json::from_str(&text).unwrap()
@@ -213,12 +216,13 @@ fn point(provider: &mut CompatibleProvider, recorded: &Recorded, origin: &str) {
 
 #[tokio::test]
 async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_model() {
-    let mut sent = 0;
+    let (mut sent, mut refused) = (0, 0);
     for (definitions, expected) in [buffered_oracle(REQUESTS, REQUESTS_EXPECTED), buffered_oracle(CUSTOMS, CUSTOMS_EXPECTED)] {
         for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
             let id = case["id"].as_str().unwrap();
-            // A separate main model and several choices belong to a send.
-            if id == "stored-custom" || case["mainModel"] != Value::Null || case["db"]["genTime"] != Value::Null { continue; }
+            // A separate main model, several choices and the parameters of one model belong to a send.
+            if ["stored-custom", "live-openai-separate-parameters"].contains(&id) || case["mainModel"] != Value::Null
+                || case["db"]["genTime"] != Value::Null { continue; }
             let Some(recorded) = Recorded::of(&row["result"]).filter(|recorded| !recorded.streams()) else { continue };
             let provider_path = !recorded.url.host_str().unwrap().ends_with(".example.test");
             let custom = case["customModels"].is_array();
@@ -232,11 +236,13 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
             harness.intent.host = Some(reporting(row["result"]["host"].as_str().unwrap_or("[]")));
             let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
             let db = effective_settings(&snapshot).unwrap();
-            let mut plan = aux_request::resolve("submodel", Overrides::default(), &snapshot, &db, snapshot.host.as_ref(), USER_AGENT)
-                .unwrap_or_else(|error| panic!("{id}: {error:?}"));
-            // The page would store an image of the reply.
-            let images = ["google-image-output", "listed-google-image-flag"].contains(&id);
-            assert_eq!(plan.needs_plugin_port(), images, "{id}");
+            let plan = aux_request::resolve("submodel", Overrides::default(), &snapshot, &db, snapshot.host.as_ref(), USER_AGENT);
+            if ["google-image-output", "listed-google-image-flag"].contains(&id) {
+                assert_eq!(plan.err(), Some(Refusal::Unsupported("outputImageModal".into())), "{id}");
+                refused += 1;
+                continue;
+            }
+            let mut plan = plan.unwrap_or_else(|error| panic!("{id}: {error:?}"));
             if provider_path { point(plan.provider_mut().unwrap(), &recorded, &server.origin); }
             let limits = OwnerLimits::production();
             let budget = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).unwrap();
@@ -245,7 +251,7 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
                 messages: vec![risunest_ir::chat::PromptMessage::new(risunest_ir::chat::Role::User, text("Walk in."))] };
             let user_name = text("Mina");
             let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user_name, character_name: None,
-                plugin_port: images.then(|| Arc::new(HostPort::default())), hypa_v3: false };
+                plugin_port: None, hypa_v3: false };
             let reply = aux_request::run(&mut plan, &request, context, &Cancellation::new()).await.unwrap_or_else(|error| panic!("{id}: {error:?}"));
             let HostReply::Llm(Ok(output)) = reply else { panic!("{id}: {reply:?}") };
             assert_eq!(output.texts.iter().map(Text::as_unicode).collect::<Vec<_>>(), [Some(custom_text(id))], "{id}");
@@ -255,7 +261,7 @@ async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_mode
             sent += 1;
         }
     }
-    assert_eq!(sent, 58);
+    assert_eq!((sent, refused), (54, 2));
 }
 
 #[tokio::test]
@@ -412,8 +418,8 @@ async fn a_send_counts_and_runs_its_model_in_the_page() {
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let reply = harness.messages().pop().unwrap();
     assert_eq!((&reply["data"], &reply["generationInfo"]["model"]), (&json!("The hall is 2"), &json!("hf:::synthetic/send")));
-    // The four words of the stored reply.
-    assert_eq!(execution.result.unwrap().follow_up, Some(FollowUp::Continue { used_continue_tokens: 4, unfinished: false }));
+    // The four words of the stored reply, which has no final punctuation.
+    assert_eq!(execution.result.unwrap().follow_up, Some(FollowUp::Continue { used_continue_tokens: 4, unfinished: true }));
 
     let requests = page.requests();
     assert!(requests.iter().all(|request| request["model"] == model));
@@ -458,14 +464,24 @@ async fn a_page_model_that_gives_no_reply_ends_its_send_after_one_run() {
 
 #[tokio::test]
 async fn a_prompt_the_page_does_not_count_ends_its_send() {
-    let page = ModelPage::serve("synthetic/counts", |_| None);
-    let mut harness = page_model_send("synthetic/counts", &json!({}));
-    let ticket = harness.reserve();
-    let preparing = harness.preparing(&ticket);
-    page.until_asked("tokenizeLocal").await;
-    assert_eq!(owner::signal(&owner::scope(&harness.store).unwrap(), &ticket, CancelReason::User), owner::Presence::Live);
-    let stopped = prepared(preparing).await.unwrap();
-    assert!(matches!(&stopped, ReadyPreparation::Existing(status) if status.phase == Phase::Cancelled), "{stopped:?}");
+    // A user Stop lets the count finish, as it does for one over HTTP. A hard one leaves it.
+    for (model, reason) in [("synthetic/stopped", CancelReason::User), ("synthetic/edited", CancelReason::Edit)] {
+        let answering = Arc::new(AtomicBool::new(false));
+        let ready = answering.clone();
+        let page = ModelPage::serve(model, move |request| if ready.load(Ordering::Acquire) { word_ids(request) } else { None });
+        let mut harness = page_model_send(model, &json!({}));
+        let ticket = harness.reserve();
+        let preparing = harness.preparing(&ticket);
+        page.until_asked("tokenizeLocal").await;
+        service::cancel_generation_for(&mut harness.store, &ticket, reason).unwrap();
+        if reason == CancelReason::User {
+            answering.store(true, Ordering::Release);
+            page.answer_open(word_ids);
+        }
+        let stopped = prepared(preparing).await.unwrap();
+        assert!(matches!(&stopped, ReadyPreparation::Existing(status) if status.phase == Phase::Cancelled), "{model}: {stopped:?}");
+        assert!(page.requests().iter().all(|request| request["kind"] == "tokenizeLocal"), "{model}");
+    }
 
     let page = ModelPage::serve("synthetic/untokenized", |_| Some(json!({"error":"Synthetic failure"})));
     let mut harness = page_model_send("synthetic/untokenized", &json!({}));
