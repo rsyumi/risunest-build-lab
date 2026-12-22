@@ -7,7 +7,8 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
     ProjectionUnavailable, NormalizedResidentRow, NormalizationProjection, NormalizationMapping, NormalizationProjectionResult};
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use reply_edits::ReplyPlace;
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -22,6 +23,7 @@ mod output;
 pub(crate) use history::*;
 
 mod request_patch;
+mod reply_edits;
 mod reroll;
 
 #[derive(Clone, Deserialize)]
@@ -152,6 +154,9 @@ struct Attempt {
     // Record unit keys this Variables, listener or output attempt writes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     records_written: Vec<String>,
+    // This Output attempt also stores message edits that move the reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_place: Option<ReplyPlace>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -703,9 +708,6 @@ struct Preparation {
     // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_attempt: Option<String>,
-    // The record of an unfinished reroll that this send leaves alone. Pin it, so a changed record still stops the send.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    untracked_reroll: Option<String>,
     // Only a live reservation can bind its page. Stop before settlement withdraws that authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_document: Option<String>,
@@ -1015,6 +1017,9 @@ struct Record {
     // Projection has its own proof. Presentation and plugin writes still see the original output receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll: Option<RerollClaim>,
+    // Set once an output trigger's message edits are stored. Until then the reply is the last row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_place: Option<ReplyPlace>,
 }
 
 impl Record {
@@ -1310,8 +1315,14 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             return Err(invalid("protection-journal"));
         }
         let window = record.preparation.as_ref().and_then(|preparation| preparation.window);
-        let holds_window = |count: i64| usize::try_from(count).is_ok_and(|count| count >= window.map_or(0, |window| window.start));
-        if (window.is_some() && !holds_window(record.initial_count))
+        let within_history_limit = |count: i64| {
+            let Ok(count) = usize::try_from(count) else { return false };
+            match window {
+                Some(window) => count.checked_sub(window.start).is_some_and(|rows| rows <= MAX_WINDOW_MESSAGES),
+                None => count <= MAX_HISTORY_MESSAGES as usize,
+            }
+        };
+        if (window.is_some() && !within_history_limit(record.initial_count))
             || record.preparation.as_ref().is_some_and(|preparation| preparation.hypa_v3_window.is_some() && window.is_none()) {
             return Err(invalid("protection-window"));
         }
@@ -1333,6 +1344,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 return Err(invalid("protection-owner"));
             }
         } else if record.phase == Phase::Reserved { reserved += 1; } else { terminal += 1; }
+        if record.reply_place.as_ref().is_some_and(|place| !place.valid() || record.checkpoint == 0) { return Err(invalid("protection-execution")); }
         // Listener receipts predate the first output, including a staged terminal stream frame.
         let dispatched = record.execution.as_ref().is_some_and(|value| value.dispatch_id.is_some());
         let listener_allowed = dispatched && record.preparation.as_ref().is_some_and(|value| value.allows_listener(false));
@@ -1347,8 +1359,10 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v2_written || attempt.hypa_v3_written)
                     && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || !record_subset(&attempt.records_written, reserved)
-                || attempt.edited_count.is_some_and(|count| !holds_window(count)
-                    || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables }) {
+                || attempt.edited_count.is_some_and(|count| !within_history_limit(count)
+                    || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
+                || attempt.reply_place.as_ref().is_some_and(|place| !place.valid() || !dispatched
+                    || !matches!(attempt.kind, AttemptKind::Output { .. })) {
                 return Err(invalid("protection-attempt"));
             }
             match &attempt.kind {
@@ -1402,7 +1416,6 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
                 || preparation.mode.is_continue() && preparation.continued_message_id.is_none())
-                || preparation.untracked_reroll.as_ref().is_some_and(|value| !digest(value) || preparation.reroll_attempt.is_some())
                 || preparation.reroll_document.as_ref().is_some_and(|document| document.is_empty() || preparation.reroll_attempt.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
@@ -1414,7 +1427,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             if let Normalization::Pending { assignments: Some(assignments) } = &preparation.normalization {
                 let start = window.map_or(0, |window| window.start);
                 let recorded_rows = usize::try_from(record.initial_count).map_err(|_| invalid("protection-attempt"))? - start;
-                if assignments.is_empty() || assignments.len() > recorded_rows { return Err(invalid("protection-attempt")); }
+                if assignments.is_empty() || assignments.len() > recorded_rows.min(MAX_WINDOW_MESSAGES) { return Err(invalid("protection-attempt")); }
                 let mut previous = None;
                 for assignment in assignments {
                     if assignment.index < start || assignment.index as u64 >= record.initial_count as u64
@@ -1430,7 +1443,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 return Err(invalid("protection-effects"));
             }
             // Edits, summary and preparation record writes must be backed by a Variables receipt.
-            if preparation.edited_count.is_some_and(|count| !holds_window(count))
+            if preparation.edited_count.is_some_and(|count| !within_history_limit(count))
                 || ((preparation.edited_count.is_some() || preparation.supa_memory_written
                     || preparation.hypa_v2_written || preparation.hypa_v3_written || !preparation.records_written.is_empty())
                     && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) }))
@@ -1782,8 +1795,12 @@ fn streamed_tail(record: &Record) -> Option<&str> {
 
 fn output_message_id(record: &Record) -> &str { streamed_tail(record).unwrap_or(&record.message_id) }
 
-// A continuation claims the last row of the history the send prepared, including any start edits.
-fn output_index(record: &Record) -> i64 { history_count_before_output(record) - i64::from(continues(record)) }
+// A continuation claims the last row of the history the send prepared, including any start edits. An output trigger can
+// then move the reply.
+fn output_index(record: &Record) -> i64 {
+    record.reply_place.as_ref().and_then(|place| place.index)
+        .unwrap_or_else(|| history_count_before_output(record) - i64::from(continues(record)))
+}
 
 fn primary_sequence(record: &Record) -> u64 { if record.staged_choices { 2 } else { 1 } }
 
@@ -1811,10 +1828,6 @@ fn reroll_mutation(conversation: &mut Value, keys: &SendEffectKeys, message: &mu
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
 }
 
-fn reroll_digest(recovery: &Value) -> StoreResult<String> {
-    Ok(risunest_sync_wire::hash(&risunest_sync_wire::payload_value::encode(recovery).map_err(super::lww::error)?))
-}
-
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
@@ -1823,7 +1836,6 @@ fn reroll_matches(record: &Record, conversation: &Value) -> bool {
             // Before dispatch only a verified automatic Continue has a pinned tail.
             recovery.is_null() || recovery["phase"] == "prepared"
                 && (!preparation.mode.is_continue() || preparation.continued_message_id.is_some())
-                || preparation.untracked_reroll.is_some() && reroll_digest(recovery).ok() == preparation.untracked_reroll
         }
     })
 }
@@ -2019,10 +2031,10 @@ fn projection_count(db: &Connection, target: &Target) -> StoreResult<Option<i64>
 fn unavailable(reason: ProjectionUnavailable) -> NormalizationMapping { NormalizationMapping::Unavailable(reason) }
 
 #[derive(Clone, Copy)]
-struct ProjectionLimits { history_bytes: usize, resident_rows: usize }
+struct ProjectionLimits { history_rows: usize, history_bytes: usize, resident_rows: usize }
 
 const PROJECTION_LIMITS: ProjectionLimits = ProjectionLimits {
-    history_bytes: RECORDED_HISTORY_BYTES, resident_rows: MAX_PROJECTION_ROWS,
+    history_rows: MAX_HISTORY_MESSAGES as usize, history_bytes: MAX_HISTORY_BYTES, resident_rows: MAX_PROJECTION_ROWS,
 };
 
 impl PersistentStore {
@@ -2033,22 +2045,32 @@ impl PersistentStore {
     }
 
     fn generation_projection_rows(&self, target: &Target, lease: &GenerationLease, start: usize, count: usize,
-        max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
-        if self.read_view(Some(&lease.token))?.1.revision != lease.revision { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
-        let Some(end) = start.checked_add(count) else { return Ok(Err(ProjectionUnavailable::Limit)) };
-        match self.generation_message_range(&target.character_id, &target.conversation_id, &lease.token, start..end, max_bytes) {
-            Ok(rows) => Ok(Ok(rows)),
-            Err(error) if error == invalid("history-limit") => Ok(Err(ProjectionUnavailable::Limit)),
-            Err(error) if error == invalid("history-gap") => Ok(Err(ProjectionUnavailable::HistoryChanged)),
-            Err(error) => Err(error),
+        max_rows: usize, max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
+        if count > max_rows { return Ok(Err(ProjectionUnavailable::Limit)); }
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        while rows.len() < count {
+            let Some(page) = self.read_conversation_window(&ConversationWindowQuery {
+                character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+                start_index: Some((start + rows.len()) as i64), limit: Some((count - rows.len()).min(128) as i64),
+                anchor_message_id: None, anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
+            }, Some(&lease.token))? else { return Ok(Err(ProjectionUnavailable::HistoryChanged)) };
+            if page.revision != lease.revision || page.value.messages.is_empty() { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
+            for row in &page.value.messages {
+                let Some(next) = bytes.checked_add(serde_json::to_vec(row)?.len()) else { return Ok(Err(ProjectionUnavailable::Limit)) };
+                bytes = next;
+                if bytes > max_bytes { return Ok(Err(ProjectionUnavailable::Limit)); }
+            }
+            rows.extend(page.value.messages);
         }
+        Ok(Ok(rows))
     }
 
     fn generation_projection_witness_rows(&self, target: &Target, lease: &GenerationLease, indices: impl IntoIterator<Item = usize>,
         mut max_bytes: usize) -> StoreResult<Result<Vec<OriginalRowWitness>, ProjectionUnavailable>> {
         let mut witnesses = Vec::new();
         for index in indices {
-            let rows = match self.generation_projection_rows(target, lease, index, 1, max_bytes)? {
+            let rows = match self.generation_projection_rows(target, lease, index, 1, 1, max_bytes)? {
                 Ok(rows) => rows,
                 Err(reason) => return Ok(Err(reason)),
             };
@@ -2080,8 +2102,16 @@ impl PersistentStore {
         let count = usize::try_from(count).map_err(|_| invalid("projection-limit"))?;
         if indices.iter().any(|index| *index >= count) || indices.windows(2).any(|pair| pair[0] >= pair[1]) { return Err(invalid("projection-witness")); }
         let projection_error = |reason| invalid(if reason == ProjectionUnavailable::Limit { "projection-limit" } else { "projection-history" });
-        let rows = self.generation_projection_witness_rows(&record.target, original, indices.iter().copied(), limits.history_bytes)?
-            .map_err(projection_error)?;
+        let rows = if record.preparation.as_ref().and_then(|value| value.window).is_some() {
+            self.generation_projection_witness_rows(&record.target, original, indices.iter().copied(), limits.history_bytes)?
+                .map_err(projection_error)?
+        } else {
+            if count > MAX_HISTORY_MESSAGES as usize || count > limits.history_rows { return Err(invalid("projection-limit")); }
+            let rows = self.generation_projection_rows(&record.target, original, 0, count, limits.history_rows, limits.history_bytes)?
+                .map_err(projection_error)?;
+            indices.iter().map(|index| Ok(OriginalRowWitness { original_index: *index,
+                row_hash: row_hash(&rows[*index])?, id_state: original_id_state(&rows[*index]) })).collect::<StoreResult<Vec<_>>>()?
+        };
         if identity != projection_identity(&self.connection)? || self.lww_binding_authority()? != record.target.binding_authority { return Err(invalid("projection-identity")); }
         Ok(NormalizationWitness { ticket: ticket.clone(), target: record.target, identity,
             original_revision: original.revision, original_count: count, rows })
@@ -2154,6 +2184,8 @@ impl PersistentStore {
         let window = record.preparation.as_ref().and_then(|value| value.window);
         let start = window.map_or(0, |window| window.start);
         let Some(loaded_rows) = witness.original_count.checked_sub(start) else { return Ok(unavailable(U::InvalidWitness)); };
+        let max_rows = if window.is_some() { MAX_WINDOW_MESSAGES } else { MAX_HISTORY_MESSAGES as usize };
+        if loaded_rows > max_rows || loaded_rows > limits.history_rows { return Ok(unavailable(U::Limit)); }
         let prefix_witnesses: Vec<_> = witness.rows.iter().take_while(|row| row.original_index < start).collect();
         if !prefix_witnesses.is_empty() {
             let expected = match self.generation_projection_witness_rows(&record.target, original,
@@ -2169,11 +2201,12 @@ impl PersistentStore {
                     let Some(count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)); };
                     if capture_fence(new_db, &record.target, count)? != record.fence { return Ok(unavailable(U::MessageFenceChanged)); }
                 }
-                let expected = match self.generation_projection_witness_rows(&record.target, original,
-                    suffix_witnesses().map(|row| row.original_index), limits.history_bytes)? {
+                let rows = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
                     Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
                 };
-                if !suffix_witnesses().eq(expected.iter()) { return Ok(unavailable(U::InvalidWitness)); }
+                for row in suffix_witnesses() {
+                    if row.row_hash != row_hash(&rows[row.original_index - start])? || row.id_state != original_id_state(&rows[row.original_index - start]) { return Ok(unavailable(U::InvalidWitness)); }
+                }
                 return Ok(NormalizationMapping::NoIdEffects);
             }
             NormalizationEvidence::Recorded(receipt) => receipt.clone(),
@@ -2182,6 +2215,8 @@ impl PersistentStore {
         if current.revision < receipt.receipt_revision { return Ok(unavailable(U::StaleLease)); }
         if !normalization_receipt_matches(new_db, &receipt)? { return Ok(unavailable(U::ReceiptIntegrity)); }
         *evidence = NormalizationEvidence::Verified(receipt.clone());
+        // The rows no longer line up with the ones the send read.
+        if record.reply_place.is_some() { return Ok(unavailable(U::HistoryChanged)); }
         let count = record.initial_count;
         let replaced = (record.checkpoint > 0 && continues(record)).then(|| output_index(record));
         let Some(current_count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)) };
@@ -2236,16 +2271,16 @@ impl PersistentStore {
                 }
             }
             let slot = usize::try_from(output_index(record)).map_err(|_| invalid("history-limit"))?;
-            let output = match self.generation_projection_rows(&record.target, current, slot, 1, MAX_OUTPUT_BYTES + 4096)? {
+            let output = match self.generation_projection_rows(&record.target, current, slot, 1, 1, MAX_OUTPUT_BYTES + 4096)? {
                 Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
             };
             if output[0]["chatId"].as_str() != Some(output_message_id(record))
                 || output[0]["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())) != record.output_hash { return Ok(unavailable(U::HistoryChanged)); }
         }
-        let old = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_bytes)? {
+        let old = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
             Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
         };
-        let new = match self.generation_projection_rows(&record.target, current, start, loaded_rows, limits.history_bytes)? {
+        let new = match self.generation_projection_rows(&record.target, current, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
             Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
         };
         for row in suffix_witnesses() {
@@ -2373,6 +2408,7 @@ impl PersistentStore {
             message_time: now, initial_count: fence.count, fence, checkpoint: 0, staged_choices: false, output_hash: None,
             committed_revision: None, listener_receipts: BTreeMap::new(), request_receipts: BTreeMap::new(), output_record_receipts: BTreeMap::new(),
             tool_write: None, tool_variables: false, attempt: None, preparation, execution: None, preparing: None, reroll: None,
+            reply_place: None,
         });
         journal.prune();
         prune_stream_partials(&tx, &journal)?;
@@ -2420,7 +2456,7 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
-        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_BYTES).map_err(|error| match error {
+        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
             GenerationError::Store(error) if error == invalid("journal-newer") => PreparationError::Unsupported("generationJournalVersion".into()).into(),
             error => error,
         })
@@ -2444,16 +2480,25 @@ impl PersistentStore {
             mode: preparation.mode, host: preparation.host.clone(), history_window: None };
         let result = self.generation_history_on_lease(target, |store, lease| {
             let (mut snapshot, fence) = store.generation_preparation_with_fence(&intent, lease, HistoryRead::Metadata,
-                MAX_HISTORY_BYTES)?;
-            let slot = fence.count - 1;
-            if fence != record.fence || slot < 0 || output_index(&record) != slot
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            let slot = output_index(&record);
+            if fence != record.fence || !(0..fence.count).contains(&slot) || record.reply_place.is_none() && slot != fence.count - 1
                 || !reroll_matches(&record, &snapshot.history.conversation) {
                 return Ok(None);
+            }
+            let row = store.generation_output_row(target, slot, lease)?;
+            if row["chatId"].as_str() != Some(output_message_id(&record))
+                || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
+                    || risunest_sync_wire::hash(text.as_bytes()) != *output_hash)
+                || preparation.reroll_attempt.is_some()
+                    && !send_mode::tracked_reroll_predecessor(&snapshot.history.conversation["rerollRecovery"], &row, slot) {
+                return Err(invalid("stale-output"));
             }
             snapshot.streaming = Some(preparation.streaming);
             snapshot.defer_streaming_display = Some(preparation.defer_streaming_display);
             let (db, read) = store.read_view(Some(lease))?;
-            let start = if include_chat { preparation.window.map_or(0, |window| window.start as i64) } else { slot };
+            if !include_chat { return Ok(Some((snapshot, String::new()))); }
+            let start = preparation.window.map_or(0, |window| window.start as i64);
             if start < 0 || start > slot { return Ok(None); }
             let mut end = fence.count;
             let mut lines = Vec::new();
@@ -2463,18 +2508,10 @@ impl PersistentStore {
                 start..end, |index, row| -> StoreResult<bool> {
                     end -= 1;
                     if index != end { return Err(invalid("history-gap")); }
-                    if index == slot {
-                        let recovery = &snapshot.history.conversation["rerollRecovery"];
-                        if row["chatId"].as_str() != Some(output_message_id(&record))
-                            || row["data"].as_str().is_none_or(|text| text.len() > MAX_OUTPUT_BYTES
-                                || risunest_sync_wire::hash(text.as_bytes()) != *output_hash)
-                            || preparation.reroll_attempt.is_some() && !send_mode::tracked_reroll_predecessor(recovery, &row, slot) {
-                            return Err(invalid("stale-output"));
-                        }
-                        if !include_chat { return Ok(false); }
-                    } else {
+                    // The reply has its own byte limit.
+                    if index != slot {
                         bytes = bytes.checked_add(serde_json::to_vec(&row)?.len()).ok_or_else(|| invalid("history-limit"))?;
-                        if bytes > RECORDED_HISTORY_BYTES { return Err(invalid("history-limit")); }
+                        if fence.count - 1 - index > MAX_WINDOW_MESSAGES as i64 || bytes > MAX_WINDOW_BYTES { return Err(invalid("history-limit")); }
                     }
                     reached_user = row["role"] != "char";
                     let role = if reached_user { "user" } else { "character" };
@@ -2504,39 +2541,41 @@ impl PersistentStore {
         let SendMode::Continue { used_continue_tokens } = intent.mode else { return Err(refused()); };
         let Some(TerminalDecision::Normal { sequence, output_hash, follow_up: Some(FollowUp::Continue { used_continue_tokens: used, .. }), .. }) =
             parent.execution.as_ref().and_then(|execution| execution.terminal.as_ref()) else { return Err(refused()); };
-        let Some(row) = snapshot.history.messages.last() else { return Err(refused()); };
-        let slot = fence.count - 1;
+        // The next Continue takes the last message, which an output trigger may have added after the reply.
+        let (slot, last) = (output_index(&parent), fence.count - 1);
+        let Some(row) = usize::try_from(slot).ok().and_then(|slot| slot.checked_sub(snapshot.history.offset()))
+            .and_then(|at| snapshot.history.messages.get(at)) else { return Err(refused()); };
+        let tail = snapshot.history.messages.last().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty());
         let reroll = &snapshot.history.conversation["rerollRecovery"];
         if parent.phase != Phase::Completed || *used != used_continue_tokens || !same_generation_target(&intent.target, &parent.target)
             || parent.preparation.as_ref().is_none_or(|preparation| preparation.follow_up_claimed)
-            || parent.fence != *fence || output_index(&parent) != slot || row["chatId"].as_str() != Some(output_message_id(&parent))
+            || parent.fence != *fence || parent.reply_place.is_none() && slot != last || row["chatId"].as_str() != Some(output_message_id(&parent))
             || row["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())).as_ref() != Some(output_hash)
             || !reroll_matches(&parent, &snapshot.history.conversation)
             || parent.preparation.as_ref().is_some_and(|p| p.reroll_attempt.is_some()) && !send_mode::tracked_reroll_predecessor(reroll, row, slot)
             || !matches!(self.generation_output_receipt(&parent, *sequence, output_hash)?, ReceiptCheck::Verified(_)) {
             return Err(refused());
         }
-        Ok(output_message_id(&parent).to_owned())
+        tail.map(str::to_owned).ok_or_else(refused)
     }
 
-    /// Reserves with at most `max_bytes` of stored history.
-    pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_messages: i64, max_bytes: usize)
         -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
         // Check this unit only if a tool ran. The reservation lease below still requires the original revision.
         let tool_calls_fence = tool_calls_fence(&self.connection, &intent.target)?;
-        let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
+        let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
         let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
-        let reroll = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?;
-        let (reroll_attempt, untracked_reroll) = match reroll {
-            Some(RerollUse::Tracked(attempt)) => (Some(attempt.to_owned()), None),
-            Some(RerollUse::Untracked(recovery)) => (None, Some(reroll_digest(recovery)?)),
-            None => (None, None),
-        };
-        // A tracked Continue replaces exactly the output it was admitted for.
-        let continued_message_id = continued_message_id.or_else(|| {
-            let tail = snapshot.history.messages.last().filter(|_| intent.mode.is_continue() && reroll_attempt.is_some())?;
-            tail["chatId"].as_str().map(str::to_owned)
-        });
+        let reroll_attempt = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?.map(str::to_owned);
+        if snapshot.history.window.is_some() {
+            prepared_history_fits(&snapshot.history, MAX_WINDOW_BYTES).map_err(|error| {
+                if error == invalid("history-limit") { PreparationError::Unsupported("historyWindowLimit".into()).into() } else { GenerationError::Store(error) }
+            })?;
+        } else {
+            prepared_history_fits(&snapshot.history, max_bytes).map_err(history_read_decline)?;
+        }
         let admission = admit_ollama(&snapshot)?;
         let preference = snapshot.raw_streaming();
         let batching = snapshot.raw_batching();
@@ -2545,8 +2584,7 @@ impl PersistentStore {
             record_unit_key(unit, &intent.target.character_id, &intent.target.conversation_id).map(|key| key.as_str().to_owned())
         }).collect::<StoreResult<Vec<_>>>();
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, untracked_reroll,
-            window: snapshot.history.window,
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, tool_calls_fence, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -2570,8 +2608,12 @@ impl PersistentStore {
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
     pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
-        let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
-        send_mode::continue_target(&snapshot, intent.mode)?;
+        let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, None).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
+        send_mode::admit(&snapshot, intent.mode, false)?;
+        prepared_history_fits(&snapshot.history, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
         snapshot.defer_streaming_display = Some(true);
         let admission = crate::native_generation::prepare::admit_preview(&snapshot, body)?;
@@ -2895,10 +2937,10 @@ impl PersistentStore {
             let (root, preset) = if preparation.ready { self.generation_response_records(&intent, followed, &lease)? }
                 else { self.generation_bound_provider_records(&intent, &lease)? };
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
-                RECORDED_HISTORY_BYTES, root, preset)?;
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, root, preset)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
                 snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence,
-                    RECORDED_HISTORY_BYTES, &lease)?;
+                    MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?;
                 snapshot.history.window = history.window();
             }
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
@@ -2972,6 +3014,7 @@ impl PersistentStore {
             Err(error) => return Err(error.into()),
         };
         if fence != previous.fence { return Ok(Err(self.generation_stale(ticket, previous)?)); }
+        prepared_history_fits(&snapshot.history, MAX_HISTORY_BYTES)?;
         Ok(Ok(snapshot))
     }
 
@@ -3040,7 +3083,8 @@ impl PersistentStore {
                     if let Some(window) = previous.preparation.as_ref().and_then(|value| value.window) {
                         if !matches!(&messages, ConversationMutation::ReplaceRange { start, .. }
                             if usize::try_from(*start).is_ok_and(|start| start >= window.start))
-                            || !usize::try_from(count).is_ok_and(|count| count >= window.start) {
+                            || !usize::try_from(count).ok().and_then(|count| count.checked_sub(window.start))
+                                .is_some_and(|rows| rows <= MAX_WINDOW_MESSAGES) {
                             return Err(invalid("window-edits").into());
                         }
                     }
@@ -3069,7 +3113,7 @@ impl PersistentStore {
                 conversations: messages.as_ref().map(|(messages, _)| vec![messages.clone()]), ..Default::default() };
             let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(&commit)?,
                 expected_revision: commit.expected_revision, kind: AttemptKind::Effect { effect }, edited_count: messages.map(|(_, count)| count),
-                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written };
+                settles_memory, supa_memory_written, hypa_v2_written, hypa_v3_written, records_written, reply_place: None };
             let mut issued = previous.clone();
             if let Some(end) = end { pin_preparation_end(&mut issued, end)?; }
             if let Some(completion) = completion { pin_preparing_completion(&mut issued, completion)?; }
@@ -3266,7 +3310,7 @@ impl PersistentStore {
         let request_id = uuid::Uuid::new_v4().to_string();
         let commit = normalization_commit(&previous, messages, &assignments, revision, &request_id)?;
         let attempt = Attempt { request_id, expected_revision: commit.expected_revision,
-            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() };
+            intent_digest: super::lww::commit_intent_digest(&commit)?, kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None };
         let mut issued = previous.clone();
         issued.attempt = Some(attempt.clone());
         let hold = |store: &Self| store.generation_barrier(owner, &attempt);
@@ -3767,7 +3811,12 @@ impl PersistentStore {
                             intent_digest: attempt.intent_digest.clone(), receipt_revision: revision,
                             source_sequence: *sequence, output_hash: output_hash.clone() });
                     }
-                    if output_hash == &empty_choices_hash() { history_count_before_output(previous) } else { output_index(previous) + 1 }
+                    if attempt.reply_place.is_some() { next.reply_place = attempt.reply_place.clone(); }
+                    match &next.reply_place {
+                        Some(place) => place.count,
+                        None if output_hash == &empty_choices_hash() => history_count_before_output(previous),
+                        None => output_index(previous) + 1,
+                    }
                 }
                 AttemptKind::HistoryIds => {
                     let preparation = next.preparation.as_mut().ok_or_else(|| invalid("preparation-required"))?;
@@ -3816,6 +3865,8 @@ impl PersistentStore {
                     Err(StoreError::Validation { .. }) => next.phase = Phase::Stale,
                     Err(error) => return Err(error),
                 }
+                // An output trigger that removes the reply ends the send as any other lost target does.
+                if attempt.reply_place.as_ref().is_some_and(|place| place.index.is_none()) { next.phase = Phase::Stale; }
             }
         } else if pending {
             return Err(StoreError::CommitBusy);
@@ -4497,7 +4548,7 @@ impl PersistentStore {
         } else { Vec::new() };
         let attempt = Attempt { request_id, intent_digest: super::lww::commit_intent_digest(commit)?,
             kind, expected_revision: commit.expected_revision, edited_count: None, settles_memory: false,
-            supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written };
+            supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written, reply_place: None };
         let mut issued = previous.clone();
         issued.tool_variables |= tool_variables;
         issued.attempt = Some(attempt.clone());

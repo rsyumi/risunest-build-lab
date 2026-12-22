@@ -477,8 +477,10 @@ pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u3
     count_tiktoken(encoding, text)
 }
 
-// The batch limits bound the command's messages. A send counts its own texts in this process, at any length.
 fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
+    if text.len() > MAX_AGGREGATE_INPUT_BYTES {
+        return Err(NativeTokenizerError::new("aggregate_input_limit_exceeded", "Native tokenizer aggregate UTF-8 input limit exceeded."));
+    }
     encoding.check(text).map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))?;
     Ok(encoding.count(text).map_err(|refusal| refused(0, refusal))? as u32)
 }
@@ -543,8 +545,13 @@ impl GenerationCounter {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let input = tiktoken_input(text);
-                if screen && encoding.screen(&input).is_err() {
-                    return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
+                if screen {
+                    if input.len() > MAX_AGGREGATE_INPUT_BYTES {
+                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit"))));
+                    }
+                    if encoding.screen(&input).is_err() {
+                        return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
+                    }
                 }
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
@@ -552,12 +559,21 @@ impl GenerationCounter {
         }
     }
 
+    fn check_id_input(text: &Text, budget: &Budget) -> Result<(), GenerationCountError> {
+        if text.utf8_accounting_len(budget)? > MAX_AGGREGATE_INPUT_BYTES {
+            return Err(StageError::Unsupported(Cow::Borrowed("tokenizer-input-limit")).into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn strong_ban_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
+        Self::check_id_input(text, budget)?;
         risunest_tokenizer::counter::ban::local_ids(text, budget, |input| self.model_ids(input, budget))
     }
 
     pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
         use GenerationCountError::{Stage, Tokenizer};
+        Self::check_id_input(text, budget)?;
         match self {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
@@ -761,18 +777,6 @@ pub(crate) mod tests {
         match tokenizer_id.engine() {
             Engine::Model(id) => id.artifact().unwrap().path,
             Engine::Tiktoken(_) => unreachable!("a model family"),
-        }
-    }
-
-    #[test]
-    fn a_send_counts_text_longer_than_one_command_batch() {
-        let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
-        let words = MAX_AGGREGATE_INPUT_BYTES / 5 + 1;
-        let text = Text::from_str(&"word ".repeat(words), &budget).unwrap();
-        for id in [TokenizerId::Cl100kBase, TokenizerId::Mistral] {
-            let counter = generation_counter_from_public_assets(id).unwrap();
-            assert!(counter.evaluate(&text, &budget, true).unwrap() as usize >= words, "{id:?}");
-            assert!(counter.strong_ban_ids(&text, &budget).is_ok(), "{id:?}");
         }
     }
 

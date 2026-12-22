@@ -115,7 +115,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     if let Err(error) = super::preview::admit(&snapshot, kind, session.is_some()) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let emotions = Arc::new(Mutex::new(Vec::new()));
-    let host = host.with_inlays(app.clone()).with_process_emotions({
+    let host = host.with_inlays(app.clone()).with_lua_request(app.clone()).with_process_emotions({
         let emotions = emotions.clone();
         Arc::new(move |names| { *emotions.lock().unwrap_or_else(PoisonError::into_inner) = names; })
     });

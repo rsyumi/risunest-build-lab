@@ -237,7 +237,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
-        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
@@ -456,7 +456,7 @@ fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
     let image = json!({"type":"image","base64":"data:image/png;base64,AAAA"});
     messages[0]["multimodals"] = json!([image, image]);
     let request = page_request("large-image", intent.target.expected_revision, "translate", &messages, &json!({"noMultiGen":true}));
-    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"limit:json-bytes"})))] {
+    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"requestBudget"})))] {
         let limits = risunest_ir::Limits { max_json_bytes, ..super::PREPARATION_LIMITS };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(request.screen_media(&budget).err().map(|error| json!(super::Response::refused(error))), refusal, "{max_json_bytes}");
@@ -721,10 +721,10 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),

@@ -1,7 +1,7 @@
 use super::{
     cbs::PluginProvider,
     host_port::{HostAnswer, HostPort, ProviderReply},
-    inputs::{budget_error, unsupported, PreparationError},
+    inputs::{unsupported, PreparationError},
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::diagnostic,
 };
@@ -20,12 +20,12 @@ impl PluginConfig {
     pub(super) fn capture(source: &dyn Source, budget: &Budget, model: &str, mode: &'static str, provider: &PluginProvider)
         -> Result<Self, PreparationError> {
         let flags = if model == "custom" {
-            let id = Text::from_str(model, budget).map_err(budget_error)?;
+            let id = Text::from_str(model, budget).map_err(|_| unsupported("requestBudget"))?;
             catalog::describe(&id, source, budget).map_err(super::profile::build_error)?.flags
         } else {
             PluginProvider::flags(provider.model_for(model).ok_or_else(|| unsupported("model"))?)
         };
-        let projected = Projected::capture(source, flags, budget).map_err(budget_error)?.with_mode(mode);
+        let projected = Projected::capture(source, flags, budget).map_err(|_| unsupported("requestBudget"))?.with_mode(mode);
         Ok(Self { name: provider.name.clone(), registered: provider.registered, projected })
     }
 

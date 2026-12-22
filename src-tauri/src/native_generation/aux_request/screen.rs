@@ -33,12 +33,7 @@ fn screen_triggers(triggers: &[Value], standalone: bool) -> Result<bool, Prepara
             if !standalone || lua { return Err(unsupported("triggers")); }
             edits |= !effects.is_empty();
         }
-        if lua {
-            if effects.len() > 1 { return Err(unsupported("triggers")); }
-            if super::lua_admission::has_request_listener(effects[0]["code"].as_str().unwrap_or_default()) {
-                return Err(unsupported("lua-edit-request"));
-            }
-        }
+        if lua && effects.len() > 1 { return Err(unsupported("triggers")); }
     }
     Ok(edits)
 }
@@ -50,14 +45,14 @@ pub(in crate::native_generation) fn screen_request(snapshot: &PreparationSnapsho
 pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref())?;
     let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
-    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_error)?;
-    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_error)?;
-    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_error)?;
+    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
+    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_refusal)?;
+    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_refusal)?;
     let (_, bound) = super::inputs::selected_persona(db, &snapshot.history.conversation);
-    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_error)?;
+    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_refusal)?;
     let sources = ModuleSources { root: &source, character_modules: Some(&character), chat_modules: Some(&chat), bound_persona: bound.as_ref() };
-    for module in select_conversation_modules(&sources, budget).map_err(budget_error)? {
-        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_error)?.and_then(stored) {
+    for module in select_conversation_modules(&sources, budget).map_err(budget_refusal)? {
+        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
             edits |= screen_triggers(array(&triggers), standalone)?;
         }
     }

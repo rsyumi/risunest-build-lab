@@ -5,7 +5,7 @@ use super::{
     cbs::HostCapture,
     emotion::{self, image_enabled, Failure},
     host_port::HostPort,
-    inputs::{budget_error, effective_settings, selected_persona, truth, PreparationError, PreparationSnapshot},
+    inputs::{effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::Operation, owner::OwnerLimits, preparation_effects::saved_text, prepare, profile::{self, Profile, TextModel},
 };
 use risunest_ir::{
@@ -92,7 +92,8 @@ struct Prompt {
 
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, chat: String) -> Result<Request, PreparationError> {
     if db["sdProvider"].as_str().is_none_or(str::is_empty) { return Ok(Request(None)); }
-    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(budget_error)?;
+    let refused = |_| unsupported("requestBudget");
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(refused)?;
     let options = Overrides { no_multi_gen: true, max_tokens: Some(300.0), temperature: Some(0.2),
         has_current_char: true, ..Default::default() };
     let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent, &budget)?;
@@ -100,14 +101,14 @@ pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &st
     let data = &snapshot.history.character["newGenData"];
     // characterFormatUpdate supplies updateInlayScreen's defaults only when the entire object is missing.
     let field = |key: &str, default: &str| -> Result<Text, PreparationError> {
-        if !truth(data) { return Text::from_str(default, &budget).map_err(budget_error); }
-        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(budget_error)?;
-        value.map_or_else(|| Text::from_str("", &budget).map_err(budget_error), Ok)
+        if !truth(data) { return Text::from_str(default, &budget).map_err(refused); }
+        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(refused)?;
+        value.map_or_else(|| Text::from_str("", &budget).map_err(refused), Ok)
     };
     Ok(Request(Some(Box::new(Prompt {
         plan, chat,
-        user_name: Text::from_str(&names.user_name, &budget).map_err(budget_error)?,
-        character_name: Text::from_str(&names.character_name, &budget).map_err(budget_error)?,
+        user_name: Text::from_str(&names.user_name, &budget).map_err(refused)?,
+        character_name: Text::from_str(&names.character_name, &budget).map_err(refused)?,
         instructions: field("instructions", concat!("You must always output the character's image as a keyword-formatted prompts ",
             "that can be used in stable diffusion. only output the that prompt, depending on character, place, situation, etc. ",
             "keyword should be long enough."))?,
