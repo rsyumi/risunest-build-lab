@@ -7,13 +7,9 @@ vi.mock(import('../process/files/inlays'), () => ({}))
 
 import { invoke } from '@tauri-apps/api/core'
 import { DeferredInlayMarkerRegistry, type InlayRenderSource } from '../process/files/inlayRenderSource'
-import type { DisplayHistory, DisplayHistoryReads, DisplayHistorySource } from './displayHistory'
 import { prepareDisplayNatively, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayHost, type NativeDisplayRequest } from './nativeDisplayRender'
 
-afterEach(() => {
-    vi.useRealTimers()
-    vi.restoreAllMocks()
-})
+afterEach(() => vi.restoreAllMocks())
 
 const request: NativeDisplayRequest = {
     text: 'a\uD800',
@@ -52,42 +48,28 @@ function host(overrides: Partial<NativeDisplayHost> = {}): NativeDisplayHost {
 
 const step = (value: unknown) => ({ session: 7, step: value })
 
-/** A conversation whose captures are `captures` in turn, the last one from then on. A null capture is behind the screen until it is saved. */
-function openHistory(captures: (DisplayHistory | null)[], settled: DisplayHistory | null = null, pass: DisplayHistorySource['pass'] = 'live') {
-    const read: (DisplayHistoryReads | undefined)[] = []
-    const capture = (history: DisplayHistory | null | undefined) => history ? { history, read: (reads?: DisplayHistoryReads) => { read.push(reads) } } : null
-    const source: DisplayHistorySource = {
-        pass, capture: () => capture(captures.length > 1 ? captures.shift() : captures[0]), settle: async () => capture(settled),
-    }
-    return { source, read }
-}
-
-const saved: DisplayHistory = { revision: 7, totalMessages: 4, edits: [] }
-const done = (html: string) => ({ session: null, step: { kind: 'done', html, registrations: [], trim: true, styleHistory: false } })
-
 const live = { ticket: { epoch: '48', sequence: '31' }, sequence: '9007199254740993' }
 const delivered: NativeDisplayContext = {
-    characterId: 'c', conversationId: 'chat', index: 3, chatId: 'tail',
+    characterId: 'c', conversationId: 'chat', revision: 7, totalMessages: 3, index: 3, chatId: 'tail',
     live, transient: { role: 'char', data: 'reply {{char}}', chatId: 'tail' },
-    currentTime: 1_700_000_000_000, messageTimestamp: 123, history: openHistory([{ ...saved, totalMessages: 3 }], null, 'detached').source,
+    prepared: [1], searches: ['char:3:1'], currentTime: 1_700_000_000_000, messageTimestamp: 123,
 }
-/** A saved row of the open conversation. */
-const row = (history: DisplayHistorySource): NativeDisplayContext => ({ characterId: 'c', conversationId: 'chat', index: 3, chatId: 'row', history })
 
 it.each([false, true])('keeps the delivered raw reply off the wire across preparation, rendering and translation (replaceTail %s)', async (replaceTail) => {
-    const delivery = replaceTail ? { ...delivered, history: openHistory([saved]).source, live: { ...live, replaceTail: true as const } } : delivered
+    const delivery = replaceTail ? { ...delivered, totalMessages: 4, live: { ...live, replaceTail: true as const } } : delivered
+    const done = { session: null, step: { kind: 'done', html: 'ok', registrations: [], trim: true, styleHistory: false } }
     const raw = delivered.transient!.data
     const calls = serve([
         { text: { u: [0x61, 0xd800] }, reads: ['counter'], untracked: false },
-        step({ kind: 'scripts', text: raw }), done('ok'),
-        step({ kind: 'scripts', text: 'translated' }), done('ok'),
+        step({ kind: 'scripts', text: raw }), done,
+        step({ kind: 'scripts', text: 'translated' }), done,
     ])
     expect(await prepareDisplayNatively(delivery)).toEqual({ text: 'a\uD800', reads: ['counter'], untracked: false })
     for (const text of [raw, 'translated']) {
         await renderDisplayNatively({ ...request, context: delivery, text }, host({ scripts: async value => value }))
     }
     const context = { characterId: 'c', conversationId: 'chat', revision: 7, totalMessages: replaceTail ? 4 : 3, index: 3, chatId: 'tail',
-        live: replaceTail ? { ...live, replaceTail: true } : live, nativeHistory: { edits: [] } }
+        live: replaceTail ? { ...live, replaceTail: true } : live, prepared: [1], searches: ['char:3:1'] }
     expect(calls[0]).toMatchObject(['render_display_prepare', { request: {
         epoch: 17, context, host: { currentTime: delivered.currentTime, messageTime: { timestamp: 123 } },
     } }])
@@ -181,110 +163,4 @@ it('declines when the slots are not the ones the registry hands out, and registe
         expect(await renderDisplayNatively(request, host({ registry: fresh }))).toEqual({ kind: 'declined', reason: 'display-slots', scripted: null })
         expect(fresh.nextSlot).toBe(0)
     }
-})
-
-const edits = [{ start: 1, deleteCount: 1, messages: [{ role: 'user', data: 'not saved', chatId: 'edited' }] }] satisfies DisplayHistory['edits']
-
-it('sends the rows that are not saved with the request and records what the pass read', async () => {
-    const { source, read } = openHistory([{ ...saved, edits, lease: 'pinned' }])
-    const calls = serve([{ text: 'whole', reads: [], untracked: false, history: { all: true } }])
-    expect(await prepareDisplayNatively(row(source), undefined, undefined, { text: '{{history}}', markup: true })).toMatchObject({ text: 'whole' })
-    expect(calls[0][1].request).toMatchObject({
-        text: '{{history}}', markup: true, context: { revision: 7, totalMessages: 4, nativeHistory: { edits, lease: 'pinned' } },
-    })
-    expect(read).toEqual([{ all: true }])
-})
-
-it('reads a detached reply after the messages before the one it takes the place of', async () => {
-    const context = { ...row(openHistory([{ ...saved, edits }], null, 'detached').source), transient: { role: 'char' as const, data: 'streamed' } }
-    const calls = serve([done('ok')])
-    await renderDisplayNatively({ ...request, context }, host())
-    expect(calls[0][1].request).toMatchObject({ context: {
-        totalMessages: 3, nativeHistory: { edits: [...edits, { start: 3, deleteCount: 1, messages: [] }] },
-    } })
-})
-
-it.each(['display-stale', 'display-memory'])('asks again over the current messages when the app core answers %s before the scripts ran', async (reason) => {
-    vi.useFakeTimers()
-    const { source } = openHistory([saved, { ...saved, revision: 8, edits }])
-    const calls = serve([{ declined: reason }, done('<p>row</p>')])
-    const rendered = renderDisplayNatively({ ...request, context: row(source) }, host())
-    await vi.runAllTimersAsync()
-    expect(await rendered).toMatchObject({ kind: 'done', html: '<p>row</p>' })
-    expect(calls.map(([, args]) => (args.request as { context: object }).context)).toMatchObject([
-        { revision: 7, nativeHistory: { edits: [] } }, { revision: 8, nativeHistory: { edits } },
-    ])
-})
-
-it('stops asking after a while, and renders the row again after any change', async () => {
-    vi.useFakeTimers()
-    const { source, read } = openHistory([saved])
-    const calls = serve(Array.from({ length: 50 }, () => ({ declined: 'display-stale' })))
-    const rendered = renderDisplayNatively({ ...request, context: row(source) }, host())
-    await vi.runAllTimersAsync()
-    expect(await rendered).toEqual({ kind: 'declined', reason: 'display-stale', scripted: null })
-    expect(calls.length).toBeLessThan(20)
-    expect(read).toEqual([{ all: true }])
-})
-
-it('waits for the save before it asks, and declines when the conversation closed meanwhile', async () => {
-    const calls = serve([done('ok')])
-    const behind = openHistory([null], { ...saved, revision: 9 })
-    expect(await renderDisplayNatively({ ...request, context: row(behind.source) }, host())).toMatchObject({ kind: 'done' })
-    expect(calls[0][1].request).toMatchObject({ context: { revision: 9 } })
-    expect(await renderDisplayNatively({ ...request, context: row(openHistory([null]).source) }, host()))
-        .toEqual({ kind: 'declined', reason: 'display-unsaved', scripted: null })
-    expect(calls).toHaveLength(1)
-})
-
-/** The page's side of the scripts: one plugin hook that adds `!`. */
-const scripted = (live: boolean, commit = vi.fn()): NativeDisplayHost['scripts'] => async (text, run) =>
-    (await run!({
-        live, scripts: { regexExcluded: false, displayRecovery: false, pluginEditDisplay: 1 }, requestedAt: 5, commit,
-        avatar: async () => { throw new Error('no image') }, plugin: async (value) => ({ text: value + '!', variables: [['mood', null]] }),
-    }))?.text ?? text
-const scriptStep = (value: unknown) => step({ kind: 'scriptStep', value })
-const finished = { kind: 'done', text: 'rendered', edits: [], emotions: [], reads: [], untracked: false, history: { rows: [[1, 2]] } }
-
-it('runs the scripts over the messages of their turn and answers the steps of the page', async () => {
-    const { source, read } = openHistory([saved, { ...saved, revision: 8, edits }])
-    const commit = vi.fn()
-    const calls = serve([
-        step({ kind: 'scripts', text: 'first' }), scriptStep({ kind: 'avatar', avatar: 'persona' }),
-        scriptStep({ kind: 'plugin', text: 'first', variables: [{ name: 'mood', value: 'calm' }] }), scriptStep(finished), done('ok'),
-    ])
-    expect(await renderDisplayNatively({ ...request, context: row(source) }, host({ scripts: scripted(true, commit) }))).toMatchObject({ kind: 'done' })
-    expect(calls.slice(1).map(([, args]) => args.reply)).toEqual([
-        expect.objectContaining({ kind: 'runScripts', live: true, requestedAt: 5, history: { revision: 8, totalMessages: 4, edits } }),
-        { kind: 'scriptReply', value: { kind: 'avatar', error: 'no image' } },
-        { kind: 'scriptReply', value: { kind: 'plugin', text: 'first!', variables: [['mood', null]] } },
-        { kind: 'scripts', text: 'rendered' },
-    ])
-    expect(commit.mock.calls).toEqual([[[{ name: 'mood', value: 'calm' }]]])
-    expect(read).toEqual([{ rows: [[1, 2]] }])
-})
-
-it('asks for the whole row again when the scripts decline before a page script ran, and never after one ran', async () => {
-    vi.useFakeTimers()
-    const plugin = scriptStep({ kind: 'plugin', text: 'first' })
-    const calls = serve([
-        step({ kind: 'scripts', text: 'first' }), { declined: 'display-stale' },
-        step({ kind: 'scripts', text: 'first' }), plugin, { declined: 'display-stale' },
-    ])
-    const { source, read } = openHistory([saved])
-    const rendered = renderDisplayNatively({ ...request, context: row(source) }, host({ scripts: scripted(true) }))
-    await vi.runAllTimersAsync()
-    // The input of the hooks is shown, since a hook that ran must not run again.
-    expect(await rendered).toEqual({ kind: 'declined', reason: 'display-stale', scripted: { firstParsed: 'first', data: 'first' } })
-    expect(calls.filter(([command]) => command === 'render_display_start')).toHaveLength(2)
-    expect(read).toEqual([{ all: true }])
-})
-
-it('shows a row without the styles that the app core could not read', async () => {
-    const { source, read } = openHistory([saved])
-    serve([{ session: 7, step: { ...done('<p>row</p>').step, styleHistory: true } }, { declined: 'display-stale' }])
-    const result = await renderDisplayNatively({ ...request, context: row(source) }, host())
-    if (result.kind !== 'done') throw new Error('Expected a rendered row')
-    expect(await result.styles!.resolve(['aa', 'bb'], true)).toMatchObject({ styles: [{ fallback: '' }, { fallback: '' }] })
-    expect(read).toEqual([{ all: true }])
 })

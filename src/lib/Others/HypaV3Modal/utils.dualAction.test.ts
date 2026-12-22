@@ -3,10 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // handleDualAction needs none of the chat modules utils.ts loads for its other helpers.
-vi.mock('src/ts/process/scriptEmotion', () => ({}))
-vi.mock('src/ts/process/scriptMessageEdit', () => ({}))
-vi.mock('src/ts/text/textService', () => ({}))
-vi.mock('src/ts/text/webParser', () => ({}))
+vi.mock('src/ts/process/scripts', () => ({}))
 vi.mock('src/ts/storage/database.svelte', () => ({}))
 vi.mock('src/ts/stores.svelte', () => ({}))
 vi.mock('src/ts/chatMessageUi', () => ({}))

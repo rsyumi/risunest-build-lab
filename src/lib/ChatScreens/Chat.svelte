@@ -839,12 +839,6 @@
             msgDisplay = prepared.text
             return
         }
-        const native = parserProjection?.preparedText
-        if (native?.source === message) {
-            msgDisplay = native.text
-            displayRow?.track('message', native.reads)
-            return
-        }
         const reads = new DisplayReadRecord()
         msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
             chara: name,
@@ -961,8 +955,7 @@
     function RenderGUIHtml(html:string){
         try {
             const parser = new DOMParser()
-            const prepared = captureContext?.preparedLayout?.[idx] ?? parserProjection?.preparedLayout
-            const doc = parser.parseFromString(prepared && prepared.source === html ? prepared.text : risuChatParser(html ?? '', {
+            const doc = parser.parseFromString(risuChatParser(html ?? '', {
                 cbsConditions: getCbsCondition(),
                 ...parserArgs(),
             }), 'text/html')

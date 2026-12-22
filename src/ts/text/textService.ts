@@ -4,8 +4,8 @@ import { get } from 'svelte/store'
 import { language } from '../../lang'
 import { getModelInfo } from '../model/modellist'
 import {
-    answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
-    type NativeDisplayRunner, type NativeScriptStep, type WireText,
+    displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext, type NativeDisplayRunner,
+    type WireText,
 } from '../parser/nativeDisplayRender'
 import type { LLMModel } from '../model/types'
 import type { CbsConditions, risuChatParser } from '../parser/parser.svelte'
@@ -14,7 +14,7 @@ import type { ChatVariableReadRecorder } from '../process/scriptVariableReads'
 import { getEffectivePresetId, type character, type Chat, type Database, type Message } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import {
-    captureSelectedConversationAuthority, flushPendingDataLocally, peekActiveConversationSession, peekDisplayRecordRevision,
+    captureSelectedConversationAuthority, peekActiveConversationSession, peekDisplayRecordRevision,
 } from '../storage/persistentDataRuntime.svelte'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import { CurrentTriggerIdStore, DBState, selectedCharID } from '../stores.svelte'
@@ -29,7 +29,7 @@ export interface TextOverrides {
     userName?: string
     personaPrompt?: string
     scriptstate?: Chat['scriptstate']
-    /** Replacements applied in order, after the edits the page has not saved yet. A null `deleteCount` is every message from `start` on. */
+    /** Replacements applied in order. A null `deleteCount` is every message from `start` on. */
     messages?: MessageEdit[]
 }
 
@@ -217,42 +217,34 @@ async function runScripts(target: TextTarget, text: string, request: Record<stri
 
 /**
  * The `nativeDisplay` option that makes `processScriptFull` run the `editdisplay` scripts on `text`, which belongs to the
- * message of `context` but is not its display, such as one translated part of it. Only the app has it. It returns null, and
- * the text stays as it is, when the core cannot run the scripts.
+ * message of `context` but is not its display, such as one translated part of it. Only the app has it.
  */
 export function displayScriptRunner(text: string, context: NativeDisplayContext, pluginModel?: LLMModel, signal?: AbortSignal): NativeDisplayRunner {
-    const { characterId, conversationId, index, message, history } = context
-    const run = async (input: Parameters<NativeDisplayRunner>[0]) => {
-        const { live, scripts, previousId, scriptstate, requestedAt } = input
-        for (let attempt = 0; ; attempt++) {
-            const captured = history.capture() ?? await history.settle(signal)
-            if (!captured) return null
-            let session: number | null = null
-            let started = false
-            const advance = async (reply: Promise<DisplayReply>) => {
-                const { session: waiting, step } = await reply
-                session = waiting
-                if (step.kind !== 'done') started = true
-                return step
-            }
-            try {
-                const step = await advance(command('text_display', {
-                    context: wireContext(context, captured.history), text: wire(text), live, scripts, previousId: wireOrNull(previousId),
-                    host: displayHost(context.currentTime, context.messageTimestamp, pluginModel), scriptstate, requestedAt,
-                }))
-                return await answerScriptSteps(step, input, captured, (reply) => advance(call('text_display_resume', { session, reply })), signal)
-            } catch (error) {
-                signal?.throwIfAborted()
-                if (!(error instanceof TextServiceError)) throw error
-                // A pass whose page scripts ran does not run again.
-                if (started || !await asksAgain(error.code === 'stale' ? 'display-stale' : error.detail ?? '', attempt, signal)) {
-                    captured.read({ all: true })
-                    return null
+    const run = async ({ live, scripts, previousId, scriptstate, ...listeners }: Parameters<NativeDisplayRunner>[0]) => {
+        let reply = await command<DisplayReply>('text_display', {
+            context: wireContext(context), host: displayHost(context.currentTime, context.messageTimestamp, pluginModel),
+            text: wire(text), live, scripts, previousId: wireOrNull(previousId), scriptstate,
+        })
+        for (;;) {
+            signal?.throwIfAborted()
+            const { session, step } = reply
+            if (step.kind === 'done') {
+                return {
+                    text: read(step.text), edits: step.edits.map(({ index, data }) => ({ index, data: read(data) })),
+                    emotions: step.emotions.map(([name, image]): [string, string] => [read(name), read(image)]),
+                    reads: step.reads.map(read), untracked: step.untracked,
                 }
             }
+            const answer = await listeners[step.kind](read(step.text))
+            signal?.throwIfAborted()
+            reply = await call<DisplayReply>('text_display_resume', { session, reply: {
+                kind: step.kind, text: wire(answer.text),
+                variables: answer.variables.map(([name, value]) => [wire(name), wireOrNull(value)]),
+            } })
         }
     }
-    return Object.assign(run, { characterId, conversationId, index, message, history })
+    const { characterId, conversationId, chatId, index, liveVersion, recordsCurrent } = context
+    return Object.assign(run, { characterId, conversationId, chatId, index, liveVersion, recordsCurrent })
 }
 
 /**
@@ -307,13 +299,13 @@ export async function renderPostTranslation(text: string): Promise<string> {
 }
 
 /**
- * Runs one evaluation at a time, and after it only the newest one asked for meanwhile. An evaluation that a newer one or
- * `cancel` replaced resolves to undefined, whatever its outcome.
+ * Runs one evaluation at a time, and after it only the newest one asked for meanwhile. An evaluation that a newer one
+ * replaced resolves to undefined, whatever its outcome.
  */
 export function latestEvaluation() {
     let running: Promise<unknown> | null = null
     let latest = 0
-    return Object.assign(async function run<T>(evaluate: () => Promise<T>): Promise<T | undefined> {
+    return async function run<T>(evaluate: () => Promise<T>): Promise<T | undefined> {
         const own = ++latest
         while (running) {
             await running.catch(() => {})
@@ -330,7 +322,7 @@ export function latestEvaluation() {
         } finally {
             if (running === task) running = null
         }
-    }, { cancel() { latest++ } })
+    }
 }
 
 type WireWrites = [WireText, WireText | null][]
@@ -339,7 +331,12 @@ type CbsReply = { revision: number, texts: { text: WireText, writes: WireWrites,
 type ScriptsReply = {
     revision: number, text: WireText, edits: [number, WireText][], emotions: [WireText, WireText][], skipped: boolean
 } | MessageTimesReply
-type DisplayReply = { session: number | null, step: NativeScriptStep }
+type DisplayReply = {
+    session: number | null
+    step: { kind: 'lua' | 'plugin', text: WireText } | {
+        kind: 'done', text: WireText, edits: { index: number, data: WireText }[], emotions: [WireText, WireText][], reads: WireText[], untracked: boolean
+    }
+}
 type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'depth' | 'order' | 'priority'> & {
     pos: WireText, prompt: WireText, source: WireText, depth: number | null, order: number | null, priority: number | null
     inject: { operation: string, location: WireText, param: WireText, lore: boolean } | null
@@ -411,7 +408,7 @@ function captureRecords(target: TextTarget) {
     const chat = character?.chats?.find((candidate) => candidate.id === conversationId)
     const saved = database === DBState.db && !!characterId && !!conversationId
         && peekDisplayRecordRevision(characterId, conversationId) !== null
-    const messages = !characterId || !chat ? null : unsavedMessages(characterId, chat)
+    const messages = overrides?.messages || !characterId || !chat ? null : unsavedMessages(characterId, chat)
     const unsaved = JSON.stringify({
         settings: saved ? pick(database, ['globalChatVariables']) : pick(database, UNSAVED_SETTINGS),
         character: saved || !character ? undefined : pick(character, UNSAVED_CHARACTER),
@@ -419,7 +416,7 @@ function captureRecords(target: TextTarget) {
             ...pick(chat, saved ? ['GLGlobalVariables'] : ['GLGlobalVariables', 'fmIndex', 'note', 'localLore', 'modules', 'bindedPersona', 'authorNotePreset']),
             scriptstate: overrides?.scriptstate ?? chat.scriptstate ?? null,
         },
-        messages: messages || overrides?.messages ? [...messages?.messages ?? [], ...overrides?.messages ?? []] : undefined,
+        messages: overrides?.messages ?? messages?.messages,
         userName: overrides?.userName,
         personaPrompt: overrides?.personaPrompt,
     })
@@ -429,26 +426,16 @@ function captureRecords(target: TextTarget) {
     }
 }
 
-/**
- * Captures the page's records without tracking them, and again when a save overtakes unsaved messages. A record that is
- * not stored yet, such as a chat that was just made, is saved first.
- */
+/** Captures the page's records without tracking them, and again when a save overtakes unsaved messages. */
 async function withRecords<T>(
     target: TextTarget, run: (records: ReturnType<typeof captureRecords>['records'], host: ReturnType<typeof textHost>) => Promise<T>,
 ): Promise<T> {
-    let saved = target.revision !== undefined
     for (let left = 3; ; left--) {
         const [{ records, retry }, host] = untrack(() => [captureRecords(target), textHost(target)] as const)
         try {
             return await run(records, host)
         } catch (error) {
-            if (!(error instanceof TextServiceError)) throw error
-            if (error.code === 'missing' && !saved) {
-                saved = true
-                await flushPendingDataLocally('text-service').catch(() => { throw error })
-                continue
-            }
-            if (!retry || left <= 0 || error.code !== 'stale') throw error
+            if (!retry || left <= 0 || !(error instanceof TextServiceError) || error.code !== 'stale') throw error
             // The save that moved the store publishes its revision to the page next.
             await new Promise((resolve) => setTimeout(resolve))
         }

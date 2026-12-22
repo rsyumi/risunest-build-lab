@@ -357,6 +357,6 @@ it('captures Chat tool rounds and stored records from real Send', async () => {
     }
     expect(settleOracle(set, compactRoots(results), { generator: import.meta.url, tsSources: [
         ...tsSources, 'src/ts/process/mcp/mcp.ts', 'src/ts/process/mcp/mcplib.ts', 'src/ts/process/mcp/dice.ts',
-        'src/ts/process/nativePluginHost.ts', 'src/ts/storage/activeConversationSession.ts',
+        'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts', 'src/ts/storage/activeConversationSession.ts',
     ] })).toMatch(/written|matched/)
 }, 120000)
