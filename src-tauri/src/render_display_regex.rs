@@ -1,6 +1,7 @@
 //! The editdisplay pass over stored scripts. A bounded projection or detached reply uses DisplayScripts.
 //! LiveDisplayScripts owns the selected conversation and yields the Lua listeners and plugin hooks to the caller.
 
+use crate::asset_lists::{AssetLists, AssetOwner};
 use crate::native_script::lua_thread::display::{self, DisplayLua, Listen, ListenerRow, Listening, Progress, VariableObserver};
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::History;
@@ -268,13 +269,14 @@ fn same_role(left: Option<&Value>, right: Option<&Value>) -> bool {
     }
 }
 
-fn config(input: &PromptInput, modules: &SelectedModules, scripts: &DisplayScriptHost, budget: &Budget)
+fn config(input: &PromptInput, lists: Option<&AssetLists>, modules: &SelectedModules, scripts: &DisplayScriptHost, budget: &Budget)
     -> Result<ScriptRunnerConfig, StageError> {
     let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
     let mut config = ScriptRunnerConfig::new(script_records::stored_scripts(input, modules, scripts.regex_excluded, budget)?);
     config.display_recovery = scripts.display_recovery;
-    config.emotions = script_records::emotion_images(&input.character, budget)?;
-    let assets = input.character.get(b"additionalAssets", budget)?.and_then(Value::array).is_some_and(|assets| !assets.is_empty());
+    config.emotions = script_records::named_emotions(&input.character, &config.scripts, lists, budget)?;
+    let assets = input.character.get(b"additionalAssets", budget)?;
+    let assets = assets.and_then(Value::array).is_some_and(|assets| !assets.is_empty()) || AssetOwner::of(assets, budget)?.is_some();
     config.dynamic_assets = settings.truthy("dynamicAssets", budget)? && assets;
     config.dynamic_assets_edit_display = settings.truthy("dynamicAssetsEditDisplay", budget)?;
     Ok(config)
@@ -345,7 +347,8 @@ impl<R: Rng + Send> DisplayScripts<R> {
         let input = &records.input;
         let modules = script_records::selected_modules(input, budget)?;
         let live = live_dependencies(input, &modules, scripts.plugin_edit_display, budget)?;
-        let mut config = config(input, &modules, scripts, budget)?;
+        let lists = records.history.as_ref().map(History::lists);
+        let mut config = config(input, lists.as_ref(), &modules, scripts, budget)?;
         config.capture_context = true;
         config.result_cache = false;
         let greeting = greeting(input, budget)?;
@@ -587,12 +590,13 @@ impl<R: Rng + Send + Clone> LiveDisplayScripts<R> {
         if prepared.is_some() { return Err(StageError::Invalid("display-live-history".into())); }
         let modules = script_records::selected_modules(&input, budget)?;
         let live = live_dependencies(&input, &modules, scripts.plugin_edit_display, budget)?;
-        let mut config = config(&input, &modules, scripts, budget)?;
+        let lists = history.as_ref().map(History::lists);
+        let mut config = config(&input, lists.as_ref(), &modules, scripts, budget)?;
         config.lua_listeners = live.names.contains(&"lua");
         config.plugin_hooks.edit_display = scripts.plugin_edit_display;
         let dynamic_assets = history.is_some() && without_other_engine(&mut config);
         if history.is_none() { attach_messages(&mut input, messages, budget)?; }
-        let mut cbs = DisplayCbs::live(&input, host, rng, previous_id.as_ref(), budget)?;
+        let mut cbs = DisplayCbs::live(&input, lists.as_ref(), host, rng, previous_id.as_ref(), budget)?;
         let reads = Arc::default();
         DisplayReads::observe(&reads, &mut cbs);
         if let Some(history) = history { cbs.set_history(history, None); }
@@ -923,7 +927,8 @@ impl DetachedTrigger {
             }
         }
         let modules = script_records::selected_modules(input, budget)?;
-        let mut cbs = DisplayCbs::live(input, &host, OsEntropy, None, budget)?;
+        let lists = history.as_ref().map(History::lists);
+        let mut cbs = DisplayCbs::live(input, lists.as_ref(), &host, OsEntropy, None, budget)?;
         DisplayReads::observe(reads, &mut cbs);
         let mut trigger = crate::native_generation::trigger_input(input, &modules, budget)?;
         if let Some(history) = history {
@@ -999,6 +1004,8 @@ pub(crate) struct DisplayPass {
     listening: Option<Listening>,
     variables: Vec<WireVariable>,
     timed_out: bool,
+    /// The page has answered a step or a listener has run here, and neither runs again.
+    ran: bool,
 }
 
 impl DisplayPass {
@@ -1020,7 +1027,7 @@ impl DisplayPass {
             } else { None };
             PassKind::Capture { scripts: Box::new(pass), input: Box::new(records.input), trigger }
         };
-        Ok(Self { kind, reads, pending: None, listeners: None, listening: None, variables: Vec::new(), timed_out: false })
+        Ok(Self { kind, reads, pending: None, listeners: None, listening: None, variables: Vec::new(), timed_out: false, ran: false })
     }
 
     /// Runs the row's Lua listeners here. The records have to load their own messages.
@@ -1034,6 +1041,11 @@ impl DisplayPass {
             PassKind::Capture { input, .. } => input,
             PassKind::Live(pass) => &pass.runner.processor().input,
         }
+    }
+
+    /// The conversation the pass reads from the store.
+    pub(crate) fn history(&mut self) -> Option<&History> {
+        match &mut self.kind { PassKind::Capture { scripts, .. } => scripts.cbs(), PassKind::Live(pass) => pass.cbs() }.history()
     }
 
     pub(crate) fn start(&mut self, row: DisplayScriptRow<'_>, text: &Text, budget: &Budget)
@@ -1100,6 +1112,7 @@ impl DisplayPass {
                 Some(Progress::Avatar { persona }) => return Ok(self.report(Step::NeedsHost(HostRequest::Page(PageCall::GetMainImage { persona })))),
                 Some(Progress::Cancelled) => return Err(StageError::Cancelled),
                 Some(Progress::Done(heard)) => {
+                    self.ran = true;
                     self.timed_out = heard.timed_out;
                     (heard.value, (heard.effects, heard.skipped))
                 }
@@ -1158,7 +1171,8 @@ impl DisplayPass {
     fn leave_out(&mut self, error: StageError, budget: &Budget) -> Result<Step<DisplayScriptOutput>, StageError> {
         let PassKind::Live(pass) = &mut self.kind else { return Err(error) };
         let live = pass.runner.processor();
-        if !live.leaves_out(&error) || budget.check().is_err() { return Err(error); }
+        // A failed read of the store ends the pass, for the page to ask again while that repeats nothing.
+        if !(self.ran || live.leaves_out(&error)) || budget.check().is_err() { return Err(error); }
         let Some(text) = live.latest.take() else { return Err(error) };
         live.skipped.push("regex");
         Ok(self.report(Step::Done(DisplayScriptOutput::text(text))))
@@ -1170,6 +1184,7 @@ impl DisplayPass {
     pub(crate) fn resume(&mut self, reply: WireScriptReply, budget: &Budget) -> Result<Step<DisplayScriptOutput>, StageError> {
         let PassKind::Live(pass) = &mut self.kind else { return Err(StageError::Invalid("display-reply".into())) };
         let pending = self.pending.take();
+        self.ran = true;
         let (kind, text, variables) = match reply {
             WireScriptReply::Lua { text, variables } => (Pending::Lua, text, variables),
             WireScriptReply::Plugin { text, variables } => (Pending::Plugin, text, variables),

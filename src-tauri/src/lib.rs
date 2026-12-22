@@ -54,6 +54,7 @@ pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
+mod asset_lists;
 mod cbs_records;
 mod native_script;
 mod native_services;
@@ -1214,6 +1215,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_native_receive_advance,
         persistent_store::commands::pds_native_receive_read_page,
         persistent_store::commands::pds_native_receive_acknowledge_delivery,
+        persistent_store::commands::pds_native_receive_release,
         persistent_store::commands::pds_native_receive_retire,
         persistent_store::commands::pds_native_receive_cleanup,
         persistent_store::commands::pds_cancel_character_archive_operation,

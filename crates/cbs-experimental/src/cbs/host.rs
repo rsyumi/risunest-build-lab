@@ -5,7 +5,7 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{CallArgs, Database, HistoryRead, LocalTime, Platform};
+use super::processor::{AssetEntries, AssetReader, CallArgs, Database, HistoryRead, LocalTime, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::{Clock, LocalDate};
 use risunest_ir::chat::MessageRole;
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 // A message row as JSON.stringify writes it. `role` is the stored role read as text, None for a nullish one; `data`
 // is the stored value, which a trigger or Lua edit need not make a string, `Json::Null` for a nullish one.
-struct Row {
+pub(super) struct Row {
     role: Option<Units>,
     data: Json,
     // `${time ?? 0}` of the time read as a number.
@@ -27,6 +27,20 @@ struct Row {
     fields: Vec<(Units, Json)>,
     writable: bool,
     _held: Option<Charge>,
+}
+
+// An asset list: its converted entries, or what reads them.
+enum Assets {
+    Loaded(Vec<Json>),
+    Stored(Arc<dyn AssetReader>),
+}
+impl From<AssetEntries> for Assets {
+    fn from(entries: AssetEntries) -> Self {
+        match entries {
+            AssetEntries::Loaded(values) => Self::Loaded(values.iter().map(json).collect()),
+            AssetEntries::Stored(reader) => Self::Stored(reader),
+        }
+    }
 }
 
 struct Character {
@@ -49,8 +63,8 @@ struct Character {
     window_start: Option<usize>,
     // globalLore then localLore; None entries are undefined.
     lore: Vec<Option<Json>>,
-    emotion_images: Option<Vec<Json>>,
-    additional_assets: Option<Vec<Json>>,
+    emotion_images: Option<Assets>,
+    additional_assets: Option<Assets>,
     prebuilt_asset_command: bool,
     prebuilt_asset_exclude: Option<Vec<Option<Json>>>,
     // How many entries of `lore` are the character's own.
@@ -60,7 +74,7 @@ struct Character {
 struct Module {
     // None is undefined.
     namespace: Option<Json>,
-    assets: Option<Vec<Json>>,
+    assets: Option<Assets>,
 }
 
 struct Data {
@@ -209,7 +223,7 @@ fn defined(value: &Value) -> Option<Json> {
     (!matches!(value, Value::Undefined)).then(|| json(value))
 }
 // A stored message: a row that is not an object reads as one without fields.
-fn row(value: &Value) -> Arc<Row> {
+pub(super) fn row(value: &Value) -> Arc<Row> {
     row_from_fields(json_fields(value.stored_fields()), value.object().is_some(), None, None)
 }
 fn row_from_fields(fields: Vec<(Units, Json)>, writable: bool, time: Option<Units>, held: Option<Charge>) -> Arc<Row> {
@@ -282,7 +296,6 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
             unreadable = c.chat.unreadable_variables;
             let mut hash_word = c.id;
             hash_word.extend(c.chat.id.unwrap_or_default());
-            let entries = |values: Vec<Value>| values.iter().map(json).collect::<Vec<_>>();
             Some(Character {
                 name: c.name,
                 nickname: c.nickname,
@@ -299,8 +312,8 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 rows: c.chat.messages.iter().map(row).collect(),
                 window_start: c.chat.window_start,
                 lore: c.global_lore.iter().chain(&c.chat.local_lore).map(defined).collect(),
-                emotion_images: c.emotion_images.map(entries),
-                additional_assets: c.additional_assets.map(entries),
+                emotion_images: c.emotion_images.map(Assets::from),
+                additional_assets: c.additional_assets.map(Assets::from),
                 prebuilt_asset_command: c.prebuilt_asset_command,
                 prebuilt_asset_exclude: c.prebuilt_asset_exclude.map(|values| values.iter().map(defined).collect()),
                 global_count: c.global_lore.len(),
@@ -309,7 +322,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     };
     let modules = modules
         .into_iter()
-        .map(|m| Module { namespace: defined(&m.namespace), assets: m.assets.map(|a| a.iter().map(json).collect()) })
+        .map(|m| Module { namespace: defined(&m.namespace), assets: m.assets.map(Assets::from) })
         .collect();
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
@@ -337,10 +350,10 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
     let CallArgs { projected_chat_id, history_offset, history_access, current_time, trigger_id } = call;
     let access = history_access.map(|h| {
         let rows = |values: &[Value]| -> Vec<Arc<Row>> { values.iter().map(row).collect() };
-        let complete = h.complete.as_deref().map(rows);
         let searches = h.searches.iter().map(|s| ((s.role.clone(), s.before, s.count), rows(&s.rows))).collect();
         let prepared = h.rows.iter().map(|(i, v)| (*i, row(v))).collect();
-        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, observer: host.history_observer.clone(), _held: None })
+        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete: h.complete.map(|rows| rows.0), searches,
+            observer: host.history_observer.clone(), _held: None })
     });
     if access.is_some() { host.history = None; }
     let access = access.or_else(|| host.history.clone());
@@ -348,6 +361,16 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
 }
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(name.into()) }
+// A stage error as an evaluation reason, which the processor reads back as the same error.
+fn reason(error: StageError) -> String {
+    match error {
+        StageError::Cancelled => "cancelled".into(),
+        StageError::Limit(name) => format!("limit:{name}"),
+        StageError::Invalid(name) => format!("invalid:{name}"),
+        StageError::Unsupported(name) => name.into_owned(),
+        other => format!("invalid:{other:?}"),
+    }
+}
 
 fn units_bytes(value: &[u16], budget: &StageBudget) -> Result<usize, StageError> {
     unit_count_bytes(value.len(), budget)
@@ -1405,15 +1428,31 @@ fn element(entry: &Json, i: usize) -> Result<Option<Json>, ()> {
         Json::Num(_) | Json::Bool(_) => None,
     })
 }
-// makeArray(entries.map(f => f[0])), undefined names written as null.
-fn names(c: &mut Call, entries: &[Json]) -> Result<Out, String> {
-    let mut values = Vec::with_capacity(entries.len());
-    for entry in entries {
-        c.env.budget.tick()?;
-        let Ok(name) = element(entry, 0) else { return Ok(Out::Preserve) };
-        values.push(name.unwrap_or(Json::Null));
+// makeArray(entries.filter(shown).map(f => f[0])), undefined names written as null.
+fn names(c: &mut Call, entries: &Assets, shown: impl Fn(&Json) -> Result<bool, ()>) -> Result<Out, String> {
+    let mut values = Vec::new();
+    let mut take = |entry: &Json| -> Result<(), ()> {
+        if shown(entry)? { values.push(element(entry, 0)?.unwrap_or(Json::Null)); }
+        Ok(())
+    };
+    // The outer error ends the evaluation and the inner one is a TypeError.
+    let mut taken = Ok(Ok(()));
+    match entries {
+        Assets::Loaded(entries) => {
+            for entry in entries {
+                c.env.budget.tick()?;
+                if take(entry).is_err() { return Ok(Out::Preserve); }
+            }
+        }
+        Assets::Stored(reader) => reader.read(&mut |entry| {
+            taken = c.env.budget.tick().map(|()| take(&json(entry)));
+            matches!(taken, Ok(Ok(())))
+        }).map_err(reason)?,
     }
-    json_array(c, values)
+    match taken? {
+        Ok(()) => json_array(c, values),
+        Err(()) => Ok(Out::Preserve),
+    }
 }
 // SameValueZero over JSON values; distinct arrays and objects never match.
 fn same_value_zero(a: &Option<Json>, b: &Option<Json>) -> bool {
@@ -1457,16 +1496,16 @@ pub(super) fn moduleassetlist(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(module) = data.modules.iter().find(|m| namespace_is(m, c.args.first())) else { return text(&[]) };
     match &module.assets {
-        Some(assets) => names(c, assets),
+        Some(assets) => names(c, assets, |_| Ok(true)),
         None => Ok(Out::Preserve),
     }
 }
 // makeArray of the entry names: '' without a selected character, and makeArray(undefined) throws.
-fn character_names(c: &mut Call, list: fn(&Character) -> Option<&Vec<Json>>) -> Result<Out, String> {
+fn character_names(c: &mut Call, list: fn(&Character) -> Option<&Assets>) -> Result<Out, String> {
     let data = data(c)?;
     let Some(character) = &data.character else { return text(&[]) };
     match list(character) {
-        Some(entries) => names(c, entries),
+        Some(entries) => names(c, entries, |_| Ok(true)),
         None => Ok(Out::Preserve),
     }
 }
@@ -1484,15 +1523,10 @@ pub(super) fn chardisplayasset(c: &mut Call) -> Result<Out, String> {
         return text(&units("[]"));
     }
     let excludes = character.prebuilt_asset_exclude.as_deref().unwrap_or_default();
-    let mut shown = Vec::new();
-    for entry in character.additional_assets.as_deref().unwrap_or_default() {
-        c.env.budget.tick()?;
-        let Ok(path) = element(entry, 1) else { return Ok(Out::Preserve) };
-        if !excludes.iter().any(|e| same_value_zero(e, &path)) {
-            shown.push(entry.clone());
-        }
-    }
-    names(c, &shown)
+    names(c, character.additional_assets.as_ref().unwrap_or(&Assets::Loaded(Vec::new())), |entry| {
+        let path = element(entry, 1)?;
+        Ok(!excludes.iter().any(|e| same_value_zero(e, &path)))
+    })
 }
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(fields) = value else { return None };

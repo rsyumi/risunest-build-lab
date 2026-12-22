@@ -417,7 +417,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     if let Some(result) = &segment.rows {
         if fence == run.fence {
             splices.extend(replacement(&run.rows, result, 0).map(|range| Splice { start: range.start as i64,
-                delete_count: range.base.len() as i64, messages: range.rows }));
+                delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), &lease);
@@ -1318,4 +1318,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;

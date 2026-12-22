@@ -3,7 +3,10 @@ use super::{
     buffered_oracle, buffered_oracle_database, finish, journal, phase, serve, service, setup_database, Harness, PersistentStore, Phase,
     ReadyPreparation, RegistryLimits, Reply, Ticket,
 };
-use crate::native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError};
+use crate::{
+    native_generation::{inputs::{HistoryWindowRequest, PreparationError, SendMode}, operation::FollowUp, service::GenerationError},
+    persistent_store::StoreError,
+};
 use serde_json::{json, Value};
 use std::process::Command;
 
@@ -37,7 +40,8 @@ fn name(known: &mut Vec<String>, given: usize, id: &str) -> String {
 async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
     let (definitions, oracle) = reroll_records();
     let first = &oracle["cases"][0]["result"];
-    // TypeScript would replace the output that anchors the original here, and lose either the new text or the original.
+    // Continue replaces the output that anchors the original here. TypeScript loses the original of the malformed record
+    // and moves the anchor of the edited partial. Native refuses both before it sends anything.
     let refused = ["continue-no-response-count", "continue-edited-partial"];
     // TypeScript records these replies in a record it cannot settle, so a later recovery drops the paid reply.
     let kept = ["send-no-response-count", "send-no-response-count-auto", "send-long-attempt", "continue-no-output"];
@@ -63,7 +67,8 @@ async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
             assert!(server.requests().is_empty(), "{id}");
             assert_eq!((harness.conversation(), harness.store.revision().unwrap()), (before, revision), "{id}");
             if id == "continue-edited-partial" {
-                assert_eq!((&result["returned"], &rounds[0]["rows"][1]["data"]), (&json!(false), &json!("Edited partial")), "{id}");
+                assert_eq!((&result["returned"], &rounds[0]["rows"][1]["data"], &rounds[0]["recovered"][1]["id"]),
+                    (&json!(true), &json!("Edited partial More."), &json!("original")), "{id}");
             } else {
                 assert!(!rounds[0]["recoveredUntracked"].as_array().unwrap().iter().any(|row| row["id"] == "original"), "{id}");
             }
@@ -79,6 +84,13 @@ async fn sends_over_an_unfinished_reroll_match_the_typescript_oracle() {
         for (index, (round, request)) in rounds.iter().zip(requests).enumerate() {
             harness.intent.target.expected_revision = harness.store.revision().unwrap();
             let reserved = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, parent.as_ref());
+            if id == "send-start-past-the-end-owned-auto" && index == 1 {
+                // The page ends the automatic rounds on this refusal and keeps the first reply.
+                assert!(matches!(reserved, Err(GenerationError::Store(StoreError::Validation { ref message }))
+                    if message == "native-generation:auto-continue-parent"), "{id}");
+                assert_eq!(harness.messages().last().unwrap()["data"], rounds[0]["rows"][1]["data"], "{id}");
+                break;
+            }
             let (ticket, ..) = reserved.unwrap_or_else(|error| panic!("{id} round {index}: admission failed: {error:?}"));
             let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
             let execution = finish(harness.execute(ready)).await;

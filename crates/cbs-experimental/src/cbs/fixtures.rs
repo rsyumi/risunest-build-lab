@@ -4,7 +4,7 @@ use super::families::{self, Status, ARRAY_PROTO, BOOLEAN_PROTO, NUMBER_PROTO, OB
 use super::parser::{self, ArgState, Options};
 use super::local_time::local_to_utc;
 use super::processor::{
-    text_units, CallArgs, Character, Chat, Database, HistoryAccess, HistorySearch, LocalTime, LocalePart, LocalePattern, Module,
+    text_units, AssetEntries, CallArgs, Character, Chat, Database, HistoryAccess, HistorySearch, LocalTime, LocalePart, LocalePattern, Module,
     Platform, Processor, Reads, Snapshot, Source, TimeZone,
 };
 use super::{json_parse, json_string, replace_literal, to_string, units, Budget, Context, Json, Units};
@@ -484,7 +484,7 @@ fn history_access(json: &Json, budget: &risunest_ir::Budget) -> HistoryAccess {
     HistoryAccess {
         length: number(field(json, "length").unwrap()) as usize,
         rows: field(json, "rows").map_or_else(Vec::new, |r| list(r).iter().map(|e| (number(&list(e)[0]) as usize, value(&list(e)[1], budget))).collect()),
-        complete: field(json, "complete").map(rows),
+        complete: field(json, "complete").map(|complete| rows(complete).iter().collect()),
         searches: field(json, "searches").map_or_else(Vec::new, |s| {
             list(s)
                 .iter()
@@ -537,8 +537,8 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
             alternate_greetings: list(field(c, "alternateGreetings").unwrap()).iter().map(|g| text(g).clone()).collect(),
             default_variables: optional_text(field(c, "defaultVariables")).unwrap_or_default(),
             global_lore: lore("globalLore"),
-            emotion_images: values(field(captured, "emotionImages"), budget),
-            additional_assets: values(field(captured, "additionalAssets"), budget),
+            emotion_images: values(field(captured, "emotionImages"), budget).map(AssetEntries::Loaded),
+            additional_assets: values(field(captured, "additionalAssets"), budget).map(AssetEntries::Loaded),
             prebuilt_asset_command: truthy(field(captured, "prebuiltAssetCommand")),
             prebuilt_asset_exclude: values(field(captured, "prebuiltAssetExclude"), budget),
             chat: Chat {
@@ -558,7 +558,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         .iter()
         .map(|m| Module {
             namespace: field(m, "namespace").map_or(Value::Undefined, |n| value(n, budget)),
-            assets: values(field(m, "assets"), budget),
+            assets: values(field(m, "assets"), budget).map(AssetEntries::Loaded),
         })
         .collect();
     let author_notes = list(field(db, "promptTemplate").unwrap())

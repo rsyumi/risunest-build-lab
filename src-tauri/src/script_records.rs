@@ -2,6 +2,7 @@
 //! `@@emo` rules look up. The input stage and the display regex pass read the scripts here; the send route reads its
 //! module scripts and emotion images here.
 
+use crate::asset_lists::{AssetLists, AssetOwner, AssetSource};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
@@ -49,6 +50,21 @@ pub(crate) fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<V
         if let Some([Ir::Text(name), Ir::Text(path), ..]) = image.array() {
             emotions.push((name.copy(budget)?, path.copy(budget)?));
         }
+    }
+    Ok(Some(emotions))
+}
+
+/// As [`emotion_images`], but of a list the record only refers to just the images the `@@emo` scripts name.
+pub(crate) fn named_emotions(character: &Ir, scripts: &[CustomScript], lists: Option<&AssetLists>, budget: &Budget)
+    -> Result<Option<Vec<(Text, Text)>>, StageError> {
+    let images = character.get(b"emotionImages", budget)?;
+    if AssetOwner::of(images, budget)?.is_none() || is_text(character.get(b"type", budget)?, "simple") { return emotion_images(character, budget); }
+    let mut emotions = Vec::new();
+    for script in scripts {
+        if !script.replacement.units().take(6).eq("@@emo ".encode_utf16()) { continue; }
+        let Some(source) = AssetSource::of(images, budget)? else { break };
+        let name = script.replacement.slice(6, script.replacement.len_units(), budget)?.trim(budget)?;
+        if let Some(path) = source.list(lists)?.image(&name, budget)? { emotions.push((name, path)); }
     }
     Ok(Some(emotions))
 }
