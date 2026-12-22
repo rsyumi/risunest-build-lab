@@ -35,12 +35,7 @@ fn screen_triggers(triggers: &[Value], standalone: bool) -> Result<bool, Prepara
             if !standalone || lua { return Err(unsupported("triggers")); }
             edits |= !effects.is_empty();
         }
-        if lua {
-            if effects.len() > 1 { return Err(unsupported("triggers")); }
-            if super::lua_admission::has_request_listener(effects[0]["code"].as_str().unwrap_or_default()) {
-                return Err(unsupported("lua-edit-request"));
-            }
-        }
+        if lua && effects.len() > 1 { return Err(unsupported("triggers")); }
     }
     Ok(edits)
 }

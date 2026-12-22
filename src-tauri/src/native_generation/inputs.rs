@@ -141,18 +141,6 @@ pub(super) fn unsupported(field: &str) -> PreparationError {
     PreparationError::Unsupported(field.into())
 }
 
-/// Data past the limits of a preparation, which TypeScript does not have, ends the send with an error the user sees.
-pub(super) fn budget_error(error: impl Into<risunest_ir::stage::StageError>) -> PreparationError {
-    use risunest_ir::stage::StageError;
-    match error.into() {
-        StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
-        StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
-        StageError::Invalid(name) => PreparationError::Invalid(name.into_owned()),
-        StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
-        _ => PreparationError::Invalid("preparation-budget".into()),
-    }
-}
-
 pub(super) fn text<'a>(value: &'a Value, field: &str, default: &'a str) -> Result<&'a str, PreparationError> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(default),
