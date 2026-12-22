@@ -266,7 +266,7 @@ describe('runNativeInput with scripts that need the page', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(declined)
         native.usesTypeScript.mockReturnValue(false)
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interaction.replace('{0}', 'Lua') })
+            message: language.risuNest.nativeGeneration.interaction })
     })
 
     it('stores the input only once the messages its scripts sent have their replies', async () => {

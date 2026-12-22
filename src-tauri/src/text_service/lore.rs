@@ -2,24 +2,22 @@
 //! tokens: the first call returns the texts to count, and the second repeats the selection with the counts at the same
 //! revision and with the same random draws.
 
-use super::cbs::{writes, CbsOptions, Draws, TextCbs};
-use super::records::{TextRecords, TextTarget};
+use super::cbs::{writes, CbsOptions, Draws, StageText, TextCbs};
+use super::records::{Stored, TextRecords, TextTarget};
 use super::TextHost;
-use crate::native_generation::KeyPatterns;
 use crate::native_script::lore_start;
 use crate::render_display::WireText;
-use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
 use crate::script_records;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{HostReply, InjectOperation, LoreOutput, LoreSelector, StageError, Step, TokenCounter, TokenInput};
+use risunest_ir::chat::Role;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::runner::OutputLimits;
+use risunest_regex::engine::JsPatternEngine;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,8 +44,6 @@ pub enum TextLoreReply {
         match_log: Vec<LoreMatch>,
         /// The chat variables a selection sets, a preview included; the store has none of them.
         writes: Vec<(WireText, Option<WireText>)>,
-        /// A key past the search limits matched nothing.
-        skipped: bool,
     },
 }
 
@@ -91,9 +87,8 @@ impl TokenCounter for Counts {
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(name.into()) }
 
 /// The lore of the records with the messages a selection can search, and the names of the characters that spoke them.
-fn read_input(records: &TextRecords, budget: &Budget) -> Result<LoreInput, DisplayReadError> {
+fn read_input(records: &mut TextRecords, stored: &mut impl Stored, budget: &Budget) -> Result<LoreInput, DisplayReadError> {
     let input = &records.input;
-    let total = records.history.len();
     let modules = script_records::selected_modules(input, budget)?;
     let settings = Settings::derive(Root::new(&input.root)?, input.preset.as_ref().map(Preset::new).transpose()?, budget)?;
     let mut root = copy(&input.root, budget)?;
@@ -103,30 +98,31 @@ fn read_input(records: &TextRecords, budget: &Budget) -> Result<LoreInput, Displ
     define("templateDefaultVariables", settings.get("templateDefaultVariables", budget)?)?;
     define("username", records.persona.name.as_ref().or(settings.get("username", budget)?))?;
     let mut lore = LoreInput::from_records_with_modules(&root, &input.character, &input.conversation, &modules, budget)?;
-    let start = lore_start(&lore, total, budget).map_err(|_| invalid("lore-history"))?;
-    if start < total {
+    let start = lore_start(&lore, records.total, budget).map_err(|_| invalid("lore-history"))?;
+    if start < records.total {
         let mut conversation = copy(&input.conversation, budget)?;
-        let mut speakers = OwnedVec::new(budget)?;
-        speakers.push(copy(&input.character, budget)?)?;
-        let messages = records.history.values(start..total, budget)?;
-        for speaker in records.other_speakers(messages.stored_list(), budget)? { speakers.push(speaker)?; }
-        root.define(Text::from_str("characters", budget)?, Value::Array(speakers), budget)?;
-        conversation.define(Text::from_str("message", budget)?, messages, budget)?;
-        lore = LoreInput::from_records_with_modules(&root, &input.character, &conversation, &modules, budget)?;
+        let mut speakers = OwnedVec::new(budget).map_err(StageError::from)?;
+        speakers.push(copy(&input.character, budget)?).map_err(StageError::from)?;
+        let messages = records.read_from(start, stored, budget)?;
+        for speaker in records.other_speakers(&messages, stored, budget)? { speakers.push(speaker).map_err(StageError::from)?; }
+        let mut rows = OwnedVec::new(budget).map_err(StageError::from)?;
+        for message in messages { rows.push(message).map_err(StageError::from)?; }
+        let define = |target: &mut Value, name: &str, values| -> Result<(), StageError> {
+            Ok(target.define(Text::from_str(name, budget)?, Value::Array(values), budget)?)
+        };
+        define(&mut root, "characters", speakers)?;
+        define(&mut conversation, "message", rows)?;
+        lore = LoreInput::from_records_with_modules(&root, &records.input.character, &conversation, &modules, budget)?;
     }
     lore.history_start = start;
     Ok(lore)
 }
 
-pub(super) fn run<R: Rng + Send>(store: &StoreAccess, request: &TextLoreRequest, rng: R, budget: &Budget)
+pub(super) fn run<R: Rng + Send>(stored: &mut impl Stored, request: &TextLoreRequest, rng: R, budget: &Budget)
     -> Result<TextLoreReply, DisplayReadError> {
-    let records = TextRecords::read(store, &request.target, budget)?;
-    records.settled(select(&records, request, rng, budget))
-}
-
-fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: R, budget: &Budget) -> Result<TextLoreReply, DisplayReadError> {
-    let revision = records.revision();
-    let input = read_input(records, budget)?;
+    let mut records = TextRecords::read(stored, &request.target, &[], budget)?;
+    let revision = records.revision;
+    let input = read_input(&mut records, stored, budget)?;
     let (given, values) = match &request.counted {
         Some(counted) => (Some(counted.tokens.iter().copied().collect()), counted.draws.clone()),
         None => (None, Vec::new()),
@@ -134,28 +130,25 @@ fn select<R: Rng + Send>(records: &TextRecords, request: &TextLoreRequest, rng: 
     let drawn = values.len();
     let draws = Draws::new(rng, values);
     let options = CbsOptions { consistent_char: false, tokenize_accurate: false };
-    let cbs = TextCbs::new(records, &request.host, options, draws.clone(), budget)?;
-    let skipped = Arc::new(AtomicBool::new(false));
-    let seen = skipped.clone();
-    let limits = OutputLimits::new(Some(Arc::new(move || seen.store(true, Ordering::Relaxed))));
-    let mut selection = LoreSelection::with_policy(input, cbs, Counts { texts: Vec::new(), given }, KeyPatterns::new(Arc::new(limits)),
-        draws.clone(), LorePolicy::Owned);
+    let cbs = TextCbs::new(&records, &request.host, options, draws.clone(), budget)?;
+    let mut selection = LoreSelection::with_policy(input, StageText::new(cbs, &mut records, stored), Counts { texts: Vec::new(), given },
+        JsPatternEngine::default(), draws.clone(), LorePolicy::Owned);
     let step = selection.select(budget);
-    let (_, counts, ..) = selection.into_parts();
-    let Step::Done(output) = step? else { return Err(invalid("lore-host").into()) };
+    let (mut text, counts, ..) = selection.into_parts();
+    let Step::Done(output) = step.map_err(|error| text.error(error))? else { return Err(invalid("lore-host").into()) };
     match counts.given {
         // The counts belong to another selection.
         Some(left) if !left.is_empty() || draws.position() != drawn => return Err(invalid("lore-count").into()),
         None if !counts.texts.is_empty() => return Ok(TextLoreReply::Count { revision, count: counts.texts, draws: draws.values() }),
         _ => {}
     }
-    reply(revision, &output, skipped.load(Ordering::Relaxed), budget).map_err(Into::into)
+    reply(revision, &output, budget).map_err(Into::into)
 }
 
-fn reply(revision: i64, output: &LoreOutput, skipped: bool, budget: &Budget) -> Result<TextLoreReply, StageError> {
+fn reply(revision: i64, output: &LoreOutput, budget: &Budget) -> Result<TextLoreReply, StageError> {
     let actives = output.fragments.iter().map(|active| ActiveLore {
         depth: active.depth, pos: WireText::of(&active.position), prompt: WireText::of(&active.prompt),
-        role: active.role.name(),
+        role: match active.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" },
         order: active.order, tokens: active.tokens, priority: active.priority, source: WireText::of(&active.source),
         inject: active.inject.as_ref().map(|inject| InjectLore {
             operation: match inject.operation {
@@ -168,5 +161,5 @@ fn reply(revision: i64, output: &LoreOutput, skipped: bool, budget: &Budget) -> 
         source: WireText::of(&found.source), activated: WireText::of(&found.activated) }).collect();
     let writes = writes(&output.effects, budget)?;
     budget.check()?;
-    Ok(TextLoreReply::Lore { revision, actives, match_log, writes, skipped })
+    Ok(TextLoreReply::Lore { revision, actives, match_log, writes })
 }

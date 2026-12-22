@@ -545,40 +545,6 @@ fn a_row_of_an_older_revision_or_another_message_is_captured_again() {
     });
 }
 
-/// A rule that reads a message the store no longer has at that revision is not left out: the page asks for the row again.
-#[test]
-fn a_row_whose_revision_went_away_is_captured_again() {
-    on_stack(|| {
-        let messages: Vec<Value> = (0..120).map(|index| json!({"role":if index % 2 == 0 { "user" } else { "char" },
-            "data":format!("Row {index}."), "chatId":format!("m{index}")})).collect();
-        let rules = json!([rule("$", "{{previouschatlog::3}}"), rule("Hi", "Hey")]);
-        let mut page = Page::open(&json!({"index":101, "text":"Hi.", "messages":messages, "character":{"customscript":rules}}));
-        let session = page.start(101, &json!("Hi."))["session"].as_u64().unwrap() as u32;
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        assert_eq!(page.resume(session, page.run_scripts()), json!({"declined":"display-stale"}));
-        let shown = page.show(101, &json!("Hi."));
-        assert_eq!(shown.value["text"], "Hey.Row 3.");
-
-        // The page does not run a plugin again, so what ran up to it stays. No other row holds the messages here.
-        page.sessions.cancel(shown.session);
-        page.plugins = 1;
-        let session = page.start(101, &json!("Hi."))["session"].as_u64().unwrap() as u32;
-        assert_eq!(page.resume(session, page.run_scripts())["step"]["value"]["kind"], "plugin");
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        let done = page.resume(session, json!({"kind":"scriptReply", "value":{"kind":"plugin", "text":"Hi.|plugin"}}));
-        assert_eq!((&done["step"]["value"]["text"], &done["step"]["value"]["skipped"]), (&json!("Hi.|plugin"), &json!(["regex"])), "{done}");
-
-        // Nor does a listener run a second time.
-        let code = format!("count = 0\n{}", listen("count = count + 1 setChatVar(id, 'mood', 'written') return value .. count"));
-        let page = Page::open(&json!({"index":101, "text":"Hi.", "messages":messages, "character":{"customscript":rules}, "lua":[code]}));
-        let session = page.start(101, &json!("Hi."))["session"].as_u64().unwrap() as u32;
-        page.store.lock().unwrap().release_all_revision_leases().unwrap();
-        let done = page.resume(session, page.run_scripts());
-        assert_eq!((&done["step"]["value"]["text"], &done["step"]["value"]["skipped"]), (&json!("Hi.1"), &json!(["regex"])), "{done}");
-        assert_eq!(done["step"]["value"]["variables"], json!([{"name":"mood", "value":"written"}]), "{done}");
-    });
-}
-
 /// Each range counts the messages as the ranges before it left them.
 #[test]
 fn unsaved_ranges_apply_in_order() {
@@ -609,13 +575,13 @@ fn a_lease_the_page_holds_outlives_the_revision_and_the_display() {
     on_stack(|| {
         let rules = json!([{"comment":"", "in":"$", "out":"|{{user}}|{{lastmessage}}", "type":"editdisplay", "ableFlag":false}]);
         let page = Page::open(&json!({"index":1, "text":"Hi.", "character":{"customscript":rules}}));
-        let capture_from = |access: &StoreAccess, revision: i64, lease: Option<&str>| {
+        let capture = |revision: i64, lease: Option<&str>| {
             let mut request = page.request(1, &json!("Hi."));
             let mut history = json!({"edits":page.edits()});
             if let Some(lease) = lease { history["lease"] = json!(lease); }
             request.context = Some(serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
                 "revision":revision, "totalMessages":page.messages.len(), "index":1, "chatId":page.messages[1]["chatId"], "nativeHistory":history})).unwrap());
-            let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, access, budget)));
+            let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
             let Some(session) = start["session"].as_u64() else { return start };
             let mut run = page.run_scripts();
             run["live"] = json!(false);
@@ -624,9 +590,6 @@ fn a_lease_the_page_holds_outlives_the_revision_and_the_display() {
             page.sessions.cancel(session as u32);
             done["step"]["value"]["text"].clone()
         };
-        let capture = |revision, lease| capture_from(&page.access, revision, lease);
-        let busy: StoreAccess = Arc::new(|_| Err(StoreError::CommitBusy.into()));
-        assert_eq!(capture_from(&busy, page.revision, None), json!({"declined":"display-stale"}), "a commit that held the store asks again");
         let lease = page.store.lock().unwrap().acquire_revision(page.revision).unwrap().lease;
         let shown = capture(page.revision, Some(&lease));
         page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,

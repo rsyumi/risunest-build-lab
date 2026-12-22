@@ -23,7 +23,7 @@ pub(crate) use model_record::*;
 /// The stored records and host state consumed by the send's CBS calls.
 pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
     let crate::cbs_records::Records { user, mut database } =
-        crate::cbs_records::read(input, None, true, budget, |settings, model|
+        crate::cbs_records::read(input, true, budget, |settings, model|
             send_model_info(settings, model, host.and_then(HostCapture::provider), host, budget))?;
     database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
     crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref()), budget)
@@ -198,7 +198,7 @@ pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use risunest_cbs_experimental::cbs::processor::{AssetEntries, Character as Card, Chat, Database};
+    use risunest_cbs_experimental::cbs::processor::{Character as Card, Chat, Database};
     use risunest_cbs_experimental::cbs::Units;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
@@ -240,11 +240,6 @@ mod tests {
             .map_or("<undefined>".to_owned(), |text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>()));
         let list = |values: &[Value]| format!("[{}]", values.iter().map(json).collect::<Vec<_>>().join(","));
         let entries = |values: &Option<Vec<Value>>| values.as_deref().map_or("<undefined>".to_owned(), list);
-        let assets = |entries: &Option<AssetEntries>| match entries {
-            None => "<undefined>".to_owned(),
-            Some(AssetEntries::Loaded(entries)) => list(entries),
-            Some(AssetEntries::Stored(reader)) => format!("{reader:?}"),
-        };
         let map = |values: &HashMap<Units, Units>| {
             format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
         };
@@ -264,7 +259,7 @@ mod tests {
         writeln!(out, "model={} sub_model={} jailbreak_toggle={jailbreak_toggle} max_context={max_context} trigger_id={}", opt(&model),
             opt(&sub_model), opt(&trigger_id)).unwrap();
         writeln!(out, "viewport={viewport:?} language={} platform={platform:?} local_time={local_time:?}", opt(&language)).unwrap();
-        let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), assets(&module.assets))).collect::<Vec<_>>();
+        let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), entries(&module.assets))).collect::<Vec<_>>();
         writeln!(out, "modules={modules:?} module_lorebooks={}", list(&module_lorebooks)).unwrap();
         writeln!(out, "model_info={}", model_info.as_ref().map_or("<none>".to_owned(), json)).unwrap();
         let Some(Card { id, name, nickname, personality, description, scenario, example_message, first_message, alternate_greetings,
@@ -278,7 +273,7 @@ mod tests {
         writeln!(out, "first_message={} alternate_greetings={:?} default_variables={:?}", opt(&first_message),
             alternate_greetings.iter().map(|greeting| text(greeting)).collect::<Vec<_>>(), text(&default_variables)).unwrap();
         writeln!(out, "global_lore={} emotion_images={} additional_assets={} prebuilt_asset_command={prebuilt_asset_command} \
-            prebuilt_asset_exclude={}", list(&global_lore), assets(&emotion_images), assets(&additional_assets),
+            prebuilt_asset_exclude={}", list(&global_lore), entries(&emotion_images), entries(&additional_assets),
             entries(&prebuilt_asset_exclude)).unwrap();
         let Chat { id, first_message_index, note, variables, unreadable_variables, local_variables, messages,
             local_lore, window_start } = chat;

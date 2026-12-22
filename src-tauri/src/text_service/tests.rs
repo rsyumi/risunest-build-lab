@@ -1,8 +1,8 @@
 use super::cbs::{evaluate, EvaluatedText, TextCbsReply, TextCbsRequest};
 use super::display::TextDisplayRequest;
-use super::limits;
 use super::lore::{TextLoreReply, TextLoreRequest};
 use super::markdown::TextMarkdownRequest;
+use super::records::Stored;
 use super::scripts::{TextScriptsReply, TextScriptsRequest};
 use super::*;
 use crate::persistent_store::{generation::preparation_tests::stored, tests::damage_field};
@@ -10,13 +10,11 @@ use crate::persistent_store::PersistentStore;
 use crate::render_display_cbs::history::{shared, StoreAccess};
 use risunest_ir::rng::Tape;
 use serde_json::{json, Value as Json};
-use std::sync::{atomic::{AtomicUsize, Ordering}, Mutex};
 
-/// `database` in a store that the evaluations read as the app does.
-fn opened(database: &Json) -> (tempfile::TempDir, Arc<Mutex<PersistentStore>>, StoreAccess) {
-    let (directory, store, _) = stored(database);
-    let (store, access) = shared(store);
-    (directory, store, access)
+impl Stored for PersistentStore {
+    fn read<T>(&mut self, read: impl FnOnce(&mut PersistentStore) -> Result<T, DisplayReadError>) -> Result<T, DisplayReadError> {
+        read(self)
+    }
 }
 
 // The CBS engine recurses deeply in debug builds.
@@ -67,7 +65,7 @@ fn unsaved(values: Json) -> Json {
     target
 }
 
-fn run(store: &StoreAccess, request: &TextCbsRequest, draws: Vec<f64>) -> Result<TextCbsReply, TextFailure> {
+fn run(store: &mut PersistentStore, request: &TextCbsRequest, draws: Vec<f64>) -> Result<TextCbsReply, TextFailure> {
     attempt(request.target.revision.is_some(), |budget| evaluate(store, request, Tape::new(draws.clone()), budget))
 }
 
@@ -82,21 +80,21 @@ fn strings(reply: Result<TextCbsReply, TextFailure>) -> Vec<String> {
 #[test]
 fn a_text_reads_stored_records_and_unsaved_values_replace_them() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let text = json!([{"text": "{{user}}|{{char}}|{{mainprompt}}|{{maxcontext}}|{{persona}}|{{getvar::level}}|{{getvar::mood}}|{{getglobalvar::toggle_a}}"}]);
-        assert_eq!(strings(run(&store, &request(target(), text.clone()), vec![])),
+        assert_eq!(strings(run(&mut store, &request(target(), text.clone()), vec![])),
             ["Mina|Aster|Main Aster|1234|Prompt of Mina|3|quiet|on"]);
         let edited = unsaved(json!({
             "settings": {"username": "Typed", "mainPrompt": "Edited", "maxContext": 9, "globalChatVariables": {"toggle_a": "off"}},
             "character": {"nickname": "Nick"}, "conversation": {"scriptstate": {"$level": 4, "$mood": "loud"}},
         }));
-        assert_eq!(strings(run(&store, &request(edited, text.clone()), vec![])), ["Typed|Nick|Edited|9|Prompt of Typed|4|loud|off"]);
+        assert_eq!(strings(run(&mut store, &request(edited, text.clone()), vec![])), ["Typed|Nick|Edited|9|Prompt of Typed|4|loud|off"]);
         // A bound persona wins over the unsaved root name, and a persona the page chose wins over both.
         let bound = json!({"settings": {"username": "Typed"}, "conversation": {"bindedPersona": "bound"}});
-        assert_eq!(strings(run(&store, &request(unsaved(bound.clone()), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Bound Bound prompt"]);
+        assert_eq!(strings(run(&mut store, &request(unsaved(bound.clone()), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Bound Bound prompt"]);
         let mut chosen = bound;
         chosen["userName"] = json!("Chosen");
-        assert_eq!(strings(run(&store, &request(unsaved(chosen), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Chosen Bound prompt"]);
+        assert_eq!(strings(run(&mut store, &request(unsaved(chosen), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Chosen Bound prompt"]);
     });
 }
 
@@ -109,13 +107,12 @@ fn an_evaluation_reads_no_field_that_its_engine_does_not_use() {
         library["characters"][0]["chats"][0]["hypaV3Data"] = json!({"summaries": [{"text": "Kept."}]});
         library["characters"][0]["globalLore"] = json!([{"key": "third", "comment": "", "content": "Lore {{getvar::level}}", "mode": "normal",
             "insertorder": 1, "alwaysActive": true, "secondkey": "", "selective": false}]);
-        let (_directory, damaged, store) = opened(&library);
-        let damage = |field| damage_field(&damaged.lock().unwrap(), field);
-        assert_eq!((damage("unnamed"), damage("hypaV3Data")), (3, 1), "each has a row of its own");
-        assert_eq!(strings(run(&store, &request(target(), json!([{"text": "{{getvar::level}} {{lastmessage}}"}])), vec![])), ["3 third"]);
-        let scripted = run_scripts(&store, json!([script("dog", "{{getvar::level}}")]), "a dog", 1);
+        let (_directory, mut store, _) = stored(&library);
+        assert_eq!((damage_field(&store, "unnamed"), damage_field(&store, "hypaV3Data")), (3, 1), "each has a row of its own");
+        assert_eq!(strings(run(&mut store, &request(target(), json!([{"text": "{{getvar::level}} {{lastmessage}}"}])), vec![])), ["3 third"]);
+        let scripted = run_scripts(&mut store, json!([script("dog", "{{getvar::level}}")]), "a dog", 1);
         assert!(matches!(&scripted, Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) if text == "a 3"), "{scripted:?}");
-        let lore = run_lore(&store, target(), json!(null), vec![]);
+        let lore = run_lore(&mut store, target(), json!(null), vec![]);
         assert!(matches!(&lore, Ok(TextLoreReply::Count { count, .. }) if count.len() == 1), "{lore:?}");
     });
 }
@@ -123,184 +120,65 @@ fn an_evaluation_reads_no_field_that_its_engine_does_not_use() {
 #[test]
 fn a_text_without_a_character_reads_settings_only() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let texts = json!([{"text": "{{user}} {{char}}", "charaName": "Named"}]);
-        assert_eq!(strings(run(&store, &request(json!({}), texts), vec![])), ["Mina Named"]);
+        assert_eq!(strings(run(&mut store, &request(json!({}), texts), vec![])), ["Mina Named"]);
     });
 }
 
 #[test]
 fn history_beyond_the_read_rows_is_loaded_and_repeats_the_same_draws() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let texts = json!([{"text": "{{random::a::b}}{{lastmessage}}"}, {"text": "{{random::a::b}} {{previoususerchat}}", "index": 1}, {"text": "{{random::a::b}}"}]);
-        assert_eq!(strings(run(&store, &request(target(), texts), vec![0.0, 0.9, 0.1])), ["athird", "b first", "a"]);
+        assert_eq!(strings(run(&mut store, &request(target(), texts), vec![0.0, 0.9, 0.1])), ["athird", "b first", "a"]);
     });
 }
 
 #[test]
 fn writes_come_back_in_order_and_reach_later_texts_but_not_the_store() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let texts_in = json!([{"text": "{{setvar::a::1}}{{addvar::level::2}}", "runVar": true}, {"text": "{{getvar::a}}{{getvar::level}}"}]);
-        let evaluated = texts(run(&store, &request(target(), texts_in), vec![]));
+        let evaluated = texts(run(&mut store, &request(target(), texts_in), vec![]));
         let wire = |text: &str| WireText::Text(text.to_owned());
         assert_eq!(evaluated[0].writes, [(wire("a"), Some(wire("1"))), (wire("level"), Some(wire("5")))]);
         assert_eq!((&evaluated[1].text, &evaluated[1].writes[..], &evaluated[1].reads[..], evaluated[1].untracked),
             (&wire("15"), &[][..], &[wire("a"), wire("level")][..], false));
-        assert_eq!(strings(run(&store, &request(target(), json!([{"text": "{{getvar::a}}"}])), vec![])), ["null"]);
+        assert_eq!(strings(run(&mut store, &request(target(), json!([{"text": "{{getvar::a}}"}])), vec![])), ["null"]);
     });
 }
 
 #[test]
 fn a_locale_time_asks_the_page_for_its_strings() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
-        let asked = run(&store, &request(target(), json!([{"text": "x"}, {"text": "{{messagetime}}", "index": 1}])), vec![]);
+        let (_directory, mut store, _) = stored(&database());
+        let asked = run(&mut store, &request(target(), json!([{"text": "x"}, {"text": "{{messagetime}}", "index": 1}])), vec![]);
         assert_eq!(asked, Ok(TextCbsReply::MessageTimes { message_times: vec![(1, 2000.0)] }));
         let texts = json!([{"text": "{{messagetime}} {{messagedate}}", "index": 1, "messageTime": {"timestamp": 2000.0, "date": "D", "time": "T"}}]);
-        assert_eq!(strings(run(&store, &request(target(), texts), vec![])), ["T D"]);
+        assert_eq!(strings(run(&mut store, &request(target(), texts), vec![])), ["T D"]);
     });
 }
 
 #[test]
-fn a_pinned_revision_the_store_has_left_or_a_busy_store_is_stale() {
+fn a_pinned_revision_the_store_has_left_is_stale() {
     on_stack(|| {
-        let (_directory, opened, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let mut pinned = target();
-        pinned["revision"] = json!(opened.lock().unwrap().revision().unwrap() - 1);
-        let failure = |target: Json, store: &StoreAccess| run(store, &request(target, json!([{"text": "{{user}}"}])), vec![]).unwrap_err();
-        assert_eq!(failure(pinned, &store).code, "stale");
-        // The store is held from the first read on, or from the one of the messages on.
-        for free in [0, 1] {
-            let (open, reads) = (store.clone(), AtomicUsize::new(0));
-            let held: StoreAccess = Arc::new(move |read| {
-                if reads.fetch_add(1, Ordering::Relaxed) < free { open(read) } else { Err(DisplayReadError::Store(StoreError::CommitBusy)) }
-            });
-            assert_eq!(run(&held, &request(target(), json!([{"text": "{{lastmessage}}"}])), vec![]).unwrap_err().code, "stale");
-        }
-        assert_eq!(failure(json!({"characterId": "absent"}), &store), TextFailure { code: "missing", name: Some("character".into()) });
-    });
-}
-
-#[test]
-fn an_evaluation_starts_again_when_the_store_drops_the_revision_under_it() {
-    on_stack(|| {
-        let (_directory, opened, store) = opened(&database());
-        let revision = opened.lock().unwrap().revision().unwrap();
-        // The second read of the store is the one of the messages.
-        let dropping = |store: &StoreAccess| -> StoreAccess {
-            let (store, reads) = (store.clone(), AtomicUsize::new(0));
-            Arc::new(move |read| store(&mut |store| {
-                if reads.fetch_add(1, Ordering::Relaxed) == 1 { store.release_all_revision_leases()?; }
-                read(store)
-            }))
-        };
-        let texts = json!([{"text": "{{lastmessage}}"}]);
-        assert_eq!(strings(run(&dropping(&store), &request(target(), texts.clone()), vec![])), ["third"]);
-        let mut pinned = target();
-        pinned["revision"] = json!(revision);
-        assert_eq!(run(&dropping(&store), &request(pinned, texts), vec![]).unwrap_err().code, "stale");
-        // A rule that reads a message then is not left out as one that fails.
-        let mut data = database();
-        data["characters"][0]["customscript"] = json!([script("dog", "{{lastmessage}}")]);
-        let (_directory, _, store) = self::opened(&data);
-        let store = dropping(&store);
-        let scripts: TextScriptsRequest = serde_json::from_value(json!({"target": target(), "host": host(), "text": "a dog", "index": 2})).unwrap();
-        let reply = attempt(false, |budget| scripts::run(&store, &scripts, Tape::new(vec![]), budget)).unwrap();
-        assert!(matches!(reply, TextScriptsReply::Text { text: WireText::Text(ref text), .. } if text == "a third"), "{reply:?}");
-    });
-}
-
-/// A text that names one message costs the same however long the conversation is.
-#[test]
-fn an_evaluation_loads_the_messages_near_the_one_it_names() {
-    on_stack(|| {
-        let peaks = |messages: usize| -> Vec<usize> {
-            let mut data = database();
-            data["characters"][0]["globalLore"] = json!([{"key": "message", "secondkey": "", "comment": "", "content": "Lore", "mode": "normal",
-                "insertorder": 1, "alwaysActive": false, "selective": false}]);
-            data["characters"][0]["customscript"] = json!([script("dog", "{{previouscharchat}}"), script("absent", "@@repeat_back end")]);
-            data["characters"][0]["chats"][0]["message"] = (0..messages).map(|index| json!({
-                "role": if index % 2 == 0 { "user" } else { "char" }, "data": format!("message {index:06} {}", "x".repeat(200)), "chatId": format!("m{index:06}"),
-            })).collect();
-            let (_directory, _, store) = opened(&data);
-            let last = messages as i64 - 1;
-            let peak = |read: &dyn Fn(&Budget) -> String, expected: usize| {
-                let budget = Budget::new(limits(), Arc::default()).unwrap();
-                let found = read(&budget);
-                assert!(found.contains(&format!("message {expected:06}")) || found.contains("Lore"), "{found}");
-                budget.peak_bytes()
-            };
-            let cbs = request(target(), json!([{"text": "{{previoususerchat}}", "index": last}, {"text": "{{previoususerchat}}", "index": last - 100}]));
-            let scripts: TextScriptsRequest = serde_json::from_value(json!({"target": target(), "host": host(), "text": "a dog", "index": last})).unwrap();
-            let lore: TextLoreRequest = serde_json::from_value(json!({"target": target(), "host": host()})).unwrap();
-            vec![
-                peak(&|budget| format!("{:?}", evaluate(&store, &cbs, Tape::new(vec![]), budget)), messages - 2),
-                peak(&|budget| format!("{:?}", scripts::run(&store, &scripts, Tape::new(vec![]), budget)), messages - 3),
-                peak(&|budget| format!("{:?}", lore::run(&store, &lore, Tape::new(vec![]), budget)), messages),
-            ]
-        };
-        assert_eq!(peaks(300), peaks(600));
-    });
-}
-
-/// The lists of a library as the store has them, or as the page sends them with its unsaved changes. A text that lists
-/// no asset costs the same however long they are.
-#[test]
-fn long_asset_lists_are_read_from_the_store_and_the_page_only_by_a_text_that_lists_them() {
-    on_stack(|| {
-        let numbered = |name: &str, count: usize| -> Json {
-            (0..count).map(|at| json!([format!("{name} {at:06}"), format!("{name}/{at:06}.png"), "png"])).collect()
-        };
-        let peaks = |count: usize, given: bool| -> Vec<usize> {
-            let modules = |assets: Json| json!([{"id": "module", "name": "Module", "description": "", "namespace": "space", "assets": assets}]);
-            let mut emotions = numbered("emotion", count);
-            emotions[5] = json!(["Emotion 000009", "other case", "png"]);
-            emotions[11] = json!(["emotion 000009", "later", "png"]);
-            let (stored_count, mut target) = if given { (1, unsaved(json!({
-                "settings": {"modules": modules(numbered("module", count))},
-                "character": {"additionalAssets": numbered("asset", count), "emotionImages": emotions},
-            }))) } else { (count, target()) };
-            let mut data = database();
-            data["modules"] = modules(numbered("module", stored_count));
-            data["enabledModules"] = json!(["module"]);
-            data["characters"][0]["additionalAssets"] = numbered("asset", stored_count);
-            data["characters"][0]["emotionImages"] = if given { numbered("emotion", 1) } else { emotions };
-            data["characters"][0]["customscript"] = json!([script("dog", "@@emo emotion 000009"), script("dog", "@@emo absent")]);
-            let (_directory, _, store) = opened(&data);
-            target["presetId"] = Json::Null;
-            let measure = |read: &dyn Fn(&Budget) -> String| {
-                let budget = Budget::new(limits(), Arc::default()).unwrap();
-                (read(&budget), budget.peak_bytes())
-            };
-            let lists = request(target.clone(), json!([{"text": "{{assetlist}}"}, {"text": "{{emotionlist}}"}, {"text": "{{moduleassetlist::space}}"}]));
-            let listed = strings(run(&store, &lists, vec![]));
-            for (list, (first, last)) in listed.iter().zip([("asset 000000", "asset"), ("emotion 000000", "emotion"), ("module 000000", "module")]) {
-                let names: Vec<String> = serde_json::from_str(list).unwrap();
-                assert_eq!((names.len(), names[0].as_str(), names[count - 1].clone()), (count, first, format!("{last} {:06}", count - 1)));
-            }
-            let cbs = request(target.clone(), json!([{"text": "{{user}} {{char}}"}]));
-            let scripts: TextScriptsRequest = serde_json::from_value(json!({"target": target.clone(), "host": host(), "text": "a dog", "index": 2})).unwrap();
-            let lore: TextLoreRequest = serde_json::from_value(json!({"target": target, "host": host()})).unwrap();
-            let (_, cbs) = measure(&|budget| format!("{:?}", evaluate(&store, &cbs, Tape::new(vec![]), budget).unwrap()));
-            let (scripted, scripts) = measure(&|budget| serde_json::to_string(&scripts::run(&store, &scripts, Tape::new(vec![]), budget).unwrap()).unwrap());
-            // `@@emo` takes the first image of exactly that name.
-            assert!(scripted.contains(r#""emotions":[["emotion 000009","emotion/000009.png"]]"#), "{scripted}");
-            let (_, lore) = measure(&|budget| format!("{:?}", lore::run(&store, &lore, Tape::new(vec![]), budget).unwrap()));
-            vec![cbs, scripts, lore]
-        };
-        for given in [false, true] { assert_eq!(peaks(400, given), peaks(800, given), "given {given}"); }
+        pinned["revision"] = json!(store.revision().unwrap() - 1);
+        let failure = |target: Json, store: &mut PersistentStore| run(store, &request(target, json!([{"text": "{{user}}"}])), vec![]).unwrap_err();
+        assert_eq!(failure(pinned, &mut store).code, "stale");
+        assert_eq!(failure(json!({"characterId": "absent"}), &mut store), TextFailure { code: "missing", name: Some("character".into()) });
     });
 }
 
 #[test]
 fn unsaved_message_edits_apply_in_order_over_the_stored_messages() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let texts = json!([{"text": "{{lastmessage}} {{lastmessageid}}"}, {"text": "{{previoususerchat}}", "index": 1}]);
         let row = |role: &str, data: &str| json!({"role": role, "data": data});
-        let edited = |messages: Json| strings(run(&store, &request(unsaved(json!({"messages": messages})), texts.clone()), vec![]));
+        let mut edited = |messages: Json| strings(run(&mut store, &request(unsaved(json!({"messages": messages})), texts.clone()), vec![]));
         assert_eq!(edited(json!([
             {"start": 0, "deleteCount": 1, "messages": [row("user", "changed")]}, {"start": 3, "deleteCount": 0, "messages": [row("char", "new")]},
         ])), ["new 3", "changed"]);
@@ -314,7 +192,7 @@ fn unsaved_message_edits_apply_in_order_over_the_stored_messages() {
 
 fn script(find: &str, replacement: &str) -> Json { json!({"comment": "", "in": find, "out": replacement, "type": "editprocess"}) }
 
-fn run_scripts(store: &StoreAccess, scripts: Json, text: &str, index: i64) -> Result<TextScriptsReply, TextFailure> {
+fn run_scripts(store: &mut PersistentStore, scripts: Json, text: &str, index: i64) -> Result<TextScriptsReply, TextFailure> {
     let request: TextScriptsRequest = serde_json::from_value(json!({
         "target": unsaved(json!({"character": {"customscript": scripts, "emotionImages": [["happy", "image"]]}})),
         "host": host(), "text": text, "index": index,
@@ -325,15 +203,15 @@ fn run_scripts(store: &StoreAccess, scripts: Json, text: &str, index: i64) -> Re
 #[test]
 fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let wire = |text: &str| WireText::Text(text.to_owned());
         let rules = json!([script("cat", "{{char}}"), script("smile", "@@emo happy"), script("!", "@@inject"), script("ir", "@@repeat_back end")]);
-        let reply = run_scripts(&store, rules, "cat smile!", 2);
+        let reply = run_scripts(&mut store, rules, "cat smile!", 2);
         let Ok(TextScriptsReply::Text { text, edits, emotions, skipped, .. }) = reply else { panic!("{reply:?}") };
         assert_eq!((text, edits, emotions, skipped),
             (wire("Aster smileir"), vec![(2, wire("Aster smile!"))], vec![(wire("happy"), wire("image"))], false));
         // The first user message has none before it, so the greeting is searched.
-        let reply = run_scripts(&store, json!([script("H\\w+", "@@repeat_back start")]), "x", 0);
+        let reply = run_scripts(&mut store, json!([script("H\\w+", "@@repeat_back start")]), "x", 0);
         assert!(matches!(&reply, Ok(TextScriptsReply::Text { text, .. }) if *text == wire("Hellox")), "{reply:?}");
     });
 }
@@ -345,16 +223,13 @@ fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apa
         data["botPresets"][0]["regex"] = json!([{"comment": "", "in": "shown|hook", "out": "{{getvar::mood}}", "type": "editdisplay"}]);
         data["characters"][0]["customscript"] = json!([{"comment": "", "in": "a", "out": "never", "type": "editdisplay"}]);
         data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "display", "conditions": [],
-            // A pattern past the search limits fails like one that JavaScript rejects.
-            "effect": [{"type": "v2RegexTest", "value": "x", "valueType": "value", "regex": format!("{}x{}", "(?:".repeat(300), ")".repeat(300)),
-                "regexType": "value", "flags": "", "flagsType": "value", "outputVar": "found", "indent": 0},
-                {"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
-        let (_directory, _, store) = opened(&data);
+            "effect": [{"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
+        let (_directory, mut store, _) = stored(&data);
         let mut host = host();
         host["triggerId"] = json!("before");
-        let part = |target: Json, text: &str, display: &str| {
+        let mut part = |target: Json, text: &str, display: &str| {
             let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host, "text": text, "display": display})).unwrap();
-            let reply = attempt(false, |budget| scripts::run(&store, &request, Tape::new(vec![]), budget));
+            let reply = attempt(false, |budget| scripts::run(&mut store, &request, Tape::new(vec![]), budget));
             let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
             text.clone()
         };
@@ -454,7 +329,7 @@ pub(crate) fn display_text(sessions: &RenderDisplaySessions, store: &StoreAccess
     serde_json::to_value(display::start(sessions, store, &request).map_err(TextFailure::from).unwrap()).unwrap()
 }
 
-fn run_lore(store: &StoreAccess, target: Json, counted: Json, draws: Vec<f64>) -> Result<TextLoreReply, TextFailure> {
+fn run_lore(store: &mut PersistentStore, target: Json, counted: Json, draws: Vec<f64>) -> Result<TextLoreReply, TextFailure> {
     let request: TextLoreRequest = serde_json::from_value(json!({"target": target, "host": host(), "counted": counted})).unwrap();
     attempt(request.target.revision.is_some(), |budget| lore::run(store, &request, Tape::new(draws.clone()), budget))
 }
@@ -462,26 +337,23 @@ fn run_lore(store: &StoreAccess, target: Json, counted: Json, draws: Vec<f64>) -
 #[test]
 fn lore_activates_once_the_page_has_counted_its_texts() {
     on_stack(|| {
-        let (_directory, _, store) = opened(&database());
+        let (_directory, mut store, _) = stored(&database());
         let entry = |key: &str, content: &str, always: bool| json!({"key": key, "secondkey": "", "comment": key, "content": content, "mode": "normal",
             "insertorder": 100, "alwaysActive": always, "selective": false, "id": key});
-        let mut lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
-        // The other entries run on when a key is past the search limits.
-        lore[1]["useRegex"] = json!(true);
-        lore[1]["key"] = json!(format!("/{}third{}/", "(?:".repeat(300), ")".repeat(300)));
+        let lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
         let mut target = unsaved(json!({"character": {"globalLore": lore}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
-        let first = run_lore(&store, target.clone(), Json::Null, vec![0.1; 8]);
+        let first = run_lore(&mut store, target.clone(), Json::Null, vec![0.1; 8]);
         let Ok(TextLoreReply::Count { revision, count, draws }) = first else { panic!("{first:?}") };
         assert!(!count.is_empty() && !draws.is_empty());
         target["revision"] = json!(revision);
         let tokens = vec![7; count.len()];
-        let second = run_lore(&store, target.clone(), json!({"tokens": tokens, "draws": draws}), vec![]);
-        let Ok(TextLoreReply::Lore { actives, writes, skipped: true, .. }) = second else { panic!("{second:?}") };
+        let second = run_lore(&mut store, target.clone(), json!({"tokens": tokens, "draws": draws}), vec![]);
+        let Ok(TextLoreReply::Lore { actives, writes, .. }) = second else { panic!("{second:?}") };
         let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap()).collect();
         prompts.sort_by_key(|prompt| prompt.to_string());
         assert_eq!(prompts, [json!("Always"), json!("Matched {{user}}")]);
         assert_eq!(writes, [(WireText::Text("__internal_ka_third".into()), Some(WireText::Text("true".into())))]);
-        let short = run_lore(&store, target, json!({"tokens": [], "draws": draws}), vec![]);
+        let short = run_lore(&mut store, target, json!({"tokens": [], "draws": draws}), vec![]);
         assert_eq!(short, Err(TextFailure { code: "failed", name: Some("lore-count".into()) }));
     });
 }

@@ -301,17 +301,6 @@ const cases: Case[] = [
         { blockPlugins: true, expectedModel: 'custom' }, []), direct: true, plugin: 'provider' },
     { ...row('direct-media', 'model', { gptVisionQuality: 'high' }, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true,
         messages: [{ role: 'user', content: 'Describe.', multimodals: [{ type: 'image', base64: png, width: 1, height: 1 }] }] },
-    { ...row('direct-image-address', 'model', {}, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true,
-        messages: [{ role: 'user', content: 'Describe.', multimodals: [{ type: 'image', base64: 'https://synthetic.invalid/image.png' }] }] },
-    { ...row('direct-foreign-messages', 'model', {}, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true, messages: [
-        { role: 'user', content: [{ type: 'text', text: 'Describe.' }, { type: 'image_url', image_url: { url: 'https://synthetic.invalid/image.png' } }] },
-        { role: 'assistant', content: null, tool_calls: [unknownCall] },
-        { role: 'tool', content: 'Sunny.', tool_call_id: 'call_1' },
-        { role: 'developer', content: 'Aside.', memo: null },
-    ] as unknown as Case['messages'] },
-    { ...row('script-foreign-roles', 'otherAx', {}, { noMultiGen: true }), messages: [
-        { role: 'user', content: 'Hi' }, { role: 'tool', content: 'Sunny.' }, { role: 'developer', content: 'Aside.' },
-    ] as unknown as Case['messages'] },
     { ...row('stream-subtitle', 'model', { ...gemini, aiModel: 'gemini-2.5-flash' }, { useStreaming: true, noMultiGen: true },
         [stream(geminiFrame('[00:00] '), geminiFrame('Low tide'))]), acceptStream: true,
         messages: [{ role: 'user', content: 'Transcribe.', multimodals: [

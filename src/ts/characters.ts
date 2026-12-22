@@ -20,7 +20,7 @@ import { renderSafeMarkdown } from "./text/textService";
 import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
+import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -1189,10 +1189,7 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) {
-                blockedByGeneration()
-                return
-            }
+            if (!await deactivateActiveWorkingSet()) return
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
@@ -1249,14 +1246,10 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
-        if (isSwitchWaitingForGeneration()) beginNavigationActivity('character').finish()
         reseter()
         return true
     }
-    if (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration()) {
-        blockedByGeneration()
-        return false
-    }
+    if (!isNativeGenerationNavigationAllowed() && blockedByGeneration()) return false
     if(!chaId) return false
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
@@ -1270,17 +1263,12 @@ export async function changeChar(index: number, arg:{
     try {
         reseter()
         await yieldToUi()
-        if (!await navigationReopened(isRestoreCurrent)) {
-            if (isRestoreCurrent()) blockedByGeneration()
-            return false
-        }
-        let ownNavigationGeneration = restoreNavigationGeneration
-        const isActivationCurrent = () =>
-            activity.isCurrent() && getPersistentNavigationGeneration() === ownNavigationGeneration
-        let exhausted = false
+        if (!isRestoreCurrent()) return false
+        if (!isRestoreCurrent()) return false
+        let expectedNavigationGeneration = restoreNavigationGeneration + 1
+        let exhaustedGeneration: number | undefined
         const activationOptions = {
-            onNavigation: (generation: number) => { ownNavigationGeneration = generation },
-            onRetryExhausted: () => { exhausted = true },
+            onRetryExhausted: (generation: number) => { exhaustedGeneration = generation },
             normalize: (candidate: character) => {
                 const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
                     updateInteraction: true,
@@ -1289,11 +1277,15 @@ export async function changeChar(index: number, arg:{
             },
         }
         let activated = await activateCharacter(chaId, activationOptions)
-        if (!activated && !exhausted && await navigationReopened(isActivationCurrent)) {
+        if (!activated && exhaustedGeneration === undefined) {
+            if (!activity.isCurrent() || getPersistentNavigationGeneration() !== expectedNavigationGeneration) return false
+            expectedNavigationGeneration += 1
             activated = await activateCharacter(chaId, activationOptions)
         }
         if (!activated) {
-            if (isActivationCurrent()) alertToast(language.characterSelectionFailed)
+            if (activity.isCurrent() && getPersistentNavigationGeneration() === (exhaustedGeneration ?? expectedNavigationGeneration)) {
+                alertToast(language.characterSelectionFailed)
+            }
             return false
         }
         if (!activity.isCurrent()) return false
@@ -1463,7 +1455,7 @@ export async function duplicateChat(characterId: string, chatId: string): Promis
 
 export async function removeChat(character: character, chatId: string): Promise<boolean> {
     const chats = character.chats
-    if(!chats.some((chat) => chat.id === chatId) || blockedByGeneration()) return false
+    if(!chats.some((chat) => chat.id === chatId)) return false
     const selectedChatId = chats[character.chatPage]?.id
     if (selectedChatId === chatId) {
         // Leave the chat first so the removal never targets the selected conversation.

@@ -25,7 +25,7 @@ pub(crate) mod sections;
 /// The complete set of settings this device file holds. A key outside it is a
 /// caller mistake, so both directions reject it rather than storing a row no
 /// reader will ever ask for.
-pub(crate) const DEVICE_SETTING_KEYS: [&str; 24] = [
+pub(crate) const DEVICE_SETTING_KEYS: [&str; 26] = [
     "accountst",
     "ignoreRisuAuth",
     "dosync",
@@ -38,6 +38,8 @@ pub(crate) const DEVICE_SETTING_KEYS: [&str; 24] = [
     "risuNestDeviceSettings",
     "risuNestAppLock",
     "risuNestStartupExclusions",
+    "risuNestNativeOllamaGeneration",
+    "risuNestNativeDisplayRender",
     "risuNestPluginSyncSettings",
     "risuNestDefaultPluginsAttempted",
     "risuNestUpdateSettings",

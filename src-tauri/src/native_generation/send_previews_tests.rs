@@ -130,12 +130,7 @@ fn tool_case(entry: Value, root: Value) -> (Value, Value, Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plugin_server_that_fails_after_a_start_trigger_model_never_repeats_the_request() {
-    for starts in [true, false] { plugin_server_failure(starts).await; }
-}
-
-/// A server that does not start fails the preview. One that starts and lists nothing is left out.
-async fn plugin_server_failure(starts: bool) {
+async fn a_listing_that_fails_after_a_start_trigger_model_is_a_failure_and_never_repeats_the_request() {
     let reply = json!({"model":"synthetic-model","message":{"role":"assistant","content":"Harbor"},"done":true}).to_string().into_bytes();
     let server = serve(|_, _| vec![respond("200 OK", &[("content-type", "application/json")], vec![reply], End::Finish)]).await;
     let (root, mut preset, mut character) = tool_case(json!("plugin:synthetic"),
@@ -149,18 +144,10 @@ async fn plugin_server_failure(starts: bool) {
     host["pageCalls"] = json!(true);
     host["plugins"]["mcpIds"] = json!(["plugin:synthetic"]);
     let calls = page_calls();
-    let preview = hooked(&harness, "body", host, |call| Some(if starts && *call == calls["initialize"] { json!({"ok":true,"value":true}) }
-        else { assert_eq!(*call, calls[if starts { "list" } else { "initialize" }]); json!({"ok":false,"message":"Error: Synthetic failure"}) })).await.unwrap();
-    match preview {
-        Preview::Failure { failure, .. } if !starts => assert!(
-            failure.sdk_message.as_deref().is_some_and(|message| message.contains("Synthetic failure")), "{:?}", failure.sdk_message),
-        preview if starts => {
-            let body = body("listing", preview);
-            let names = body["body"]["tools"].as_array().unwrap().iter().map(|tool| tool["function"]["name"].clone()).collect::<Vec<_>>();
-            assert_eq!(names, [json!("rollDice")]);
-        }
-        other => panic!("{}", serde_json::to_value(other).unwrap()),
-    }
+    let preview = hooked(&harness, "body", host, |call| Some(if *call == calls["initialize"] { json!({"ok":true,"value":true}) }
+        else { assert_eq!(*call, calls["list"]); json!({"ok":false,"message":"Error: Synthetic listing failure"}) })).await.unwrap();
+    let Preview::Failure { failure, .. } = preview else { panic!("{}", serde_json::to_value(preview).unwrap()) };
+    assert!(failure.sdk_message.as_deref().is_some_and(|message| message.contains("Synthetic listing failure")), "{:?}", failure.sdk_message);
     assert_eq!(server.requests().len(), 1);
 }
 
