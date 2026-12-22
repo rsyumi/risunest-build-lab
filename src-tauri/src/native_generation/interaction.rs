@@ -417,7 +417,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
     if let Some(result) = &segment.rows {
         if fence == run.fence {
             splices.extend(replacement(&run.rows, result, 0).map(|range| Splice { start: range.start as i64,
-                delete_count: range.base.len() as i64, messages: range.rows }));
+                delete_count: range.delete_count as i64, messages: range.rows }));
         } else {
             let lease = store.acquire_revision(revision)?.lease;
             let current = read_rows(store, target, usize::try_from(fence.count).unwrap_or(usize::MAX), &lease);
@@ -1260,7 +1260,7 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
 /// The records of the conversation at a leased revision, or the name they decline with.
 fn read_snapshot(store: &PersistentStore, target: &Target, lease: &str, revision: i64, fence: &MessageFence, preset: &str, host: HostCapture)
     -> StoreResult<Result<PreparationSnapshot, &'static str>> {
-    let root = store.read_root(Some(lease))?.value;
+    let root = store.generation_root_at_lease(host.plugins.is_none(), lease)?;
     let Some(stored) = store.read_preset(preset, Some(lease))? else { return Ok(Err("preset")) };
     let character = store.read_character(&target.character_id, Some(lease))?.ok_or_else(|| error("missing-character"))?.value;
     let metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
@@ -1318,4 +1318,4 @@ async fn status(operation: &str, halt: Option<Halt>, wait: Duration) -> Interact
 
 #[cfg(test)]
 #[path = "interaction_tests.rs"]
-pub(super) mod tests;
+mod tests;

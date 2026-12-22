@@ -1973,6 +1973,78 @@
       ]
     },
     {
+      "id": "fail-unknown-model",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "settings": {
+        "hypaModel": "synthetic-unknown"
+      },
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-custom-no-url",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "",
+          "key": "",
+          "model": ""
+        }
+      },
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fail-status",
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "settings": {
+        "hypaModel": "custom",
+        "hypaCustomSettings": {
+          "url": "https://embeddings.synthetic.test/v1",
+          "key": "",
+          "model": "synthetic-graph"
+        }
+      },
+      "replies": [
+        {
+          "status": 400,
+          "json": {
+            "error": "synthetic"
+          }
+        }
+      ],
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "id": "read-query-terms-not-strings",
       "converts": true,
       "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",

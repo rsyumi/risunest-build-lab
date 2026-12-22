@@ -25,6 +25,21 @@ pub(crate) const CHARACTER_FIELDS: [&str; 23] = ["type", "chaId", "name", "nickn
 pub(crate) const CONVERSATION_FIELDS: [&str; 9] = ["id", "note", "authorNotePreset", "fmIndex", "scriptstate", "GLGlobalVariables",
     "modules", "bindedPersona", "localLore"];
 
+/// The records to read. Without its id a record is empty, and so is a conversation without its character.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RecordTarget {
+    pub(crate) character_id: Option<String>,
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) preset_id: Option<String>,
+}
+
+impl From<&DisplayTarget<'_>> for RecordTarget {
+    fn from(target: &DisplayTarget<'_>) -> Self {
+        Self { character_id: Some(target.character_id.to_owned()), conversation_id: Some(target.conversation_id.to_owned()),
+            preset_id: target.preset_id.map(str::to_owned) }
+    }
+}
+
 /// The named fields of a display's records at one revision.
 pub(super) struct StoredFields {
     pub(super) root: Value,
@@ -35,11 +50,13 @@ pub(super) struct StoredFields {
 }
 
 impl StoredFields {
-    pub(super) fn read(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>) -> Result<Self, DisplayReadError> {
+    /// `beside_assets` leaves a reference in place of each long asset list.
+    pub(super) fn read(store: &PersistentStore, target: &RecordTarget, beside_assets: bool, lease: Option<&str>) -> Result<Self, DisplayReadError> {
         let fields = |record, names: &[&str], missing| -> Result<Value, DisplayReadError> {
-            Ok(Value::Object(store.read_named_fields(record, names, lease)?.ok_or(DisplayReadError::Missing(missing))?))
+            let fields = if beside_assets { store.read_fields_beside_assets(record, names, lease)? } else { store.read_named_fields(record, names, lease)? };
+            Ok(Value::Object(fields.ok_or(DisplayReadError::Missing(missing))?))
         };
-        let preset = target.preset_id.map(|id| {
+        let preset = target.preset_id.as_deref().map(|id| {
             let names: Vec<_> = MIRRORS.iter().filter(|(setting, _)| PRESET_SETTINGS.contains(setting)).map(|(_, field)| *field).collect();
             fields(FieldRecord::Preset(id), &names, "preset")
         }).transpose()?;
@@ -47,11 +64,19 @@ impl StoredFields {
         // No flag protects these settings, so a preset replaces every one of them.
         if preset.is_none() { root.extend(PRESET_SETTINGS); }
         let root = fields(FieldRecord::Root, &root, "root")?;
-        let character = fields(FieldRecord::Character(target.character_id), &CHARACTER_FIELDS, "character")?;
-        let conversation = store.read_conversation_selection(target.character_id, target.conversation_id,
-            &CONVERSATION_FIELDS.map(String::from), &[], lease)?.ok_or(DisplayReadError::Missing("conversation"))?;
-        Ok(Self { root, preset, character, conversation: Value::Object(conversation.fields),
-            total: usize::try_from(conversation.total_messages).map_err(|_| DisplayReadError::Missing("length"))? })
+        let character = match &target.character_id {
+            Some(id) => fields(FieldRecord::Character(id), &CHARACTER_FIELDS, "character")?,
+            None => Value::Object(Default::default()),
+        };
+        let (conversation, total) = match (&target.character_id, &target.conversation_id) {
+            (Some(character_id), Some(conversation_id)) => {
+                let selected = store.read_conversation_selection(character_id, conversation_id,
+                    &CONVERSATION_FIELDS.map(String::from), &[], lease)?.ok_or(DisplayReadError::Missing("conversation"))?;
+                (selected.fields, usize::try_from(selected.total_messages).map_err(|_| DisplayReadError::Missing("length"))?)
+            }
+            _ => Default::default(),
+        };
+        Ok(Self { root, preset, character, conversation: Value::Object(conversation), total })
     }
 
     /// Leaves out the modules the conversation does not select. No engine reads them, and each row would parse them.

@@ -154,6 +154,7 @@ export const system = {
         pausing: "Pausing",
     },
     backgroundDataFailed: "Some changes to the data could not be completed.",
+    savingDelayed: "Saving is delayed because another operation is using the data.",
     scriptTimeout: "A Lua script took too long and was stopped.",
     textServiceFailed: "The text could not be processed.",
     luaRequestError: "An error occurred while running the Lua editRequest listener.",
