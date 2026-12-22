@@ -20,7 +20,7 @@ describe.each([
     { name: 'CharX', exportModule: exportNativeModuleCharxFromPicker, suffix: 'module.charx', flush: 'native-module-charx-export' },
 ])('native $name module export route', ({ exportModule, suffix, flush }) => {
     it('pins metadata-only module changes before exporting the exact identity index', async () => {
-        const selected = { id: 'duplicate', name: 'Selected' }
+        const selected = { id: 'duplicate', name: 'Selected/Module' }
         const modules = [{ id: 'duplicate', name: 'Other' }, selected]
         const calls: unknown[] = []
         let revision = 12
@@ -39,7 +39,10 @@ describe.each([
         await exportModule(selected as never, {}, {
             isDesktop: () => true,
             isAndroid: () => false,
-            chooseDestination: async () => `C:\\chosen\\Selected.${suffix}`,
+            chooseDestination: async name => {
+                expect(name).toBe(`Selected_Module.${suffix}`)
+                return `C:\\chosen\\Selected.${suffix}`
+            },
             runtime: () => runtime,
             modules: () => modules as never,
             runExport: async (input) => {

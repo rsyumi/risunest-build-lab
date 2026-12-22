@@ -1,11 +1,14 @@
 import 'fake-indexeddb/auto'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { get } from 'svelte/store'
 import { afterAll, expect, it, vi } from 'vitest'
 import { getCurrentCharacter, normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
-import { selectedCharID } from '../../src/ts/stores.svelte'
+import { alertStore, selectedCharID } from '../../src/ts/stores.svelte'
 import { requestChatData, requestChatDataMain } from '../../src/ts/process/request/request'
+import { RisuAccessClient } from '../../src/ts/process/mcp/risuaccess'
 import { buildImageTranslationRequest } from '../../src/ts/process/request/imageTranslation'
+import { readSingleReply } from '../../src/ts/process/request/singleReply'
 import { runTrigger, type triggerscript } from '../../src/ts/process/triggers'
 import { getModelInfo } from '../../src/ts/model/modellist'
 import { customV3ProviderMetaStore } from '../../src/ts/plugins/apiV3/v3.svelte'
@@ -26,18 +29,25 @@ vi.mock('svelte/internal/client', async original => {
 })
 
 type Args = Parameters<typeof requestChatData>
-type Reply = { status: number; body: unknown }
+type Reply = { status: number; body?: unknown; frames?: unknown[] }
 type Case = {
     id: string
     mode: Args[1]
     settings: Partial<Database>
     options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins' | 'schema'>
-        & { expectedModel?: string }
+        & { expectedModel?: string; forceStreaming?: boolean }
+    /** Set by the caller, which then reads the whole reply. The native command takes it as given with a schema. */
+    extractJson?: Args[0]['extractJson']
     direct?: boolean
     messages: Args[0]['formated']
     replies: Reply[]
     cancel?: 'before' | 'during'
-    unsupported?: string
+    /** The caller also reads a streamed reply. */
+    acceptStream?: true
+    /** The native request is offered no tools of the selected MCP modules. */
+    withoutTools?: true
+    /** The caller offers the tools of the Risu Access client, as Iris does. */
+    risuAccess?: true
     plugin?: SubrequestPlugin
     context?: typeof requestContext
 }
@@ -57,6 +67,9 @@ const defaults = {
 } satisfies Partial<Database>
 
 const answer = (content: string): Reply => ({ status: 200, body: { choices: [{ message: { role: 'assistant', content } }] } })
+const stream = (...frames: unknown[]): Reply => ({ status: 200, frames })
+const openaiFrame = (content: string) => ({ choices: [{ index: 0, delta: { content } }] })
+const geminiFrame = (text: string) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] } }] })
 const failure = { status: 400, body: { error: { message: 'First model failed' } } }
 const overload = { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }
 const recovered = { status: 200, body: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Recovered' }], stop_reason: 'end_turn' } }
@@ -72,8 +85,22 @@ function row(id: string, mode: Case['mode'], settings: Case['settings'], options
     return { id, mode, settings, options: { bias: {}, ...options }, messages: [{ role: 'user', content: 'The tide rose.' }], replies }
 }
 
+const gemini = { google: { accessToken: 'synthetic-google', projectId: '' } }
 const provider = 'synthetic-provider'
 const pluginModel = 'pluginmodel:::' + provider
+
+const lookup = { name: 'risu-list-characters', input: { count: 1, offset: 0 } }
+const chatCall: Reply = { status: 200, body: { choices: [{ message: { role: 'assistant', content: 'Looking.', tool_calls: [
+    { id: 'call_1', type: 'function', function: { name: lookup.name, arguments: JSON.stringify(lookup.input) } },
+] } }] } }
+
+/** One round of a Risu Access tool. */
+function iris(id: string, settings: Case['settings'], replies: Reply[]): Case {
+    return { ...row('risu-access-' + id, 'otherAx', settings, { noMultiGen: true }, replies), risuAccess: true, messages: [
+        { role: 'system', content: 'You are a guide.' },
+        { role: 'user', content: 'Who is selected?' },
+    ] }
+}
 
 const kobold = {
     koboldURL: 'https://synthetic-kobold.invalid', maxContext: 4096, instructChatTemplate: 'jinja',
@@ -111,7 +138,7 @@ const requestContext = {
     chat: { scriptstate: { $prefix: 'high' }, message: [{ role: 'user', data: 'Tide', chatId: 'last' }] },
     triggerscript: [{ type: 'request', comment: '', conditions: [], effect: [
         { type: 'v2GetRequestState', index: '0', indexType: 'value', outputVar: 'current', indent: 0 },
-        { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' {{lastmessage}}', source2Type: 'value', outputVar: 'edited', indent: 0 },
+        { type: 'v2ConcatString', source1: 'current', source1Type: 'var', source2: ' {{getvar::prefix}}{{lastmessageid}}', source2Type: 'value', outputVar: 'edited', indent: 0 },
         { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
     ] }] satisfies triggerscript[],
 }
@@ -126,8 +153,8 @@ const translated = { content: 'Tide', translation: 'Marée' }
 const regions = JSON.stringify([{ ...translated, x_min: 0, y_min: 0, x_max: 1, y_max: 1, bg_hex_color: '#ffffff', text_hex_color: '#000000' }])
 
 function imageTranslation(id: string, mode: 'auto' | 'manual', settings: Case['settings'], reply: Reply): Case {
-    const { formated, bias, schema } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
-    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), messages: formated }
+    const { formated, bias, schema, extractJson } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
+    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), extractJson, messages: formated }
 }
 
 function novelList(id: string, body: Reply['body'], status = 200): Case {
@@ -228,7 +255,43 @@ const cases: Case[] = [
     novelList('direct-novellist-401', { error: 'Invalid token' }, 401),
     { ...row('direct-blocked-configured', 'submodel', { subModel: pluginModel }, { blockPlugins: true, expectedModel: pluginModel }, []), direct: true },
     { ...row('direct-blocked-static', 'model', {}, { blockPlugins: true, staticModel: pluginModel }, []), direct: true },
-    { ...row('direct-allowed', 'model', {}, { blockPlugins: false, staticModel: pluginModel }, []), direct: true, unsupported: 'model' },
+    { ...row('direct-allowed', 'model', {}, { blockPlugins: false, staticModel: 'pluginmodel:::synthetic' }, []), direct: true, plugin: 'provider' },
+    { ...row('direct-legacy-provider', 'model', { aiModel: 'custom', currentPluginProvider: 'synthetic' },
+        { blockPlugins: true, expectedModel: 'custom' }, []), direct: true, plugin: 'provider' },
+    { ...row('direct-media', 'model', { gptVisionQuality: 'high' }, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true,
+        messages: [{ role: 'user', content: 'Describe.', multimodals: [{ type: 'image', base64: png, width: 1, height: 1 }] }] },
+    { ...row('stream-subtitle', 'model', { ...gemini, aiModel: 'gemini-2.5-flash' }, { useStreaming: true, noMultiGen: true },
+        [stream(geminiFrame('[00:00] '), geminiFrame('Low tide'))]), acceptStream: true,
+        messages: [{ role: 'user', content: 'Transcribe.', multimodals: [
+            { type: 'video', base64: 'data:video/mp4;base64,AAAA' }, { type: 'audio', base64: 'data:audio/mp3;base64,AAEC' },
+        ] }] },
+    { ...row('stream-turned-off', 'model', { useStreaming: false, genTime: 2 }, { useStreaming: true, noMultiGen: true }), acceptStream: true },
+    { ...row('stream-script', 'otherAx', { useStreaming: false, subModel: 'gpt4om' }, { useStreaming: true, forceStreaming: true, noMultiGen: true },
+        [stream(openaiFrame('Low '), openaiFrame('tide.'))]), acceptStream: true,
+        messages: [{ role: 'user', content: 'Describe.', multimodals: [{ type: 'image', base64: png }] }] },
+    { ...row('script-images', 'model', { aiModel: 'claude-sonnet-4-6' }, buffered, [recovered]), messages: [
+        { role: 'system', content: 'Compare the pictures.' },
+        { role: 'user', content: 'First.', multimodals: [{ type: 'image', base64: png }, { type: 'image', base64: 'data:image/webp;base64,AAAA' }] },
+        { role: 'user', content: 'Second.' },
+    ] },
+    { ...row('selected-mcp-module', 'submodel', {
+        modules: [{ id: 'synthetic-module', name: 'Synthetic', description: '', mcp: { url: 'internal:dice' } }], enabledModules: ['synthetic-module'],
+    }), withoutTools: true },
+    iris('chat', { subModel: 'gpt4om' }, [chatCall, answer('Synthetic Character.')]),
+    iris('chat-follow-up-fails', { subModel: 'gpt4om' }, [chatCall, failure]),
+    iris('claude', { subModel: 'claude-sonnet-4-6' }, [
+        { ...recovered, body: { ...recovered.body, stop_reason: 'tool_use', content: [
+            { type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', ...lookup },
+        ] } },
+        recovered,
+    ]),
+    iris('gemini', { ...gemini, subModel: 'gemini-2.5-flash' }, [
+        { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [
+            { text: 'Looking.' }, { functionCall: { name: lookup.name, args: lookup.input } },
+        ] } }] } },
+        { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Synthetic Character.' }] } }] } },
+    ]),
+    iris('not-offered', { ...cohere, subModel: 'cohere-command-r-plus-04-2024' }, [{ status: 200, body: { text: 'No tools.' } }]),
     profile('echo', 'echo_model', { echoMessage: 'Echo summary.', echoDelay: 0 }, []),
     profile('novelai', 'novelai_kayra', { novelai: { token: 'synthetic-novelai', model: 'kayra-v1' }, NAIappendName: true },
         [{ status: 200, body: { output: 'NovelAI summary.' } }]),
@@ -275,6 +338,7 @@ const endpoints = new Set([
     'https://ollama.com/v1/messages',
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=synthetic-google',
     'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google',
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=synthetic-google&alt=sse',
 ])
 
 function configure(settings: Partial<Database>, context?: Case['context']) {
@@ -332,6 +396,12 @@ it('uses the first Start reply for the submodel schema and extraction path', asy
     }
 })
 
+/** The native reply to a caller that takes a stream carries the whole text. */
+async function wholeReply(reply: Awaited<ReturnType<typeof requestChatData>>) {
+    if (reply.type !== 'streaming') return reply
+    return { ...reply, result: (await readSingleReply(reply, () => {})).result }
+}
+
 for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
     configure(entry.settings, entry.context)
 
@@ -360,10 +430,13 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             caller.abort()
             if (init?.signal?.aborted) throw new DOMException('This operation was aborted', 'AbortError')
         }
+        if (reply.frames) return new Response(reply.frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''),
+            { status: reply.status, headers: { 'Content-Type': 'text/event-stream' } })
         return Response.json(reply.body, { status: reply.status })
     })
+    const blockedProvider = entry.direct && !viaPlugin && !entry.plugin
     try {
-        if (entry.direct && !viaPlugin) {
+        if (blockedProvider) {
             customV3ProviderMetaStore.push({ ...getModelInfo('custom'), id: pluginModel, internalID: pluginModel })
             pluginV2.providers.set(provider, async () => ({ success: true, content: 'Plugin reply' }))
         }
@@ -372,23 +445,36 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         const request = entry.direct ? requestChatDataMain : requestChatData
         const { expectedModel: _expectedModel, ...options } = structuredClone(entry.options)
         const messages = structuredClone(entry.messages)
+        // Two definitions show how a request offers them.
+        const tools = entry.risuAccess && (await new RisuAccessClient().getToolList())
+            .filter(tool => ['risu-get-character-info', lookup.name].includes(tool.name))
+        const toolCalls: { name: string; arguments: unknown; result: unknown }[] = []
+        const { callTool } = RisuAccessClient.prototype
+        vi.spyOn(RisuAccessClient.prototype, 'callTool').mockImplementation(async function (this: RisuAccessClient, name, args, dispatch) {
+            const call = { name, arguments: structuredClone(args) }
+            const result = await callTool.call(this, name, args, dispatch)
+            toolCalls.push({ ...call, result })
+            return result
+        })
+        alertStore.set({ type: 'none', msg: '' })
         const pending = viaPlugin
             ? (await loadSyntheticPlugin()).runLLMModel({ mode: entry.mode, messages, staticModel: options.staticModel })
-            : request({ currentChar, formated: messages, ...options }, entry.mode, caller.signal)
-        const outcome = await pending.then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
+            : request({ currentChar, formated: messages, extractJson: entry.extractJson, ...options,
+                ...(entry.withoutTools && { tools: [] }), ...(tools && { tools }) }, entry.mode, caller.signal)
+        const outcome = await pending.then(async result => ({ result: await wholeReply(result) }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
         if (entry.id === 'schema-selected' || entry.id === 'direct-schema-selected') {
             expect(requests[0].body).toMatchObject({
-                messages: [{ content: entry.direct ? 'The tide rose.' : 'The tide rose. Tide' }],
+                messages: [{ content: entry.direct ? 'The tide rose.' : 'The tide rose. high0' }],
                 response_format: { json_schema: { schema: { required: ['highTide'], properties: { highTide: { type: 'string' } } } } },
             })
             expect(outcome).toEqual({ result: { type: 'success', result: 'Full tide.' } })
         }
         if (entry.id === 'trigger-retry-reset') {
             expect(requests.map(request => request.body)).toMatchObject([
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide' }] },
-                { model: 'gpt-4o', messages: [{ content: '{hello}! Tide! Tide' }] },
-                { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! Tide' }] },
+                { model: 'gpt-4o', messages: [{ content: '{hello}! high0' }] },
+                { model: 'gpt-4o', messages: [{ content: '{hello}! high0! high0' }] },
+                { model: 'gpt-4.1-nano', messages: [{ content: '{hello}! high0' }] },
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
         }
@@ -403,7 +489,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
                 contents: [{ parts: [{ text: 'Translate into French.' }, { inlineData: { mimeType: 'image/png', data: png.split(',')[1] } }] }],
                 generation_config: { response_schema: { properties: { translation: { type: 'string' } } } },
             })
-            expect(outcome).toEqual({ result: { type: 'success', result: translated.translation } })
+            expect(outcome).toEqual({ result: { type: 'success', result: JSON.stringify(translated) } })
         }
         if (entry.id === 'image-translation-claude') {
             expect(requests[0].body).toMatchObject({ messages: [{ content: [
@@ -431,13 +517,35 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id === 'direct-novellist-error') expect(outcome).toEqual({ result: { type: 'fail', result: 'Invalid api key' } })
         if (entry.id === 'direct-novellist-401') expect(outcome).toEqual({ result: { type: 'fail', result: { error: 'Invalid token' } } })
         if (entry.plugin === 'throw') expect(outcome).toEqual({ thrown: 'Synthetic before failure' })
-        if (entry.plugin === 'provider') expect(outcome).toMatchObject({ result: { type: 'success', result: 'Synthetic summary A.!' } })
+        if (entry.plugin === 'provider') {
+            expect(outcome).toMatchObject({ result: { type: 'success', result: entry.direct ? 'Synthetic summary A.' : 'Synthetic summary A.!' } })
+        }
+        if (entry.id === 'stream-subtitle') {
+            expect(requests[0].body).toMatchObject({ contents: [{ parts: [{ text: 'Transcribe.' },
+                { inlineData: { mimeType: 'video/mp4', data: 'AAAA' } }, { inlineData: { mimeType: 'audio/mp3', data: 'AAEC' } }] }] })
+            expect(outcome).toMatchObject({ result: { type: 'streaming', result: '[00:00] Low tide' } })
+        }
+        if (entry.id === 'stream-script') expect(outcome).toMatchObject({ result: { type: 'streaming', result: 'Low tide.' } })
+        if (entry.withoutTools) expect(requests[0].body).not.toHaveProperty('tools')
+        const { type: alertType, msg: alert } = get(alertStore)
+        if (entry.id === 'risu-access-not-offered') expect(requests[0].body).not.toHaveProperty('tools')
+        else if (entry.risuAccess) {
+            expect(toolCalls).toEqual([{ name: lookup.name, arguments: lookup.input, result: [
+                { type: 'text', text: expect.stringContaining('Synthetic Character') },
+            ] }])
+            expect(outcome).toMatchObject({ result: { type: 'success' } })
+        }
+        if (entry.id === 'risu-access-chat-follow-up-fails') {
+            expect(alertType).toBe('error')
+            expect(alert).toBe('Failed to fetch model response after tool execution')
+        }
         if (entry.plugin === 'hooks') expect(requests[1].body).toMatchObject({ synthetic: true })
-        const captured = { ...entry, requests, ...outcome, ...(pluginTape && { pluginTape }) }
+        const captured = { ...entry, requests, ...outcome, ...(pluginTape && { pluginTape }),
+            ...(tools && { tools, toolCalls, ...(alertType === 'error' && { alert }) }) }
         if (write) captures.push(captured)
         else expect(captured).toEqual(expected.cases.find((item: Case) => item.id === entry.id))
     } finally {
-        if (entry.direct && !viaPlugin) {
+        if (blockedProvider) {
             customV3ProviderMetaStore.pop()
             pluginV2.providers.delete(provider)
         }

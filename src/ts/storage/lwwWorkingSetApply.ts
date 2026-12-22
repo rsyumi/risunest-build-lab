@@ -5,12 +5,12 @@ import { createConversationSummaryStub, createConversationSummaryFromMetadata } 
 import type { Chat, Database, botPreset, character } from './database.svelte'
 import type { CapturedReceiveConversationEdits } from './saveCoordinator'
 import { CONTENT_CHANGE_PAGE_LIMIT, type ContentChangeKey, type PersistentRevisionReader, type PersistentRoot } from './persistentDataStore'
-import { canonicalClone, canonicalFieldJson, canonicalJson } from './saveCoordinatorHelpers'
-import { canonicalJsonHasDigest } from './persistenceDigest'
-import { PersistentRootBaseline, RETAINED_ROOT_FIELDS, refreshRootBaselineField, rootBaselineParts, setRootBaselineField } from './persistentRootBaseline'
+import { canonicalClone, canonicalJson, canonicalValuesEqual } from './saveCoordinatorHelpers'
 import { captureMaterializedCharacter, diffFields, diffRecordCollection, recordCollections, CHARACTER_SHARED_FIELDS, CONVERSATION_SHARED_FIELDS } from './persistentUnitCapture'
-import { isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
+import { getCatalogCountMetadata, isWorkingSetCharacterStub, patchCatalogCharacterField } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
+import { rootDraft, type RootEntries } from './entryBaselines'
+import { createRootReadPlan, isRootMemberField, planRootMember, readRootPlan, type RootReadPlan } from './storeSelectors'
 import { isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { windowedTtsDefault } from './characterTtsConfig'
 
@@ -24,25 +24,28 @@ export class LwwWorkingSetConflictError extends Error {
 }
 
 export interface LwwWorkingSetBaseline {
-    /** The retained root fields by value. */
+    /** A draft of `rootEntries`: the projection replaces its fields and copies a value before editing it in place. */
     root: PersistentRoot
-    /** Every root field by digest. */
-    rootDigests: Map<string, string>
+    rootEntries: RootEntries
     presets: botPreset[] | null
     presetRecords: botPreset[]
     characters: CompleteCharacter[]
 }
 
-export function captureLwwWorkingSetBaseline(database: Database, root: PersistentRoot | PersistentRootBaseline, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = [],
-    liveRootDigests?: ReadonlyMap<string, string>): LwwWorkingSetBaseline {
-    return { ...(root instanceof PersistentRootBaseline ? root.detach() : rootBaselineParts(root, liveRootDigests)), presets: presets && canonicalClone(presets),
-        presetRecords: canonicalClone([...presetRecords]),
+/** `presetRecords` are copies the baseline keeps, as the coordinator's record baseline hands them out. */
+export function captureLwwWorkingSetBaseline(database: Database, rootEntries: RootEntries, presets: botPreset[] | null, materialized?: CompleteCharacter[], presetRecords: readonly botPreset[] = []): LwwWorkingSetBaseline {
+    return { root: rootDraft(rootEntries), rootEntries, presets: presets && canonicalClone(presets),
+        presetRecords: [...presetRecords],
         characters: materialized ?? database.characters.filter((value) => !isWorkingSetCharacterStub(value)).map(captureMaterializedCharacter) }
 }
 
 export function prepareLwwReceiveDiscardBaseline(baseline: LwwWorkingSetBaseline, captured: CapturedReceiveConversationEdits): { baseline: LwwWorkingSetBaseline; keys: string[] } {
-    const { rootDigests, ...values } = baseline
-    const next: LwwWorkingSetBaseline = { ...canonicalClone(values), rootDigests: new Map(rootDigests) }
+    // Projections replace top-level fields, so the copies can share every nested value with the baseline.
+    const next: LwwWorkingSetBaseline = {
+        ...baseline, root: { ...baseline.root }, presets: baseline.presets && baseline.presets.map(value => ({ ...value })),
+        presetRecords: baseline.presetRecords.map(value => ({ ...value })),
+        characters: baseline.characters.map(value => ({ ...value, chats: value.chats.map(chat => ({ ...chat })) })),
+    }
     const owner = next.characters.find(value => value.chaId === captured.characterId)
     const conversation = owner?.chats.find(value => value.id === captured.conversationId)
     if (!owner || !conversation) throw new Error('Discard baseline no longer contains the selected conversation')
@@ -59,6 +62,7 @@ export function prepareLwwReceiveDiscardBaseline(baseline: LwwWorkingSetBaseline
     fields(conversation, ['conversation', captured.characterId, captured.conversationId], captured.conversationFields)
     if (captured.ranges.length) {
         if (Object.hasOwn(conversation, 'message')) {
+            conversation.message = conversation.message.slice()
             for (const range of captured.ranges) replaceArrayRange(conversation.message, range.start, range.deleteCount, canonicalClone(range.messages))
         }
         keys.push(JSON.stringify(['messages', captured.characterId, captured.conversationId]))
@@ -73,7 +77,6 @@ export interface ReceiveProjectionScope {
     additions: boolean
     characters: Set<string>
     messages: Map<string, Set<string>>
-    counts: Map<CompleteCharacter, number>
 }
 
 /** Keys needed to merge the current stored state after a receive outlives its original revision. */
@@ -102,11 +105,11 @@ export async function readLwwReceiveRebaseKeys(
         for (const mutation of diffFields(parts, before, after, excluded)) keys.add(mutation.key)
     }
     if (!changes || scope?.root || changes.some(key => key.kind === 'root' || key.kind === 'owner' && key.key1 !== 'character-additional-assets')) {
-        const remote = (await reader.readRoot()).value as unknown as Record<string, unknown>
-        for (const name of new Set([...baseline.rootDigests.keys(), ...Object.keys(remote)])) {
-            if (canonicalJsonHasDigest(canonicalFieldJson(remote[name]), baseline.rootDigests.get(name))) continue
+        const remote = (await reader.readRoot()).value
+        for (const mutation of diffFields(['root'], baseline.root, remote)) {
+            const name = (JSON.parse(mutation.key) as string[])[1]
             const before = (baseline.root as unknown as Record<string, unknown>)[name]
-            const after = remote[name]
+            const after = (remote as unknown as Record<string, unknown>)[name]
             if (recordCollections.has(name)) {
                 for (const value of diffRecordCollection(name, (before ?? []) as unknown[], (after ?? []) as unknown[])) keys.add(value.key)
             } else if (name === 'personas') {
@@ -122,7 +125,7 @@ export async function readLwwReceiveRebaseKeys(
                     const field = (JSON.parse(value.key) as string[])[0]
                     add(name === 'protectedPresetValues' ? 'preset-protected' : field.startsWith('toggle_') ? 'toggle' : 'variable', field)
                 }
-            } else add('root', name)
+            } else keys.add(mutation.key)
         }
     }
     const liveCharacters = new Map(database.characters.map(value => [value.chaId, value]))
@@ -147,9 +150,9 @@ export async function readLwwReceiveRebaseKeys(
             add('archive', id)
             if (summary.archived) continue
         }
-        if (scope && getCatalogCharacterMetadata(live)?.conversationCount !== summary.conversationCount) {
-            scope.counts.set(live, summary.conversationCount)
-        }
+        // An existence key would conflict with any active generation on this character.
+        const catalog = getCatalogCountMetadata(live)
+        if (catalog && catalog.residency !== 'archived' && catalog.conversationCount !== summary.conversationCount) add('conversation-count', id)
         if (isWorkingSetCharacterStub(live) || !before) {
             fields(['character', id], live, createCatalogCharacterStub(summary), new Set(['chaId', 'chats']))
             continue
@@ -157,6 +160,11 @@ export async function readLwwReceiveRebaseKeys(
         const detail = await reader.readCharacter(id)
         if (!detail) { add('exists', 'character', id); continue }
         fields(['character', id], before, detail.value, new Set(['chaId', 'chats', 'chatFolders']))
+        const foldersChanged = canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])
+        if (catalog) {
+            if (foldersChanged) add('order', 'conversations', id)
+            continue
+        }
         const currentIds: string[] = []
         let cursor: string | undefined
         do {
@@ -181,7 +189,7 @@ export async function readLwwReceiveRebaseKeys(
             }
         }
         // Membership appends incoming chats. Apply the stored order only once they exist.
-        if (canonicalJson([...previous.keys()]) !== canonicalJson(currentIds) || canonicalJson(before.chatFolders ?? []) !== canonicalJson(detail.value.chatFolders ?? [])) add('order', 'conversations', id)
+        if (foldersChanged || canonicalJson([...previous.keys()]) !== canonicalJson(currentIds)) add('order', 'conversations', id)
     }
     if (!changes || scope?.presets || changes.some(key => key.kind === 'preset')) {
         const catalog = await reader.queryPresets()
@@ -217,33 +225,49 @@ function writeField(target: object, remote: object, field: string): void {
 
 function patchField(live: object, baseline: object, remote: object, field: string): void {
     const current = live as Record<string, unknown>, before = baseline as Record<string, unknown>
-    const unchanged = canonicalJson({ value: current[field] }) === canonicalJson({ value: before[field] })
+    const unchanged = canonicalValuesEqual(current[field], before[field])
     if (unchanged) writeField(current, remote, field)
     writeField(before, remote, field)
 }
 
-/** A send and the page both add tool calls and chat variables. Keep local changes by call ID or variable name. */
-function patchGenerationMap(live: Chat, before: Chat, stored: Pick<Chat, 'toolCalls' | 'scriptstate'>, field: 'toolCalls' | 'scriptstate'): void {
-    const current = live[field] ?? {}
-    if (!stored[field] || typeof current !== 'object' || Array.isArray(current)) {
-        patchField(live, before, stored, field)
+/** A tool can finish after a page edit cancelled the send. Keep local changes by call ID. */
+function patchGenerationTools(live: Chat, before: Chat, stored: Pick<Chat, 'toolCalls'>): void {
+    const current = live.toolCalls ?? {}
+    if (!stored.toolCalls || typeof current !== 'object' || Array.isArray(current)) {
+        patchField(live, before, stored, 'toolCalls')
         return
     }
-    const previous = before[field] ?? {}
-    const merged: Record<string, unknown> = canonicalClone(stored[field])
+    const previous = before.toolCalls ?? {}
+    const merged = canonicalClone(stored.toolCalls)
     for (const id of new Set([...Object.keys(previous), ...Object.keys(current)])) {
         const local = Object.hasOwn(current, id) ? current[id] : undefined
         const saved = Object.hasOwn(previous, id) ? previous[id] : undefined
-        if (canonicalFieldJson(local) !== canonicalFieldJson(saved)) writeField(merged, current, id)
+        if (!canonicalValuesEqual(local, saved)) writeField(merged, current, id)
     }
-    if (live[field] || Object.keys(merged).length) Object.assign(live, { [field]: merged })
-    writeField(before, stored, field)
+    if (live.toolCalls || Object.keys(merged).length) live.toolCalls = merged
+    writeField(before, stored, 'toolCalls')
 }
 
-/** Patches a root field the baseline keeps only by digest, and records the received value's digest. */
-function patchRootField(live: object, baseline: LwwWorkingSetBaseline, remote: object, field: string): void {
-    if (canonicalJsonHasDigest(canonicalFieldJson((live as Record<string, unknown>)[field]), baseline.rootDigests.get(field))) writeField(live, remote, field)
-    setRootBaselineField(baseline, field, Object.hasOwn(remote, field) ? (remote as Record<string, unknown>)[field] : undefined)
+const ROOT_RECORD_EXISTENCE = ['modules', 'loadouts', 'customModels']
+const ROOT_ORDERS = ['modules', 'plugins', 'personas', 'loadouts', 'customModels'] as const
+
+/** The root parts the applied keys read: a field, a member or an order each, never the whole root. */
+function planUnitRootReads(keys: readonly string[][], allowLocalFields: boolean): RootReadPlan {
+    const plan = createRootReadPlan()
+    for (const [kind, id, field] of keys) {
+        if (kind === 'root') {
+            if (allowLocalFields || sharedRootFields.has(id)) plan.fields.add(id as keyof PersistentRoot)
+        } else if (kind === 'variable' || kind === 'toggle') planRootMember(plan, 'explicitGlobalChatVariables', id)
+        else if (kind === 'preset-protected') planRootMember(plan, 'protectedPresetValues', id)
+        else if (kind === 'persona') planRootMember(plan, 'personas', id)
+        else if (kind === 'exists' && id === 'persona') planRootMember(plan, 'personas', field)
+        else if ((kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) planRootMember(plan, id, field)
+        else if (kind === 'order' && (ROOT_ORDERS as readonly string[]).includes(id)) plan.orders.add(id as typeof ROOT_ORDERS[number])
+        else if (kind === 'order' && id === 'characters') plan.fields.add('characterOrder')
+    }
+    // A selection leaves the account out, so only the complete root holds it.
+    if (plan.fields.has('account' as keyof PersistentRoot)) plan.complete = true
+    return plan
 }
 
 export async function applyLwwWorkingSetUnits(
@@ -265,11 +289,14 @@ export async function applyLwwWorkingSetUnits(
         .filter(([kind, , field, metadataField]) => allowLocalFields || (kind !== 'character' || CHARACTER_SHARED_FIELDS.has(field)) && (kind !== 'conversation' || CONVERSATION_SHARED_FIELDS.has(metadataField)))
         .sort((a, b) => Number(a[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(a[1])) - Number(b[0] === 'root' && ['botPresetsId', 'selectedPersona'].includes(b[1])))
     const summaries = new Map<string, Awaited<ReturnType<PersistentRevisionReader['readCharacterSummary']>>>()
-    for (const [kind, id] of keys) if (nativeReceive && kind === 'archive') summaries.set(id, await store.readCharacterSummary(id))
+    for (const [kind, id] of keys) if (nativeReceive && (kind === 'archive' || kind === 'conversation-count')) summaries.set(id, await store.readCharacterSummary(id))
     keys = keys.filter(([kind, id, owner]) => !summaries.get(kind === 'order' && id === 'conversations' ? owner : id)?.archived ||
         !['character', 'conversation', 'messages'].includes(kind) && !(kind === 'order' && id === 'conversations'))
-    const root = keys.some(([kind]) => ['root', 'variable', 'toggle', 'record', 'order', 'persona', 'preset-protected', 'exists'].includes(kind))
-        ? (await store.readRoot()).value : null
+    const root = await readRootPlan(store, planUnitRootReads(keys, allowLocalFields))
+    const member = <T>(field: 'personas' | 'modules' | 'plugins' | 'loadouts' | 'customModels', name: string): T | undefined => {
+        const members = root?.members[field] as Record<string, T> | undefined
+        return members && Object.hasOwn(members, name) ? members[name] : undefined
+    }
     const details = new Map<string, CompleteCharacter | null>()
     for (const [kind, id] of keys) if (kind === 'character') {
         if (!details.has(id)) {
@@ -318,14 +345,14 @@ export async function applyLwwWorkingSetUnits(
         }
         if (!catalogPresets && kind === 'exists' && id === 'preset') await readPreset(field)
         if (kind === 'root' && id === 'botPresetsId') {
-            const received = typeof root?.botPresetsId === 'string' ? root.botPresetsId : undefined
+            const received = typeof root?.fields.botPresetsId === 'string' ? root.fields.botPresetsId : undefined
             if (received) await readPreset(received)
             if (received && presets.get(received)) presetCatalog ??= await store.queryPresets()
             else if (catalogPresets) {
                 // An index names the preset at that position; a selection naming a preset this device does not
                 // hold, or none, falls back to the first. The selection key runs last, so a received order or
                 // removal has already read that catalog.
-                const index = typeof root?.botPresetsId === 'number' ? root.botPresetsId : 0
+                const index = typeof root?.fields.botPresetsId === 'number' ? root.fields.botPresetsId : 0
                 const selected = presetCatalog ? presetCatalog.items.find((item) => item.configuredIndex === index)?.id : database.botPresets[index]?.['id']
                 if (typeof selected === 'string') await readPreset(selected)
             }
@@ -346,15 +373,27 @@ export async function applyLwwWorkingSetUnits(
                 } else if (!metadata.has(key)) metadata.set(key, await store.readConversationMetadata(id, field))
             }
         }
-        if (kind === 'order' && id === 'conversations' && charactersById.has(field) && baselineById.has(field) && !orders.has(field)) {
+        if (kind === 'order' && id === 'conversations' && baselineById.has(field) && !orders.has(field)) {
+            const live = charactersById.get(field)
+            if (!live) continue
+            if (!details.has(field)) { const value = await store.readCharacter(field); details.set(field, value ? { ...value.value, chats: [] } as CompleteCharacter : null) }
+            if (getCatalogCountMetadata(live)) continue
             const ids: string[] = []
             let cursor: string | undefined
             do { const page = await store.queryConversations({ characterId: field, order: 'configured', limit: 128, cursor }); ids.push(...page.items.map((item) => item.id)); cursor = page.nextCursor } while (cursor)
             orders.set(field, ids)
-            if (!details.has(field)) { const value = await store.readCharacter(field); details.set(field, value ? { ...value.value, chats: [] } as CompleteCharacter : null) }
         }
         if (kind === 'exists' && id === 'character' && !summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
-        if (kind === 'exists' && id === 'conversation' && !metadata.has(pair(field, metadataField))) metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+        if (kind === 'exists' && id === 'conversation') {
+            const live = charactersById.get(field)
+            if (!live) continue
+            if (getCatalogCountMetadata(live)) {
+                // One summary gives the final count for every addition and removal in the receive.
+                if (!summaries.has(field)) summaries.set(field, await store.readCharacterSummary(field))
+            } else if (!metadata.has(pair(field, metadataField))) {
+                metadata.set(pair(field, metadataField), await store.readConversationMetadata(field, metadataField))
+            }
+        }
     }
     const presetSummaries = new Map(presetCatalog?.items.map((summary) => [summary.id, summary]))
     if (verifyProjection) await verifyProjection()
@@ -371,7 +410,7 @@ export async function applyLwwWorkingSetUnits(
         if (scope === 'character' && !summaries.get(characterId) && (!before || canonicalJson(captureMaterializedCharacter(live)) !== canonicalJson(before))) {
             throw new LwwWorkingSetConflictError('deleted-owner', characterId)
         }
-        if (scope === 'conversation' && !metadata.get(pair(characterId, conversationId))) {
+        if (scope === 'conversation' && metadata.get(pair(characterId, conversationId)) === null) {
             const current = captureMaterializedCharacter({ ...live, chats: live.chats.filter(chat => chat.id === conversationId) }).chats[0]
             const original = before?.chats.find(chat => chat.id === conversationId)
             if (current && (!original || canonicalJson(current) !== canonicalJson(original))) {
@@ -393,46 +432,49 @@ export async function applyLwwWorkingSetUnits(
         }
         for (const { live, messages } of edits) live.message = messages
     }
-    // Retained root fields changed in place are hashed once, after the last unit.
-    const changedRootFields = new Set<string>()
+    for (const [id, summary] of summaries) {
+        const live = charactersById.get(id)
+        const catalog = live && getCatalogCountMetadata(live)
+        if (catalog && catalog.residency !== 'archived' && summary && !summary.archived) catalog.conversationCount = summary.conversationCount
+    }
     for (const [kind, id, field, metadataField] of keys) {
         if (kind === 'root' && root && (allowLocalFields || sharedRootFields.has(id))) {
-            if (id === 'botPresetsId' && typeof root.botPresetsId === 'string') {
-                const preset = presets.get(root.botPresetsId)
+            const fields = root.fields as Record<string, unknown>
+            if (id === 'botPresetsId' && typeof fields.botPresetsId === 'string') {
+                const selectedId = fields.botPresetsId
+                const preset = presets.get(selectedId)
                 if (preset) {
                     const catalog = presetCatalog!
-                    const index = catalog.items.find((item) => item.id === root.botPresetsId)?.configuredIndex
+                    const index = catalog.items.find((item) => item.id === selectedId)?.configuredIndex
                     if (index !== undefined) {
-                        const live = database.botPresets.find((value) => value?.['id'] === root.botPresetsId)
-                        const before = baseline.presets?.find((value) => value['id'] === root.botPresetsId) ?? baseline.presetRecords.find((value) => value['id'] === root.botPresetsId)
-                        if (live && before && isCatalogPresetLoaded(database.botPresets, root.botPresetsId)) {
+                        const live = database.botPresets.find((value) => value?.['id'] === selectedId)
+                        const before = baseline.presets?.find((value) => value['id'] === selectedId) ?? baseline.presetRecords.find((value) => value['id'] === selectedId)
+                        if (live && before && isCatalogPresetLoaded(database.botPresets, selectedId)) {
                             for (const field of new Set([...Object.keys(before), ...Object.keys(preset.value)])) patchField(live, before, preset.value, field)
                         } else placePresetBody(index, preset.value)
                     }
                 }
             }
-            const remote = { ...root } as unknown as Record<string, unknown>
+            const remote = { ...fields }
             // A removed selection selects the first record.
             if ((id === 'botPresetsId' || id === 'selectedPersona') && !Object.hasOwn(remote, id)) remote[id] = 0
             if (id === 'botPresetsId' && typeof remote[id] === 'string') remote[id] = Math.max(0, database.botPresets.findIndex((value) => value?.['id'] === remote[id]))
             if (id === 'selectedPersona' && typeof remote[id] === 'string') remote[id] = Math.max(0, database.personas?.findIndex((value) => value.id === remote[id]) ?? 0)
-            if (!RETAINED_ROOT_FIELDS.has(id)) {
-                patchRootField(database, baseline, remote, id)
-                continue
-            }
             const before = { ...baseline.root } as unknown as Record<string, unknown>
             if (id === 'botPresetsId' && typeof before[id] === 'string') before[id] = Math.max(0, database.botPresets.findIndex((value) => value?.['id'] === before[id]))
             if (id === 'selectedPersona' && typeof before[id] === 'string') before[id] = Math.max(0, database.personas?.findIndex((value) => value.id === before[id]) ?? 0)
             patchField(database, before, remote, id)
             if (id === 'botPresetsId') placeSelectedBody()
-            setRootBaselineField(baseline, id, Object.hasOwn(root, id) ? (root as unknown as Record<string, unknown>)[id] : undefined)
+            if (Object.hasOwn(fields, id)) (baseline.root as unknown as Record<string, unknown>)[id] = canonicalClone(fields[id])
+            else delete (baseline.root as unknown as Record<string, unknown>)[id]
             // The record a received index or unresolved selection lands on is not a local selection to save.
             if (id === 'botPresetsId' || id === 'selectedPersona') {
                 const records: readonly ({ id?: unknown } | undefined)[] = (id === 'botPresetsId' ? database.botPresets : database.personas) ?? []
-                const received = root[id], index = database[id]
+                const received = fields[id], index = database[id]
                 if ((typeof received !== 'string' || !records.some((value) => value?.id === received)) && index === remote[id]) {
                     const fallbackId = records[index]?.id
-                    setRootBaselineField(baseline, id, typeof fallbackId === 'string' ? fallbackId : index)
+                    const baselineRoot = baseline.root as unknown as Record<string, unknown>
+                    baselineRoot[id] = typeof fallbackId === 'string' ? fallbackId : index
                 }
             }
         } else if (kind === 'character') {
@@ -478,11 +520,11 @@ export async function applyLwwWorkingSetUnits(
             } else {
                 const remote = metadata.get(pair(id, field))
                 if (!remote) continue
-                if ((metadataField === 'toolCalls' || metadataField === 'scriptstate') && (
+                if (metadataField === 'toolCalls' && (
                     generation?.characterId === id && generation.conversationId === field
                     || heldGenerations?.targets.some(target => target.characterId === id && target.conversationId === field)
                 )) {
-                    patchGenerationMap(live, before, remote.value.conversation, metadataField)
+                    patchGenerationTools(live, before, remote.value.conversation)
                 } else patchField(live, before, remote.value.conversation, metadataField)
             }
         } else if (kind === 'preset') {
@@ -498,34 +540,35 @@ export async function applyLwwWorkingSetUnits(
             }
         } else if (root && kind === 'exists' && id === 'persona') {
             const before = baseline.root.personas ?? [], live = database.personas ?? []
-            const previous = before.find((value) => value.id === field), current = live.find((value) => value.id === field), remote = root.personas?.find((value) => value.id === field)
+            const previous = before.find((value) => value.id === field), current = live.find((value) => value.id === field), remote = member<typeof live[number]>('personas', field)
             const replace = (values: typeof live) => remote ? [...values.filter((value) => value.id !== field), canonicalClone(remote)] : values.filter((value) => value.id !== field)
             // A deleted ID is retired, so a local edit under it could never be saved.
-            if (!remote || canonicalJson(previous ?? null) === canonicalJson(current ?? null)) {
+            if (!remote || canonicalValuesEqual(previous ?? null, current ?? null)) {
                 const selectedId = live[database.selectedPersona]?.id
                 database.personas = replace(live)
                 const index = database.personas.findIndex((value) => value.id === selectedId)
                 database.selectedPersona = Math.max(0, index)
                 // The fallback after a remote deletion is not a local selection to save.
-                if (index < 0) setRootBaselineField(baseline, 'selectedPersona', database.personas[database.selectedPersona]?.id ?? database.selectedPersona)
+                if (index < 0) (baseline.root as unknown as Record<string, unknown>).selectedPersona = database.personas[database.selectedPersona]?.id ?? database.selectedPersona
             }
             baseline.root.personas = replace(before)
-            changedRootFields.add('personas')
         } else if (root && kind === 'persona') {
             const live = database.personas?.find((value) => value.id === id)
-            const before = baseline.root.personas?.find((value) => value.id === id)
-            const remote = root.personas?.find((value) => value.id === id)
-            if (live && before && remote) {
+            const index = baseline.root.personas?.findIndex((value) => value.id === id) ?? -1
+            const remote = member<NonNullable<typeof live>>('personas', id)
+            if (live && index >= 0 && remote) {
+                const personas = [...baseline.root.personas!]
+                const before = personas[index] = { ...personas[index] }
+                baseline.root.personas = personas
                 patchField(live, before, remote, field)
-                changedRootFields.add('personas')
             }
-        } else if (root && (kind === 'record' || kind === 'exists' && ['modules', 'loadouts', 'customModels'].includes(id))) {
+        } else if (root && (kind === 'record' || kind === 'exists' && ROOT_RECORD_EXISTENCE.includes(id)) && isRootMemberField(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
-            const live = database as unknown as Record<string, unknown[]>, before = baseline.root as unknown as Record<string, unknown[]>, remote = root as unknown as Record<string, unknown[]>
+            const live = database as unknown as Record<string, unknown[]>, before = baseline.root as unknown as Record<string, unknown[]>
             const itemId = (value: unknown) => (value as Record<string, unknown>)[identity]
             const original = before[id]?.find((value) => itemId(value) === field)
             const current = live[id]?.find((value) => itemId(value) === field)
-            const next = remote[id]?.find((value) => itemId(value) === field)
+            const next = member<unknown>(id as 'modules', field)
             const replace = (values: unknown[] = []) => {
                 const index = values.findIndex((value) => itemId(value) === field)
                 if (next === undefined) { if (index >= 0) values.splice(index, 1) }
@@ -534,41 +577,38 @@ export async function applyLwwWorkingSetUnits(
                 return values
             }
             // A deleted ID is retired, so a local edit under it could never be saved.
-            if ((kind === 'exists' && next === undefined) || canonicalJson(current ?? null) === canonicalJson(original ?? null)) live[id] = replace(live[id])
-            before[id] = replace(before[id])
-            changedRootFields.add(id)
+            if ((kind === 'exists' && next === undefined) || canonicalValuesEqual(current ?? null, original ?? null)) live[id] = replace(live[id])
+            before[id] = replace(before[id] && [...before[id]])
         } else if (root && ['variable', 'toggle', 'preset-protected'].includes(kind)) {
             const rootField = kind === 'preset-protected' ? 'protectedPresetValues' : 'explicitGlobalChatVariables'
-            const live = database as unknown as Record<string, Record<string, unknown>>, before = baseline.root as unknown as Record<string, Record<string, unknown>>, remote = root as unknown as Record<string, Record<string, unknown>>
-            patchField(live[rootField] ??= {}, before[rootField] ??= {}, remote[rootField] ?? {}, id)
-            changedRootFields.add(rootField)
+            const live = database as unknown as Record<string, Record<string, unknown>>, before = baseline.root as unknown as Record<string, Record<string, unknown>>
+            patchField(live[rootField] ??= {}, before[rootField] = { ...before[rootField] }, root.members[rootField] ?? {}, id)
             live[rootField] = { ...live[rootField] }
         } else if (kind === 'order' && id === 'conversations') {
             const live = charactersById.get(field)
             const before = baselineById.get(field)
             if (!live || !before) continue
-            const ids = orders.get(field) ?? []
-            const order = new Map(ids.map((value,index) => [value,index]))
-            const sort = (chats: Chat[]) => [...chats].sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
-            if (canonicalJson(live.chats.map((value) => value.id)) === canonicalJson(before.chats.map((value) => value.id))) live.chats = sort(live.chats)
-            before.chats = sort(before.chats)
             const remoteDetail = details.get(field)
             if (remoteDetail) patchField(live, before, remoteDetail, 'chatFolders')
+            const ids = orders.get(field)
+            if (!ids) continue
+            const order = new Map(ids.map((value,index) => [value,index]))
+            const sort = (chats: Chat[]) => [...chats].sort((a,b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity))
+            if (canonicalValuesEqual(live.chats.map((value) => value.id), before.chats.map((value) => value.id))) live.chats = sort(live.chats)
+            before.chats = sort(before.chats)
         } else if (root && kind === 'order' && ['modules', 'plugins', 'personas', 'loadouts', 'customModels'].includes(id)) {
             const identity = id === 'plugins' ? 'name' : 'id'
-            const remote = root as unknown as Record<string, Record<string, unknown>[]>
-            const order = new Map((remote[id] ?? []).map((item, index) => [item[identity], index]))
+            const order = new Map((root.orders[id as typeof ROOT_ORDERS[number]] ?? []).map((name, index) => [name, index]))
             const sort = (values: Record<string, unknown>[] = []) => [...values].sort((a,b) => (order.get(a[identity]) ?? Infinity) - (order.get(b[identity]) ?? Infinity))
             const live = database as unknown as Record<string, Record<string, unknown>[]>, before = baseline.root as unknown as Record<string, Record<string, unknown>[]>
-            if (canonicalJson((live[id] ?? []).map((value) => value[identity])) === canonicalJson((before[id] ?? []).map((value) => value[identity]))) {
+            if (canonicalValuesEqual((live[id] ?? []).map((value) => value[identity]), (before[id] ?? []).map((value) => value[identity]))) {
                 const selectedId = id === 'personas' ? database.personas?.[database.selectedPersona]?.id : undefined
                 live[id] = sort(live[id])
                 if (id === 'personas') database.selectedPersona = Math.max(0, database.personas?.findIndex((value) => value.id === selectedId) ?? 0)
             }
             before[id] = sort(before[id])
-            changedRootFields.add(id)
         } else if (root && kind === 'order' && id === 'characters') {
-            patchRootField(database, baseline, root, 'characterOrder')
+            patchField(database, baseline.root, root.fields, 'characterOrder')
         } else if ((kind === 'order' && id === 'presets') || (kind === 'exists' && id === 'preset')) {
             const selectedId = database.botPresets[database.botPresetsId]?.['id']
             const catalog = presetCatalog!
@@ -593,7 +633,8 @@ export async function applyLwwWorkingSetUnits(
             // The fallback after a remote deletion is not a local selection to save.
             if (selectedIndex < 0) {
                 const fallbackId = database.botPresets[database.botPresetsId]?.['id']
-                setRootBaselineField(baseline, 'botPresetsId', typeof fallbackId === 'string' ? fallbackId : database.botPresetsId)
+                const baselineRoot = baseline.root as unknown as Record<string, unknown>
+                baselineRoot.botPresetsId = typeof fallbackId === 'string' ? fallbackId : database.botPresetsId
             }
             if (baseline.presets) baseline.presets = catalog.items.map((summary, index) => baseline.presets!.find((value) => value['id'] === summary.id) ?? canonicalClone(presets.get(summary.id)?.value ?? byId.get(summary.id) ?? database.botPresets[index]))
         } else if (nativeReceive && kind === 'archive') {
@@ -614,6 +655,7 @@ export async function applyLwwWorkingSetUnits(
             const live = charactersById.get(field)
             const before = baselineById.get(field)
             const conversationMetadata = metadata.get(pair(field, metadataField))
+            if (conversationMetadata === undefined) continue
             if (live && before && conversationMetadata && !live.chats.some((value) => value.id === metadataField)) {
                 const stub = createConversationSummaryStub(createConversationSummaryFromMetadata(field, conversationMetadata.value.conversation, live.chats.length, conversationMetadata.value.totalMessages, 0))
                 live.chats.push(stub)
@@ -625,7 +667,6 @@ export async function applyLwwWorkingSetUnits(
             }
         }
     }
-    for (const field of changedRootFields) refreshRootBaselineField(baseline, field)
     afterProjection?.()
     return baseline
 }

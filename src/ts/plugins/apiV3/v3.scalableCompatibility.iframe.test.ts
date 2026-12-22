@@ -36,6 +36,7 @@ const fixture = vi.hoisted(() => {
                         for (let offset = 0; offset < chunks.length; offset += 2) {
                             controller.enqueue({ type: 'batch', chunks: chunks.slice(offset, offset + 2) })
                         }
+                        controller.enqueue({ type: 'provenance', entries: [] })
                         controller.close()
                     },
                 }),
@@ -166,7 +167,7 @@ async function executeIframeSrcdoc(frame: HTMLIFrameElement): Promise<void> {
     vi.spyOn(child, 'postMessage').mockImplementation((data, _origin, transfer?: Transferable[]) => {
         child.dispatchEvent(new childRealm.MessageEvent('message', { data, source: child.parent, ports: transfer ?? [] }))
     })
-    const source = frame.srcdoc.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+    const source = frame.srcdoc.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
     if (!source) throw new Error('Sandbox guest script was not found')
     await childRealm.eval(source)
 }

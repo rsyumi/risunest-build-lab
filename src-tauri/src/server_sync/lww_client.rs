@@ -14,7 +14,7 @@ use crate::persistent_store::{
     lww::{
         AckEntry, ApplyResult, Change, Header, MessageLocator, OutboxEntry, Progress, StageReceive,
     },
-    PersistentStore,
+    value_parts, PersistentStore,
 };
 use risunest_sync_wire::{
     canonical,
@@ -70,15 +70,7 @@ pub(crate) struct ReceiveDescriptor {
 }
 impl ReceivePage {
     pub(super) fn descriptor(&self) -> ReceiveDescriptor {
-        let has_body_references = self.page.changes.iter().any(|change| {
-            let key = change.key.components();
-            match &change.value {
-                UnitValue::Inline { .. } => matches!(key[0].as_str(), "asset" | "inlay"),
-                UnitValue::Object { descriptor, .. } if key[0] != "messages" =>
-                    !descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some() || descriptor.relation_root.is_some(),
-                _ => false,
-            }
-        });
+        let has_body_references = self.page.changes.iter().any(Change::has_body_references);
         let has_representative_references = self.page.changes.iter().any(|change| {
             let key = change.key.components();
             match key[0].as_str() {
@@ -131,7 +123,7 @@ impl OperationLog {
                 prepare_pending_bodies(store, &page.page, |store, page| client()?.ensure_custody(store, page))?;
             }
             ServerReceiveState::Applied if !store.lww_incoming_archive_bodies(&page.page.changes)?.is_empty() =>
-                client()?.prepare_archive_bodies(store, &page.page.changes)?,
+                client()?.prepare_archive_bodies(store, &page.page.changes, check_sync_active)?,
             ServerReceiveState::LibraryApplied | ServerReceiveState::Applied | ServerReceiveState::Finished => {}
         }
         Ok(Some(page))
@@ -362,12 +354,18 @@ fn now_ms() -> Result<u64> {
     .map_err(|_| SyncError::new("clock-overflow", 409))
 }
 #[cfg(test)]
-fn observe_dependency_purposes(key: &risunest_sync_wire::unit::UnitKey, hashes: &[String]) {
+fn observe_dependency_purposes(
+    key: &risunest_sync_wire::unit::UnitKey,
+    descriptor: &risunest_sync_wire::descriptor::RecordDescriptor,
+    hashes: &[String],
+) {
     use crate::asset_repository::body_io::{register_object_purpose, BodyPurpose};
-    let purpose = match key.components()[0].as_str() {
-        "messages" | "plugin-local" => BodyPurpose::Control,
-        "archive" => BodyPurpose::Asset,
-        _ => return,
+    let purpose = if value_parts::dependencies_are_controls(key, descriptor) {
+        BodyPurpose::Control
+    } else if key.components()[0] == "archive" {
+        BodyPurpose::Asset
+    } else {
+        return;
     };
     for hash in hashes {
         register_object_purpose(hash, purpose);
@@ -381,12 +379,12 @@ fn observe_descriptor_purposes(
 ) {
     use crate::asset_repository::body_io::{register_object_purpose, BodyPurpose};
     register_object_purpose(descriptor_hash, BodyPurpose::Control);
-    if matches!(key.components()[0].as_str(), "messages" | "archive")
+    if value_parts::dependencies_are_controls(key, descriptor)
         || crate::persistent_store::lww::lww_known_unit_key(key)
     {
         register_object_purpose(&descriptor.object_hash, BodyPurpose::Control);
     }
-    observe_dependency_purposes(key, &descriptor.dependencies);
+    observe_dependency_purposes(key, descriptor, &descriptor.dependencies);
     for root in [&descriptor.dependency_root, &descriptor.relation_root]
         .into_iter()
         .flatten()
@@ -428,6 +426,14 @@ pub(crate) struct NativeReceiveCompletion {
     pub result: ApplyResult,
     pub received_units: usize,
 }
+// Only sync jobs observe a user pause. Binding changes, media and backup readers have their own lifetimes.
+pub(super) fn check_sync_active(store: &PersistentStore) -> Result<()> {
+    if store.external_selection()?.paused {
+        return Err(SyncError::new("cancelled", 409));
+    }
+    Ok(())
+}
+
 impl LwwClient {
     pub(crate) fn new(root: &Path, config: ServerConfig) -> Result<Self> {
         Self::with_cancellation(root, config, None)
@@ -684,7 +690,7 @@ impl LwwClient {
         publication: &Publication,
         receipt: &OperationReceipt,
     ) -> Result<()> {
-        self.check()?;
+        // Once the receipt is durable, finish the local acknowledgement even if sync just stopped.
         if let OperationReceipt::Accepted { receipt, .. } = receipt {
             if receipt.operation_id != publication.request.operation_id {
                 return Err(SyncError::new("operation-integrity", 409));
@@ -782,6 +788,7 @@ impl LwwClient {
         generating: &[MessageLocator],
         cache_root: &Path,
     ) -> Result<Option<PushReceipt>> {
+        check_sync_active(store)?;
         self.fence(store)?;
         let lane = self.client.lane();
         lane.step(Step::Preparing);
@@ -791,16 +798,20 @@ impl LwwClient {
         if entries.is_empty() {
             return Ok(None);
         }
+        check_sync_active(store)?;
         self.require_library_format(store, false)?;
+        check_sync_active(store)?;
         let mut admitted = self.admission()?;
         if entries
             .iter()
             .any(|entry| entry.stamp.physical_ms > admitted)
         {
+            check_sync_active(store)?;
             self.retry_unpublished(store, header)?;
             entries = store
                 .lww_read_outbox_generating(header.binding_authority, 256, generating)?
                 .entries;
+            check_sync_active(store)?;
             admitted = self.fresh_admission()?;
             if entries
                 .iter()
@@ -824,6 +835,7 @@ impl LwwClient {
             .or(store.server_stored_config()?)
             .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
         self.upload_page_objects(store, header, &entries, &cache, &config, risunest_sync_wire::descriptor::PAGE_FANOUT)?;
+        check_sync_active(store)?;
         let publication = Publication {
             authority: header.binding_authority,
             request,
@@ -983,7 +995,8 @@ impl LwwClient {
                     }
                 }
                 let changes = merged.into_values().collect::<Vec<_>>();
-                self.prepare_bodies(store, &changes, upper)?;
+                // An explicit binding change may be staging a different target while the old one is paused.
+                self.prepare_bodies_checked(store, &changes, upper, |_| Ok(()))?;
                 Ok((cursor, changes))
             })();
             let release = format!("state/pins/{}", pin.pin_id);
@@ -1099,6 +1112,7 @@ impl LwwClient {
         header: &Header,
     ) -> Result<ReceivePage> {
         self.check()?;
+        check_sync_active(store)?;
         let authority = header.binding_authority.0.to_string();
         if let Some(page) = self.log.recover_pending_page(store, header, Some(self))? {
             self.check()?;
@@ -1106,6 +1120,7 @@ impl LwwClient {
         }
         self.require_library_format(store, false)?;
         self.client.lane().step(Step::Listing);
+        check_sync_active(store)?;
         let upper = self.admission()?;
         let cursor = store
             .lww_receive_progress(header.binding_authority)?
@@ -1123,6 +1138,7 @@ impl LwwClient {
             )
             .optional()?;
         let reply = if existing_pin.is_none() {
+            check_sync_active(store)?;
             Some(self.client.request(
                 reqwest::Method::GET,
                 "changes",
@@ -1145,6 +1161,7 @@ impl LwwClient {
         let more;
         let (cursor, changes): (DecimalU64, Vec<Change>) = if boot {
             if existing_pin.is_none() {
+                check_sync_active(store)?;
                 let (_, pin): (_, StatePin) = self.client.json(
                     reqwest::Method::POST,
                     "state/pins",
@@ -1173,6 +1190,7 @@ impl LwwClient {
             if let Some(after) = &after {
                 query.push(("afterKey", after.clone()));
             }
+            check_sync_active(store)?;
             let reply = self.client.request(
                 reqwest::Method::GET,
                 "state",
@@ -1293,7 +1311,7 @@ impl LwwClient {
         for change in changes {
             let apply = if let Some(old) = unique.get(&change.key) {
                 matches!(
-                    wire_compare(&old.stamp, &old.value, &change.stamp, &change.value)?,
+                    wire_compare(old, &change)?,
                     risunest_sync_wire::unit::LwwDecision::ApplyRemote
                 )
             } else {
@@ -1308,6 +1326,7 @@ impl LwwClient {
         let upper = if changes.iter().any(|change| change.stamp.physical_ms > upper) {
             // A stamp beyond the kept sample is checked against a new one before
             // it is rejected.
+            check_sync_active(store)?;
             self.fresh_admission()?
         } else {
             upper
@@ -1343,7 +1362,7 @@ impl LwwClient {
     }
     pub(super) fn ensure_custody(&self, store: &mut PersistentStore, page: &StageReceive) -> Result<()> {
         if store.server_receive_media_is_local(page)? {
-            self.prepare_archive_bodies(store, &page.changes)?;
+            self.prepare_archive_bodies(store, &page.changes, check_sync_active)?;
         } else {
             self.prepare_bodies(store, &page.changes, page.admitted_time_upper_ms)?;
         }
@@ -1479,6 +1498,7 @@ impl LwwClient {
 
     pub(crate) fn finish_stored_receive(&self, store: &PersistentStore, header: &Header, capability: Option<&Capability>) -> Result<()> {
         self.check()?;
+        check_sync_active(store)?;
         self.client.lane().step(Step::Confirming);
         if store.lww_binding_authority()? != header.binding_authority {
             return Err(SyncError::new("binding-authority-changed", 409));
@@ -1588,8 +1608,17 @@ impl LwwClient {
         changes: &[Change],
         upper: DecimalU64,
     ) -> Result<()> {
+        self.prepare_bodies_checked(store, changes, upper, check_sync_active)
+    }
+    fn prepare_bodies_checked(
+        &self,
+        store: &mut PersistentStore,
+        changes: &[Change],
+        upper: DecimalU64,
+        check: fn(&PersistentStore) -> Result<()>,
+    ) -> Result<()> {
         let cache = lane_cache(store.repository_root(), "receive");
-        let result = self.prepare_bodies_through(store, changes, upper, &cache);
+        let result = self.prepare_bodies_through(store, changes, upper, &cache, check);
         if result.is_ok() {
             discard_cache(&cache);
         }
@@ -1601,10 +1630,12 @@ impl LwwClient {
         changes: &[Change],
         upper: DecimalU64,
         cache_root: &Path,
+        check: fn(&PersistentStore) -> Result<()>,
     ) -> Result<()> {
         let cache = Cache::open(cache_root)?.with_library(store.repository_root())?;
-        let transfer = Transfer::new(&self.client, &cache)?;
-        let mut controls = BTreeSet::new();
+        let check_transfer = || check(store);
+        let transfer = Transfer::new(&self.client, &cache)?.with_check(&check_transfer);
+        let mut controls = BTreeMap::new();
         let mut large = BTreeMap::new();
         let mut remote = super::receive_hashes::ReceiveHashes::new(cache_root);
         let lane = self.client.lane();
@@ -1632,19 +1663,27 @@ impl LwwClient {
                 }
                 cache.put(&body)?;
                 store.lww_put_object(descriptor_hash, &body)?;
-                // Message pages and plugin value parts are applied from the
-                // object store, never fetched later as remote assets.
-                let stored_dependencies =
-                    matches!(change.key.components()[0].as_str(), "messages" | "plugin-local");
-                if matches!(change.key.components()[0].as_str(), "messages" | "archive") {
-                    controls.insert(descriptor.object_hash.clone());
-                } else if large_unit(&change.key) {
+                let stored_dependencies = value_parts::dependencies_are_controls(&change.key, descriptor);
+                if delta_unit(&change.key, descriptor) {
                     large.insert(descriptor.object_hash.clone(), change.key.clone());
+                } else if stored_dependencies || change.key.components()[0] == "archive" {
+                    // The list itself, like a page manifest, can exceed the
+                    // reference-page limit. The parts are individually bounded.
+                    controls.entry(descriptor.object_hash.clone()).or_insert(usize::MAX);
                 } else {
                     remote.add([descriptor.object_hash.clone()])?;
                 }
+                let dependency_limit = match change.key.components()[0].as_str() {
+                    "messages" => usize::MAX,
+                    "plugin-local" => crate::persistent_store::device_store::plugin_values::structure::PART_BYTES as usize,
+                    _ => risunest_sync_wire::value_parts::MAX_PART_BYTES,
+                };
+                let mut require_control = |hash: String| {
+                    let limit = controls.entry(hash).or_insert(dependency_limit);
+                    *limit = (*limit).min(dependency_limit);
+                };
                 if stored_dependencies {
-                    controls.extend(descriptor.dependencies.iter().cloned());
+                    descriptor.dependencies.iter().cloned().for_each(&mut require_control);
                 } else {
                     remote.add(descriptor.dependencies.iter().cloned())?;
                 }
@@ -1655,14 +1694,14 @@ impl LwwClient {
                     if stored_dependencies {
                         let dependencies = transfer.download_reference_tree(vec![(root.clone(), vec![])])?;
                         #[cfg(test)]
-                        observe_dependency_purposes(&change.key, &dependencies);
-                        controls.extend(dependencies);
+                        observe_dependency_purposes(&change.key, descriptor, &dependencies);
+                        dependencies.into_iter().for_each(&mut require_control);
                     } else {
                         let mut tree = super::receive_hashes::ReceiveHashes::new(cache_root);
                         transfer.visit_reference_dependencies(vec![(root.clone(), vec![])], |hashes| {
                             self.check()?;
                             #[cfg(test)]
-                            observe_dependency_purposes(&change.key, &hashes);
+                            observe_dependency_purposes(&change.key, descriptor, &hashes);
                             tree.add(hashes)?;
                             Ok(tree.len())
                         })?;
@@ -1711,14 +1750,15 @@ impl LwwClient {
             }
         }
         let mut required_controls = Vec::new();
-        for hash in controls {
-            if !store.lww_verified_object_present(&hash)? {
-                required_controls.push(hash);
+        for hash in controls.keys() {
+            if !store.lww_verified_object_present(hash)? {
+                required_controls.push(hash.clone());
             }
         }
         transfer.download(&required_controls, &[])?;
         for hash in required_controls {
-            let body = read_whole(&cache, &hash)?;
+            self.check()?;
+            let body = cache.read(&hash, controls[&hash])?;
             store.lww_put_object(&hash, &body)?;
         }
         let binding = store.lww_binding_authority()?;
@@ -1735,12 +1775,13 @@ impl LwwClient {
         }
         transfer.download_with_hints(&required_large, &[], &hints)?;
         for hash in required_large {
+            self.check()?;
             let mut body = cache.open_object(&hash)?.ok_or_else(|| SyncError::new("cached-object-missing", 409))?;
             let length = body.len()?;
             store.lww_put_object_reader(&hash, &mut body, length)?;
         }
-        self.retain_received_objects(store, cache_root, remote)?;
-        self.prepare_archive_bodies(store, changes)?;
+        self.retain_received_objects(store, cache_root, remote, check)?;
+        self.prepare_archive_bodies(store, changes, check)?;
         #[cfg(test)]
         if let Some(counter) = &self.client.test_io {
             let mut traffic = counter.traffic.lock().unwrap();
@@ -1767,8 +1808,8 @@ impl LwwClient {
                         }
                     }
                 }
-                UnitValue::Object { descriptor, .. } if !matches!(key[0].as_str(), "messages" | "plugin-local") => {
-                    if key[0] != "archive" && !large_unit(&change.key) {
+                UnitValue::Object { descriptor, .. } if !value_parts::dependencies_are_controls(&change.key, descriptor) => {
+                    if key[0] != "archive" && !delta_unit(&change.key, descriptor) {
                         remote.add([descriptor.object_hash.clone()])?;
                     }
                     remote.add(descriptor.dependencies.iter().cloned())?;
@@ -1786,11 +1827,11 @@ impl LwwClient {
                 _ => {}
             }
         }
-        self.retain_received_objects(store, &cache_root, remote)
+        self.retain_received_objects(store, &cache_root, remote, check_sync_active)
     }
 
     fn retain_received_objects(&self, store: &mut PersistentStore, cache_root: &Path,
-        remote: super::receive_hashes::ReceiveHashes<'_>) -> Result<()> {
+        remote: super::receive_hashes::ReceiveHashes<'_>, check: fn(&PersistentStore) -> Result<()>) -> Result<()> {
         if remote.len() != 0 {
             let cas = crate::asset_repository::PayloadCas::new(store.repository_root())?;
             let mut missing = super::receive_hashes::ReceiveHashes::new(cache_root);
@@ -1808,12 +1849,13 @@ impl LwwClient {
                     .filter(|config| config.library_id == self.client.config().library_id && config.device_id == self.client.config().device_id)
                     .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
                 let mut residency = super::residency::Residency::open(store.repository_root())?;
+                check(store)?;
                 residency.receive_sizes(&self.client, &config, &mut missing, || self.check(), |page| {
                     let objects = page.into_iter().map(|(object_hash, byte_size)| {
                         crate::persistent_store::asset_object_catalog::AssetObjectRegistration { object_hash, byte_size }
                     }).collect::<Vec<_>>();
                     store.asset_object_catalog().register(&objects, now_ms()? as i64)?;
-                    Ok(())
+                    check(store)
                 })?;
             }
         }
@@ -1821,14 +1863,14 @@ impl LwwClient {
     }
     /// Brings the bodies the archives and restores in `changes` read on this device from the
     /// storage that holds them, so applying the page never waits on a body held elsewhere.
-    fn prepare_archive_bodies(&self, store: &PersistentStore, changes: &[Change]) -> Result<()> {
+    fn prepare_archive_bodies(&self, store: &PersistentStore, changes: &[Change], check: fn(&PersistentStore) -> Result<()>) -> Result<()> {
         let missing = store.lww_incoming_archive_bodies(changes)?;
         if missing.is_empty() {
             return Ok(());
         }
         let unavailable =
             super::residency::HydrationSession::new(store.repository_root(), self.cancelled.clone())?
-                .hydrate_many(&missing, &|| self.check())?;
+                .hydrate_many(&missing, &|| { self.check()?; check(store) })?;
         if !unavailable.is_empty() {
             return Err(SyncError {
                 cause: Some(format!("{} archive bodies", unavailable.len())),
@@ -1888,18 +1930,14 @@ fn discard_cache(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
-/// A downloaded body, whole. Message pages, archive metadata and large unit
-/// bodies are published at any size; the read still checks the body against
-/// its hash.
-#[track_caller]
-fn read_whole(cache: &Cache, hash: &str) -> Result<Vec<u8>> {
-    cache.read(hash, usize::MAX)
-}
-
-/// Units the library keeps as one body, where an edit mostly repeats the body
-/// it replaces.
-fn large_unit(key: &risunest_sync_wire::unit::UnitKey) -> bool {
-    !matches!(key.components()[0].as_str(), "messages" | "archive")
+/// Only whole unit bodies use deltas. A part list can replace a whole
+/// value, which must not be copied into the cache as a base for the list.
+fn delta_unit(
+    key: &risunest_sync_wire::unit::UnitKey,
+    descriptor: &risunest_sync_wire::descriptor::RecordDescriptor,
+) -> bool {
+    !value_parts::is_parts(descriptor)
+        && !matches!(key.components()[0].as_str(), "messages" | "archive")
         && crate::persistent_store::lww::lww_known_unit_key(key)
 }
 
@@ -1959,12 +1997,7 @@ fn fit_push_page(request: &mut PushRequest, entries: &mut Vec<OutboxEntry>) -> R
 /// A journal entry after the pin is what the server applied, and the server
 /// lets a retirement replace a live existence whatever its stamp.
 fn tail_replaces(pinned: &Change, incoming: &Change) -> risunest_sync_wire::Result<bool> {
-    let decision = wire_compare(
-        &pinned.stamp,
-        &pinned.value,
-        &incoming.stamp,
-        &incoming.value,
-    )?;
+    let decision = wire_compare(pinned, incoming)?;
     Ok(decision == risunest_sync_wire::unit::LwwDecision::ApplyRemote
         || (incoming.key.components()[0] == "exists"
             && incoming.value == UnitValue::Deleted
@@ -2000,17 +2033,12 @@ fn wire_validate(value: &UnitValue) -> risunest_sync_wire::Result<()> {
     }
     result
 }
-fn wire_compare(
-    old_stamp: &risunest_sync_wire::stamp::Stamp,
-    old: &UnitValue,
-    new_stamp: &risunest_sync_wire::stamp::Stamp,
-    new: &UnitValue,
-) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
-    let result = risunest_sync_wire::unit::compare_version(old_stamp, old, new_stamp, new);
+fn wire_compare(old: &Change, new: &Change) -> risunest_sync_wire::Result<risunest_sync_wire::unit::LwwDecision> {
+    let result = new.compare_to(&old.stamp, &old.value);
     #[cfg(test)]
     if result.is_ok() {
-        super::hash_metrics::identity(old);
-        super::hash_metrics::identity(new);
+        super::hash_metrics::identity(&old.value);
+        super::hash_metrics::identity(&new.value);
     } else {
         super::hash_metrics::incomplete();
     }

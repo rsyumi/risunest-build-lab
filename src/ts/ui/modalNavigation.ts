@@ -1,4 +1,5 @@
-import { isAppLockInputBlocked } from '../appLock/input'
+import { isAppLockInputBlocked, isExitSurfaceActive } from '../appLock/input'
+import { pluginIdleScreen, recordUserInput } from '../plugins/pluginReloadActivity'
 import { get } from 'svelte/store'
 import { alertStore } from '../stores.svelte'
 import { isCompositionKey } from '../hotkeyModifier'
@@ -47,6 +48,13 @@ function cancelVisibleAlert(): boolean {
     return true
 }
 
+function consumeBackAboveLayer(): boolean {
+    if (isExitSurfaceActive() || cancelVisibleAlert()) return true
+    if (!get(pluginIdleScreen)) return false
+    recordUserInput()
+    return true
+}
+
 type NavigationOptions = {
     close(): void
     enabled?: boolean
@@ -79,9 +87,9 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
         if (cleanupInFlight || !isTopmost() || !token || historyTokens().includes(token)) return
         const remaining = [...live].filter((entry) => entry !== token)
         const blocked = isInert(node)
-        if (blocked || cancelVisibleAlert()) {
+        if (consumeBackAboveLayer() || blocked) {
             history.pushState({ ...history.state, [key]: [...remaining, token] }, '')
-            if (!blocked && lastFocused?.isConnected) lastFocused.focus()
+            if (!blocked && !isExitSurfaceActive() && lastFocused?.isConnected) lastFocused.focus()
             return
         }
         if (remaining.some((entry) => !historyTokens().includes(entry))) {
@@ -142,10 +150,9 @@ function navigationLayer(node: HTMLElement, initial: NavigationOptions, trapFocu
  */
 export function handleRootBack(event: Event) {
     if (isAppLockInputBlocked()) { event.preventDefault(); return }
-    const node = topLayer()
-    if (node && isInert(node)) { event.preventDefault(); return }
     if (get(alertStore).type === 'tos') return
-    if (cancelVisibleAlert()) event.preventDefault()
+    const node = topLayer()
+    if (consumeBackAboveLayer() || (node && isInert(node))) event.preventDefault()
     else if (cleanupInFlight) event.preventDefault()
     else if (historyTokens().some(token => live.has(token))) {
         event.preventDefault()
@@ -155,7 +162,7 @@ export function handleRootBack(event: Event) {
 
 /** Whether keyboard input belongs to `element`: no dialog or app lock takes it, and the topmost layer, if any, holds `element` or lies within it. */
 export function receivesInput(element: Node): boolean {
-    if (alertVisible() || isAppLockInputBlocked() || isInert(element)) return false
+    if (alertVisible() || isAppLockInputBlocked() || isExitSurfaceActive() || get(pluginIdleScreen) || isInert(element)) return false
     const node = topLayer()
     return !node || node.contains(element) || element.contains(node)
 }

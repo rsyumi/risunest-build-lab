@@ -166,7 +166,7 @@ export function modellistModule() {
 }
 
 export function requestModule() {
-    return { requestChatDataMain: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
+    return { requestPluginModel: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
 }
 
 export function modulesModule() {

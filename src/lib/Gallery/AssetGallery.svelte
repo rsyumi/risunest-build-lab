@@ -10,8 +10,9 @@
     import { imageAliases } from 'src/ts/media/imageFormats'
     import { selectCharImg } from 'src/ts/characters'
     import { alertActionConfirm, alertError, alertToast } from 'src/ts/alert'
-    import { commitPreparedUnitIntent, mutatePersistentCharacterDetail, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
-    import type { PersistentRevisionLease } from 'src/ts/storage/persistentDataStore'
+    import { commitPreparedUnitIntent, mutateCharacterDetailFields, readPersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
+    import { captureStorageAuthority } from 'src/ts/storage/storageAuthorityCheck'
+    import type { ScopedRevisionLease } from 'src/ts/storage/storeSelectors'
     import { releasePersistentRevisionLease } from 'src/ts/storage/persistentRecordIterator'
     import { getPersistentDataStore } from 'src/ts/storage/persistentDataStoreFactory'
     import { modalNavigation } from 'src/ts/ui/modalNavigation'
@@ -196,7 +197,7 @@
     }
     async function mutate(action: string, change: (value: AssetOwnerData) => void, targetOwner = owner) {
         if (targetOwner.kind === 'character') {
-            const found = await mutatePersistentCharacterDetail(targetOwner.id, `gallery-${action}`, ({ character }) => change(character))
+            const found = await mutateCharacterDetailFields(targetOwner.id, `gallery-${action}`, ({ character }) => change(character))
             if (!found) throw new StaleAssetSelectionError()
         } else {
             await commitPreparedUnitIntent(`gallery-${action}`, reader => prepareGalleryModuleMutation(reader, targetOwner.id, change))
@@ -214,34 +215,39 @@
     async function add() {
         const targetSection = section
         const targetOwner = owner
+        const checkAuthority = captureStorageAuthority()
         await action(async () => {
             const prepared = await selectGalleryAssets(targetSection, true)
             if (!prepared.length) return
+            checkAuthority()
             await mutate('add-assets', value => addGalleryAssets(targetOwner, value, targetSection, prepared), targetOwner)
         })
     }
     async function remove(entries: AssetGalleryItem[]) {
         const removable = entries.filter(entry => !entry.portrait)
         if (!removable.length) return
+        const targetOwner = owner
         await action(async () => {
             if (!await alertActionConfirm({ title: text.deleteAssetsTitle, description: galleryFormat(text.deleteAssets, removable.length), cancelLabel: text.cancel, actionLabel: text.remove })) return
             const previousSelection = [...selections.values()]
-            await mutate('delete-assets', value => deleteGalleryAssets(owner, value, removable))
+            await mutate('delete-assets', value => deleteGalleryAssets(targetOwner, value, removable), targetOwner)
             selections = selectionAfterAssetDelete(owner, data, previousSelection, removable)
             lastSelectedIndex = -1
         })
     }
     async function replace(target: AssetGalleryItem) {
+        const targetOwner = owner
+        const checkAuthority = captureStorageAuthority()
         await action(async () => {
             if (target.portrait) {
                 assertAssetSnapshots(owner, data, [target])
-                const index = DBState.db.characters.findIndex(value => value.chaId === owner.id)
-                if (index >= 0) await selectCharImg(index, value => assertAssetSnapshots(owner, value, [target]))
+                const index = DBState.db.characters.findIndex(value => value.chaId === targetOwner.id)
+                if (index >= 0) await selectCharImg(index, value => assertAssetSnapshots(targetOwner, value, [target]))
                 return
             }
-            const targetOwner = owner
             const [file] = await selectGalleryAssets(target.section, false)
             if (!file) return
+            checkAuthority()
             await mutate('replace-asset', value => replaceGalleryAsset(targetOwner, value, target, file.key, file.ext), targetOwner)
         })
     }
@@ -252,7 +258,7 @@
         try { validateAssetName(owner, data, target.section, renameValue, target.position) }
         catch (error) { if (error instanceof AssetNameError) renameError = error.reason === 'empty' ? text.nameEmpty : text.nameDuplicate; return }
         busy = true
-        try { await mutate('rename-asset', value => renameGalleryAsset(owner, value, target, renameValue)); renameTarget = null }
+        try { await mutate('rename-asset', value => renameGalleryAsset(target.owner, value, target, renameValue), target.owner); renameTarget = null }
         catch (error) { if (error instanceof AssetNameError) renameError = error.reason === 'empty' ? text.nameEmpty : text.nameDuplicate; else { renameTarget = null; await report(error) } }
         finally { busy = false }
     }
@@ -263,7 +269,7 @@
             progressTitle = archive ? text.zipTitle : text.download
             downloadAbort = new AbortController()
             downloading = true
-            let exportLease: PersistentRevisionLease | undefined
+            let exportLease: ScopedRevisionLease | undefined
             const captureEntries = async (revision: number) => {
                 if (exportLease) { await releasePersistentRevisionLease(exportLease); exportLease = undefined }
                 exportLease = await getPersistentDataStore().acquireRevision(revision)
@@ -326,10 +332,10 @@
                 {#if viewerMetadata.width && viewerMetadata.height}<dt>{text.resolution}</dt><dd>{viewerMetadata.width} × {viewerMetadata.height}</dd>{/if}
                 {#if viewerMetadata.size !== undefined}<dt>{text.size}</dt><dd>{galleryBytes(viewerMetadata.size)}</dd>{/if}
             </dl>
-            {#if owner.kind === 'character' && target.section === 'assets' && data.prebuiltAssetCommand}<label class="asset-exclude"><input type="checkbox" disabled={busy} checked={data.prebuiltAssetExclude?.includes(target.key) ?? false} onchange={(event) => { const checked = event.currentTarget.checked; void action(() => mutate('exclude-asset', value => setGalleryPromptExcluded(owner, value, target, checked))) }}/>{text.promptExclude}</label>{/if}
+            {#if owner.kind === 'character' && target.section === 'assets' && data.prebuiltAssetCommand}<label class="asset-exclude"><input type="checkbox" disabled={busy} checked={data.prebuiltAssetExclude?.includes(target.key) ?? false} onchange={(event) => { const checked = event.currentTarget.checked; void action(() => mutate('exclude-asset', value => setGalleryPromptExcluded(target.owner, value, target, checked), target.owner)) }}/>{text.promptExclude}</label>{/if}
         {/snippet}
         {#snippet actions()}
-            {#if target.section === 'icons' && !target.portrait}<button class="g-button small" disabled={busy} onclick={() => action(() => mutate('set-icon', value => setGalleryCharacterIcon(owner, value, target)))}>{text.setIcon}</button>{/if}
+            {#if target.section === 'icons' && !target.portrait}<button class="g-button small" disabled={busy} onclick={() => action(() => mutate('set-icon', value => setGalleryCharacterIcon(target.owner, value, target), target.owner))}>{text.setIcon}</button>{/if}
             <button class="g-button small" disabled={busy} onclick={() => replace(target)}>{text.replace}</button>
             <button class="g-button small" disabled={busy} onclick={() => download([target], false)}>{text.download}</button>
             {#if !target.portrait}<button class="g-button small danger" disabled={busy} onclick={() => remove([target])}>{text.remove}</button>{/if}

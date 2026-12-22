@@ -11,6 +11,7 @@ import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } fro
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
+import { unescapeBiasText } from "../parser/cbsSyntax";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -52,6 +53,7 @@ import { activatePresetChainForRequest } from "./presetChain";
 import {
     joinGenerationSignal,
     allowNativeGenerationNavigation,
+    allowNativeGenerationMessageEdit,
     bindGenerationRegexOwner,
     reserveGeneration,
     type GenerationReservation,
@@ -1203,12 +1205,10 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
                 const outputTarget = lifecycle.generationTarget
                 let continuedIndex: number | undefined
-                // An imported history can repeat an ID, and the reply is the last row that carries it.
-                const readOutputRow = (messageId: string) => runtime.store.readConversationWindow(continuedIndex === undefined
-                    ? { ...outputTarget, anchorMessageId: messageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1 }
-                    : { ...outputTarget, startIndex: continuedIndex, limit: 1 })
                 const stillOwnsOutput = async (messageId: string, expectedText?: string) => {
-                    const output = await readOutputRow(messageId).catch(() => null)
+                    const output = await runtime.store.readConversationWindow(continuedIndex === undefined
+                        ? { ...outputTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1 }
+                        : { ...outputTarget, startIndex: continuedIndex, limit: 1 }).catch(() => null)
                     return output?.value.messages.some(row => row.chatId === messageId
                         && (expectedText === undefined || row.data === expectedText))
                 }
@@ -1240,21 +1240,20 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     await speak(speech, false, undefined, signal, current)
                     if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
                         const { characterId, conversationId } = outputTarget
-                        // The target can be offscreen and hold only a metadata shell after adoption. The event
-                        // projection pages the messages in itself, so loading them here would hold a second copy.
-                        const [metadata, output] = await Promise.all([
-                            runtime.store.readConversationMetadata(characterId, conversationId), readOutputRow(messageId),
-                        ]).catch(error => {
+                        // The target can be offscreen and hold only a metadata shell after adoption.
+                        const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
                             console.error(error)
-                            return [null, null]
+                            return null
                         })
-                        if (metadata && output?.value.messages[0]?.chatId === messageId && !signal?.aborted && current()) {
-                            const chat = { ...metadata.value.conversation, message: [] } as Chat
-                            attachHistoryWindow(chat, output.value.totalMessages)
+                        if (adopted && !signal?.aborted && current()) {
+                            const chat = adopted.value
+                            const messageIndex = continuedIndex ?? chat.message.findIndex(row => row.chatId === messageId)
                             const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
-                            await runChatOutputListeners(
-                                character, chat, output.value.startIndex, signal, diagnostics, current,
-                            )
+                            if (messageIndex >= 0 && chat.message[messageIndex]?.chatId === messageId) {
+                                await runChatOutputListeners(
+                                    character, chat, messageIndex, signal, diagnostics, current,
+                                )
+                            }
                         }
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                     }
@@ -1339,7 +1338,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         if (signal?.aborted) stopReroll()
                         else signal?.addEventListener('abort', stopReroll, { once: true })
                     },
-                    onPrepared: lifecycle.reroll ? undefined : status => {
+                    onPrepared: lifecycle.reroll ? undefined : (ticket, status) => {
                         if (arg.continue) {
                             if (status.dispatch !== 'none') {
                                 noteGenerationMessage(lifecycle.generationTarget, status.messageId)
@@ -1347,7 +1346,12 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             }
                             return undefined
                         }
-                        return allowNativeGenerationNavigation(reservation)
+                        const releaseNavigation = allowNativeGenerationNavigation(reservation)
+                        const releaseMessageEdit = allowNativeGenerationMessageEdit(reservation, {
+                            runtime, ticket, status, target: lifecycle.generationTarget!, authorityEpoch,
+                            signal: generationSignal?.signal,
+                        })
+                        return { releaseMessageEdit, releaseNavigation }
                     },
                     ollamaSdk: requestModel === 'ollama-hosted' || (requestModel === 'ollama-cloud'
                         && cloudFormat !== LLMFormat.OpenAICompatible && cloudFormat !== LLMFormat.OpenAIResponseAPI
@@ -1381,11 +1385,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     releaseGeneration?.()
                     releaseGeneration = null
                     lifecycle.acknowledgementAttempted = true
-                    // The reply is already stored. A refused drain leaves the rows for the next one and must not fail the send.
-                    await drainDeferredLwwReceives(authorityEpoch).catch(error => {
-                        if (!isAuthorityCurrent()) throw error
-                        console.error(error)
-                    })
+                    await drainDeferredLwwReceives(authorityEpoch)
                     lifecycle.responseCompleted = result.completed
                     if ('error' in result) {
                         lifecycle.diagnosticOutcome = 'failed'
@@ -2976,7 +2976,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
     }
 
     let biases:[string,number][] = DBState.db.bias.concat(currentChar.bias).map((v) => {
-        return [risuChatParser(v[0].replaceAll("\\n","\n").replaceAll("\\r","\r").replaceAll("\\\\","\\"), {chara: currentChar}),v[1]]
+        return [risuChatParser(unescapeBiasText(v[0]), {chara: currentChar}),v[1]]
     })
 
     let memories:OpenAIChat[] = []

@@ -1,5 +1,5 @@
 import type { CharacterDetail } from './persistentDataStore'
-import { canonicalFieldJson } from './saveCoordinatorHelpers'
+import { canonicalValuesEqual } from './saveCoordinatorHelpers'
 
 export function missingCharacterTtsConfig(chara: CharacterDetail) {
     switch (chara.ttsMode) {
@@ -40,5 +40,5 @@ export function windowedTtsDefault(before: CharacterDetail, live: CharacterDetai
         (before.type !== undefined && before.type !== 'character')) return null
     const config = missingCharacterTtsConfig(before)
     if (!config || live[config.field] === undefined) return null
-    return canonicalFieldJson(live[config.field]) === canonicalFieldJson(config.value) ? config : null
+    return canonicalValuesEqual(live[config.field], config.value) ? config : null
 }

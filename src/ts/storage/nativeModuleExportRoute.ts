@@ -115,7 +115,7 @@ function exportNativeRootModule(
     return runNativeContentExport({
         suggestedName,
         flushReason,
-        chooseDestination: () => dependencies.chooseDestination(suggestedName),
+        chooseDestination: name => dependencies.chooseDestination(name),
     }, options, dependencies, 'dialog', async (flow, options) => {
         const moduleIndex = dependencies.modules().findIndex((candidate) => candidate === module)
         if (moduleIndex < 0) throw new Error('Native module export requires the exact root module object')

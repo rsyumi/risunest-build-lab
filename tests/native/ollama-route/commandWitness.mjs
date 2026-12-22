@@ -246,7 +246,7 @@ export function installCommandWitness(internals) {
         'native_startup_status', 'pds_open', 'pds_replace_begin', 'pds_replace_put_root', 'pds_replace_put_presets',
         'pds_replace_add_characters', 'pds_replace_commit', 'pds_set_device_setting',
         'pds_write_plugin_permission', 'pds_write_plugin_permission_grant',
-        'pds_read_character', 'pds_query_conversations', 'pds_read_conversation', 'pds_read_revision', 'pds_read_root',
+        'pds_read_character', 'pds_query_conversations', 'pds_read_conversation', 'pds_read_revision', 'pds_read_root_selection',
         'pds_read_library_identity',
         'pds_hypa_embedding_usage',
         'native_generation_status', 'native_generation_proof', 'native_generation_active',

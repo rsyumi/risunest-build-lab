@@ -108,7 +108,7 @@ export function invalidateReceiveGaps(plugins: PluginState, state: NativeReceive
 // History is consumed in chain order. Only resident targets need field comparisons.
 // New owners are found by catalog query, so arbitrary incoming IDs never accumulate.
 function emptyScope(): ReceiveProjectionScope {
-    return { root: false, presets: false, additions: false, characters: new Set(), messages: new Map(), counts: new Map() }
+    return { root: false, presets: false, additions: false, characters: new Set(), messages: new Map() }
 }
 async function projectionScope(options: ReceiveDriverOptions, state: NativeReceiveState, attempt: ReceiveAttempt): Promise<ReceiveProjectionScope> {
     const scope = emptyScope()
