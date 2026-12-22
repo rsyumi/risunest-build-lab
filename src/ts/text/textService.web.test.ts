@@ -1,7 +1,14 @@
-import { beforeEach, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, expect, it, vi } from 'vitest'
 import { normalizeDatabaseDefaults, setDatabaseLite, type Database } from '../storage/database.svelte'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { activateLore, evaluateTexts, renderSafeMarkdown, runEditProcess, selectedTextTarget } from './textService'
+
+// The effects of the app's modules start while their import cycle is still loading.
+vi.mock('svelte/internal/client', async (original) => ({
+    ...await original<typeof import('svelte/internal/client')>(), effect_root: () => () => {},
+}))
+vi.mock('../tokenizer', async () => (await import('../process/tests/sendChatTestHarness')).tokenizerModule({ tokenize: async (text: string) => text.length }))
 
 const chat = () => DBState.db.characters[0].chats[0]
 

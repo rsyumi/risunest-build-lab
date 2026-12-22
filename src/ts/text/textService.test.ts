@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import DOMPurify from 'dompurify'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { language } from '../../lang'
 
@@ -19,8 +21,12 @@ vi.mock('../storage/persistentDataRuntime.svelte', async (original) => ({
     captureSelectedConversationAuthority: () => app.authority,
     peekDisplayRecordRevision: () => app.revision,
 }))
+// The effects of the app's modules start while their import cycle is still loading.
+vi.mock('svelte/internal/client', async (original) => ({
+    ...await original<typeof import('svelte/internal/client')>(), effect_root: () => () => {},
+}))
 vi.unmock('katex')
-vi.mock('../tokenizer', () => ({ tokenize: async (text: string) => text.length }))
+vi.mock('../tokenizer', async () => (await import('../process/tests/sendChatTestHarness')).tokenizerModule({ tokenize: async (text: string) => text.length }))
 
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import { setDatabaseLite, type Database, type Message } from '../storage/database.svelte'
@@ -218,6 +224,7 @@ it('renders the formulas and code blocks the core asks for', async () => {
 })
 
 it('sanitizes the Markdown that is shown', async () => {
+    expect(DOMPurify.isSupported).toBe(true)
     app.answer = (_command, { request }) => request.texts.map(({ text }: Request) => ({ kind: 'html', html: text }))
     await expect(renderSafeMarkdown(['<b onclick="x()">a</b><script>x()</script><a href="x">link</a>', '<mark>m</mark>'], { forbidTags: ['mark'] })).resolves
         .toEqual(['<b>a</b>link', 'm'])
@@ -226,10 +233,10 @@ it('sanitizes the Markdown that is shown', async () => {
 it('keeps only the newest of the evaluations asked for while one runs', async () => {
     const run = latestEvaluation()
     const started: string[] = []
-    const gates: Record<string, PromiseWithResolvers<string>> = {}
+    const gates: Record<string, { resolve(text: string): void, reject(error: Error): void }> = {}
     const evaluate = (name: string) => run(() => {
         started.push(name)
-        return (gates[name] = Promise.withResolvers<string>()).promise
+        return new Promise<string>((resolve, reject) => { gates[name] = { resolve, reject } })
     })
     const [first, second, third] = [evaluate('first'), evaluate('second'), evaluate('third')]
     gates.first.reject(new Error('replaced'))
@@ -259,7 +266,7 @@ describe('the display scripts of a text', () => {
             } }
         }
         const run = displayScriptRunner('text', context)
-        expect(run).toMatchObject({ characterId: 'character', conversationId: 'conversation', index: 1 })
+        expect({ ...run }).toMatchObject({ characterId: 'character', conversationId: 'conversation', index: 1 })
         await expect(run(input(async (text) => ({ text: `${text}!`, variables: [['mood', null]] })))).resolves.toEqual({
             text: 'a cat', edits: [{ index: 1, data: 'edited' }], emotions: [['happy', 'image']], reads: ['mood'], untracked: true,
         })

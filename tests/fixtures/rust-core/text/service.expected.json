@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
-  "fixtureSha256": "b5d0730177c69625423285e821560c22acf395bee20e7b1a37512c001fa9aac0",
+  "fixtureSha256": "57930ae27017bd2b86947aeda886719e141c0ea5d10b5e5666456328f07799ce",
   "tsSourceSha256": {
     "src/ts/text/textService.ts": "b222322a9d037e62c8cb867fb7114dafc985eb032f66412bd42d6f011cda42b5",
     "src/ts/text/webEngine.ts": "9074efaf2c78023da92cb491f6600d1d1a6e10a23b984cf689673fc4d26d1aa6",
@@ -9854,7 +9854,8 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": []
+            "enabledModules": [],
+            "loreBookDepth": 3
           },
           "character": {
             "globalLore": [
@@ -9923,17 +9924,33 @@
               "priority": 100,
               "source": "lorebook 1",
               "inject": null
+            },
+            {
+              "depth": 0,
+              "pos": "",
+              "prompt": "known.",
+              "role": "system",
+              "order": 100,
+              "tokens": 2,
+              "priority": 100,
+              "source": "lorebook 0",
+              "inject": null
             }
           ],
           "matchLog": [
             {
-              "prompt": "\u0001{{unknown character}}:an absent one.\u0001",
+              "prompt": "\u0001{{aria}}:a known one.\u0001",
               "source": "message 0 by char",
+              "activated": "known"
+            },
+            {
+              "prompt": "\u0001{{unknown character}}:an absent one.\u0001",
+              "source": "message 1 by char",
               "activated": "absent"
             },
             {
               "prompt": "\u0001{{guest}}:a named one.\u0001",
-              "source": "message 1 by char",
+              "source": "message 2 by char",
               "activated": "named"
             }
           ],

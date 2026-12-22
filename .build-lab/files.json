@@ -27709,6 +27709,12 @@
       "sha256": "0cb1818c447e0458912607a71d0a73533d290d2ce0a3b7e8c8694421a8b5dfa9"
     },
     {
+      "path": "src/ts/text/cbsDocs.json",
+      "mode": "100644",
+      "bytes": 46550,
+      "sha256": "e7f71d0a7f12cac6baf964ea1dc58cc713eb7ba6d79ab4bda23da9e5f1924dbc"
+    },
+    {
       "path": "src/ts/text/cbsDocs.test.ts",
       "mode": "100644",
       "bytes": 861,
@@ -27717,8 +27723,8 @@
     {
       "path": "src/ts/text/textService.test.ts",
       "mode": "100644",
-      "bytes": 16393,
-      "sha256": "7e9776dbfce56691856fcf3b0e1b0ea14b8aeb5d3da98bfb4e7258e5e5eb38a6"
+      "bytes": 16880,
+      "sha256": "7acf27b8c40900bfe0a9f5207ed0cc9b65c255bce86b13fd39ce52cbc9141569"
     },
     {
       "path": "src/ts/text/textService.ts",
@@ -27729,8 +27735,8 @@
     {
       "path": "src/ts/text/textService.web.test.ts",
       "mode": "100644",
-      "bytes": 2345,
-      "sha256": "b29819eac5bb1a8fd84172c3c5aa653510dd0139e4e5956ff998ef79877523f4"
+      "bytes": 2779,
+      "sha256": "e786a8f6ac2c1bfac3bff2cc76b5b6961fe002254afa2439aee12b56366bc27c"
     },
     {
       "path": "src/ts/text/webEngine.ts",
@@ -30855,8 +30861,8 @@
     {
       "path": "tests/fixtures/rust-core/text/service.expected.json",
       "mode": "100644",
-      "bytes": 270367,
-      "sha256": "f0b941ca7d535d1907177eb6be6626f802cfcf8e1004ab5c8a473400cf40b998"
+      "bytes": 270868,
+      "sha256": "831fb2ec3ffbe18c7a574fdc00ada2592f7326adf64c7f05966030843c4930e4"
     },
     {
       "path": "tests/fixtures/rust-core/tokenizer/accounting.cases.json",
