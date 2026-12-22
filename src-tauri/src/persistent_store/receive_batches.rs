@@ -237,11 +237,18 @@ pub(super) struct Coordinator {
     local_history: Option<Capability>,
     pub(super) active_producer: Option<Capability>,
     cleanup: Vec<CleanupProof>,
+    /// The library as the last receive left it, when every row that it left held waits for its parent.
+    /// While the library stays the same, only rows that arrive later can make such a row ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting: Option<WaitingRows>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WaitingRows { identity_digest: String, revision: i64 }
 impl Coordinator {
     pub(super) fn new() -> Self {
         Self { incarnation: uuid::Uuid::new_v4().to_string(), next_sequence: 1,
-            closed: Vec::new(), server_history: None, local_history: None, active_producer: None, cleanup: Vec::new() }
+            closed: Vec::new(), server_history: None, local_history: None, active_producer: None, cleanup: Vec::new(), waiting: None }
     }
     fn slot(&self, mode: Mode) -> &Option<Capability> {
         if mode == Mode::Stored { &self.server_history } else { &self.local_history }
@@ -357,9 +364,10 @@ impl Coordinator {
         self.cleanup.remove(proof);
         self.vacate(cap)
     }
-    /// Leaves a history whose records cannot be used. They stay where they are.
+    /// Leaves a history whose records cannot be used. They stay where they are, and what it left held is unknown.
     fn abandon(&mut self, cap: &Capability) -> StoreResult<()> {
         self.require(cap)?;
+        self.waiting = None;
         if self.active_producer.as_ref() == Some(cap) { self.active_producer = None; }
         self.cleanup.retain(|proof| proof.capability != *cap);
         self.vacate(cap)
@@ -472,7 +480,14 @@ pub(super) struct Cursor {
     pub sentinel_digest: Option<String>,
     pub after_key: Option<String>,
     pub after_rowid: i64,
+    /// Whether the scan takes every row that waits, or only the rows that arrived and what they release.
+    #[serde(default = "every_row")]
+    pub whole: bool,
+    /// Whether a row stayed for another reason than its parent, so the next receive looks at every row.
+    #[serde(default)]
+    pub revisit: bool,
 }
+fn every_row() -> bool { true }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum TransitionDecision { ApplyRemote, Identical }
@@ -768,7 +783,7 @@ pub(super) fn empty_manifest(cap: Capability, origin: Origin, observation: Obser
     sentinel_digest: Option<String>, foreign: Foreign) -> Manifest {
     let input = origin.source_rowid.map(|_| InputProgress::default());
     Manifest { capability: cap, phase: Phase::Admitting, origin, input,
-        cursor: Cursor { phase: ScanPhase::Archives, epoch: 0, frontier, sentinel_digest, after_key: None, after_rowid: 0 },
+        cursor: Cursor { phase: ScanPhase::Archives, epoch: 0, frontier, sentinel_digest, after_key: None, after_rowid: 0, whole: true, revisit: false },
         observation, foreign, effect_pages: 0, effect_root: EMPTY_ROOT.into(), affected_count: 0,
         plugin_changed_count: 0, disposition_pages: 0, disposition_root: EMPTY_ROOT.into(), held_count: 0,
         deferred_count: 0, outcome: None, delivered: None, local_finish_witness: false, ticket: None, cleanup_cursor: None, validation: None, validated: None }
@@ -1761,8 +1776,8 @@ fn stage_input_batch(device: &Connection, library: &Connection, cap: &Capability
 }
 
 fn bounded_cell(db: &Connection, table: &'static str, column: &'static str, rowid: i64, limit: usize) -> StoreResult<String> {
-    let value: Option<String> = db.query_row(&format!(
-        "SELECT CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<=?2 THEN {column} ELSE NULL END FROM {table} WHERE rowid=?1"),
+    let value: Option<String> = db.prepare_cached(&format!(
+        "SELECT CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))<=?2 THEN {column} ELSE NULL END FROM {table} WHERE rowid=?1"))?.query_row(
         params![rowid, i64::try_from(limit).map_err(|_| invalid("native-receive-record-too-large"))?], |row| row.get(0))?;
     value.ok_or_else(|| invalid("native-receive-source-integrity"))
 }
@@ -1893,7 +1908,7 @@ impl PersistentStore {
             let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
             let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
             let log = reserve_log(log, cap.mode)?;
-            let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
+            let mut coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
             coordinator.require(cap)?;
             let mut device_manifest = read_manifest(&device, Partition::Device, cap)?
                 .ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
@@ -1981,6 +1996,8 @@ impl PersistentStore {
                 let (frontier, sentinel) = source_frontier(&library)?;
                 library_manifest.cursor.frontier = frontier;
                 library_manifest.cursor.sentinel_digest = sentinel;
+                let current = WaitingRows { identity_digest: cap.identity_digest.clone(), revision: library_manifest.observation.library_revision };
+                library_manifest.cursor.whole = coordinator.waiting.take() != Some(current) || cap.mode == Mode::Drain;
                 let (frontier, sentinel) = source_frontier(&device)?;
                 device_manifest.cursor.frontier = frontier;
                 device_manifest.cursor.sentinel_digest = sentinel;
@@ -1994,6 +2011,7 @@ impl PersistentStore {
             if tests::interrupt_admission(2) { return Err(invalid("synthetic-admission-interruption")); }
             admission.require_identity()?;
             write_manifest(&device, Partition::Device, &device_manifest)?;
+            if complete { write_coordinator(&device, &coordinator)?; }
             device.commit()?;
             #[cfg(test)]
             if tests::interrupt_admission(3) { return Err(invalid("synthetic-admission-interruption")); }
@@ -2165,12 +2183,18 @@ fn stored_step_custody(device: &Connection, library: &Connection, state: &Operat
 }
 
 fn row_witness(db: &Connection, rowid: i64) -> StoreResult<Option<RowWitness>> {
-    let status: Option<String> = db.query_row("SELECT status FROM lww_receive_rows WHERE rowid=?1", [rowid], |row| row.get(0)).optional()?;
-    let Some(status) = status else { return Ok(None) };
+    use sha2::{Digest, Sha256};
+    let mut statement = db.prepare_cached("SELECT status,request_id,key,stamp,value FROM lww_receive_rows WHERE rowid=?1")?;
+    let mut rows = statement.query([rowid])?;
+    let Some(row) = rows.next()? else { return Ok(None) };
+    let status: String = row.get(0)?;
     if !matches!(status.as_str(), "staged" | "held" | "deferred" | "done") { return Err(invalid("native-receive-row-status")); }
-    let request = hash_cell(db, "lww_receive_rows", "request_id", rowid)?;
-    let mut cells = vec![request.clone()];
-    for column in ["key", "stamp", "value"] { cells.push(hash_cell(db, "lww_receive_rows", column, rowid)?); }
+    let mut cells = Vec::with_capacity(4);
+    for column in 1..5 {
+        let bytes = row.get_ref(column)?.as_bytes().map_err(|_| invalid("native-receive-source-integrity"))?;
+        cells.push((hex::encode(Sha256::digest(bytes)), bytes.len() as u64));
+    }
+    let request = cells[0].clone();
     Ok(Some(RowWitness { rowid, digest: digest(&(rowid, cells, status))?, request_digest: request.0, request_bytes: request.1 }))
 }
 fn frontier_matches(db: &Connection, cursor: &Cursor) -> StoreResult<bool> {
@@ -2194,7 +2218,7 @@ fn prepare_row(db: &Connection, rowid: i64) -> StoreResult<(PreparedRow, usize)>
         .ok_or_else(|| invalid("native-receive-step-too-large"))?;
     if cost > MAX_DECODED_BYTES / 2 { return Err(invalid("native-receive-step-too-large")); }
     // Released writers store canonical stamps; the input row itself remains one intrinsic unit.
-    let raw_stamp: String = db.query_row("SELECT stamp FROM lww_receive_rows WHERE rowid=?1", [rowid], |row| row.get(0))?;
+    let raw_stamp: String = db.prepare_cached("SELECT stamp FROM lww_receive_rows WHERE rowid=?1")?.query_row([rowid], |row| row.get(0))?;
     let stamp: risunest_sync_wire::stamp::Stamp = serde_json::from_str(&raw_stamp)?;
     stamp.validate().map_err(lww::error)?;
     let witness = row_witness(db, rowid)?.ok_or_else(|| invalid("native-receive-row-missing"))?;
@@ -2213,6 +2237,7 @@ fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreRe
             vec!["conversation", id], vec!["messages", id], vec!["order", "conversations", id]],
         ("conversation", [character, id]) => vec![vec!["conversation", character, id], vec!["messages", character, id]],
         (kind @ ("preset" | "persona"), [id]) => vec![vec![kind, id]],
+        (kind, [id]) => vec![vec!["record", kind, id]],
         _ => Vec::new(),
     };
     let mut rows = Vec::new();
@@ -2225,25 +2250,36 @@ fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreRe
     }
     Ok(rows)
 }
+/// The waiting rows of a phase behind its cursor, in key order. Unless the scan is whole, held rows are left to
+/// the record that brings them along.
+fn scanned_rows(db: &Connection, cursor: &Cursor, limit: usize) -> StoreResult<Vec<i64>> {
+    // Every key of a kind continues with a comma, and '-' follows it.
+    let (from, to) = match cursor.phase {
+        ScanPhase::Archives | ScanPhase::ArchivesAfterParents => (r#"["archive","#, r#"["archive"-"#),
+        ScanPhase::Exists => (r#"["exists","#, r#"["exists"-"#),
+        ScanPhase::Remaining => ("[", "\\"),
+        ScanPhase::Dispositions | ScanPhase::Complete => return Ok(Vec::new()),
+    };
+    let after = cursor.after_key.as_deref().unwrap_or_default();
+    // One range of the status index for each status, so a step does not read the rows before its cursor again.
+    let statuses: &[&str] = if cursor.whole { &["staged", "deferred", "held"] } else { &["staged", "deferred"] };
+    let ranges: Vec<String> = statuses.iter().map(|status| format!("SELECT key,rowid AS id FROM lww_receive_rows
+        WHERE status='{status}' AND key>=?4 AND key<?5 AND (key>?2 OR rowid>?3) AND rowid<=?1")).collect();
+    let mut statement = db.prepare(&format!("{} ORDER BY key,id LIMIT ?6", ranges.join(" UNION ALL ")))?;
+    let rows = statement.query_map(params![cursor.frontier, after, cursor.after_rowid, after.max(from), to,
+        i64::try_from(limit).map_err(|_| invalid("native-receive-step-too-large"))?], |row| row.get(1))?.collect::<Result<_, _>>()?;
+    Ok(rows)
+}
 /// Rows of one step in key order. A row that creates a record brings the waiting rows of that record along,
 /// whatever the limits are, so the record never shows without them.
 fn prepare_rows(db: &Connection, manifest: &Manifest) -> StoreResult<PreparedRows> {
-    let phase = match manifest.cursor.phase {
-        ScanPhase::Archives | ScanPhase::ArchivesAfterParents => "json_extract(key,'$[0]')='archive'",
-        ScanPhase::Exists => "json_extract(key,'$[0]')='exists'",
-        ScanPhase::Remaining => "1",
-        ScanPhase::Dispositions | ScanPhase::Complete => return Ok(PreparedRows { rows: Vec::new(), exhausted: false }),
-    };
+    if scan_done(manifest) { return Ok(PreparedRows { rows: Vec::new(), exhausted: false }); }
     let (limit, byte_limit) = row_limits();
-    let mut statement = db.prepare(&format!("SELECT rowid FROM lww_receive_rows WHERE rowid<=?1 AND status IN ('staged','held','deferred') AND {phase} AND (?2 IS NULL OR key>?2 OR (key=?2 AND rowid>?3)) ORDER BY key,rowid LIMIT ?4"))?;
-    let mut cursor = statement.query(params![manifest.cursor.frontier, manifest.cursor.after_key, manifest.cursor.after_rowid,
-        i64::try_from(limit + 1).map_err(|_| invalid("native-receive-step-too-large"))?])?;
+    let scanned = scanned_rows(db, &manifest.cursor, limit + 1)?;
+    let exhausted = scanned.len() <= limit;
     let (mut rows, mut bytes) = (Vec::new(), 0usize);
     let mut brought = std::collections::BTreeSet::new();
-    let mut read = 0;
-    while let Some(row) = cursor.next()? {
-        read += 1;
-        let rowid: i64 = row.get(0)?;
+    for rowid in scanned {
         if brought.contains(&rowid) { continue; }
         if rows.len() >= limit { return Ok(PreparedRows { rows, exhausted: false }); }
         let (mut row, cost) = prepare_row(db, rowid)?;
@@ -2261,7 +2297,7 @@ fn prepare_rows(db: &Connection, manifest: &Manifest) -> StoreResult<PreparedRow
             brought.insert(rowid);
         }
     }
-    Ok(PreparedRows { rows, exhausted: read <= limit })
+    Ok(PreparedRows { rows, exhausted })
 }
 /// A peer write lock past the busy timeout is retryable contention, not a store failure.
 fn kernel_guard(db: &Connection) -> StoreResult<Transaction<'_>> {
@@ -2349,11 +2385,22 @@ pub(super) fn reserve_staging_log<'a>(device: &Connection, header: &lww::Header,
 fn stored_page_matches(log: &Connection, origin: &Origin) -> StoreResult<bool> {
     stored_page_matches_at(log, origin, origin.authority)
 }
+/// The bytes of the page that was last found to be the received one, and the source that they stand for.
+/// Every step asks for the same page, and reading it as JSON costs more than the rest of the step.
+static MATCHED_PAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 fn stored_page_matches_at(log: &Connection, origin: &Origin, authority: DecimalU64) -> StoreResult<bool> {
-    use sha2::Digest;
     let rowid: Option<i64> = log.query_row("SELECT rowid FROM receive_pages WHERE authority=?1",
         [authority.0.to_string()], |row| row.get(0)).optional()?;
     let Some(rowid) = rowid else { return Ok(false) };
+    let page = Some(digest(&(hash_cell(log, "receive_pages", "body", rowid)?, origin, authority))?);
+    let matched = || MATCHED_PAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *matched() == page { return Ok(true); }
+    let matches = read_page_matches(log, rowid, origin, authority)?;
+    if matches { *matched() = page; }
+    Ok(matches)
+}
+fn read_page_matches(log: &Connection, rowid: i64, origin: &Origin, authority: DecimalU64) -> StoreResult<bool> {
+    use sha2::Digest;
     let length = cell_length(log, "receive_pages", "body", rowid)?;
     let mut reader = SourceReader::new(log, rowid, length, 0)?;
     reader.table = "receive_pages";
@@ -2507,6 +2554,7 @@ fn record_gap(db: &Connection, partition: Partition, manifest: &mut Manifest, cu
     if !frontier_matches(db, &manifest.cursor)? {
         match partition { Partition::Library => gap.library = true, Partition::Device => gap.device = true }
     }
+    manifest.cursor.revisit |= gap.library;
     manifest.foreign.merge(&gap);
     manifest.observation = current.clone();
     Ok(())
@@ -2521,17 +2569,21 @@ fn mark_source_applied(device: &Connection, library: &Connection, manifest: &Man
 }
 struct DispositionStep { entries: Vec<DispositionEntry>, exhausted: bool }
 /// Final dispositions are recomputed from rows still held or deferred at the frontier; deferred wins
-/// per key, so a key is decided whole even when its rows span steps.
-fn disposition_step(db: &Connection, manifest: &Manifest) -> StoreResult<DispositionStep> {
+/// per key, so a key is decided whole even when its rows span steps. Of the held rows, a receive names
+/// those of its own `request`, and a drain names all.
+fn disposition_step(db: &Connection, manifest: &Manifest, request: Option<&str>) -> StoreResult<DispositionStep> {
     let (limit, byte_limit) = row_limits();
-    let mut statement = db.prepare("SELECT rowid FROM lww_receive_rows WHERE rowid<=?1 AND status IN ('held','deferred') AND (?2 IS NULL OR key>?2) ORDER BY key,rowid LIMIT ?3")?;
-    let mut rows = statement.query(params![manifest.cursor.frontier, manifest.cursor.after_key,
-        i64::try_from(limit + 1).map_err(|_| invalid("native-receive-step-too-large"))?])?;
+    // `+status` keeps the search on the rows of this one receive.
+    let held = if manifest.origin.source_rowid.is_some() { "request_id=?4 AND +status='held'" } else { "?4 IS NULL AND status='held'" };
+    let mut statement = db.prepare(&format!("SELECT key,rowid AS id FROM lww_receive_rows WHERE status='deferred' AND rowid<=?1 AND key>?2
+        UNION ALL SELECT key,rowid FROM lww_receive_rows WHERE {held} AND rowid<=?1 AND key>?2 ORDER BY key,id LIMIT ?3"))?;
+    let mut rows = statement.query(params![manifest.cursor.frontier, manifest.cursor.after_key.as_deref().unwrap_or_default(),
+        i64::try_from(limit + 1).map_err(|_| invalid("native-receive-step-too-large"))?, request])?;
     let (mut entries, mut visited, mut bytes): (Vec<DispositionEntry>, usize, usize) = (Vec::new(), 0, 0);
     while let Some(row) = rows.next()? {
         if visited == limit { return Ok(DispositionStep { entries, exhausted: false }); }
         visited += 1;
-        let key = bounded_cell(db, "lww_receive_rows", "key", row.get(0)?, MAX_UNIT_KEY_BYTES)?;
+        let key = bounded_cell(db, "lww_receive_rows", "key", row.get(1)?, MAX_UNIT_KEY_BYTES)?;
         if entries.last().is_some_and(|entry| entry.key == key) { continue; }
         let deferred: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE status='deferred' AND key=?1 AND rowid<=?2)",
             params![key, manifest.cursor.frontier], |row| row.get(0))?;
@@ -2593,13 +2645,15 @@ fn settle_production(admission: &lww::IntentAdmissionGuard, device: Transaction<
             commit_advance(admission, library, device, &coordinator, cap, true)
         }
         Settlement::Finalize => {
+            let request: Option<String> = device.query_row("SELECT request_id FROM lww_receive WHERE rowid=?1",
+                [dm.origin.source_rowid], |row| row.get(0)).optional()?;
             // Each partition validates its owned history before its final disposition page.
             for partition in [Partition::Library, Partition::Device] {
                 let (db, manifest) = match partition { Partition::Library => (&*library, &mut lm), Partition::Device => (&*device, &mut dm) };
                 if manifest.cursor.phase != ScanPhase::Dispositions { continue; }
                 record_gap(db, partition, manifest, &observation)?;
                 if validate_history_step(db, partition, manifest, ValidationPurpose::Seal)? {
-                    let step = disposition_step(db, manifest)?;
+                    let step = disposition_step(db, manifest, request.as_deref())?;
                     if let Some(last) = step.entries.last() { manifest.cursor.after_key = Some(last.key.clone()); }
                     if !step.entries.is_empty() { append_dispositions(db, partition, manifest, &step.entries)?; }
                     if step.exhausted {
@@ -2629,6 +2683,8 @@ fn settle_production(admission: &lww::IntentAdmissionGuard, device: Transaction<
             write_manifest(&library, Partition::Library, &lm)?;
             mark_source_applied(&device, &library, &dm)?;
             coordinator.sealed(cap)?;
+            coordinator.waiting = (!changed && !lm.cursor.revisit).then(|| WaitingRows { identity_digest: cap.identity_digest.clone(),
+                revision: lm.observation.library_revision });
             write_coordinator(&device, &coordinator)?;
             write_manifest(&device, Partition::Device, &dm)?;
             commit_advance(admission, library, device, &coordinator, cap, true)
@@ -3052,6 +3108,7 @@ impl PersistentStore {
                         manifest.ticket = None;
                         manifest.cursor.after_key = Some(ticket.archive_key);
                         manifest.cursor.after_rowid = ticket.source.rowid;
+                        manifest.cursor.revisit = true;
                         manifest.observation = current_observation(&device, &library)?;
                         write_manifest(&library, Partition::Library, manifest)?;
                         let state = operation_state(&device, &library, &coordinator, cap)?;
@@ -3078,7 +3135,8 @@ impl PersistentStore {
             if reset {
                 let (frontier, sentinel) = source_frontier(db)?;
                 manifest.cursor = Cursor { phase: ScanPhase::Archives, epoch: manifest.cursor.epoch.checked_add(1)
-                    .ok_or_else(|| invalid("native-receive-epoch-exhausted"))?, frontier, sentinel_digest: sentinel, after_key: None, after_rowid: 0 };
+                    .ok_or_else(|| invalid("native-receive-epoch-exhausted"))?, frontier, sentinel_digest: sentinel, after_key: None, after_rowid: 0,
+                    whole: true, revisit: false };
                 manifest.observation = observation;
                 write_manifest(db, partition, manifest)?;
                 let state = operation_state(&device, &library, &coordinator, cap)?;
@@ -3144,7 +3202,7 @@ impl PersistentStore {
                 [row.witness.rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let waiting = self.waiting_for_server(&device, tx, manifest, &row.witness, &id, &mut checked)?;
             let mut incomplete = false;
-            if scanned && !waiting {
+            if row.following > 0 && !waiting {
                 let (mut here, mut missing) = (BTreeMap::new(), Vec::new());
                 for part in &prepared.rows[index..index + row.following] {
                     let id: String = tx.query_row("SELECT request_id FROM lww_receive_rows WHERE rowid=?1", [part.witness.rowid], |r| r.get(0))?;
@@ -3155,6 +3213,7 @@ impl PersistentStore {
                 // A page that never comes again is replaced by a later one, whose newer rows need nothing of it.
                 incomplete = missing.iter().any(|part| here.get(part.key.as_str()).is_none_or(|newest| *newest < &part.stamp));
             }
+            manifest.cursor.revisit |= incomplete || (waiting && previous != "staged");
             if waiting || incomplete {
                 // A record whose rows still wait for another receive is created when they can come along.
                 if incomplete { tx.execute("UPDATE lww_receive_rows SET status='held' WHERE rowid=?1 AND status='staged'", [row.witness.rowid])?; }
@@ -3173,7 +3232,12 @@ impl PersistentStore {
             let mut status = if retired { "done" } else if partition == Partition::Library && parent == "held" { "held" } else { "done" };
             if status == "done" && (!retired || hard_delete) && partition == Partition::Library &&
                 row_generation_protected(&device, &library, &change, &request.generating)? { status = "deferred"; }
-            if status == "done" && !retired && partition == Partition::Library && lww::adoption_is_superseded(&library, &change)? { status = "held"; }
+            if status == "done" && !retired && partition == Partition::Library && lww::adoption_is_superseded(&library, &change)? {
+                status = "held";
+                // It is looked at again once the newer row was taken, in this scan or in the next receive.
+                manifest.cursor.whole = true;
+                manifest.cursor.revisit = true;
+            }
             if status == "done" && (!retired || hard_delete) {
                 let plan = lww::receive_projection(tx, &change, matches!(previous.as_str(), "held" | "deferred"))?;
                 if plan.project && partition == Partition::Library && change.key.components()[0] == "archive" {
@@ -3182,7 +3246,7 @@ impl PersistentStore {
                     let adopted = !restore && plan.update_unit && lww::archive_preceded_character(&library, &change)?;
                     if (restore && residency == Residency::Archived) || (!restore && residency == Residency::Active && !adopted) {
                         // The scan of the archives parks it once the record is there.
-                        if !scanned { continue; }
+                        if !scanned { manifest.cursor.whole = true; continue; }
                         manifest.ticket = Some(TransitionTicket { capability: cap.clone(), source: row.witness.clone(), archive_key: change.key.as_str().into(),
                             restore, decision: if plan.update_unit { TransitionDecision::ApplyRemote } else { TransitionDecision::Identical },
                             expected_residency: residency, expected_revision: revision.unwrap_or(super::current_revision(&library)?),
@@ -3371,6 +3435,8 @@ impl PersistentStore {
         lm.ticket = None;
         lm.cursor.after_key = Some(ticket.archive_key.clone());
         lm.cursor.after_rowid = ticket.source.rowid;
+        // The rows of a character that came back are ready.
+        lm.cursor.whole |= ticket.restore;
         append_effects(&library, Partition::Library, &mut lm, &[Effect { key: ticket.archive_key.clone(), affected: true, plugin_storage_changed: false }])?;
         lm.observation = current_observation(&device, &library)?;
         write_manifest(&library, Partition::Library, &lm)?;

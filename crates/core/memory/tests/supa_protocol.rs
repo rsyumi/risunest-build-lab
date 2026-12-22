@@ -175,9 +175,8 @@ fn advance(stage: &mut Stage, input: MemoryInput, position: usize, budget: &Budg
     let Step::NeedsHost(request) = step else { panic!("no pending call at {position}") };
     request
 }
-fn fields(output: &MemoryOutput) -> Vec<(String, String)> { written(&output.effects) }
-fn written(effects: &[Effect]) -> Vec<(String, String)> {
-    effects.iter().map(|effect| match effect {
+fn fields(output: &MemoryOutput) -> Vec<(String, String)> {
+    output.effects.iter().map(|effect| match effect {
         Effect::ChatField { field, value: Value::Text(value) } => (field.as_unicode().unwrap().to_owned(), value.as_unicode().unwrap().to_owned()),
         other => panic!("effect {other:?}"),
     }).collect()
@@ -203,7 +202,7 @@ fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
         assert!(matches!(once.resume(HostReply::Tokens(Vec::new()), &b), Err(StageError::Invalid(name)) if name == "supa-memory-not-suspended"));
     }
     // The reply goes to the dependency that asked; the stage neither inspects nor reroutes it.
-    for (position, wrong) in [(0, HostReply::Value(Value::Undefined)), (7, HostReply::Tokens(Vec::new()))] {
+    for (position, wrong) in [(0, HostReply::Value(Value::Undefined)), (7, HostReply::Tokens(Vec::new())), (9, HostReply::Embeddings(Vec::new()))] {
         let log: Log = Arc::default();
         let mut routed = build(config(&b), stored(&b), true, &log);
         let request = advance(&mut routed, history(&b), position, &b);
@@ -283,58 +282,17 @@ fn returned_errors_publish_nothing_and_dependency_failures_end_the_run() {
     let Ok(Step::Done(output)) = missing.run(input(&["a", "b"], 30.0, 30.0, &b), &b) else { panic!("returned error") };
     assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("SupaMemory: chat ID not found"));
     assert_eq!((output.chats.len(), output.current_tokens, output.effects.len()), (0, 34.0, 0));
-    // No batch takes an oversize first system message.
+    // An oversize first system message adds nothing to a batch, where TS retries it forever.
     let log: Log = Arc::default();
     let mut stuck = build(config(&b), None, false, &log);
     let mut system = input(&["s"], 0.0, 6.0, &b);
     system.chats[0].role = Role::System;
-    let Ok(Step::Done(output)) = stuck.run(system, &b) else { panic!("returned error") };
-    assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some("Not Enough Tokens to summarize in SupaMemory"));
-    assert!(output.effects.is_empty());
+    assert!(matches!(stuck.run(system, &b), Err(StageError::Invalid(name)) if name == "supa-memory-no-progress"));
     assert_eq!(*log.lock().unwrap(), ["token"]);
 }
 
 #[test]
-fn a_run_that_fails_later_keeps_the_summaries_it_received() {
-    let b = budget();
-    // A waiting run tells the same before it ends, and nothing before its first summary.
-    let waiting = |stage: &Stage| stage.paid(&b).unwrap().map(|effects| written(&effects));
-    let log: Log = Arc::default();
-    let mut unpaid = build(config(&b), stored(&b), true, &log);
-    advance(&mut unpaid, history(&b), 7, &b);
-    assert_eq!(waiting(&unpaid), None);
-    let plain = [("supaMemoryData".to_owned(), "d\nE1\n\nE2\n\nE3\n\nE4\n\nS".to_owned()), ("lastMemory".to_owned(), "d".to_owned())];
-    // The merge of the stored text fails, or the count after the chunk's summary, or the reply cannot be read.
-    for (position, wrong, shown) in [(9, HostReply::Failed { message: text("boom", &b) }, "boom"), (8, HostReply::Failed { message: text("boom", &b) }, "boom"),
-        (9, HostReply::Embeddings(Vec::new()), "SupaMemory: probe-summary-reply")] {
-        let log: Log = Arc::default();
-        let mut later = build(config(&b), stored(&b), true, &log);
-        advance(&mut later, history(&b), position, &b);
-        assert_eq!(waiting(&later).unwrap(), plain, "{position}");
-        let Ok(Step::Done(output)) = later.resume(wrong, &b) else { panic!("{shown}") };
-        assert_eq!(output.error.as_ref().and_then(Text::as_unicode), Some(shown));
-        assert_eq!(fields(&output), plain);
-    }
-    // The merged text replaces the stored one with the chunk's summary after it.
-    let log: Log = Arc::default();
-    let mut merged = build(config(&b), stored(&b), true, &log);
-    advance(&mut merged, history(&b), 10, &b);
-    let kept = waiting(&merged).unwrap();
-    let Ok(Step::Done(output)) = merged.resume(HostReply::Failed { message: text("boom", &b) }, &b) else { panic!("merged") };
-    assert_eq!(fields(&output)[0].1, "d\nS");
-    assert_eq!(kept, fields(&output));
-    // Legacy Hypa adds an entry whose chunks include the summary.
-    let log: Log = Arc::default();
-    let mut hypa = build(hyper(&b), record(&b), true, &log);
-    advance(&mut hypa, legacy(&b), 18, &b);
-    let kept = waiting(&hypa).unwrap();
-    let Ok(Step::Done(output)) = hypa.resume(HostReply::Failed { message: text("boom", &b) }, &b) else { panic!("legacy") };
-    assert_eq!((output.error.as_ref().and_then(Text::as_unicode), fields(&output)[0].1.as_str()), (Some("boom"), LEGACY_RECORD));
-    assert_eq!(kept, fields(&output));
-}
-
-#[test]
-fn unreadable_records_and_early_returns_come_before_any_dependency_call() {
+fn declines_and_early_returns_come_before_any_dependency_call() {
     let b = budget();
     let run = |config: SupaMemoryConfig, stored: Option<Value>, input: MemoryInput| {
         let log: Log = Arc::default();
@@ -343,31 +301,29 @@ fn unreadable_records_and_early_returns_come_before_any_dependency_call() {
         assert!(log.lock().unwrap().is_empty(), "no dependency call before the result");
         result
     };
-    // At or under the limit after the reserved 10 tokens, nothing is read.
+    // At or under the limit after the reserved 10 tokens, nothing is read or declined.
     let Ok(Step::Done(output)) = run(hyper(&b), Some(Value::Number(1.0)), input(&["a"], 20.0, 30.0, &b)) else { panic!() };
     assert_eq!((output.chats.len(), output.current_tokens, output.effects.len(), output.error.is_none()), (1, 30.0, 0, true));
-    // A legacy Hypa record TS cannot read ends the run before the NewChat messages are counted. Entries after the
-    // selected one are never read.
+    let declined = |result: Result<Step<MemoryOutput>, StageError>, field: &str| {
+        assert!(matches!(&result, Err(StageError::Unsupported(name)) if name == field), "{field}: {:?}", result.as_ref().err());
+    };
+    let mut list = OwnedVec::new(&b).unwrap();
+    for _ in 0..5 { list.push(Value::Text(text("x", &b))).unwrap(); }
+    for value in [Value::Number(1.0), Value::Bool(true), Value::Array(list), Value::Object(OwnedVec::new(&b).unwrap())] {
+        declined(run(config(&b), Some(value), history(&b)), "supaMemoryData");
+    }
+    // A legacy Hypa record TS cannot read is declined before the NewChat messages are counted. Entries after the selected
+    // one are never read.
     let legacy_record = |json: &str| Some(Value::Text(text(&format!("hypa:\n{json}"), &b)));
-    for json in ["[{", "[null]", r#"[{"id": "zz"}, null]"#, r#"[{"id": "b", "supa": "s"}]"#, r#"[{"id": "b", "supa": "s", "hypa": "ok"}]"#,
-        r#"[{"id": "b", "supa": "s", "hypa": ["ok", null]}]"#] {
-        let result = run(hyper(&b), legacy_record(json), legacy(&b));
-        assert!(matches!(&result, Err(StageError::Invalid(name)) if name == risunest_memory::record::UNREADABLE_RECORD), "{json}: {:?}", result.as_ref().err());
+    for (json, field) in [("[{", "supaMemoryData.json"), ("[null]", "supaMemoryData.entry"), (r#"[{"id": "zz"}, 1]"#, "supaMemoryData.entry"),
+        (r#"[[]]"#, "supaMemoryData.entry"), (r#"[{"id": "b", "hypa": []}]"#, "supaMemoryData.supa"),
+        (r#"[{"id": "b", "supa": "s"}]"#, "supaMemoryData.hypa"), (r#"[{"id": "b", "supa": "s", "hypa": ["ok", 1]}]"#, "supaMemoryData.hypa")] {
+        declined(run(hyper(&b), legacy_record(json), legacy(&b)), field);
     }
     for json in [r#"[{"id": "b", "supa": "s", "hypa": []}, null]"#, r#" [{"id": 1}, {"id": "b", "supa": "s", "hypa": []}, "x"] "#] {
         let log: Log = Arc::default();
         let mut stage = build(hyper(&b), legacy_record(json), false, &log);
         assert!(matches!(stage.run(legacy(&b), &b), Ok(Step::Done(output)) if output.error.is_none()), "{json}");
-    }
-    // A text of another type reads as text, and a chunk without a length is dropped as a short one is.
-    for (supa, shown) in [("12", "12"), ("true", "true"), ("[\"x\"]", ""), ("null", "")] {
-        let log: Log = Arc::default();
-        let mut stage = build(hyper(&b), legacy_record(&format!(r#"[1, {{"id": "b", "supa": {supa}, "hypa": [5, "Alpha"]}}]"#)), false, &log);
-        let Ok(Step::Done(output)) = stage.run(legacy(&b), &b) else { panic!("{supa}") };
-        let saved = &fields(&output)[0].1;
-        let supa = if shown.is_empty() { "S".into() } else { format!("{shown}\\n\\nS") };
-        let entry = format!("hypa:\n[\n  {{\n    \"id\": \"e\",\n    \"hypa\": [\n      \"Alpha\",\n      \"S\"\n    ],\n    \"supa\": \"{supa}\"\n  }},\n  1,");
-        assert!(saved.starts_with(&entry), "{saved}");
     }
     // A record saved by legacy Hypa is reported before any message is counted.
     let Ok(Step::Done(output)) = run(config(&b), Some(Value::Text(text("hypa:\n[]", &b))), input(&["a", "b"], 30.0, 30.0, &b)) else { panic!() };

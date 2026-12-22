@@ -32,7 +32,7 @@ impl Default for Limits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FailureKind { EngineRejected, ResourceLimit, Cancelled, DeadlineExceeded }
+pub enum FailureKind { Unsupported, EngineRejected, ResourceLimit, Cancelled, DeadlineExceeded }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -94,9 +94,10 @@ fn parse_flags(flags: &str) -> Result<(Flags, bool, bool), Failure> {
     if flags.contains('u') && flags.contains('v') {
         return Err(failure(FailureKind::EngineRejected, "invalid_flags"));
     }
-    let mut parsed = Flags::from(flags);
-    parsed.unicode |= parsed.unicode_sets;
-    Ok((parsed, flags.contains('g'), flags.contains('y')))
+    if flags.contains('v') {
+        return Err(failure(FailureKind::Unsupported, "unicode_sets"));
+    }
+    Ok((Flags::from(flags), flags.contains('g'), flags.contains('y')))
 }
 
 impl CompiledPlan {
@@ -308,13 +309,14 @@ mod tests {
         assert_eq!(rejected.kind, FailureKind::EngineRejected);
     }
     #[test]
-    fn legacy_case_is_admitted_and_invalid_flags_are_rejected() {
+    fn legacy_case_is_admitted_and_unsupported_flags_are_rejected() {
         for (flags, expected) in [("i", "xé éÉ sſ sS"), ("gim", "xx xx sſ x")] {
             let compiled = plan(&[rule("[é]|(s)\\1", flags, "x")], Limits::default());
             let input: Vec<u16> = "Éé éÉ sſ sS".encode_utf16().collect();
             assert_eq!(compiled.execute(&input, &ExecutionControl::default()).unwrap().output,
                 expected.encode_utf16().collect::<Vec<_>>());
         }
+        assert_eq!(CompiledPlan::compile(&[rule("a", "v", "x")], Limits::default(), &ExecutionControl::default()).err().unwrap().kind, FailureKind::Unsupported);
         for flags in ["g", "gu"] {
             let compiled = plan(&[rule(r"\\u0061", flags, "x")], Limits::default());
             assert_eq!(compiled.execute(&r"\u0061".encode_utf16().collect::<Vec<_>>(), &ExecutionControl::default()).unwrap().output, vec![120]);

@@ -98,8 +98,6 @@ pub(in crate::native_generation) fn units(text: &Text) -> Vec<u16> { text.units(
 pub(in crate::native_generation) fn transport_failure(failure: &Failure) -> Diagnostic {
     let classified = |category: &str, detail: Option<&str>, stage: Option<Stage>| FailureDescriptor {
         category: category.into(), detail: detail.and_then(token), stage: stage.map(|stage| stage_token(stage).into()), http_status: None };
-    // The address stays out of the text, because it can hold a password.
-    let invalid_url = || Some("Invalid URL".encode_utf16().collect());
     if let Failure::Provider { category, stage, detail, status, message, prefix } = failure {
         let mut failure = classified(category, *detail, Some(*stage));
         failure.http_status = status.filter(|code| (100..=599).contains(code));
@@ -129,8 +127,8 @@ pub(in crate::native_generation) fn transport_failure(failure: &Failure) -> Diag
         }
         Failure::Consumer { stage } => (classified("consumer", None, Some(*stage)), None),
         Failure::DeliveryUnknown => (classified("consumer", Some("delivery-unknown"), Some(Stage::Offer)), None),
-        Failure::InvalidHost => (classified("type", Some("invalid-host"), Some(Stage::Request)), invalid_url()),
-        Failure::Userinfo => (classified("type", Some("userinfo"), Some(Stage::Request)), invalid_url()),
+        Failure::InvalidHost => (classified("type", Some("invalid-host"), Some(Stage::Request)), None),
+        Failure::Userinfo => (classified("type", Some("userinfo"), Some(Stage::Request)), None),
         Failure::Cancelled | Failure::ConsumerCancelled => (classified("consumer", Some("cancelled"), None), None),
     };
     Diagnostic { failure, message, prefix: None }
