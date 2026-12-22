@@ -614,6 +614,6 @@ export async function recordAnthropicBodyIntercepters() {
         },
         assets: { [TOKENIZER_PATH]: resolve(storeSet.root, 'public/token/claude/claude.json') },
         activateRoots, generator: 'benchmarks/generation-send/anthropic-oracle.test.ts',
-        tsSources: ['src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
+        tsSources: ['src/ts/process/request/anthropic.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })
 }
