@@ -6,7 +6,7 @@ use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, uns
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, HOST_API, MAX_PENDING, MODULES, OWNER_API, RECORD_WRITE_API,
+    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -29,6 +29,8 @@ const ROW_BYTES: usize = 512;
 const ESCAPE_BYTES: usize = 96;
 /// How often the owned run's wait for the Lua thread looks for a hard stop of its send.
 const POLL: Duration = Duration::from_millis(20);
+/// The searches, requests and counts one Lua job runs at once. Later ones wait in the order the script made them.
+const MAX_RUNNING: usize = 32;
 
 fn lua_host(name: &str) -> PreparationError { PreparationError::Unsupported(format!("lua-host:{name}")) }
 
@@ -1001,7 +1003,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         request => return Ok((HostReply::Unsupported(Cow::Borrowed(super::prepare::host_refusal(request))), false)),
     };
     let owner = character["chaId"].as_str().unwrap_or_default().to_owned();
-    let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+    let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
     let conversation = records.get(snapshot, budget)?;
     let processor = if let (Some(seed), HostRequest::Lua { view, .. }) = (&records.seed, &request) {
         let mut processor = seed.processor();
@@ -1033,8 +1035,9 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         // Only local searches share a single embedding port. Poll counts and remote requests
         // independently, even when an earlier promise has not been awaited.
         let mut local_busy = false;
+        let mut running = 0;
         let mut index = 0;
-        while index < pending.len() {
+        while index < pending.len() && running < MAX_RUNNING {
             let call = &mut pending[index];
             if call.handler.strong_count() == 0 {
                 pending.remove(index);
@@ -1047,6 +1050,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
                     continue;
                 }
                 local_busy |= call.local_embedding;
+                running += 1;
             }
             index += 1;
         }
@@ -1075,13 +1079,8 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
                     Served::Failed(error) => return Err(error),
                     Served::At(at, value) => due = Some((at, value, answer)),
                     Served::Dialog(dialog, output_trigger) => dialogs.push((dialog, output_trigger, answer)),
-                    Served::Pending(operation) => {
-                        if pending.len() >= MAX_PENDING {
-                            let limit = if search { "lua-similarity" } else if request { "lua-request" } else { "lua-tokens" };
-                            return Err(StageError::Limit(limit.into()));
-                        }
-                        pending.push(PendingCall { operation, answer, handler, local_embedding: search && local_search });
-                    }
+                    Served::Pending(operation) =>
+                        pending.push(PendingCall { operation, answer, handler, local_embedding: search && local_search }),
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -1717,6 +1716,47 @@ mod tests {
         assert_eq!(variables(&reply), written(&[("woke", "yes")]));
     }
 
+    // A script can start many counts before it awaits one, and show notices faster than the page takes them.
+    #[test]
+    fn a_script_starts_more_calls_than_the_owner_runs_at_once() {
+        use std::{cell::Cell, rc::Rc, task::Poll};
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+        let code = "onStart = async(function(id)
+            for index = 1, 600 do alertNormal(id, 'notice') end
+            local counts, total = {}, 0
+            for index = 1, 100 do counts[index] = getTokens(id, 'text') end
+            for index = 1, 100 do total = total + counts[index]:await() end
+            setChatVar(id, 'total', tostring(total)) end)";
+        let mut notices = 0;
+        let (running, most) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (reply, _) = answer_on(&Mutex::new(spawn().ok()), call(code, false, &budget), &snapshot, &mut LuaRecords::default(), &[],
+            &budget, None, true, &mut |call| match call {
+                HostCall::Page(PageCall::Normal(_)) => {
+                    // The page takes the first notice late, so the others fill the queue.
+                    if notices == 0 { std::thread::sleep(Duration::from_millis(50)); }
+                    notices += 1;
+                    Served::Now(HostAnswer::Page(HostReply::Value(Ir::Undefined)))
+                }
+                HostCall::Tokens(_) => {
+                    let (running, most) = (running.clone(), most.clone());
+                    Served::Pending(Box::pin(async move {
+                        running.set(running.get() + 1);
+                        most.set(most.get().max(running.get()));
+                        let done = Instant::now() + Duration::from_millis(50);
+                        std::future::poll_fn(|_| if Instant::now() < done { Poll::Pending } else { Poll::Ready(()) }).await;
+                        running.set(running.get() - 1);
+                        Ok(HostAnswer::Tokens(1))
+                    }))
+                }
+                call => serve_timers(call),
+            }).unwrap();
+        assert_eq!(variables(&reply), written(&[("total", "100")]));
+        assert_eq!(notices, 600);
+        assert!(most.get() <= MAX_RUNNING, "{}", most.get());
+    }
+
     // A hard stop of the send while its Lua waits for the owner ends the owner's wait and the call; the next call runs
     // without waiting for the timer. The thread ends the call itself, also while the owner still holds the timer.
     #[test]
@@ -1739,7 +1779,7 @@ mod tests {
         assert!(stopped.elapsed() < Duration::from_secs(10), "{:?}", stopped.elapsed());
         let stop = Arc::new(AtomicBool::new(false));
         let budget = Budget::new(super::super::prepare::PREPARATION_LIMITS, stop.clone()).unwrap();
-        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         let job = LuaJob { request: call(code, false, &budget), owner: "character".into(), triggers: Vec::new(),
             snapshot: LuaRecords::default().get(&snapshot, &budget).unwrap(), processor: None, budget: budget.clone(),
             request_listener_notice: None, record_writes: false, interactions: false, output_waits: false, calls: Some(calls) };

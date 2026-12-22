@@ -526,17 +526,13 @@ function activeSpeechFields(mode: string | undefined): readonly (keyof Character
     }
 }
 
-/** Character fields that the lore, display and script editors bind directly. */
-const boundCharacterFields = [
-    'globalLore', 'loreSettings', 'lorePlus',
-    'image', 'ccAssets', 'largePortrait', 'viewScreen', 'emotionImages', 'inlayViewScreen', 'newGenData',
-    'additionalAssets', 'prebuiltAssetCommand', 'prebuiltAssetStyle', 'prebuiltAssetExclude',
-    'backgroundHTML', 'customscript', 'triggerscript', 'onboarding', 'virtualscript',
-] as const satisfies readonly (keyof CharacterDetail)[]
-
-function boundCharacterDetail(detail: CharacterDetail): CharacterDetailPatch {
-    return Object.fromEntries(boundCharacterFields.map(field => [field, detail[field]]))
-}
+/**
+ * Fields of a windowed character that a field edit cannot explain: its identity, the chat list and
+ * folders of the order unit, and the open page and recency, which carry their own evidence.
+ */
+const separatelyProjectedFields: ReadonlySet<string> = new Set([
+    'chats', 'chaId', 'type', 'chatFolders', 'chatPage', 'lastInteraction',
+])
 
 function withBoundChatFields(metadata: WindowedMetadata, source: WindowedMetadata): WindowedMetadata {
     return {
@@ -2523,18 +2519,22 @@ export class SaveCoordinator {
         this.assertInitialized()
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
-        return this.enqueue(async () => {
+        return this.parkNativeGenerationHolds(() => this.enqueue(async () => {
             await this.flushIterations(reason, true)
             this.beginOperation(characterDetailOperations[reason])
-            const residentBefore = this.captureResidentCharacter(characterId)
-            const revision = this.revision
-            const [orderValue, characterValue] = await Promise.all([
-                options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
-                this.dependencies.store.readCharacter(characterId),
-            ])
-            if (orderValue) this.assertReadRevision(revision, orderValue.revision)
+            // Unit projection patches a windowed selection by field, so its history is not needed.
+            const windowed = this.dependencies.onRoutineUnitsCommitted !== undefined && this.isWindowedCharacter(characterId)
+            const residentBefore = windowed ? null : this.captureResidentCharacter(characterId)
+            const { revision, orderValue, characterValue } = await this.readAtCurrentHead(async (revision) => {
+                const [orderValue, characterValue] = await Promise.all([
+                    options.characterOrder ? this.dependencies.store.readRootSelection({ fields: ['characterOrder'] }) : null,
+                    this.dependencies.store.readCharacter(characterId),
+                ])
+                if (orderValue) this.assertReadRevision(revision, orderValue.revision)
+                if (characterValue) this.assertReadRevision(revision, characterValue.revision)
+                return { revision, orderValue, characterValue }
+            }, true)
             if (!characterValue) return false
-            this.assertReadRevision(revision, characterValue.revision)
             if (characterValue.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
@@ -2549,6 +2549,9 @@ export class SaveCoordinator {
             this.operationTrace?.phase('preparation', revision)
             const outcome = await mutate(state)
             const deleting = typeof outcome === 'object' && outcome?.delete === true
+            if (deleting && windowed) {
+                throw new WindowedConversationRequiresCompatibilityError('character deletion requires complete ownership')
+            }
             const liveBeforeCommit = this.capture()
             const committedDetail = deleting ? null : canonicalClone(state.character)
             const commit: WorkingSetCommit = { expectedRevision: revision }
@@ -2561,7 +2564,8 @@ export class SaveCoordinator {
             if (deleting) commit.deleteCharacterIds = [characterId]
             else commit.unitMutations = diffMaterializedCharacter({ ...characterValue.value, chats:[] } as CompleteCharacter, { ...committedDetail!, chats:[] } as CompleteCharacter).unitMutations
             if (!commit.deleteCharacterIds?.length && !commit.unitMutations?.length && !commit.rootMutations?.length) return true
-            const committed = await this.commitRoutine(commit)
+            this.holdNativeGenerationWrite(commit, 'edit')
+            const committed = await this.commitRoutine(commit, false, true)
             this.operationTrace?.phase('projection', committed.revision)
             if (!deleting && (this.dependencies.onRoutineUnitsCommitted || !this.residentCharactersMatch(residentBefore, this.captureResidentCharacter(characterId)))) {
                 await this.finishRoutineCharacterIntent(committed.revision, commit, characterId, residentBefore, liveBeforeCommit.rootEntries)
@@ -2608,7 +2612,7 @@ export class SaveCoordinator {
             )
             await this.finishExplicitCommit(committed.revision)
             return true
-        })
+        }))
     }
 
     deletePersistentCharacter(
@@ -4185,15 +4189,17 @@ export class SaveCoordinator {
         return canonicalClone(value.value)
     }
 
+    private isWindowedCharacter(characterId: string): boolean {
+        return this.windowedCharacterBaseline?.authority.characterId === characterId ||
+            this.dependencies.captureSelectedConversationAuthority?.()?.characterId === characterId
+    }
+
     private captureResidentCharacter(characterId: string): {
         character: CompleteCharacter
         canonical: string
         conversationStubIds: ReadonlySet<string>
     } | null {
-        if (
-            this.windowedCharacterBaseline?.authority.characterId === characterId ||
-            this.dependencies.captureSelectedConversationAuthority?.()?.characterId === characterId
-        ) {
+        if (this.isWindowedCharacter(characterId)) {
             throw new WindowedConversationRequiresCompatibilityError(
                 'resident character capture requires complete ownership',
             )
@@ -5021,39 +5027,28 @@ export class SaveCoordinator {
             if (projected.character) activationCharacter = projected.character
         }
         if (authority.overlay) {
-            // Merge bindings into a pending detail replacement before deriving field units.
-            for (const field of ['name', 'desc', 'firstMessage'] as const) {
-                const value = current.shell[field]
-                if (typeof value !== 'string' || value === projectedShell[field]) continue
-                projectedShell[field] = value
-                if (activationCharacter) activationCharacter[field] = value
-                else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, field]), type: 'set', value })
-            }
-            const bound = boundCharacterDetail(current.shell)
-            if (activationCharacter) Object.assign(activationCharacter, bound)
-            else unitMutations.push(...diffFields(['character', authority.characterId], boundCharacterDetail(projectedShell), bound))
-            Object.assign(projectedShell, bound)
             const config = windowedTtsDefault(projectedShell, current.shell)
             if (config) {
-                // A revision retry advances only the conversation window. Check for a competing speech edit.
-                const { field, value } = config
+                // A revision retry advances only the conversation window. Check for a competing speech edit
+                // before the default is saved like any other field.
+                const { field } = config
                 const stored = await this.dependencies.store.readCharacter(authority.characterId)
                 if (!stored || stored.value.chaId !== authority.characterId) {
                     throw new WindowedConversationRequiresCompatibilityError('speech settings owner changed')
                 }
                 this.assertReadRevision(this.revision, stored.revision)
-                if (stored.value[field] !== undefined || stored.value.ttsMode !== baseline.shell.ttsMode) {
+                const storedMode = current.shell.ttsMode === projectedShell.ttsMode && stored.value.ttsMode !== baseline.shell.ttsMode
+                if (stored.value[field] !== undefined || storedMode) {
                     const resident = this.dependencies.captureSelectedCharacter()
                     if (this.windowedCharacterBaseline !== baseline || resident?.chaId !== authority.characterId ||
                         this.dependencies.captureSelectedConversationAuthority?.()?.sessionToken !== authority.sessionToken ||
                         windowedTtsDefault(projectedShell, resident)?.field !== field) throw new WindowedFlushReplan()
                     const patch: CharacterDetailPatch = { [field]: stored.value[field] }
-                    if (stored.value.ttsMode !== baseline.shell.ttsMode) patch.ttsMode = stored.value.ttsMode
-                    for (const key of activeSpeechFields(stored.value.ttsMode)) {
-                        if (key === field) continue
-                        if (characterDetailFieldJson(resident, key) !== characterDetailFieldJson(baseline.shell, key)) {
-                            throw new WindowedConversationRequiresCompatibilityError('speech provider settings changed locally')
-                        }
+                    if (storedMode) patch.ttsMode = stored.value.ttsMode
+                    for (const key of activeSpeechFields(storedMode ? stored.value.ttsMode : resident.ttsMode)) {
+                        // A setting edited here stays and is saved over the stored one.
+                        if (key === field ||
+                            characterDetailFieldJson(resident, key) !== characterDetailFieldJson(baseline.shell, key)) continue
                         Object.assign(patch, { [key]: stored.value[key] })
                     }
                     applyCharacterDetailPatch(resident, safeStructuredClone(patch))
@@ -5067,9 +5062,15 @@ export class SaveCoordinator {
                     }
                     throw new WindowedFlushReplan()
                 }
-                Object.assign(projectedShell, { [field]: value })
-                if (activationCharacter) Object.assign(activationCharacter, { [field]: value })
-                else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, field]), type: 'set', value })
+            }
+            const edits = diffFields(['character', authority.characterId], projectedShell, current.shell, separatelyProjectedFields)
+            for (const edit of edits) {
+                const [, , field] = JSON.parse(edit.key) as string[]
+                const patch = { [field]: edit.type === 'set' ? edit.value : undefined } as CharacterDetailPatch
+                applyCharacterDetailPatch(projectedShell, patch)
+                // Merge into a pending detail replacement, which derives its field units below.
+                if (activationCharacter) applyCharacterDetailPatch(activationCharacter, patch)
+                else unitMutations.push(edit)
             }
             const id = authority.conversationId
             const index = projectedShell.chats.findIndex(chat => chat.id === id)
@@ -6012,7 +6013,7 @@ export class SaveCoordinator {
         return result
     }
 
-    private async commitRoutine(input: WorkingSetCommit, replanWindowed = false): Promise<{ revision: DataRevision }> {
+    private async commitRoutine(input: WorkingSetCommit, replanWindowed = false, holdNativeConflict = replanWindowed): Promise<{ revision: DataRevision }> {
         const captured = canonicalClone(input)
         const replacedChange = replacedRecordChange(captured)
         while (true) {
@@ -6020,7 +6021,7 @@ export class SaveCoordinator {
                 if (!(error instanceof RevisionConflictError)) throw error
                 if (error.actualRevision <= captured.expectedRevision) throw error
                 // Resending past a guarded target's commit would advance the working set without adopting it.
-                if (replanWindowed) await this.holdNativeGenerationConflict(captured.expectedRevision, error.actualRevision)
+                if (holdNativeConflict) await this.holdNativeGenerationConflict(captured.expectedRevision, error.actualRevision)
                 const complete = replanWindowed && this.dependencies.getCompleteGenerationOwner?.()
                 // The complete output owner rebases its own rows. Other replaced records retain their preconditions.
                 const replaced = complete && replacedChange ? (key: ContentChangeKey) =>
