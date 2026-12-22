@@ -228,7 +228,8 @@ fn prepare_case(case: &Value) -> Value {
 #[test]
 fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let data = database(&json!({}));
-    let (_directory, mut store, intent) = stored(&data);
+    let (_directory, mut store, mut intent) = stored(&data);
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"token":"synthetic"}));
     let root = store.read_root(None).unwrap().value;
     let preset = store.read_preset("preset-a", None).unwrap().unwrap().value;
     let character = store.read_character("character", None).unwrap().unwrap().value;
@@ -243,6 +244,13 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
     assert_eq!(prepared.last_memory, Some(Some(json!("NewChat"))));
+    // A page that reported its plugins needs no stored copy of them.
+    let mut host = lore_host();
+    host.plugins = Some(Default::default());
+    intent.host = Some(host);
+    let mut without_plugins = root.clone();
+    without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
+    assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     assert_eq!(store.read_root(None).unwrap().value, root);
     assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
