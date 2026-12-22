@@ -1607,9 +1607,8 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let mut database = buffered_oracle_database(first, result, &server.origin);
         // A multiline result keeps the same choices even when their script is banned on single replies.
         if id == "buffered-two-choices" { database["banCharacterset"] = json!(["Latin"]); }
-        // A missing choice must not advertise a Continue over the previous user row.
-        if id == "buffered-no-choices" { database["autoContinueMinTokens"] = json!(100); }
         let mut harness = setup_database(database);
+        let before = harness.messages();
         let hooks = result["hooks"].as_array();
         if hooks.is_some() { harness = plugin_editoutput::sampled(harness, 1, 0); }
         else { harness.intent.host = Some(output_host(false)); }
@@ -1633,7 +1632,7 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
             assert_eq!(json!(speech), result["speech"], "{id}");
             execution
         } else { finish(harness.execute(ready)).await };
-        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+        assert_eq!(phase(&execution), if choices.is_empty() { Phase::Failed } else { Phase::Completed }, "{id}: {execution:?}");
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{id}");
         let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -1643,57 +1642,14 @@ async fn direct_openai_multiple_choices_store_the_typescript_response_variants()
         let persisted = reopened.read_conversation("character", "conversation", None).unwrap().unwrap();
         assert_eq!(persisted.value["message"], json!(rows), "{id}");
         if choices.is_empty() {
-            assert!(execution.output.is_none(), "{id}: {execution:?}");
-            assert!(spoken.lock().unwrap().is_empty(), "{id}");
-            assert_eq!(rows.len(), harness.message_count, "{id}");
-            let settled = execution.result.as_ref().unwrap();
-            assert_eq!(settled.follow_up, None, "{id}");
-            let status = service::owner_status(&reopened, &settled.ticket).unwrap();
-            assert_eq!(status.status.follow_up, None, "{id}");
-            assert_eq!((status.status.phase, status.output), (Phase::Completed, OutputState::EmptyChoices), "{id}");
-            let mut saved = json!({"messages": rows, "scriptstate": persisted.value["scriptstate"]});
-            if let Some(timing) = saved["messages"].as_array_mut().unwrap().last_mut()
-                .and_then(|row| row.pointer_mut("/generationInfo/stageTiming")) {
-                for key in ["stage3", "stage4"] {
-                    assert!(timing[key].is_u64(), "{id}: {key}");
-                    timing[key] = json!("{measured}");
-                }
-            }
-            assert_eq!(saved, result["history"], "{id}");
+            assert_eq!(rows, before, "{id}");
+            let diagnostic = execution.diagnostic.unwrap();
+            assert_eq!(String::from_utf16_lossy(&diagnostic.message.unwrap()), result["alert"], "{id}");
         } else {
             assert_eq!(rows.len(), harness.message_count + 1, "{id}");
             assert_eq!(multigen_row(rows.last().unwrap()), result["row"], "{id}");
         }
     }
-
-    // The output trigger still runs on an empty choice list. A later failed match keeps the earlier description.
-    let case = oracle["cases"].as_array().unwrap().iter().find(|case| case["id"] == "buffered-no-choices-trigger").unwrap();
-    let server = serve(vec![Reply::Respond { status: "200 OK", body: br#"{"choices":[]}"#.to_vec() }]).await;
-    let mut database = buffered_oracle_database(first, &case["result"], &server.origin);
-    let character = &mut database["characters"][0];
-    character["lowLevelAccess"] = json!(true);
-    character["triggerscript"][0]["effect"] = json!([
-        {"type":"v2SetCharacterDesc","valueType":"value","value":"Kept description.","indent":0},
-        {"type":"extractRegex","value":"no match","regex":"^only$","flags":"","result":"$0","inputVar":"missing"}
-    ]);
-    let mut harness = setup_database(database);
-    harness.intent.host = Some(output_host(false));
-    let mut ready = harness.ready().await;
-    ready.set_openai_direct_test_url(format!("{}/v1/chat/completions", server.origin));
-    let ticket = ready.ticket().clone();
-    let before = harness.messages();
-    let execution = finish(harness.execute(ready)).await;
-    let reopened = PersistentStore::open(harness.directory.path()).unwrap();
-    assert_eq!(reopened.read_character("character", None).unwrap().unwrap().value["desc"], "Kept description.",
-        "empty choices must keep writes before the trigger failed");
-    assert_eq!(reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"], json!(before));
-    let status = service::owner_status(&reopened, &ticket).unwrap();
-    assert_eq!((status.status.phase, status.output), (Phase::Failed, OutputState::EmptyChoices));
-    assert_eq!(status.failure, failure("invalid", Some("trigger-extract-null"), Some("output")));
-    let evidence = reopened.generation_effects_evidence(&ticket).unwrap().unwrap();
-    assert!(evidence.affected_unit_keys.iter().any(|key| key == r#"["character","character","desc"]"#));
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -2803,7 +2759,7 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
         "character":{"customscript":[output_rule("^Raw", "{{screenwidth}}x{{screenheight}} {{metadata::language}} {{triggerid}}")]}}));
     harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
         screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-        trigger_id: Some("reply-click".into()), locale_formats: None,
+        trigger_id: Some("reply-click".into()),
     });
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
@@ -3700,10 +3656,8 @@ async fn bedrock_reserved_send_matches_the_typescript_oracle() {
         let mut ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
         ready.set_bedrock_test_origin(&server.origin, now_ms);
         let registry = crate::native_mcp::McpOwner::default();
-        let previous = registry.order(&["internal:dice".into(), "internal:risuai".into()], &[]);
         ready.attach_tools(registry.clone());
         let execution = finish(harness.execute(ready)).await;
-        assert_eq!(registry.order(&["internal:risuai".into(), "internal:dice".into()], &[]), previous, "{id}");
         let requests = server.requests();
         assert_eq!(requests.len(), count, "{id}: {execution:?}");
         assert!(!driven.holds_request(), "{id}: registered a Bedrock keep-alive");
@@ -3876,7 +3830,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
-        ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();
@@ -4095,19 +4048,19 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_owner_oracle() 
 }
 
 #[tokio::test]
-async fn buffered_anthropic_extracts_the_literal_schema_key_from_the_bound_preset() {
+async fn buffered_anthropic_extracts_the_key_of_the_bound_preset() {
     use super::anthropic_transport::tests::completion;
 
     let captured: Value = serde_json::from_slice(ANTHROPIC_CAPTURE).unwrap();
     let baseline = &captured["cases"][1]["result"];
-    let response = r#"{"answer":"Extracted answer.","":"Empty key selected."}"#;
+    let response = r#"{"answer":"Extracted answer.","other":"Another value."}"#;
     for (enabled, extract, format, output) in [
-        (true, Some("enable extraction"), Some("answer"), "Extracted answer."),
-        (true, Some("enable extraction"), Some("{{getvar::field}}"), "Extracted answer."),
-        (true, Some("enable extraction"), None, "Empty key selected."),
+        (true, Some("answer"), Some("other"), "Extracted answer."),
+        (true, Some("{{getvar::field}}"), Some("other"), "Extracted answer."),
+        (true, Some("answer"), None, "Extracted answer."),
         (true, Some(""), Some("answer"), response),
         (true, None, Some("answer"), response),
-        (false, Some("enable extraction"), Some("answer"), response),
+        (false, Some("answer"), Some("answer"), response),
     ] {
         let server = serve(vec![Reply::Respond { status: "200 OK", body: completion(response).to_string().into_bytes() }]).await;
         let mut database = buffered_oracle_database(&captured["cases"][0]["result"], baseline, &server.origin);
@@ -4342,7 +4295,7 @@ async fn request_trigger_reads_the_captured_click_but_output_trigger_has_no_id()
         ]}}));
         harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
             screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-            trigger_id: click.map(String::from), locale_formats: None,
+            trigger_id: click.map(String::from),
         });
         let ready = harness.ready().await;
         let execution = finish(harness.execute(ready)).await;
@@ -5367,33 +5320,34 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    let reason = "cbs.screenwidth";
-    let server = serve(Vec::new()).await;
-    let text = "a".repeat(40);
-    let mut harness = output_harness(&server.origin, &json!({
-        "character":{"customscript":[
-            {"type":"editprocess","in":"WRITE:","out":"STORED:"},
-            {"type":"editprocess","in":"STORED:","out":"@@inject"},
-            {"type":"editprocess","in":"^a+$","out":"{{screenwidth}}"}],
-            "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
-                {"type":"impersonate","role":"user","value":"WRITE:tail"}]}]},
-        "messages":[{"role":"user","chatId":"first","data":"WRITE:first"},
-            {"role":"char","chatId":"failed","data":format!("WRITE:{text}")}]
-    }));
-    let mut expected = harness.messages();
-    let ticket = harness.reserve();
-    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected {reason}") };
-    assert_eq!(error, PreparationError::Unsupported(reason.into()));
-    assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
-    expected[0]["data"] = json!("STORED:first");
-    expected[1]["data"] = json!(format!("STORED:{text}"));
-    let saved = harness.messages();
-    assert_eq!(saved.len(), expected.len() + 1);
-    assert_eq!(&saved[..expected.len()], expected.as_slice(), "injection before {reason} in the same row");
-    assert_eq!(saved.last().unwrap()["data"], "WRITE:tail");
-    assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == Phase::Failed));
-    assert_eq!(harness.messages(), saved);
-    assert!(server.requests().is_empty());
+    for (reason, pattern, replacement) in [("regex.limit", "(a+)+b", "x"), ("cbs.screenwidth", "^a+$", "{{screenwidth}}")] {
+        let server = serve(Vec::new()).await;
+        let text = "a".repeat(40);
+        let mut harness = output_harness(&server.origin, &json!({
+            "character":{"customscript":[
+                {"type":"editprocess","in":"WRITE:","out":"STORED:"},
+                {"type":"editprocess","in":"STORED:","out":"@@inject"},
+                {"type":"editprocess","in":pattern,"out":replacement}],
+                "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
+                    {"type":"impersonate","role":"user","value":"WRITE:tail"}]}]},
+            "messages":[{"role":"user","chatId":"first","data":"WRITE:first"},
+                {"role":"char","chatId":"failed","data":format!("WRITE:{text}")}]
+        }));
+        let mut expected = harness.messages();
+        let ticket = harness.reserve();
+        let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected {reason}") };
+        assert_eq!(error, PreparationError::Unsupported(reason.into()));
+        assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
+        expected[0]["data"] = json!("STORED:first");
+        expected[1]["data"] = json!(format!("STORED:{text}"));
+        let saved = harness.messages();
+        assert_eq!(saved.len(), expected.len() + 1);
+        assert_eq!(&saved[..expected.len()], expected.as_slice(), "injection before {reason} in the same row");
+        assert_eq!(saved.last().unwrap()["data"], "WRITE:tail");
+        assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == Phase::Failed));
+        assert_eq!(harness.messages(), saved);
+        assert!(server.requests().is_empty());
+    }
 }
 
 fn is_code<T>(result: &StoreResult<T>, code: &str) -> bool {
@@ -6138,7 +6092,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 39);
 }
 
 #[tokio::test]
@@ -6329,14 +6283,6 @@ fn output_host(excluded: bool) -> super::cbs::HostCapture {
         .with_regex_excluded(excluded)
 }
 
-// What a page captures for the CBS of a reply, model metadata included.
-fn page_cbs() -> crate::cbs_records::CbsHost {
-    crate::cbs_records::CbsHost {
-        screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "en".into(), browser_language: "en-US".into(),
-        trigger_id: None, locale_formats: None,
-    }
-}
-
 fn output_records(store: &PersistentStore) -> Value {
     let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
@@ -6383,7 +6329,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 29);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6402,7 +6348,6 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
-        harness.intent.host.as_mut().unwrap().cbs = Some(page_cbs());
         let notices = Arc::new(Mutex::new(Vec::new()));
         if case["id"] == "output-lua-listener-error-prefix" {
             let observed = Arc::clone(&notices);
@@ -6449,13 +6394,6 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         if case["id"] == "output-trigger-v2-regex-errors" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "preserve":"value", "$absent":"No match: ", "$invalid":"0", "$unchanged":"Keep me"
-            }), "{}", case["id"]);
-        }
-        if case["id"] == "output-trigger-cbs-forms" {
-            let messages = harness.messages();
-            let rows = format!("{} seed {}", messages.len() - 1, messages[0]["data"].as_str().unwrap());
-            assert_eq!(harness.conversation()["scriptstate"], json!({
-                "$mood":"calm", "$name":"picked", "$picked":"seed for Synthetic user", "$rows":rows
             }), "{}", case["id"]);
         }
         if case["id"] == "output-lua-listener-order" {
@@ -6747,7 +6685,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 41);
+    assert_eq!(scoped.len(), 40);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6770,7 +6708,6 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         database["ollamaURL"] = json!(server.origin);
         let mut harness = setup_database(database);
         harness.intent.host = Some(output_host(case.id == "output-excluded"));
-        harness.intent.host.as_mut().unwrap().cbs = Some(page_cbs());
         let page = (case.id == "output-trigger-select-image").then(|| {
             harness.intent.host.as_mut().unwrap().page_calls = true;
             Arc::new(HostPort::for_page(Arc::default()))
@@ -6890,7 +6827,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 41);
+    assert_eq!(compared, 40);
 }
 
 #[test]
@@ -7423,12 +7360,12 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
     ]}]});
     let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
     let structural = "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'char') return value end)";
-    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (structural, false)] {
+    for code in [listener, trigger, structural] {
         let release = Arc::new(Notify::new());
-        let choices = if empty { json!([]) } else { json!([
+        let choices = json!([
             {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
             {"index":1,"message":{"role":"assistant","content":"Second."}}
-        ]) };
+        ]);
         let response = Reply::Respond { status: "200 OK", body: json!({"choices":choices}).to_string().into_bytes() };
         let server = serve(vec![gated(&release, response)]).await;
         let mut root = json!({"genTime":2,"openAIKey":"synthetic-key"});
@@ -7457,11 +7394,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         assert_eq!(requests.len(), 1);
         assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["n"], 2);
         let rows = harness.messages();
-        if empty {
-            assert_eq!((phase(&execution), harness.evidence(&ticket).output), (Phase::Completed, OutputState::EmptyChoices));
-            assert_eq!(rows.len(), harness.message_count);
-            assert!(harness.conversation()["scriptstate"].get("$seen").is_none());
-        } else if code == listener {
+        if code == listener {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             assert_eq!(harness.conversation()["scriptstate"]["$seen"], "Second.");
             let row = &rows[harness.message_count];
@@ -7510,6 +7443,32 @@ async fn plugin_records_changed_after_reservation_do_not_reject_the_captured_sen
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
     assert_output_row(&harness, &ticket, &execution, "Synthetic response.");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn editoutput_keeps_the_reply_when_dynamic_assets_lost_their_search() {
+    let release = Arc::new(Notify::new());
+    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
+    // The first script is enabled during dispatch, so the send retained no search adapter.
+    let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}},
+        "root":{"dynamicAssets":true,"hypaModel":"custom","hypaCustomSettings":{"url":server.origin,"model":"synthetic-embedding","key":""}},
+        "character":{"additionalAssets":[["Night","assets/night.png","png"]]}}));
+    let ready = harness.ready().await;
+    let ticket = ready.ticket().clone();
+    let task = harness.execute(ready);
+    server.seen().await;
+    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
+    preset["regex"] = json!([output_rule("absent", "safe")]);
+    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
+    release.notify_one();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Failed);
+    let rows = harness.messages();
+    assert_eq!(rows.len(), harness.message_count + 1, "missing paid reply for regex.dynamicAssets");
+    assert_eq!(rows[harness.message_count]["data"], "seed");
+    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.dynamicAssets"), Some("output")));
+    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -8012,7 +7971,7 @@ async fn send_inlay_preview_close_interrupts_the_pending_hydration() {
     use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
     let messages = json!([{"role":"user","chatId":"ask","data":"Look {{inlay::photo}}"}]);
     let mut harness = setup("http://127.0.0.1:9", json!({}), Some(messages));
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, false).unwrap();
     let port = Arc::new(HostPort::default());
     let started = Arc::new(Notify::new());
     let cancelled = Arc::new(AtomicBool::new(false));

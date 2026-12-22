@@ -175,8 +175,6 @@ impl OwnerHost {
         self
     }
 
-    pub(super) fn regex_notice(&self) -> Option<Arc<dyn Fn() + Send + Sync>> { self.regex_notice.clone() }
-
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
         self

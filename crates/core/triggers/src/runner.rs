@@ -357,7 +357,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             None => Var { value: Value::Undefined, id: 0 },
         });
         let commands = reachable(&program, |op| matches!(op, Op::Command { .. }));
-        let own = Records::new(&self.input, reachable(&program, records), commands, budget)?;
+        let own = Records::new(&self.input, reachable(&program, records), commands || reachable(&program, |op| matches!(op, Op::Lua { .. })), budget)?;
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
             current_id, queue: Vec::new(), shown };
         self.running = Some(Running { mode, manual_name: request.manual_name, program, top, temp_vars: request.temp_vars,
@@ -953,29 +953,31 @@ struct Frame {
 
 /// An invocation's `char`, the structured clone `runTrigger` makes of its caller's (`cloneTriggerCharacter`,
 /// `src/ts/process/triggers.ts:1089-1098`, `:1197-1199`). Commands also need the invocation's description to restore
-/// after parsing their arguments against the stored character.
+/// after parsing their arguments against the stored character, and a Lua call writes the description of its caller's copy.
 struct Records {
     lore: Value,
     desc: Value,
     note: Value,
     /// Tells the invocations apart for [`Stored::lore_owner`].
     id: u64,
-    /// The invocation wrote `desc` or `globalLore`, which its CBS read from then on.
-    wrote: bool,
+    /// The invocation wrote `desc`, which its CBS read from then on.
+    wrote_desc: bool,
+    /// The same of `globalLore`.
+    wrote_lore: bool,
 }
 
 impl Records {
-    fn new(input: &TriggerInput, copy: bool, commands: bool, budget: &Budget) -> Result<Self, StageError> {
-        let desc = if copy || commands { copy_value(&input.desc, budget)? } else { Value::Undefined };
-        if !copy { return Ok(Self { lore: Value::Undefined, desc, note: Value::Undefined, id: 0, wrote: false }); }
+    fn new(input: &TriggerInput, copy: bool, copy_desc: bool, budget: &Budget) -> Result<Self, StageError> {
+        let desc = if copy || copy_desc { copy_value(&input.desc, budget)? } else { Value::Undefined };
+        if !copy { return Ok(Self { lore: Value::Undefined, desc, note: Value::Undefined, id: 0, wrote_desc: false, wrote_lore: false }); }
         Ok(Self { lore: copy_value(&input.global_lore, budget)?, desc,
-            note: copy_value(&input.replace_global_note, budget)?, id: 0, wrote: false })
+            note: copy_value(&input.replace_global_note, budget)?, id: 0, wrote_desc: false, wrote_lore: false })
     }
 
     /// The copy a called trigger starts from.
     fn called(&self, id: u64, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { lore: copy_value(&self.lore, budget)?, desc: copy_value(&self.desc, budget)?, note: copy_value(&self.note, budget)?,
-            id, wrote: false })
+            id, wrote_desc: false, wrote_lore: false })
     }
 }
 
@@ -1235,22 +1237,32 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         Ok(())
     }
 
-    /// Feeds the processor `desc` and `globalLore` of `records`, which its CBS reads, without recording a write.
-    fn read_records(&mut self, records: &Records) -> Result<(), StageError> {
+    /// Feeds the processor the fields of `records` that `nested` wrote, which its CBS reads, without recording a write.
+    fn read_records(&mut self, records: &Records, nested: &Records) -> Result<(), StageError> {
         self.sync()?;
         let budget = self.budget;
-        for (field, value) in [("desc", &records.desc), ("globalLore", &records.lore)] {
+        for (wrote, field, value) in [(nested.wrote_desc, "desc", &records.desc), (nested.wrote_lore, "globalLore", &records.lore)] {
+            if !wrote { continue; }
             let effect = Effect::CharacterValue { field: literal(field, budget)?, value: copy_value(value, budget)? };
             self.processor.apply(&effect, budget)?;
         }
         Ok(())
     }
 
+    /// Writes `desc` to the invocation's copy of the character and to the stored character, by `effect`.
+    fn store_desc(&mut self, frame: &mut Frame, desc: Value, effect: Effect) -> Result<(), StageError> {
+        frame.records.desc = desc;
+        frame.records.wrote_desc = true;
+        // A nested invocation changes the stored description but leaves its caller's clone alone.
+        self.stored.command_desc = if self.stored.commands && frame.records.id != 0 { Some(effect.copy(self.budget)?) } else { None };
+        self.emit(effect)
+    }
+
     /// `owner.character.globalLore = char.globalLore` and `setCharacterByIndex`: the stored character holds the
     /// invocation's array from then on.
     fn store_lore(&mut self, frame: &mut Frame) -> Result<(), StageError> {
         let value = copy_value(&frame.records.lore, self.budget)?;
-        frame.records.wrote = true;
+        frame.records.wrote_lore = true;
         self.stored.lore_owner = Some(frame.records.id);
         self.emit(Effect::CharacterValue { field: literal("globalLore", self.budget)?, value })
     }
@@ -1412,12 +1424,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             Op::SetDesc { value } => {
                 let value = self.src(frame, value)?.value;
-                frame.records.desc = copy_value(&value, budget)?;
-                frame.records.wrote = true;
-                let effect = Effect::CharacterValue { field: literal("desc", budget)?, value };
-                // A nested invocation changes the stored description but leaves its caller's clone alone.
-                self.stored.command_desc = if self.stored.commands && frame.records.id != 0 { Some(effect.copy(budget)?) } else { None };
-                self.emit(effect)?;
+                let written = copy_value(&value, budget)?;
+                self.store_desc(frame, written, Effect::CharacterValue { field: literal("desc", budget)?, value })?;
             }
             Op::GetPersona { output } => {
                 // `(db.personaPrompt ?? '') || (db.personas[db.selectedPersona]?.personaPrompt ?? '')`.
@@ -1687,13 +1695,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 }
                 effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if (!self.buffered_output || self.record_writes) && lua_record(&effect) => {
                     // CBS reads the selected name and greeting directly. Only description reads the invocation's clone.
-                    if matches!(&effect, Effect::CharacterField { field, .. } if field.equals_ascii(b"desc")) {
-                        self.sync()?;
-                        if self.stored.commands { self.stored.command_desc = Some(effect.copy(self.budget)?); }
-                        self.effects.push(effect);
-                        self.applied += 1;
-                    } else {
-                        self.emit(effect)?;
+                    let desc = match &effect {
+                        Effect::CharacterField { field, value } if field.equals_ascii(b"desc") => Some(Value::Text(value.copy(self.budget)?)),
+                        _ => None,
+                    };
+                    match desc {
+                        Some(desc) => self.store_desc(frame, desc, effect)?,
+                        None => self.emit(effect)?,
                     }
                 }
                 _ => return Err(unsupported("trigger-lua-effect")),
@@ -2022,7 +2030,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             parent.frame.stop = done.frame.stop;
             // The caller's CBS reads its own copy again.
-            if done.frame.records.wrote { self.read_records(&parent.frame.records)?; }
+            if done.frame.records.wrote_desc || done.frame.records.wrote_lore { self.read_records(&parent.frame.records, &done.frame.records)?; }
         }
     }
 

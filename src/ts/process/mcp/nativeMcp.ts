@@ -15,6 +15,9 @@ type CallReply =
     | { state: 'notStarted' }
     | { state: 'gone' }
 
+/** A server whose tools a native message goes without. `retryMs`: how long the messages after it do so too. */
+export type NativeOutage = { entry: string, error: string, retryMs: number }
+
 type PageRequest =
     | { kind: 'approveStdio', id: number, entry: string }
     | { kind: 'openUrl', id: number, url: string }
@@ -23,7 +26,7 @@ type PageRequest =
     | { kind: 'storeGoogleSearch', id: number, loadId: number, key: string, engine: string }
     | { kind: 'loadRefresh', id: number, entry: string }
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
-    | { kind: 'unhandled', id: number, error: string }
+    | { kind: 'outages', id: number, failed: NativeOutage[], working: string[] }
 
 type PageBatch = { state: 'requests', requests: PageRequest[], through: number } | { state: 'idle' } | { state: 'closed' }
 
@@ -51,13 +54,11 @@ let consumer: string | undefined
 let after = 0
 let serving: Promise<void> | undefined
 
-// A native Send can ask to take over while the page's spawn is still pending.
-export const pageStdio = new Map<string, { ready: Promise<void>, handoff: AbortController, stop: () => Promise<void> }>()
+// How to stop each local server the page runs. A native Send can ask to take over while the page's spawn is still pending.
+export const pageStdio = new Map<string, () => Promise<void>>()
 
 export async function releasePageStdio(entry: string) {
-    const local = pageStdio.get(entry)
-    local?.handoff.abort()
-    await local?.stop()
+    await pageStdio.get(entry)?.()
 }
 
 // Send can start a client without ever putting it in the page's client map.
@@ -73,6 +74,11 @@ export async function releaseNativeStdio(): Promise<void> {
         }
         approvedStdio.delete(entry)
     }
+}
+
+/** Ends the native owner's start of a local server. */
+export function closeNativeStdio(entry: string): void {
+    invoke('native_mcp_close', { entry }).catch(error => console.error('MCP: close failed', error))
 }
 
 type PageSession = {
@@ -158,18 +164,23 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
         case 'loadRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
             if (page.closed) return
-            const record = DBState.db.authRefreshes.find(refresh => refresh.url === request.entry)
+            const record = DBState.db.authRefreshes.findLast(refresh => refresh.url === request.entry)
             return answer(record === undefined ? null : JSON.stringify(record))
         }
         case 'storeRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
             if (page.closed) return
-            DBState.db.authRefreshes.push({ url: request.entry, ...request.record } as (typeof DBState.db.authRefreshes)[number])
+            DBState.db.authRefreshes = [
+                ...DBState.db.authRefreshes.filter(refresh => refresh.url !== request.entry),
+                { url: request.entry, ...request.record } as (typeof DBState.db.authRefreshes)[number],
+            ]
             return
         }
-        case 'unhandled':
-            void Promise.reject(thrown(request.error))
+        case 'outages': {
+            const { noteNativeOutages } = await import('./mcp')
+            if (!page.closed) noteNativeOutages(request.failed, request.working)
             return
+        }
     }
 }
 
@@ -191,7 +202,7 @@ async function pumpPage(): Promise<void> {
     }
 }
 
-/** Serves the browser, input prompts, Google Search settings and refresh records the native MCP clients ask this page for. */
+/** Serves what the native MCP clients ask this page for: the browser, input prompts, Google Search settings, refresh records and the notice of servers a message goes without. */
 export function serveNativeMcpPage(): void {
     serving ??= pumpPage()
         .catch(error => console.error('MCP: page requests stopped', error))
@@ -211,18 +222,18 @@ async function openStdio(entry: string) {
 /** One entry's native client, with the methods `MCPClient` offers the rest of the app. */
 export class NativeMCPClient {
     serverInfo: ServerInfo
-    private destroys = 0
+    /** Whether the handshake may ask the user to log in. */
+    mayLogin = false
+    private destroyed = false
 
     constructor(private readonly entry: string, private readonly url: string, private instance: number) {}
 
     private async run(call: (instance: number) => Promise<CallReply>, tool = false): Promise<unknown> {
-        const destroys = this.destroys
+        if (this.destroyed) throw new Error('MCP client stopped')
         let reply = await call(this.instance)
         if (reply.state === 'gone' || reply.state === 'notStarted') {
-            // A call that destroy() cut off never settles, as in TypeScript, where destroy() aborts the stream it waits on.
-            if (this.destroys !== destroys) return await new Promise<never>(() => {})
             // A submitted tool may already have run even if its client stopped before answering.
-            if ((tool || !this.url) && reply.state === 'gone') throw new Error('MCP client stopped')
+            if (this.destroyed || ((tool || !this.url) && reply.state === 'gone')) throw new Error('MCP client stopped')
             const opened = this.url
                 ? await invoke<Opened>('native_mcp_open', { entry: this.entry, url: this.url })
                 : await openStdio(this.entry)
@@ -241,7 +252,7 @@ export class NativeMCPClient {
     }
 
     async checkHandshake(): Promise<ServerInfo> {
-        return await this.run(instance => invoke<CallReply>('native_mcp_connect', { instance })) as ServerInfo
+        return await this.run(instance => invoke<CallReply>('native_mcp_connect', { instance, login: this.mayLogin })) as ServerInfo
     }
 
     async getToolList(_dispatch?: unknown): Promise<MCPTool[]> {
@@ -250,11 +261,16 @@ export class NativeMCPClient {
 
     async callTool(toolName: string, args: any, _dispatch?: unknown): Promise<RPCToolCallContent[]> {
         const call = JSON.stringify({ name: toolName, arguments: args })
-        return await this.run(instance => invoke<CallReply>('native_mcp_call_tool', { instance, call }), true) as RPCToolCallContent[]
+        try {
+            return await this.run(instance => invoke<CallReply>('native_mcp_call_tool', { instance, call }), true) as RPCToolCallContent[]
+        } catch (error) {
+            // The model answers without the result of a server that stopped.
+            return [{ type: 'text', text: `Error calling ${toolName}: ${error}` }]
+        }
     }
 
     destroy(): void {
-        this.destroys += 1
+        this.destroyed = true
         invoke('native_mcp_close', { instance: this.instance }).catch(error => console.error('MCP: close failed', error))
     }
 }
@@ -269,24 +285,16 @@ export async function openRemoteMCP<T>(entry: string, url: string, makeClient: (
 }
 
 /** Only an explicit refusal skips an entry. Never fall back to a second launch on the page. */
-export async function openNativeStdioMCP(entry: string): Promise<NativeMCPClient | undefined> {
+export async function openNativeStdioMCP(entry: string): Promise<NativeMCPClient> {
     const opened = await openStdio(entry)
-    if (opened.state === 'denied') return
     if (opened.state === 'failed') throw new Error(opened.message)
-    if (opened.state !== 'opened') throw new Error('Failed to initialize stdio MCP: MCP client stopped')
+    if (opened.state !== 'opened') throw new Error('MCP client stopped')
     const client = new NativeMCPClient(entry, '', opened.instance)
     await client.checkHandshake()
     return client
 }
 
-/** Register the selection before opening any client. Send may change it while the page waits. */
-export function orderNativeMCPs(selected: string[], callOnly: string[]): Promise<string[]> {
-    return invoke<string[]>('native_mcp_order', { selected, callOnly })
-}
-
-export function applyNativeMCPOrder(clients: Record<string, unknown>, order: string[]): void {
-    const ordered = [...order.filter(key => Object.hasOwn(clients, key)), ...Object.keys(clients).filter(key => !order.includes(key))]
-    const values = ordered.map(key => clients[key])
-    for (const key of ordered) delete clients[key]
-    ordered.forEach((key, index) => { clients[key] = values[index] })
+/** Register the selection before opening any client. The native owner ends the clients that are not in it. */
+export async function selectNativeMCPs(selected: string[]): Promise<void> {
+    await invoke('native_mcp_order', { selected })
 }

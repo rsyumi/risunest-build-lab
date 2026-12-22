@@ -1,13 +1,13 @@
 //! `strongBan` (`src/ts/tokenizer.ts`): the logit bias that bans a word together with the tokens it forms next to
 //! punctuation.
 //!
-//! TS caches the result in `localStorage` under [`cache_key`], a key that names neither the tokenizer nor the bias it
-//! started from, so a bias computed under one tokenizer is returned under every other. [`StrongBan`] accepts the
-//! cached entry for host replay. Native generation uses [`local_ids`] with the active prompt tokenizer.
+//! TS keeps the banned tokens and the tokenizer they were computed for in `localStorage` under [`cache_key`], and
+//! computes them again under another tokenizer. [`StrongBan`] accepts the kept entry for host replay. Native generation
+//! uses [`local_ids`] with the active prompt tokenizer.
 
 use super::encode::Encoder;
 use risunest_ir::stage::{HostReply, StageError, Step};
-use risunest_ir::{json, num, Budget, Text, TextBuilder, Value};
+use risunest_ir::{json, num, Budget, OwnedVec, Text, TextBuilder, Value};
 use std::borrow::Cow;
 
 /// `banChars`, iterated by code point.
@@ -27,15 +27,27 @@ pub fn cache_key(data: &Text, budget: &Budget) -> Result<Text, StageError> {
 /// What one `strongBan` call returns and stores.
 #[derive(Debug)]
 pub struct BanResult {
-    /// The parsed cached bias, or the given bias with every banned ID set to -100.
+    /// The given bias with every banned ID set to -100.
     pub bias: Value,
-    /// `JSON.stringify(bias)`, which TS stores under [`cache_key`]; `None` when it returned the cached bias.
+    /// `JSON.stringify({tokenizer, tokens})`, which TS stores under [`cache_key`]; `None` when it used the kept tokens.
     pub store: Option<Text>,
 }
 
 struct Run {
     inputs: BanInputs,
     bias: Value,
+    tokenizer: Text,
+    // The `Set` of banned IDs in the order they were found.
+    tokens: Vec<f64>,
+}
+
+/// `bias[token] = -100` for a token of a kept entry, which `JSON.parse` can make any value.
+fn property(token: &Value, budget: &Budget) -> Result<Text, StageError> {
+    match token {
+        Value::Number(id) => Ok(num::number_to_text(*id, budget)?),
+        Value::Text(id) => Ok(id.copy(budget)?),
+        _ => Err(StageError::Unsupported(Cow::Borrowed("strong-ban-cache-token"))),
+    }
 }
 
 struct BanInputs {
@@ -105,7 +117,18 @@ impl Run {
     fn record(&mut self, ids: Vec<f64>, budget: &Budget) -> Result<(), StageError> {
         let Some(id) = self.inputs.banned(ids.first().copied(), budget)? else { return Ok(()) };
         self.bias.define(num::number_to_text(id, budget)?, Value::Number(-100.0), budget)?;
+        budget.work(self.tokens.len())?;
+        if !self.tokens.iter().any(|token| *token == id || (token.is_nan() && id.is_nan())) { self.tokens.push(id); }
         Ok(())
+    }
+
+    fn kept(&self, budget: &Budget) -> Result<Text, StageError> {
+        let mut tokens = OwnedVec::new(budget)?;
+        for token in &self.tokens { tokens.push(Value::Number(*token))?; }
+        let mut kept = json::parse("{}", budget)?;
+        kept.define(Text::from_str("tokenizer", budget)?, Value::Text(self.tokenizer.copy(budget)?), budget)?;
+        kept.define(Text::from_str("tokens", budget)?, Value::Array(tokens), budget)?;
+        json::stringify(&kept, budget)?.ok_or(StageError::Invalid(Cow::Borrowed("strong-ban-store")))
     }
 }
 
@@ -140,22 +163,31 @@ impl StrongBan {
     pub fn new(encoder: Encoder) -> Self { Self { encoder, run: None } }
     pub fn into_encoder(self) -> Encoder { self.encoder }
 
-    /// `cached` is `localStorage.getItem(cache_key(data))`; TS returns its parsed value whenever it is nonempty.
+    /// `tokenizer` names the active tokenizer as TS spells it, and `cached` is `localStorage.getItem(cache_key(data))`,
+    /// whose tokens count for that tokenizer only.
     /// The case alternates map with Rust's root tables, where TS's `toLocaleUpperCase` and `toLocaleLowerCase` follow
     /// the WebView engine's tables and default locale. A `bias` that is not an object is declined as
     /// `strong-ban-bias`: TS writes the bans into an array as indices and, on a primitive, throws at the first ban.
-    pub fn start(&mut self, data: &Text, bias: Value, cached: Option<&Text>, budget: &Budget) -> Result<Step<BanResult>, StageError> {
+    pub fn start(&mut self, data: &Text, mut bias: Value, tokenizer: &Text, cached: Option<&Text>, budget: &Budget)
+        -> Result<Step<BanResult>, StageError> {
         if self.run.is_some() || self.encoder.is_pending() { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-busy"))); }
-        if let Some(cached) = cached.filter(|cached| cached.len_units() != 0) {
+        if !matches!(bias, Value::Object(_)) { return Err(StageError::Unsupported(Cow::Borrowed("strong-ban-bias"))); }
+        if let Some(cached) = cached {
             budget.work(cached.len_units())?;
             let source = String::from_utf16(&cached.units().collect::<Vec<_>>())
                 .map_err(|_| StageError::Unsupported(Cow::Borrowed("strong-ban-cache-utf16")))?;
-            return Ok(Step::Done(BanResult { bias: json::parse(&source, budget)?, store: None }));
+            let kept = json::parse(&source, budget)?;
+            if matches!(&kept, Value::Object(_)) && matches!(kept.get(b"tokenizer", budget)?, Some(Value::Text(kept)) if kept.equals(tokenizer)) {
+                if let Some(Value::Array(tokens)) = kept.get(b"tokens", budget)? {
+                    budget.work(tokens.as_slice().len())?;
+                    for token in tokens.as_slice() { bias.define(property(token, budget)?, Value::Number(-100.0), budget)?; }
+                    return Ok(Step::Done(BanResult { bias, store: None }));
+                }
+            }
         }
         // `data[0].toLocaleUpperCase()` throws a TypeError on the empty string.
         if data.len_units() == 0 { return Err(StageError::Invalid(Cow::Borrowed("strong-ban-text"))); }
-        if !matches!(bias, Value::Object(_)) { return Err(StageError::Unsupported(Cow::Borrowed("strong-ban-bias"))); }
-        self.run = Some(Run { inputs: BanInputs::new(data, budget)?, bias });
+        self.run = Some(Run { inputs: BanInputs::new(data, budget)?, bias, tokenizer: tokenizer.copy(budget)?, tokens: Vec::new() });
         let step = self.advance(budget);
         self.settle(step)
     }
@@ -185,7 +217,7 @@ impl StrongBan {
             }
         }
         let run = self.run.take().expect("strong ban run");
-        let store = json::stringify(&run.bias, budget)?.ok_or(StageError::Invalid(Cow::Borrowed("strong-ban-store")))?;
+        let store = run.kept(budget)?;
         Ok(Step::Done(BanResult { bias: run.bias, store: Some(store) }))
     }
 }
@@ -231,7 +263,8 @@ mod tests {
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
         let data = Text::from_str("\u{a7d3}i", &budget).unwrap();
         let mut ban = StrongBan::new(Encoder::new(TokenizerId::Plugin));
-        let mut step = ban.start(&data, json::parse("{}", &budget).unwrap(), None, &budget);
+        let tokenizer = Text::from_str("synthetic", &budget).unwrap();
+        let mut step = ban.start(&data, json::parse("{}", &budget).unwrap(), &tokenizer, None, &budget);
         let mut texts = Vec::new();
         while let Ok(Step::NeedsHost(HostRequest::PluginTokenizer { text })) = &step {
             texts.push(String::from_utf16_lossy(&text.units().collect::<Vec<_>>()));

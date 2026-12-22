@@ -259,7 +259,6 @@ pub(super) fn tools_failure(error: ToolsError) -> Failure {
         ToolsError::Budget(error) => transport::at(Stage::Request, error),
         ToolsError::Thrown(message) => Failure::Sdk { stage: Stage::Request, message },
         ToolsError::Page(detail) => http::diagnostic("plugin", Stage::Request, Some(detail), None, None),
-        ToolsError::Declined(_) => http::diagnostic("unsupported", Stage::Request, Some("tools-remote-url"), None, None),
         ToolsError::Protocol(name) => http::diagnostic("compat", Stage::Request, Some(name), None, None),
     }
 }
@@ -370,7 +369,8 @@ async fn drive_steps<M: ToolLoop + Send + ?Sized>(machine: &mut M, mut step: Ste
                 }
             }
             Step::CallTool(invocation) => {
-                session.records.attempted.store(true, Ordering::Relaxed);
+                // Without a client every name is unknown, and the request can still be sent again.
+                if session.tools.has_entries() { session.records.attempted.store(true, Ordering::Relaxed); }
                 let settled: Settled = session.tools.call(&invocation.name, &invocation.arguments, budget).await.map_err(|error| {
                     if matches!(error, ToolsError::Budget(Error::Cancelled)) {
                         context.cancel.cancel_as(session.tools.cancel_origin().unwrap_or(CancelOrigin::Owner));

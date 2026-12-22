@@ -824,7 +824,7 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent).unwrap();
+        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
         let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, (rows.len() - start) as i64, MAX_HISTORY_BYTES).unwrap();
@@ -927,8 +927,9 @@ fn hypa_v3_summary_keeps_covered_rows_for_active_schema_history_reads() {
         ("summary", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("fallback", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("extract", "gpt-5.4-pro", literal, first, 0),
-        ("claude-key", "claude-sonnet-4-6", first, "answer", 0),
-        ("claude-stream", "claude-sonnet-4-6", first, "answer", 4),
+        ("claude-key", "claude-sonnet-4-6", literal, first, 0),
+        ("claude-schema", "claude-sonnet-4-6", first, "answer", 4),
+        ("claude-stream", "claude-sonnet-4-6", literal, first, 4),
         ("raw-json", "gpt4o", literal, "answer", 4),
         ("no-structured-output", "gpt-5.4-pro", HISTORY_SCHEMA, "", 4),
         ("disabled", "gpt4o", HISTORY_SCHEMA, first, 4),
@@ -1708,7 +1709,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1717,7 +1718,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
 }
 
 #[test]

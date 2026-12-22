@@ -150,6 +150,15 @@ fn risu_access_tape(case: &Json) -> Json {
     json!(tape)
 }
 
+/// A recorded interceptor call of a nested request and what the page answers. The reply to a buffered chat or Claude request
+/// can ask for a tool, so that call can also return the edited original.
+pub(crate) fn body_intercepter(event: &Json) -> (Json, Json) {
+    let tool_round = matches!(event["mode"].as_str(), Some("openai_basic" | "anthropic_http"));
+    let kind = if tool_round { "toolRoundIntercepter" } else { "bodyIntercepter" };
+    let output = &event["output"];
+    (json!({"kind":kind,"label":event["mode"],"body":event["input"]}), if tool_round { json!({"replacement":output}) } else { output.clone() })
+}
+
 pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
     let consumer = uuid::Uuid::new_v4();
     let missing = json!([{"kind":"missing","output":case["result"]["result"]}]);
@@ -169,7 +178,11 @@ pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
         let mut expected = match event["kind"].as_str().unwrap() {
             "before" => json!({"kind":"replacerBeforeRequest", "mode":event["mode"], "messages":event["input"]}),
             "after" => json!({"kind":"replacerAfterRequest", "mode":event["mode"], "text":event["input"]}),
-            "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+            "body" => {
+                let (call, answer) = body_intercepter(event);
+                output = answer;
+                call
+            }
             "provider" => {
                 let mut argument = event["input"].clone();
                 assert_eq!(argument["mode"], "v3");
@@ -230,7 +243,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
-        "risu-access-not-offered",
+        "risu-access-not-offered", "tools-declared-chat", "tools-declared-direct", "tools-undeclared-claude", "tools-responses-search",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -300,6 +313,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             match &mut target.attempt {
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if id.starts_with("tools-") =>
+                    config.set_direct_test_url(format!("{}{}", server.origin, sent[0]["path"].as_str().unwrap())),
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if case["direct"] == true => {
                     let [request] = sent.as_slice() else { panic!("{id}: expected one direct OpenAI request") };
                     // The transport checks both the original URL and the loopback path against the selected format.
@@ -632,7 +647,6 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         "id":"xcustom:::chat","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
         "url":"https://custom.invalid/v1/chat/completions","key":"synthetic","params":"n=3\nn=5"}]});
     let cases = [
-        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
         ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
@@ -640,6 +654,20 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the schema", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -714,6 +742,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
     }
+
+    // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
+    let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
+        "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
+        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"cbs"}));
 }
 
 #[test]
@@ -895,6 +932,9 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
         ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
             "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
+        ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
+            "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
+            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
         ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
         ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
             Some(host(plugin_capture("provider"))), "memory-model"),
@@ -908,7 +948,7 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
         ("dynamic Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,
             "jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
-        ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}),
+        ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"answer","extractJson":"{{char}}"}),
             None, "jsonSchema"),
         ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
     ];
@@ -1046,8 +1086,7 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
         let settings = json!({
             "fallbackModels":{"memory":models}, "requestRetrys":1, "useStreaming":true,
             "textgenWebUIBlockingURL":format!("{}/api", server.origin), "mancerHeader":"synthetic-mancer",
-            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}",
-            "localStopStrings":["{{user}}:\\n","{{lastmessage}}","END"], "maxResponse":321, "temperature":80,
+            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}", "localStopStrings":[], "maxResponse":321, "temperature":80,
             "echoMessage":"Fallback summary.", "echoDelay":0
         });
         let (_directory, mut store, intent) = stored(&database(&records(&settings)));
@@ -1076,7 +1115,6 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
             assert_eq!(body["max_new_tokens"], 321);
             assert_eq!(body["truncation_length"], 94);
             assert_eq!(body["temperature"], 0.8);
-            assert_eq!(body["stopping_strings"], json!(["Synthetic user:\n"," Second question. ","END"]));
         }
         if fallback {
             assert_eq!(response, json!({"type":"success","model":"echo_model","result":"Fallback summary."}), "Mancer fallback");

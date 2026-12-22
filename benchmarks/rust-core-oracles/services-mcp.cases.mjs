@@ -4,11 +4,12 @@
 //
 // A case is a list of steps, each one thing the host or the peer does: start an operation on the client (`connect`,
 // `listTools`, `callTool`, `close`), answer request `n` (numbered in the order the client sends them) with its head, a
-// body chunk (text, or base64 bytes for a chunk that splits a UTF-8 sequence), its end or a failure, fire the `n`th
-// one-second wait, answer the `n`th prompt, answer the `n`th refresh token lookup, or write one line to the stdio
+// body chunk (text, or base64 bytes for a chunk that splits a UTF-8 sequence), its end or a failure, fire the `n`th wait
+// between two pings, answer the `n`th prompt, answer the `n`th refresh token lookup, or write one line to the stdio
 // server's standard output. The head and body of a request for a `data:` URL are what the data URL processor gives for
-// it. Ids the client draws are numbered: the `n`th draw is `uuid(n)`. `engine` lists the operations whose thrown message
-// is text of the JavaScript engine after its error name.
+// it. Ids the client draws are numbered: the `n`th draw is `uuid(n)`. An HTTP client may ask for a login unless its
+// `mayLogin` is false. `engine` lists the operations whose thrown message is text of the JavaScript engine after its
+// error name.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -52,6 +53,7 @@ const content = text => ({ content: [{ type: 'text', text }] })
 const connected = (op = 'c', info = serverInfo, session = []) => [
     start(op, 'connect'), ...answerJson(1, result(2, info), session), accepted(2),
 ]
+const connectedFrom = (request, id) => [start(`c${request}`, 'connect'), ...answerJson(request, result(id, serverInfo)), accepted(request + 1)]
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Streamable HTTP.
@@ -65,21 +67,15 @@ function streamable() {
             steps: [...connected(), start('again', 'connect')],
         },
         {
-            id: 'connect-concurrent-sends-two-initializes', client: { url: URL_ },
-            steps: [
-                start('a', 'connect'), start('b', 'connect'),
-                ...answerJson(2, result(3, { ...serverInfo, serverInfo: { name: 'Second', version: '2' } })), accepted(3),
-                ...answerJson(1, result(2, serverInfo)), accepted(4),
-            ],
+            id: 'connect-concurrent-shares-one-handshake', client: { url: URL_ },
+            steps: [start('a', 'connect'), start('b', 'connect'), start('l', 'listTools'), ...answerJson(1, result(2, serverInfo)), accepted(2), ...answerJson(3, result(4, { tools: [echo] }))],
         },
         {
-            // Each handshake returns the server info as the client holds it when the handshake ends.
-            id: 'connect-concurrent-returns-latest-server-info', client: { url: URL_ },
+            // Both calls get the failure of the handshake they shared, and the next one starts another.
+            id: 'connect-concurrent-failure-reaches-both', client: { url: URL_ },
             steps: [
-                start('a', 'connect'), start('b', 'connect'),
-                ...answerJson(1, result(2, serverInfo)),
-                ...answerJson(2, result(3, { ...serverInfo, serverInfo: { name: 'Second', version: '2' } })),
-                accepted(3), accepted(4),
+                start('a', 'connect'), start('t', 'callTool', { name: 'echo', args: {} }), fail(1, 'fetch failed'),
+                ...connectedFrom(2, 3),
             ],
         },
         {
@@ -115,7 +111,7 @@ function streamable() {
             ],
         },
         {
-            id: 'connect-session-from-event-stream-ignored', client: { url: URL_ },
+            id: 'connect-session-from-event-stream', client: { url: URL_ },
             steps: [
                 start('c', 'connect'), sseHead(1, [['Mcp-Session-Id', 'session-3']]), chunk(1, event(result(2, serverInfo), 'message')),
                 accepted(2),
@@ -280,6 +276,10 @@ function streamable() {
             steps: [...connected(), call('a'), sseHead(3), chunk(3, ': working\n\n'), end(3)],
         },
         {
+            id: 'connect-stream-ends-before-answer', client: { url: URL_ },
+            steps: [start('c', 'connect'), sseHead(1), end(1)],
+        },
+        {
             // A status without a body cannot carry the event stream its head names.
             id: 'call-tool-event-stream-without-body', client: { url: URL_ },
             steps: [...connected(), call('t'), head(3, 204, 'No Content', [['Content-Type', 'text/event-stream']])],
@@ -296,8 +296,16 @@ function streamable() {
             ],
         },
         {
-            id: 'event-stream-with-crlf-never-dispatches', client: { url: URL_ },
+            id: 'event-stream-with-crlf', client: { url: URL_ },
             steps: [...connected(), call('a'), sseHead(3), chunk(3, `data: ${JSON.stringify(result(4, content('crlf')))}\r\n\r\n`), end(3)],
+        },
+        {
+            // Each line end arrives in two pieces.
+            id: 'event-stream-with-split-crlf', client: { url: URL_ },
+            steps: [
+                ...connected(), call('a'), sseHead(3), chunk(3, `event: message\r`), chunk(3, `\ndata: ${JSON.stringify(result(4, content('split crlf')))}\r`),
+                chunk(3, '\n\r'), chunk(3, '\n'),
+            ],
         },
         {
             id: 'event-split-anywhere', client: { url: URL_ },
@@ -358,23 +366,79 @@ function streamable() {
             ],
         },
         {
-            id: 'session-404-retries-without-session', client: { url: URL_ },
+            // The lost session ends the stream that a list waits on, and the call is sent again on a new session.
+            id: 'session-404-connects-again', client: { url: URL_ },
             steps: [
                 ...connected('c', serverInfo, [['Mcp-Session-Id', 'session-1']]), start('l', 'listTools'), sseHead(3),
                 chunk(3, ': open\n\n'), call('t'), head(4, 404, 'Not Found', [['Content-Type', 'application/json']]),
-                ...answerJson(5, result(6, content('retried'))),
+                ...answerJson(5, result(6, serverInfo), [['Mcp-Session-Id', 'session-2']]), accepted(6), ...answerJson(7, result(8, content('retried'))),
             ],
+        },
+        {
+            id: 'session-404-for-two-calls-connects-once', client: { url: URL_ },
+            steps: [
+                ...connected('c', serverInfo, [['Mcp-Session-Id', 'session-1']]), call('a', { text: 'first' }), call('b', { text: 'second' }),
+                head(3, 404, 'Not Found'), head(4, 404, 'Not Found'),
+                ...answerJson(5, result(6, serverInfo), [['Mcp-Session-Id', 'session-2']]), accepted(6),
+                ...answerJson(7, result(8, content('first again'))), ...answerJson(8, result(9, content('second again'))),
+            ],
+        },
+        {
+            // The other call's new session is kept: only the refused call goes again.
+            id: 'session-404-after-another-call-connected', client: { url: URL_ },
+            steps: [
+                ...connected('c', serverInfo, [['Mcp-Session-Id', 'session-1']]), call('a', { text: 'first' }), call('b', { text: 'second' }),
+                head(3, 404, 'Not Found'), ...answerJson(5, result(6, serverInfo), [['Mcp-Session-Id', 'session-2']]), accepted(6),
+                head(4, 404, 'Not Found'), ...answerJson(7, result(8, content('first again'))), ...answerJson(8, result(9, content('second again'))),
+            ],
+        },
+        {
+            id: 'session-404-twice-is-an-error', client: { url: URL_ },
+            steps: [
+                ...connected('c', serverInfo, [['Mcp-Session-Id', 'session-1']]), call('t'), head(3, 404, 'Not Found'),
+                ...answerJson(4, result(5, serverInfo), [['Mcp-Session-Id', 'session-2']]), accepted(5),
+                head(6, 404, 'Not Found', [['Content-Type', 'text/plain']]),
+            ],
+        },
+        {
+            id: 'session-404-and-the-server-is-gone', client: { url: URL_ },
+            steps: [
+                ...connected('c', serverInfo, [['Mcp-Session-Id', 'session-1']]), call('t'), head(3, 404, 'Not Found'), fail(4, 'connection refused'),
+            ],
+        },
+        {
+            // The notification that ends the handshake goes again without another handshake.
+            id: 'session-404-for-the-notification', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), ...answerJson(1, result(2, serverInfo), [['Mcp-Session-Id', 'session-1']]), head(2, 404, 'Not Found'), accepted(3),
+            ],
+        },
+        {
+            id: 'call-404-without-session-is-not-repeated', client: { url: URL_ },
+            steps: [...connected(), call('t'), head(3, 404, 'Not Found', [['Content-Type', 'text/plain']])],
+        },
+        {
+            // An error status with a JSON body that names no error.
+            id: 'call-tool-status-without-result', client: { url: URL_ },
+            steps: [...connected(), call('t'), head(3, 503, 'Service Unavailable', [['Content-Type', 'application/json']]), ...json(3, { status: 'busy' })],
         },
         {
             id: 'close-aborts-response-streams', client: { url: URL_ },
             steps: [
                 ...connected(), start('l', 'listTools'), sseHead(3), chunk(3, event(result(4, { tools: [echo] }))),
-                start('x', 'close'), start('again', 'listTools'), ...answerJson(4, result(5, serverInfo)), accepted(5),
+                start('x', 'close'), start('again', 'listTools'),
             ],
         },
         {
-            id: 'close-then-call-connects-again', client: { url: URL_ },
-            steps: [...connected(), start('x', 'close'), call('t'), ...answerJson(3, result(4, serverInfo)), accepted(4), ...answerJson(5, result(6, content('again')))],
+            id: 'close-ends-calls-in-flight', client: { url: URL_ },
+            steps: [
+                ...connected(), call('waiting', { text: 'no head' }), call('streaming', { text: 'no answer' }), sseHead(4), call('reading', { text: 'half a body' }),
+                jsonHead(5), chunk(5, '{"jsonrpc":"2.0",'), start('x', 'close'), call('late'),
+            ],
+        },
+        {
+            id: 'close-during-connect', client: { url: URL_ },
+            steps: [start('c', 'connect'), start('x', 'close'), start('again', 'connect')],
         },
         {
             id: 'url-with-credentials-never-sends', client: { url: 'https://user:secret@mcp.synthetic.test/mcp' },
@@ -389,8 +453,8 @@ function streamable() {
 // HTTP with a server-sent event stream (2024-11-05): the initialize request answers 404, the client opens the event
 // stream, reads the message endpoint from it and posts to that endpoint; answers arrive on the event stream.
 
-const legacyOpen = (endpoint = '/messages?session=abc') => [
-    head(1, 404, 'Not Found', [['Content-Type', 'text/plain']]), sseHead(2), chunk(2, event(endpoint, 'endpoint')),
+const legacyOpen = (endpoint = '/messages?session=abc', status = 404) => [
+    head(1, status, 'Refused', [['Content-Type', 'text/plain']]), sseHead(2), chunk(2, event(endpoint, 'endpoint')),
 ]
 const legacyConnected = (op = 'c', info = serverInfo) => [
     start(op, 'connect'), ...legacyOpen(), accepted(3), chunk(2, event(result(3, info))), accepted(4),
@@ -400,6 +464,17 @@ function legacy() {
     const call = (op, args = { text: 'hello' }, name = 'echo') => start(op, 'callTool', { name, args })
     return [
         { id: 'legacy-connect', client: { url: LEGACY }, steps: legacyConnected() },
+        {
+            id: 'legacy-connect-after-405', client: { url: LEGACY },
+            steps: [start('c', 'connect'), ...legacyOpen('/messages?session=abc', 405), accepted(3), chunk(2, event(result(3, serverInfo))), accepted(4)],
+        },
+        {
+            id: 'legacy-crlf-events', client: { url: LEGACY },
+            steps: [
+                start('c', 'connect'), head(1, 404, 'Not Found'), sseHead(2), chunk(2, 'event: endpoint\r\ndata: /messages\r\n\r\n'), accepted(3),
+                chunk(2, `event: message\r\ndata: ${JSON.stringify(result(3, serverInfo))}\r\n\r\n`), accepted(4),
+            ],
+        },
         {
             id: 'legacy-origin-keeps-port', client: { url: 'http://127.0.0.1:9000/mcp/sse?key=1' },
             steps: [start('c', 'connect'), ...legacyOpen('/messages/?session_id=x%20y'), accepted(3), chunk(2, event(result(3, serverInfo))), accepted(4)],
@@ -440,20 +515,46 @@ function legacy() {
             steps: [...legacyConnected(), call('t'), fail(5, 'fetch failed')],
         },
         {
-            id: 'legacy-close-keeps-stream', client: { url: LEGACY },
+            id: 'legacy-close-ends-the-stream', client: { url: LEGACY },
+            steps: [...legacyConnected(), call('t'), accepted(5), start('x', 'close'), start('again', 'connect')],
+        },
+        {
+            id: 'legacy-close-while-the-stream-opens', client: { url: LEGACY },
+            steps: [start('c', 'connect'), head(1, 404, 'Not Found'), start('x', 'close')],
+        },
+        {
+            id: 'legacy-concurrent-connects-share-the-stream', client: { url: LEGACY },
+            steps: [start('a', 'connect'), start('b', 'connect'), ...legacyOpen(), accepted(3), chunk(2, event(result(3, serverInfo))), accepted(4)],
+        },
+        {
+            id: 'legacy-stream-ends-before-endpoint', client: { url: LEGACY },
+            steps: [start('c', 'connect'), head(1, 404, 'Not Found'), sseHead(2), chunk(2, ': hello\n\n'), end(2)],
+        },
+        {
+            id: 'legacy-stream-fails-before-endpoint', client: { url: LEGACY },
+            steps: [start('c', 'connect'), head(1, 404, 'Not Found'), sseHead(2), fail(2, 'network changed')],
+        },
+        {
+            // The calls that wait on the stream end with it, and the next one opens another.
+            id: 'legacy-stream-ends-and-next-call-connects-again', client: { url: LEGACY },
             steps: [
-                ...legacyConnected(), start('x', 'close'), chunk(2, event({ jsonrpc: '2.0', id: 'srv-ping', method: 'ping' })),
-                head(5, 202, 'Accepted', [['Content-Type', 'text/plain']]),
+                ...legacyConnected(), call('a', { text: 'first' }), accepted(5), call('b', { text: 'second' }), end(2), accepted(6),
+                call('c2', { text: 'third' }), head(7, 404, 'Not Found'), sseHead(8), chunk(8, event('/messages?session=next', 'endpoint')),
+                accepted(9), chunk(8, event(result(8, serverInfo))), accepted(10), accepted(11), chunk(8, event(result(10, content('on the next stream')))),
             ],
         },
         {
-            id: 'legacy-concurrent-connects-share-endpoint', client: { url: LEGACY },
+            // The server forgot the session of the endpoint.
+            id: 'legacy-endpoint-404-connects-again', client: { url: LEGACY },
             steps: [
-                start('a', 'connect'), start('b', 'connect'), head(1, 404, 'Not Found'), head(2, 404, 'Not Found'),
-                sseHead(3), sseHead(4), chunk(3, event('/messages?session=first', 'endpoint')),
-                accepted(5), accepted(6), chunk(4, event('/messages?session=second', 'endpoint')),
-                chunk(3, `${event(result(5, serverInfo))}${event(result(4, serverInfo))}`), accepted(7), accepted(8),
+                ...legacyConnected(), call('t'), head(5, 404, 'Not Found'), head(6, 404, 'Not Found'), sseHead(7),
+                chunk(7, event('/messages?session=next', 'endpoint')), accepted(8), chunk(7, event(result(7, serverInfo))), accepted(9),
+                accepted(10), chunk(7, event(result(9, content('retried')))),
             ],
+        },
+        {
+            id: 'legacy-initialize-404-fails-handshake', client: { url: LEGACY },
+            steps: [start('c', 'connect'), ...legacyOpen(), head(3, 404, 'Not Found')],
         },
         {
             // The endpoint is appended to the origin, and `fetch` serializes the dot segments away.
@@ -483,6 +584,7 @@ const toPrompt = (found = discovery, client = registered) => [
     { refresh: { load: 1, record: null } }, ...answerJson(2, found), head(3, 201, 'Created', [['Content-Type', 'application/json']]), ...json(3, client),
 ]
 const helper = (request, payload = { code: 'auth-code-1' }) => answerJson(request, { success: true, payload })
+const storedRecord = (changed = {}) => ({ url: URL_, clientId: 'client-1', clientSecret: 'secret-1', refreshToken: 'refresh-1', tokenUrl: 'https://auth.synthetic.test/token', ...changed })
 
 function oauth() {
     return [
@@ -542,21 +644,73 @@ function oauth() {
             ],
         },
         {
-            id: 'oauth-refresh-non-200-sets-token', client: { url: URL_ },
+            id: 'oauth-refresh-gives-a-token', client: { url: URL_, mayLogin: false },
             steps: [
-                start('c', 'connect'), unauthorized(1),
-                { refresh: { load: 1, record: { url: URL_, clientId: 'client-1', clientSecret: 'secret-1', refreshToken: 'refresh-1', tokenUrl: 'https://auth.synthetic.test/token' } } },
-                head(2, 400, 'Bad Request', [['Content-Type', 'application/json']]), ...json(2, { access_token: 'refreshed' }),
-                ...answerJson(3, result(3, serverInfo)), accepted(4),
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord({ clientSecret: 'secret 1', refreshToken: 'refresh+1' }) } },
+                ...answerJson(2, { access_token: 'refreshed', refresh_token: 'refresh+1' }), ...answerJson(3, result(3, serverInfo)), accepted(4),
             ],
         },
         {
-            id: 'oauth-refresh-200-runs-full-flow', client: { url: URL_ },
+            id: 'oauth-refresh-replaces-the-refresh-token', client: { url: URL_, mayLogin: false },
             steps: [
-                start('c', 'connect'), unauthorized(1),
-                { refresh: { load: 1, record: { url: URL_, clientId: 'client-1', clientSecret: 'secret 1', refreshToken: 'refresh+1', tokenUrl: 'https://auth.synthetic.test/token' } } },
-                ...answerJson(2, { access_token: 'ignored' }), fail(3, 'fetch failed'),
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } },
+                ...answerJson(2, { access_token: 'refreshed', refresh_token: 'refresh-2' }), ...answerJson(3, result(3, serverInfo)), accepted(4),
             ],
+        },
+        {
+            id: 'oauth-refresh-refused-runs-full-flow', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } },
+                head(2, 400, 'Bad Request', [['Content-Type', 'application/json']]), fail(3, 'fetch failed'),
+            ],
+        },
+        {
+            id: 'oauth-refresh-without-access-token-runs-full-flow', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } },
+                ...answerJson(2, { access_token: '', refresh_token: 'refresh-2' }), fail(3, 'fetch failed'),
+            ],
+        },
+        {
+            // A login whose server gave no refresh token leaves a record without one.
+            id: 'oauth-record-without-refresh-token-runs-full-flow', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: { url: URL_, clientId: 'client-1', clientSecret: 'secret-1', tokenUrl: 'https://auth.synthetic.test/token' } } },
+                fail(2, 'fetch failed'),
+            ],
+        },
+        {
+            // The new token is refused too, so the refresh token is not used a second time.
+            id: 'oauth-refreshed-token-refused', client: { url: URL_ },
+            steps: [
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } }, ...answerJson(2, { access_token: 'refreshed' }),
+                unauthorized(3), unauthorized(4), fail(5, 'fetch failed'),
+            ],
+        },
+        {
+            id: 'oauth-refresh-fetch-throws', client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } }, fail(2, 'fetch failed')],
+        },
+        {
+            id: 'oauth-login-not-allowed', client: { url: URL_, mayLogin: false },
+            steps: [start('c', 'connect'), start('t', 'callTool', { name: 'echo', args: {} }), unauthorized(1), { refresh: { load: 1, record: null } }],
+        },
+        {
+            id: 'oauth-close-during-refresh-lookup', client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), start('x', 'close'), { refresh: { load: 1, record: storedRecord() } }],
+        },
+        {
+            id: 'oauth-close-during-discovery', client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: null } }, start('x', 'close')],
+        },
+        {
+            id: 'oauth-close-during-registration', client: { url: URL_ },
+            steps: [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: null } }, ...answerJson(2, discovery), start('x', 'close')],
+        },
+        {
+            // The code entered after the client stopped is not used.
+            id: 'oauth-close-during-prompt', client: { url: URL_ }, engine: ['c'],
+            steps: [start('c', 'connect'), unauthorized(1), ...toPrompt(), start('x', 'close'), { answer: { prompt: 1, text: 'synthetic-code' } }],
         },
         {
             id: 'oauth-token-401-clears-token-and-starts-again', client: { url: URL_ },
@@ -566,13 +720,22 @@ function oauth() {
             ],
         },
         {
-            // A 401 to a call while a token is set ends the session and sends the call again without the token.
-            id: 'oauth-call-401-retries-without-token', client: { url: URL_ },
+            // A 401 to a call while a token is set ends the session; the refresh token gives the next token.
+            id: 'oauth-call-401-uses-the-refresh-token', client: { url: URL_ },
             steps: [
                 start('c', 'connect'), unauthorized(1), ...toPrompt(), { answer: { prompt: 1, text: 'synthetic-code' } },
                 ...helper(4), ...answerJson(5, { access_token: 'token-1', refresh_token: 'refresh-1', token_type: 'Bearer' }),
                 ...answerJson(6, result(6, serverInfo)), accepted(7),
-                start('t', 'callTool', { name: 'echo', args: { text: 'hello' } }), unauthorized(8), ...answerJson(9, result(9, content('retried'))),
+                start('t', 'callTool', { name: 'echo', args: { text: 'hello' } }), unauthorized(8), unauthorized(9), { refresh: { load: 2, record: storedRecord() } },
+                ...answerJson(10, { access_token: 'token-2' }), ...answerJson(11, result(10, serverInfo)), accepted(12), ...answerJson(13, result(12, content('retried'))),
+            ],
+        },
+        {
+            id: 'oauth-call-401-without-login', client: { url: URL_, mayLogin: false },
+            steps: [
+                start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: storedRecord() } }, ...answerJson(2, { access_token: 'token-1' }),
+                ...answerJson(3, result(3, serverInfo)), accepted(4),
+                start('t', 'callTool', { name: 'echo', args: { text: 'hello' } }), unauthorized(5), unauthorized(6), { refresh: { load: 2, record: null } },
             ],
         },
         {
@@ -600,10 +763,10 @@ function oauthUrls() {
     ]
     const toToken = found => [start('c', 'connect'), unauthorized(1), ...toPrompt(found), { answer: { prompt: 1, text: 'synthetic-code' } }, ...helper(4)]
     const toRegistration = found => [start('c', 'connect'), unauthorized(1), { refresh: { load: 1, record: null } }, ...answerJson(2, found)]
-    const stored = tokenUrl => ({ refresh: { load: 1, record: { url: URL_, clientId: 'client-1', clientSecret: 'secret-1', refreshToken: 'refresh-1', tokenUrl } } })
+    const stored = tokenUrl => ({ refresh: { load: 1, record: storedRecord({ tokenUrl }) } })
     const refreshed = tokenUrl => [
-        start('c', 'connect'), unauthorized(1), stored(tokenUrl), head(2, 400, 'Bad Request', [['Content-Type', 'application/json']]),
-        ...json(2, { access_token: 'refreshed' }), ...answerJson(3, result(3, serverInfo)), accepted(4),
+        start('c', 'connect'), unauthorized(1), stored(tokenUrl), ...answerJson(2, { access_token: 'refreshed' }),
+        ...answerJson(3, result(3, serverInfo)), accepted(4),
     ]
     const dataToken = `data:application/json,${JSON.stringify(token)}`
     return [
@@ -628,21 +791,20 @@ function oauthUrls() {
         { id: 'oauth-refresh-url-dot-segments', client: { url: URL_ }, steps: refreshed('https://auth.synthetic.test/a/../token') },
         { id: 'oauth-refresh-url-non-special', client: { url: URL_ }, engine: ['c'], steps: [start('c', 'connect'), unauthorized(1), stored('myapp://auth/token')] },
         {
-            // A `data:` answer is a `200`, after which TS starts over with discovery.
             id: 'oauth-refresh-url-data', client: { url: URL_ },
-            steps: [start('c', 'connect'), unauthorized(1), stored(dataToken), ...answerJson(2, token), fail(3, 'fetch failed')],
+            steps: [start('c', 'connect'), unauthorized(1), stored(dataToken), ...answerJson(2, token), ...answerJson(3, result(3, serverInfo)), accepted(4)],
         },
     ]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Stdio: the host spawns the approved command; the client pings until the server answers, then runs the handshake over
-// newline-delimited JSON. Draws: 1 the client, then one per ping.
+// Stdio: the host spawns the approved command; the client pings until the server answers, first every second, then every
+// ten, and runs the handshake over newline-delimited JSON. Draws: 1 the client, then one per ping.
 
 const line = value => `${typeof value === 'string' ? value : JSON.stringify(value)}\n`
 const pong = n => ({ stdout: line({ jsonrpc: '2.0', id: uuid(n), result: {} }) })
 const stdioConnected = (op = 'c') => [
-    start(op, 'connect'), pong(2), { timer: 1 }, { stdout: line(result(3, serverInfo)) },
+    start(op, 'connect'), pong(2), { stdout: line(result(3, serverInfo)) },
 ]
 
 function stdio() {
@@ -660,8 +822,9 @@ function stdio() {
             steps: [start('c', 'connect'), { timer: 1 }, pong(2), { timer: 2 }, { stdout: line(result(4, serverInfo)) }, { stdout: line(notification) }],
         },
         {
-            id: 'stdio-no-pong', client: { stdio: STDIO },
-            steps: [start('c', 'connect'), ...Array.from({ length: 10 }, (_, index) => ({ timer: index + 1 }))],
+            // Installing a server can take minutes, during which it answers nothing.
+            id: 'stdio-slow-start-pings-less-often', client: { stdio: STDIO },
+            steps: [start('c', 'connect'), ...Array.from({ length: 11 }, (_, index) => ({ timer: index + 1 })), pong(12), { stdout: line(result(14, serverInfo)) }],
         },
         {
             id: 'stdio-list-and-call', client: { stdio: STDIO },
@@ -685,7 +848,7 @@ function stdio() {
         },
         {
             id: 'stdio-close-kills', client: { stdio: STDIO },
-            steps: [...stdioConnected(), call('t'), start('x', 'close'), { stdout: line(result(5, content('too late'))) }],
+            steps: [...stdioConnected(), call('t'), start('l', 'listTools'), start('x', 'close'), { stdout: line(result(5, content('too late'))) }],
         },
     ]
 }

@@ -417,11 +417,12 @@ fn oracle_strong_ban() {
         let mut key = "strongBan_".encode_utf16().collect::<Vec<_>>();
         key.extend(data.units());
         if cache_key(&data, &budget).unwrap().units().collect::<Vec<_>>() != key { return Err("the cache key differs from TS".into()); }
-        let cached = case.get("cache").map(|cache| text(cache, &budget));
+        let tokenizer = text(&expected["tokenizer"], &budget);
+        let cached = (!expected["cache"].is_null()).then(|| text(&expected["cache"], &budget));
         let bias = json::parse(case["bias"].as_str().unwrap(), &budget).unwrap();
         let mut ban = StrongBan::new(encoder);
         let mut host = Host::new(case["reply"].as_str());
-        let result = host.drive(ban.start(&data, bias, cached.as_ref(), &budget), |reply| ban.resume(reply, &budget));
+        let result = host.drive(ban.start(&data, bias, &tokenizer, cached.as_ref(), &budget), |reply| ban.resume(reply, &budget));
         // localStorage after the call: what the owner writes back, or the entry it read.
         let stored = result.as_ref().ok().and_then(|result| result.store.as_ref()).or(cached.as_ref()).map(|stored| stored.units().collect::<Vec<_>>());
         let expected_stored = (!expected["stored"].is_null()).then(|| units(&expected["stored"]));

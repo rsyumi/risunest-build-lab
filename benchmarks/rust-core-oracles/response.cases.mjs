@@ -2,7 +2,7 @@
 // (`response.oracle.test.ts`). Each case overrides the Ollama baseline (`tests/fixtures/native-generation/ollama-text.json`):
 // `root`, `preset`, `character` and `conversation` are merged into it and `messages` replaces its messages. `reply` is
 // what the synthetic provider answers: `{ content }` from Ollama, `{ multiline }` as OpenAI choices of a `gpt` model
-// with `genTime` 2 over plain fetch, or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
+// with `genTime` 2 over plain fetch (an empty one as a NovelList reply without a line), or `{ stream }` as Ollama content chunks with streaming on in the `off` display mode. `hooks` registers that many `editoutput` plugin hooks, answered in call order by `replies`
 // (`{ value }`, `{ suffix }` appended to the input, `{ null }`, `{ undefined }`, `{ throw }`); `listeners` registers
 // `chatOutput` listeners. `decline` names what the Rust stage declines before any host request; TS still runs the case.
 // It also writes tests/fixtures/rust-core/response/variants.cases.json, stored messages and values for
@@ -206,17 +206,6 @@ add('inlay-imggen-no-tag', {
 add('stream-incomplete-trim', {
     root: { removeIncompleteResponse: true }, character: { customscript: [script('Sec$', 'Sec.')] },
     reply: { stream: ['No stop yet', '. Sec', 'ond', ' part! Tail'] },
-})
-
-// `@@inject` writes a row that exists: the row of a stream or of a Continue. A later rule of the run reads it.
-add('stream-inject', {
-    character: { customscript: [script('secret', '@@inject'), script('END$', '[{{lastmessage}}]')] },
-    reply: { stream: ['A sec', 'ret word', '. END'] },
-})
-add('continue-inject-read', {
-    messages: continued('Before: '), continue: true,
-    character: { customscript: [script('secret', '@@inject'), script('^(Before.*)END$', '$1[{{lastmessage}}]')] },
-    reply: { content: 'secret word. END' },
 })
 
 // `precomputedResponseVariants` over stored messages, called directly: the stage's output message always carries the

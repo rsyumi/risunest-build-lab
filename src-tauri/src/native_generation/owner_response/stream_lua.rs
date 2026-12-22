@@ -22,7 +22,7 @@ pub(super) fn records(response: &Response, snapshot: &PreparationSnapshot, evalu
         card.chat.messages.push(prepare::ir_value(&slot, 2, budget)?);
         Some(slot)
     } else { None };
-    let seed = cbs::LuaSeed::new(base, &evaluation.modules, runtime.rng.clone(), runtime.clock.clone(), budget)?;
+    let seed = cbs::LuaSeed::new(base, &evaluation.input, &evaluation.modules, runtime.rng.clone(), runtime.clock.clone(), budget)?;
     LuaRecords::stream(snapshot, seed, slot, budget)
 }
 

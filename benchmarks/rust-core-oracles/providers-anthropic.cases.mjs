@@ -293,7 +293,7 @@ function writeResponses() {
     add('huge-error-message-is-bounded', { reply: { status: 500, json: { error: { message: 'e'.repeat(3000) } } } })
 
     // Extracting JSON.
-    const extract = (id, content, more = {}) => add(id, { extractJson: 'answer', db: { jsonSchemaEnabled: true, jsonSchema: 'answer', ...more.db }, reply: ok([text(content)]), ...more.entry })
+    const extract = (id, content, more = {}) => add(id, { extractJson: more.key ?? 'answer', db: { jsonSchemaEnabled: true, jsonSchema: 'other' }, reply: ok([text(content)]), ...more.entry })
     extract('extract-json-plain', '{"answer":"yes"}')
     extract('extract-json-not-json-passthrough', 'no object here')
     extract('extract-json-invalid-json-passthrough', '{"answer":')
@@ -303,7 +303,8 @@ function writeResponses() {
     extract('extract-json-code-fence', '```json\n{"answer":"fenced"}\n```')
     extract('extract-json-after-thoughts', '{"answer":"after"}', { entry: { reply: ok([thinking('Think.'), text('{"answer":"after"}')]) } })
     extract('extract-json-padded', '  {"answer":"padded"}  ')
-    extract('extract-json-dotted-object', '{"answer":{"a":1}}', { db: { jsonSchema: 'answer.a' } })
+    extract('extract-json-dotted-object', '{"answer":{"a":1}}', { key: 'answer.a' })
+    extract('extract-json-reads-the-key-not-the-schema', '{"answer":"yes","other":"no"}')
     add('extract-json-needs-the-setting', { extractJson: 'answer', db: { jsonSchemaEnabled: false }, reply: ok([text('{"answer":"yes"}')]) })
     add('extract-json-needs-the-argument', { db: { jsonSchemaEnabled: true, jsonSchema: 'answer' }, reply: ok([text('{"answer":"yes"}')]) })
 
@@ -397,11 +398,16 @@ function writeStreams() {
     add('error-event-number-message-dropped', { reply: reply(err({ message: 5 }), textDelta('A')) })
     add('error-event-object-message-dropped', { reply: reply(err({ message: { a: 1 } }), textDelta('A')) })
     add('error-event-after-thinking', { reply: reply(thinkDelta('A'), err({ message: 'Boom.' })) })
-    add('error-event-overloaded-without-retry-setting-is-dropped', { db: { antiServerOverloads: false }, reply: reply(err({ type: 'overloaded_error', message: 'Overloaded' })) })
-    add('error-event-overloaded-with-retry-setting-is-dropped', { db: { antiServerOverloads: true }, reply: reply(err({ type: 'overloaded_error', message: 'Overloaded' })) })
-    add('error-event-overloaded-after-text-is-dropped', { db: { antiServerOverloads: true }, reply: reply(textDelta('A'), err({ message: 'Server overload!' }), textDelta('B')) })
-    add('error-event-overloaded-lowercase-is-dropped', { reply: reply(err({ message: 'overload' })) })
-    add('error-event-overloaded-inside-a-sentence-is-dropped', { reply: reply(err({ message: 'The OVERLOADED server' })) })
+    const overload = reply(err({ type: 'overloaded_error', message: 'Overloaded' }))
+    const retrying = (id, requestRetrys, ...replies) => add(id, { db: { antiServerOverloads: true, requestRetrys }, replies })
+    add('error-event-overloaded-without-retry-setting', { db: { antiServerOverloads: false }, reply: overload })
+    retrying('error-event-overloaded-with-retry-setting', 0.5, overload, reply(textDelta('A')))
+    retrying('error-event-overloaded-after-text', 0.5, reply(textDelta('A') + thinkDelta('T'), textDelta('B') + thinkDelta('T') + err({ message: 'Server overload!' }) + textDelta('C'), textDelta('D')), reply(thinkDelta('E'), textDelta('F')))
+    retrying('error-event-overloaded-lowercase', 0.5, reply(err({ message: 'overload' })), reply(textDelta('A')))
+    retrying('error-event-overloaded-inside-a-sentence', 0.5, reply(err({ message: 'The OVERLOADED server' })), reply(textDelta('A')))
+    retrying('error-event-overloaded-every-time', 1, overload, overload, reply(textDelta('A'), err({ message: 'Overloaded' }), textDelta('B')))
+    retrying('error-event-overloaded-without-retries', 0, overload)
+    retrying('error-event-overloaded-then-rejected', 0.5, overload, { status: 529, json: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } })
     add('error-event-not-overload-with-retry-setting', { db: { antiServerOverloads: true }, reply: reply(err({ message: 'Other.' })) })
 
     // Bytes.

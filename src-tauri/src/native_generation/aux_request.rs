@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport,
-    cbs::{HostCapture, PluginProvider},
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
@@ -149,7 +149,6 @@ pub(super) struct Overrides {
     pub(super) accept_stream: bool,
     pub(super) has_current_char: bool,
     pub(super) ban_characterset: Vec<String>,
-    pub(super) has_tools: bool,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
     pub(super) has_schema: bool,
@@ -242,13 +241,19 @@ struct Target {
     attempt: Attempt,
 }
 
-/// Postpones rendering stored CBS (a schema, or the stop strings of a chat template) to each attempt, for a caller
-/// that holds the conversation state it reads.
-#[derive(Default)]
-pub(super) struct SchemaDeferral { used: bool }
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
 
-impl SchemaDeferral {
-    pub(super) fn defer(&mut self) { self.used = true; }
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
 }
 
 impl Target {

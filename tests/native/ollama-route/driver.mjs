@@ -32,9 +32,7 @@ const otherText = 'Synthetic other conversation.'
 const characterId = 'character'
 const conversationId = 'conversation'
 const row = id => `[data-chat-id="${id}"]`
-export const unsupportedRefusal = 'lua-host:_G'
-export const unsupportedTrigger = { comment: '', type: 'start', conditions: [],
-    effect: [{ type: 'triggerlua', code: 'function onStart(id) local globals = _G end' }] }
+export const unsupportedRefusal = 'regex.inject'
 // Start trigger rows of the real TS Send oracle. `units` are the conversation units the native variable receipt must name.
 const triggerScenarios = {
     'TRIGGER-VAR': { caseId: 'trigger-setvar-string', native: true, units: ['scriptstate'] },
@@ -740,8 +738,8 @@ export class UiDriver {
                 base.root.enabledModules = [lore.module.id]
             }
         }
-        // A card script that reads the Lua globals table requires the JS route.
-        if (unsupported) base.character.triggerscript = [structuredClone(unsupportedTrigger)]
+        // Output injection requires the JS route even when this reply contains no matching block.
+        if (unsupported) base.character.customscript = [{ comment: '', type: 'editoutput', in: '<note>.*?</note>', out: '@@inject' }]
         const root = { ...base.root, ...(lore ? {} : base.preset),
             botPresetsId: base.preset.id, selectedPersona: lore ? base.root.selectedPersona : base.root.personas[0].id,
             characterOrder: [base.character.chaId],
@@ -4721,12 +4719,11 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
 // the app's message for it on screen and only the composer row stored.
 export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
 scenarios.push(unsupportedRunScenario)
-// ChatML text without a header.
-const unsupportedRunTemplate = [{ type: 'chatML', text: 'No header.' }]
+const unsupportedRunPrompt = 'Synthetic main {{date::YYYY::1000}}.'
 
 async function startUnsupportedRun(driver, origin) {
     const seed = structuredClone(fixtureData)
-    seed.preset.promptTemplate = unsupportedRunTemplate
+    seed.preset.mainPrompt = unsupportedRunPrompt
     await driver.seed(origin, true, false, false, null, null, 2, null, 0, null, seed)
     await driver.startApp()
 }
@@ -4739,7 +4736,7 @@ async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)
     assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['invalid', 'promptTemplate.chatML', 'preparation'])
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.local-time', 'preparation'])
     const message = languageEnglish.risuNest.nativeGeneration.unsupported
     await driver.error(message, { exact: true })
     const dialogs = await driver.errorDialogs()

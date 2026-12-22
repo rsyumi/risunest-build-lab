@@ -1,5 +1,7 @@
 use super::{array, json_depth_exceeds, number_string, scalar, units, Budget, Json, Units};
 
+const MAX_SPREAD_VALUES: usize = 8192;
+
 #[derive(Clone, Copy)]
 enum Kind { Min, Max, Sum, Average }
 
@@ -18,6 +20,13 @@ impl Aggregate {
             _ => return Err("unsupported-aggregate-operator".into()),
         };
         Ok(Self { kind, value, count: 0 })
+    }
+
+    fn admit(&self, count: usize) -> Result<(), String> {
+        if matches!(self.kind, Kind::Min | Kind::Max) && count > MAX_SPREAD_VALUES {
+            return Err("aggregate-spread-limit".into());
+        }
+        Ok(())
     }
 
     fn add(&mut self, value: f64) {
@@ -109,13 +118,15 @@ pub(super) fn evaluate(name: &str, args: &[Units], budget: &mut Budget) -> Resul
     if args.is_empty() { return Ok(None); }
     let mut aggregate = Aggregate::new(name)?;
     if args.len() > 1 {
+        aggregate.admit(args.len())?;
         for value in args {
             budget.tick()?;
             aggregate.add(scalar::number(Some(value), Some(budget))?);
         }
     } else {
-        if json_depth_exceeds(&args[0], 64) { return Err("budget".into()); }
+        if json_depth_exceeds(&args[0], 64) { return Err("json-depth".into()); }
         let values = array(&args[0]);
+        aggregate.admit(values.len())?;
         for value in &values {
             let Some(number) = json_number(value, budget)? else { return Ok(None); };
             aggregate.add(number);

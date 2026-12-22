@@ -158,13 +158,6 @@ describe('runNativeInput', () => {
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
     })
 
-    it('tells the user that a limit left an input rule out of the stored row', async () => {
-        const { store, runtime } = await inputRuntime()
-        native.invoke.mockImplementation(async (_command, { request }) => ({ ...await commitInput(store, request), regexTimeoutNotice: true }))
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-        expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.regexScriptTimeout })
-    })
-
     it('runs once more under a new request ID after another revision landed first', async () => {
         const { store, runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
@@ -331,7 +324,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
             language: getDatabase().language, browserLanguage: navigator.language }
         for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs: { ...cbs, triggerId: 'clicked-input' } } })
-        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390, localeFormats: host.cbs?.localeFormats })
+        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })

@@ -4,16 +4,19 @@
 mod actor;
 mod http;
 mod page;
+mod servers;
 #[cfg(desktop)]
 mod stdio;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub(crate) use actor::Reply;
-use actor::{Actor, Msg, StartCall};
+use actor::{Actor, Links, Msg, StartCall};
 use http::Http;
 use page::{PageBatch, PageQueue};
 pub(crate) use page::PageRequest;
+pub(crate) use servers::{error_text, tool_names, Admission, McpServer};
+use servers::{Health, Timing, TIMING};
 use crate::native_services::http::NativeHttp;
 use risunest_services::tools::{Builtin, Server};
 use risunest_ir::{rng::OsEntropy, Budget, Limits, Text};
@@ -21,10 +24,12 @@ use risunest_services::mcp::Client;
 use serde::Serialize;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tauri::State;
+#[cfg(desktop)]
+use tokio::sync::watch;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -44,6 +49,10 @@ struct Instance {
     entry: String,
     inbox: mpsc::Sender<Msg>,
     connected: bool,
+    /// The connections that may ask the user to log in.
+    logins: usize,
+    /// Whether the client has a session, so that its next call needs no handshake.
+    session: Arc<AtomicBool>,
     #[cfg(desktop)]
     process: Option<stdio::Stop>,
     #[cfg(desktop)]
@@ -55,19 +64,22 @@ struct Instance {
 struct Pending {
     instance: u64,
     approval: u64,
+    /// Set once the approved process runs. From then on the start goes on without anybody waiting for it.
+    launched: watch::Sender<bool>,
     waiters: Vec<StdioWaiter>,
 }
 
 #[cfg(desktop)]
 struct StdioWaiter {
     reply: oneshot::Sender<Opened>,
+    page: bool,
     cancel: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(desktop)]
 impl StdioWaiter {
     fn active(&self) -> bool {
-        !self.reply.is_closed() && self.cancel.as_ref().is_none_or(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+        !self.reply.is_closed() && self.cancel.as_ref().is_none_or(|flag| !flag.load(Ordering::Acquire))
     }
 }
 
@@ -76,8 +88,9 @@ pub(crate) type GoogleClient = Arc<tokio::sync::Mutex<Option<Server>>>;
 #[derive(Default)]
 struct Registry {
     google: Option<GoogleClient>,
-    /// Every selected entry of any kind, in the order it was first selected.
-    order: Vec<String>,
+    /// Every selected entry of any kind.
+    selected: Vec<String>,
+    health: HashMap<String, Health>,
     /// A process is published in `live` only after the handshake.
     #[cfg(desktop)]
     starting: HashMap<String, Pending>,
@@ -108,13 +121,6 @@ fn release(inbox: mpsc::Sender<Msg>, close: bool) {
 
 type Connector = dyn Fn() -> Result<Http, String> + Send + Sync;
 
-/// A remote entry and the URL its client connects to.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct RemoteEntry {
-    pub(crate) entry: String,
-    pub(crate) url: String,
-}
-
 #[derive(Clone)]
 pub(crate) struct McpOwner {
     registry: Arc<Mutex<Registry>>,
@@ -124,6 +130,9 @@ pub(crate) struct McpOwner {
     launch: Arc<stdio::Launcher>,
     pub(crate) google_http: NativeHttp,
     limits: Limits,
+    timing: Timing,
+    /// A login asks for a code, so one follows another.
+    login: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Default for McpOwner {
@@ -141,7 +150,7 @@ struct ToolCall<'a> {
 impl McpOwner {
     fn with_connector(connect: Arc<Connector>, limits: Limits) -> Self {
         Self {
-            registry: Arc::default(), page: Arc::default(), connect, limits,
+            registry: Arc::default(), page: Arc::default(), connect, limits, timing: TIMING, login: Arc::default(),
             google_http: NativeHttp::default(),
             #[cfg(desktop)]
             launch: Arc::new(stdio::spawn),
@@ -193,17 +202,22 @@ impl McpOwner {
         let on_exit = Box::new(move || {
             if let Some(registry) = exit.upgrade() { forget(&mut lock(&registry), instance); }
         });
-        let actor = Actor::new(client, budget, entry.to_owned(), inbox, sender.downgrade(), Arc::new(http), self.page.clone(), on_exit);
+        let session = Arc::new(AtomicBool::new(false));
+        let actor = Actor::new(client, budget, entry.to_owned(), inbox, sender.downgrade(), self.links(Arc::new(http), &session), on_exit);
         let task = tauri::async_runtime::spawn(actor.run());
         registry.live.insert(entry.to_owned(), instance);
         registry.instances.insert(instance, Instance {
-            entry: entry.to_owned(), inbox: sender, connected: false, task,
+            entry: entry.to_owned(), inbox: sender, connected: false, logins: 0, session, task,
             #[cfg(desktop)]
             process: None,
             #[cfg(desktop)]
             handshake: None,
         });
         Some(instance)
+    }
+
+    fn links(&self, http: Arc<Result<Http, String>>, session: &Arc<AtomicBool>) -> Links {
+        Links { http, page: self.page.clone(), login: self.login.clone(), session: session.clone() }
     }
 
     /// Only a call that never reached the client's inbox can safely be submitted again.
@@ -231,25 +245,40 @@ impl McpOwner {
         answer.await.ok().into()
     }
 
-    /// `checkHandshake()`. A client whose handshake fails is forgotten, as `initializeMCPs` drops that `MCPClient`.
-    pub(crate) async fn connect(&self, instance: u64) -> Option<Reply> {
-        #[cfg(desktop)]
-        if let Some(handshake) = self.registry().instances.get(&instance)?.handshake.clone() { return Some(handshake); }
-        let reply = self.start(instance, StartCall::Connect).await;
-        if let Some(reply) = &reply {
+    /// `checkHandshake()`. A client whose handshake fails is forgotten, as `connectRemoteMCP` drops that `MCPClient`.
+    /// With `login`, the handshake may ask the user to log in.
+    pub(crate) async fn connect(&self, instance: u64, login: bool) -> Option<Reply> {
+        {
             let mut registry = self.registry();
-            if matches!(reply, Reply::Returned { .. }) {
-                if let Some(connected) = registry.instances.get_mut(&instance) { connected.connected = true; }
-            } else if let Some(failed) = forget(&mut registry, instance) {
-                drop(registry);
-                release(failed.inbox, false);
+            let client = registry.instances.get_mut(&instance)?;
+            #[cfg(desktop)]
+            if let Some(handshake) = client.handshake.clone() { return Some(handshake); }
+            client.logins += usize::from(login);
+        }
+        let reply = self.start(instance, StartCall::Connect { login }).await;
+        let mut registry = self.registry();
+        if let Some(client) = registry.instances.get_mut(&instance) {
+            client.logins -= usize::from(login);
+            if matches!(reply, Some(Reply::Returned { .. })) {
+                client.connected = true;
+                let entry = client.entry.clone();
+                registry.works(&entry);
+            } else if reply.is_some() {
+                if let Some(failed) = forget(&mut registry, instance) { release(failed.inbox, false); }
             }
         }
         reply
     }
 
     /// `getToolList()` of `instance`.
-    pub(crate) async fn list_tools(&self, instance: u64) -> Option<Reply> { self.start(instance, StartCall::ListTools).await }
+    pub(crate) async fn list_tools(&self, instance: u64) -> Option<Reply> {
+        let reply = self.start(instance, StartCall::ListTools).await;
+        if matches!(reply, Some(Reply::Returned { .. })) {
+            let mut registry = self.registry();
+            if let Some(entry) = registry.instances.get(&instance).map(|client| client.entry.clone()) { registry.works(&entry); }
+        }
+        reply
+    }
 
     /// `callTool(name, arguments)` of `instance`, `call` being `{"name": …, "arguments": …}` as JSON.
     pub(crate) async fn call_tool(&self, instance: u64, call: String) -> Option<Reply> {
@@ -267,7 +296,7 @@ impl McpOwner {
     fn close_stdio(&self, entry: &str) {
         if stdio_config(entry).is_none() { return; }
         let mut registry = self.registry();
-        registry.order.retain(|selected| selected != entry);
+        registry.selected.retain(|selected| selected != entry);
         let instance = if let Some(pending) = registry.starting.remove(entry) {
             self.page.cancel_approval(pending.approval);
             pending.instance
@@ -277,39 +306,41 @@ impl McpOwner {
         if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
     }
 
-    /// The order of the selected entries: each where it was first selected, an entry that left the selection dropped
-    /// (with its client), and the call-only entries last.
-    pub(crate) fn order(&self, selected: &[String], call_only: &[String]) -> Vec<String> {
+    /// Registers the selected entries. An entry that left the selection loses its client, unless the page waits for it:
+    /// the user can be adding a server that no message selects yet, and the page ends what it no longer needs.
+    pub(crate) fn select(&self, selected: &[String]) {
         let mut registry = self.registry();
         if !selected.iter().any(|entry| entry == Builtin::GoogleSearch.url()) { registry.google = None; }
-        registry.order.retain(|entry| selected.contains(entry));
-        for entry in selected {
-            if !registry.order.contains(entry) { registry.order.push(entry.clone()); }
+        registry.selected = selected.to_vec();
+        for (entry, health) in &mut registry.health {
+            if !selected.contains(entry) { health.forget_failure(); }
         }
         #[cfg(desktop)]
         registry.starting.retain(|entry, pending| {
-            if !selected.contains(entry) {
+            if !selected.contains(entry) && !pending.waiters.iter().any(|waiter| waiter.page && waiter.active()) {
                 self.page.cancel_approval(pending.approval);
                 return false;
             }
             true
         });
-        let left: Vec<u64> = registry.instances.iter().filter(|(_, client)| !selected.contains(&client.entry))
+        #[cfg(desktop)]
+        let starting: Vec<u64> = registry.starting.values().map(|pending| pending.instance).collect();
+        #[cfg(mobile)]
+        let starting: Vec<u64> = Vec::new();
+        let left: Vec<u64> = registry.instances.iter()
+            .filter(|(instance, client)| !selected.contains(&client.entry) && client.logins == 0 && !starting.contains(instance))
             .map(|(&instance, _)| instance).collect();
         for instance in left {
             if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
         }
-        let (mut ordered, last): (Vec<String>, Vec<String>) = registry.order.iter().cloned().partition(|entry| !call_only.contains(entry));
-        drop(registry);
-        ordered.extend(last);
-        ordered
     }
 
     /// A page start: every client is dropped with its requests, and every request to the page with it.
     pub(crate) fn reset(&self) {
         let mut registry = self.registry();
         registry.google = None;
-        registry.order.clear();
+        registry.selected.clear();
+        registry.health.clear();
         registry.live.clear();
         #[cfg(desktop)]
         registry.starting.clear();
@@ -359,68 +390,57 @@ fn stdio_config(entry: &str) -> Option<stdio::Config> {
 }
 
 impl McpOwner {
-    pub(crate) async fn ensure_stdio(&self, entry: &str, cancel: Arc<AtomicBool>) -> Result<bool, &'static str> {
-        match Box::pin(self.wait_stdio(entry, None, Some(cancel))).await {
-            Opened::Opened { .. } => Ok(true),
-            #[cfg(desktop)]
-            Opened::Denied => Ok(false),
-            Opened::Failed { message } => Err(message),
-            Opened::Declined => Err(STDIO_FAILED),
+    #[cfg(mobile)]
+    async fn open_stdio(&self, _entry: &str, _consumer: Option<Uuid>) -> Opened { Opened::Failed { message: STDIO_FAILED } }
+
+    #[cfg(desktop)]
+    async fn open_stdio(&self, entry: &str, consumer: Option<Uuid>) -> Opened {
+        match self.begin_stdio(entry, consumer, None) {
+            Ok(mut wait) => wait.opened().await,
+            Err(opened) => opened,
         }
     }
 
-    async fn open_stdio(&self, entry: &str, consumer: Option<Uuid>) -> Opened {
-        self.wait_stdio(entry, consumer, None).await
-    }
-
-    #[cfg(mobile)]
-    async fn wait_stdio(&self, _entry: &str, _consumer: Option<Uuid>, _cancel: Option<Arc<AtomicBool>>) -> Opened {
-        Opened::Failed { message: STDIO_FAILED }
-    }
-
-    /// A page may have waited on another client while Send deselected this entry.
+    /// Starts the local server of `entry` or joins its start, unless it is clear already how that ends.
     #[cfg(desktop)]
-    async fn wait_stdio(&self, entry: &str, consumer: Option<Uuid>, cancel: Option<Arc<AtomicBool>>) -> Opened {
+    fn begin_stdio(&self, entry: &str, consumer: Option<Uuid>, cancel: Option<Arc<AtomicBool>>) -> Result<StdioWait, Opened> {
         let failed = Opened::Failed { message: STDIO_FAILED };
         let Some(config) = stdio_config(entry) else {
-            return Opened::Failed { message: "Failed to initialize stdio MCP: Error: Invalid MCP command or arguments" };
+            return Err(Opened::Failed { message: "Failed to initialize stdio MCP: Error: Invalid MCP command or arguments" });
         };
         let (reply, result) = oneshot::channel();
-        let waiter = StdioWaiter { reply, cancel };
-        let (instance, start) = {
-            let mut registry = self.registry();
-            if !waiter.active() || consumer.is_some_and(|consumer| !self.page.current(consumer)) { return failed; }
-            if !registry.order.iter().any(|key| key == entry) { return failed; }
-            if let Some(&instance) = registry.live.get(entry) { return Opened::Opened { instance }; }
-            self.prune_stdio_waiters(&mut registry, entry);
-            if let Some(pending) = registry.starting.get_mut(entry) {
-                pending.waiters.push(waiter);
-                (pending.instance, None)
-            } else {
-                let Some((approval, answer)) = self.page.approve(entry, consumer) else { return failed };
-                registry.last_instance += 1;
-                let instance = registry.last_instance;
-                registry.starting.insert(entry.to_owned(), Pending { instance, approval, waiters: vec![waiter] });
-                (instance, Some(answer))
-            }
-        };
-        let mut wait = StdioWait { owner: self, entry, result };
-        if let Some(answer) = start {
+        let waiter = StdioWaiter { reply, page: consumer.is_some(), cancel };
+        let mut registry = self.registry();
+        if !waiter.active() || consumer.is_some_and(|consumer| !self.page.current(consumer)) { return Err(failed); }
+        // A page may have waited on another client while Send deselected this entry.
+        if !registry.selected.iter().any(|key| key == entry) { return Err(failed); }
+        if let Some(&instance) = registry.live.get(entry) { return Err(Opened::Opened { instance }); }
+        self.prune_stdio_waiters(&mut registry, entry);
+        let launched = if let Some(pending) = registry.starting.get_mut(entry) {
+            pending.waiters.push(waiter);
+            pending.launched.subscribe()
+        } else {
+            let Some((approval, answer)) = self.page.approve(entry, consumer) else { return Err(failed) };
+            registry.last_instance += 1;
+            let instance = registry.last_instance;
+            let (sender, launched) = watch::channel(false);
+            registry.starting.insert(entry.to_owned(), Pending { instance, approval, launched: sender, waiters: vec![waiter] });
             // The first waiter can leave while a page or another Send still needs this registration.
             let (owner, entry) = (self.clone(), entry.to_owned());
             tauri::async_runtime::spawn(async move {
                 let mut registration = Registration { owner: &owner, entry: &entry, instance, result: None };
                 registration.result = Some(registration.initialize(config, answer).await);
             });
-        }
-        (&mut wait.result).await.unwrap_or(failed)
+            launched
+        };
+        Ok(StdioWait { owner: self.clone(), entry: entry.to_owned(), launched, result })
     }
 
     #[cfg(desktop)]
     fn prune_stdio_waiters(&self, registry: &mut Registry, entry: &str) {
         let Some(pending) = registry.starting.get_mut(entry) else { return };
         pending.waiters.retain(StdioWaiter::active);
-        if !pending.waiters.is_empty() { return; }
+        if !pending.waiters.is_empty() || *pending.launched.borrow() { return; }
         let pending = registry.starting.remove(entry).unwrap();
         self.page.cancel_approval(pending.approval);
         if let Some(client) = forget(registry, pending.instance) { client.task.abort(); }
@@ -434,7 +454,7 @@ impl McpOwner {
         let client = Client::stdio(Box::new(OsEntropy), &budget).map_err(|_| STDIO_FAILED)?;
         let (sender, inbox) = mpsc::channel(actor::INBOX);
         let (reply, answer) = oneshot::channel();
-        sender.try_send(Msg::Start { call: StartCall::Connect, reply }).map_err(|_| STDIO_FAILED)?;
+        sender.try_send(Msg::Start { call: StartCall::Connect { login: false }, reply }).map_err(|_| STDIO_FAILED)?;
         let mut registry = self.registry();
         let pending = registry.starting.get(&entry).filter(|start| start.instance == instance).ok_or(STDIO_FAILED)?;
         let process = self.page.approved(pending.approval, || {
@@ -445,33 +465,49 @@ impl McpOwner {
                 std::io::ErrorKind::NotFound => "Failed to initialize stdio MCP: Error: Could not start MCP command. Check that the tool is installed and set env.PATH in this MCP configuration so RisuNest can find it. A command available in Terminal may not be available to a desktop launch.",
                 _ => "Failed to initialize stdio MCP: Error: Could not start MCP command.",
             })?;
+        pending.launched.send_replace(true);
         let stop = process.stop_handle();
         let exit = Arc::downgrade(&self.registry);
         let on_exit = Box::new(move || {
             if let Some(registry) = exit.upgrade() { forget(&mut lock(&registry), instance); }
         });
-        let actor = Actor::new(client, budget, String::new(), inbox, sender.downgrade(), Arc::new(Err(String::new())),
-            self.page.clone(), on_exit).with_stdio(process);
+        let session = Arc::new(AtomicBool::new(false));
+        let links = self.links(Arc::new(Err(String::new())), &session);
+        let actor = Actor::new(client, budget, String::new(), inbox, sender.downgrade(), links, on_exit).with_stdio(process);
         let task = tauri::async_runtime::spawn(actor.run());
         registry.instances.insert(instance, Instance {
-            entry, inbox: sender, connected: false, task, process: Some(stop), handshake: None,
+            entry, inbox: sender, connected: false, logins: 0, session, task, process: Some(stop), handshake: None,
         });
         Ok(answer)
     }
 }
 
+/// Waits for the start of a local server. A start that nobody waits for ends, unless its process runs already.
 #[cfg(desktop)]
-struct StdioWait<'a> {
-    owner: &'a McpOwner,
-    entry: &'a str,
+pub(crate) struct StdioWait {
+    owner: McpOwner,
+    entry: String,
+    launched: watch::Receiver<bool>,
     result: oneshot::Receiver<Opened>,
 }
 
 #[cfg(desktop)]
-impl Drop for StdioWait<'_> {
+impl StdioWait {
+    async fn opened(&mut self) -> Opened { (&mut self.result).await.unwrap_or(Opened::Failed { message: STDIO_FAILED }) }
+
+    /// Waits for the user's answer: `None` once the approved process runs, else how the start ended.
+    async fn launched(&mut self) -> Option<Opened> {
+        // The sender goes away together with the start, whose end is the result.
+        if self.launched.wait_for(|launched| *launched).await.is_ok() { return None; }
+        Some(self.opened().await)
+    }
+}
+
+#[cfg(desktop)]
+impl Drop for StdioWait {
     fn drop(&mut self) {
         self.result.close();
-        self.owner.prune_stdio_waiters(&mut self.owner.registry(), self.entry);
+        self.owner.prune_stdio_waiters(&mut self.owner.registry(), &self.entry);
     }
 }
 
@@ -499,15 +535,15 @@ impl Registration<'_> {
             .await.map_err(|_| STDIO_FAILED)??;
         let reply = tokio::select! {
             _ = answer.changed() => return Err(STDIO_FAILED),
-            reply = handshake => reply.map_err(|_| STDIO_FAILED)?,
+            reply = tokio::time::timeout(self.owner.timing.start, handshake) => match reply {
+                Ok(reply) => reply.map_err(|_| STDIO_FAILED)?,
+                Err(_) => return Err("Failed to initialize stdio MCP: Error: MCP server did not answer in time"),
+            },
         };
         match reply {
             Reply::Returned { .. } => Ok(Some(reply)),
-            Reply::Threw { error, .. } => Err(match error.as_str() {
-                r#""Error: Failed to initialize stdio MCP: Error: MCP did not respond""# => "Failed to initialize stdio MCP: Error: MCP did not respond",
-                r#""Error: Failed to initialize stdio MCP: Error: MCP write failed""# => "Failed to initialize stdio MCP: Error: MCP write failed",
-                _ => "Failed to initialize stdio MCP: MCP Handshake Failed",
-            }),
+            Reply::Threw { .. } => Err(Reply::settle(Some(reply)).err().and_then(|error| actor::stdio_error(&error)?.strip_prefix("Error: "))
+                .unwrap_or(STDIO_FAILED)),
             Reply::Failed { .. } => Err(STDIO_FAILED),
         }
     }
@@ -521,11 +557,11 @@ impl Drop for Registration<'_> {
         let pending = registry.starting.remove(self.entry).unwrap();
         let result = match self.result.take().unwrap_or(Err(STDIO_FAILED)) {
             Ok(Some(handshake)) => self.owner.page.approved(pending.approval, || {
-                if !pending.waiters.iter().any(StdioWaiter::active) { return None; }
                 let client = registry.instances.get_mut(&self.instance)?;
                 client.connected = true;
                 client.handshake = Some(handshake);
                 registry.live.insert(self.entry.to_owned(), self.instance);
+                registry.works(self.entry);
                 Some(Opened::Opened { instance: self.instance })
             }).flatten().unwrap_or(Opened::Failed { message: STDIO_FAILED }),
             Ok(None) => Opened::Denied,
@@ -535,6 +571,8 @@ impl Drop for Registration<'_> {
         if !matches!(result, Opened::Opened { .. }) {
             if let Some(client) = forget(&mut registry, self.instance) { client.task.abort(); }
         }
+        // A message may have stopped waiting for the start.
+        if let Opened::Failed { message } = result { registry.failed(self.entry, error_text(message)); }
         drop(registry);
         for waiter in pending.waiters {
             if waiter.active() { let _ = waiter.reply.send(result); }
@@ -543,41 +581,12 @@ impl Drop for Registration<'_> {
 }
 
 /// The interface of the native Send loop, which keys clients by entry.
-#[cfg_attr(not(test), allow(dead_code))]
 impl McpOwner {
     /// The client of `entry` whose handshake succeeded.
     pub(crate) fn connected(&self, entry: &str) -> Option<u64> {
         let registry = self.registry();
         let instance = *registry.live.get(entry)?;
         registry.instances.get(&instance).filter(|found| found.connected).map(|_| instance)
-    }
-
-    /// The remote entries of a Send: each entry without a connected client gets one, as `initializeMCPs` creates an
-    /// `MCPClient`; a failed handshake is logged and leaves the entry without one. Returns the entries the native client
-    /// declines, which only the TypeScript client serves.
-    pub(crate) async fn ensure(&self, entries: &[RemoteEntry]) -> Vec<String> {
-        let mut declined = Vec::new();
-        for RemoteEntry { entry, url } in entries {
-            if self.connected(entry).is_some() { continue; }
-            let Some(instance) = Box::pin(self.open(entry, url)).await else {
-                declined.push(entry.clone());
-                continue;
-            };
-            let failure = match Box::pin(self.connect(instance)).await {
-                Some(Reply::Returned { .. }) => continue,
-                Some(Reply::Threw { error, .. }) => serde_json::from_str::<String>(&error).unwrap_or(error),
-                Some(Reply::Failed { message }) => format!("Error: {message}"),
-                None => "Error: MCP client stopped".to_owned(),
-            };
-            crate::nlog!("error", "MCP: Failed to initialize MCP: {failure}");
-        }
-        declined
-    }
-
-    /// `getToolList()` of the connected client of `entry`; `None` where the entry has none.
-    pub(crate) async fn entry_tools(&self, entry: &str) -> Option<Reply> {
-        let instance = self.connected(entry)?;
-        self.start(instance, StartCall::ListTools).await
     }
 
     /// `callTool(name, arguments)` on the connected client of `entry`, `arguments` as JSON and `None` for `undefined`.
@@ -648,9 +657,9 @@ pub(crate) async fn native_mcp_open(owner: State<'_, McpOwner>, entry: String, u
 }
 
 #[tauri::command]
-pub(crate) async fn native_mcp_connect(owner: State<'_, McpOwner>, instance: u64) -> Result<CallReply, String> {
+pub(crate) async fn native_mcp_connect(owner: State<'_, McpOwner>, instance: u64, login: bool) -> Result<CallReply, String> {
     if !owner.registry().instances.contains_key(&instance) { return Ok(CallReply::NotStarted); }
-    Ok(Box::pin(owner.connect(instance)).await.into())
+    Ok(Box::pin(owner.connect(instance, login)).await.into())
 }
 
 #[tauri::command]
@@ -675,9 +684,7 @@ pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>, call_only: Vec<String>) -> Vec<String> {
-    owner.order(&selected, &call_only)
-}
+pub(crate) fn native_mcp_order(owner: State<'_, McpOwner>, selected: Vec<String>) { owner.select(&selected); }
 
 #[tauri::command]
 pub(crate) async fn native_mcp_page_next(owner: State<'_, McpOwner>, consumer: String, after: u64, wait_ms: u64) -> Result<PageBatch, String> {

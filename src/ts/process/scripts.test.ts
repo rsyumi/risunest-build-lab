@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
-import { importRegex } from './scripts'
+import { exportRegex, importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
 import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
 import { openDisplayHistory } from '../parser/displayHistory'
@@ -28,7 +28,8 @@ import { InMemoryWorker, StallingWorker } from '../../../tests/support/regexWork
 import { RegexWorkerClient } from './regexWorkerClient'
 import { executeRegexPlanSync, getRegexExecutionPlan } from './regexExecutionPlan'
 import { language } from '../../lang'
-import { alertToast } from '../alert'
+import { alertNormal, alertToast } from '../alert'
+import { downloadFile } from '../globalApi.svelte'
 import { bindGenerationRegexOwner, reserveGeneration } from './generationState'
 import {
     ActiveConversationSession,
@@ -284,6 +285,13 @@ const emptyResultWithAction = [
     makeScript('x', ''),
     makeScript('^$', '@@emo happy'),
 ]
+
+it.each([false, true])('reports a regex export only when the file is saved (%s)', async saved => {
+    vi.mocked(alertNormal).mockClear()
+    vi.mocked(downloadFile).mockResolvedValueOnce(saved)
+    await exportRegex([])
+    expect(vi.mocked(alertNormal).mock.calls).toEqual(saved ? [[language.successExport]] : [])
+})
 
 describe('processScriptFull result caching', () => {
     beforeEach(() => {
@@ -1794,6 +1802,53 @@ describe('live display script ordering', () => {
         }
     })
 
+    it.each((['TypeScript', 'native'] as const).flatMap(route =>
+        (['stays', 'left'] as const).flatMap(chat => ['an open session', 'a chat without a session', 'a message the page has not loaded'].map(target => [route, chat, target] as const)),
+    ))('hides what an @@inject rule matched when its write fails: %s, %s, %s', async (route, then, target) => {
+        const f = fixture()
+        const row = { ...f.chat.message[0] }
+        const fail = () => {
+            if (then === 'left') mocks.state.currentChat = { ...f.chat, id: 'other' }
+            throw new Error('Not written')
+        }
+        mocks.pluginV2.editdisplay.clear()
+        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
+        f.char.customscript = [{ ...makeScript('^x$', 'shown secret'), type: 'editdisplay' }, { ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
+        if (target === 'an open session') vi.spyOn(f.session, 'applyOperation').mockImplementation(fail)
+        else mocks.state.session = null
+        if (target === 'a chat without a session') mocks.state.runtime = { getNativeGenerationGuards: fail } satisfies Partial<PersistentDataRuntime>
+        if (target === 'a message the page has not loaded') {
+            f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
+            mocks.state.currentChat = f.char.chats[0]
+            mocks.state.runtime = {
+                captureSelectedConversationTarget: () => ({ characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 }) as never,
+                getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: row }) }) }) as never,
+                getNativeGenerationGuards: () => [],
+                captureWindowedMessageMutation: async () => fail(),
+            } satisfies Partial<PersistentDataRuntime>
+        }
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const pass = { history: { revision: 1, totalMessages: 1, edits: [] }, read() {} }
+        const nativeDisplay = route === 'TypeScript' ? undefined : Object.assign(async () => ({
+            text: 'shown', edits: [{ index: 0, data: 'shown secret' }], emotions: [], reads: [], untracked: false, variables: [],
+        }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
+            characterId: f.char.chaId, conversationId: f.chat.id!, index: 0, message: row,
+            history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
+        })
+        try {
+            const display = processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false, nativeDisplay })
+            // The rule runner of the page goes on after a rule that throws.
+            if (then === 'stays' || (route === 'TypeScript' && target !== 'an open session')) expect((await display).data).toBe('shown')
+            else await expect(display).rejects.toThrow('inactive')
+            if (then === 'stays') expect(logged).toHaveBeenCalledWith(new Error('Not written'))
+            expect(f.chat.message[0].data).toBe('x')
+        } finally {
+            logged.mockRestore()
+            mocks.state.runtime = null
+            f.cleanup()
+        }
+    })
+
     it('drops what a row wrote once another conversation is open', async () => {
         const f = fixture()
         serveDisplay((reply, session) => reply.kind === 'runScripts' ? scriptStep(session, { kind: 'plugin', text: 'first' })
@@ -2113,6 +2168,30 @@ describe('regex history actions over a history window', () => {
         expect(result.data).toBe('')
         expect(store[950].data).toBe('x')
         expect(store.slice(0, 900)).toEqual(historyMessages(900))
+    })
+
+    it('stops writing a message through the window once ten displays in a row changed it', async () => {
+        const { store, char, controller } = windowedCharacter([
+            { ...makeScript('^m950\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' },
+        ])
+        const display = async (times: number) => {
+            for (let pass = 0; pass < times; pass++) {
+                await processScriptFull(char, store[950].data, 'editdisplay', 950, {}, { cache: 'bypass', regexWorker: false })
+            }
+        }
+        await display(12)
+        expect(store[950].data).toBe('m950++++++++++')
+        expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
+        await display(1)
+        expect(store[950].data).toBe('m950+')
+    })
+
+    it('keeps the text of an @@inject whose message is not in the window yet', async () => {
+        const { store, char } = windowedCharacter([makeScript('x', '@@inject')])
+        // A reply that did not stream runs its scripts before its message is added.
+        const result = await processScriptFull(char, 'x y', 'editoutput', 1000, {}, { cache: 'bypass', regexWorker: false })
+        expect(result.data).toBe('x y')
+        expect(store).toEqual(historyMessages(1000))
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {
