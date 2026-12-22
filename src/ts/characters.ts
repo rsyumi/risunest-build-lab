@@ -16,7 +16,8 @@ import { v4 as uuidv4, v4 } from 'uuid';
 import { DBState, MobileGUIStack, MobileSideBar, OpenRealmStore, selectedCharID } from "./stores.svelte";
 import { AppendableBuffer, changeChatTo, checkCharOrder, createChatCopyName, downloadFile, getFileSrc } from "./globalApi.svelte";
 import { updateInlayScreen } from "./process/inlayScreen";
-import { parseMarkdownSafe } from "./parser/parser.svelte";
+import { renderSafeMarkdown } from "./text/textService";
+import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
 import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
@@ -353,7 +354,7 @@ export async function exportChat(page:number){
         const doTranslate = (mode === '2' || mode === '3') ? (await alertSelect([language.translateContent, language.doNotTranslate])) === '0' : false
         const anonymous = (mode === '2' || mode === '3') ? ((await alertSelect([language.includePersonaName, language.hidePersonaName])) === '1') : false
         const htmlChatParse = async (v: string, characterName: string, signal?: AbortSignal) => {
-            v = parseMarkdownSafe(v)
+            v = isTauri ? (await renderSafeMarkdown([v]))[0] : parseMarkdownSafe(v)
 
             if(doTranslate){
                 // The managed file operation already holds the mobile background task.

@@ -245,7 +245,6 @@ pub(crate) struct SendEffectKeys {
     interaction: UnitKey,
     variables: UnitKey,
     note: UnitKey,
-    note_preset: UnitKey,
     memory: UnitKey,
     supa_memory_data: UnitKey,
     hypa_v2_data: UnitKey,
@@ -259,7 +258,7 @@ impl SendEffectKeys {
     fn for_effect(&self, effect: SendEffect) -> Vec<&UnitKey> {
         match effect {
             SendEffect::Interaction => vec![&self.statics, &self.interaction],
-            SendEffect::Variables => vec![&self.variables, &self.note, &self.note_preset, &self.memory],
+            SendEffect::Variables => vec![&self.variables, &self.note, &self.memory],
             SendEffect::Memory => vec![&self.memory],
         }
     }
@@ -271,7 +270,6 @@ pub(crate) fn send_effect_unit_keys(target: &Target) -> StoreResult<SendEffectKe
         statics: key(&["root", "statics"])?, interaction: key(&["character", &target.character_id, "lastInteraction"])?,
         variables: key(&["conversation", &target.character_id, &target.conversation_id, "scriptstate"])?,
         note: key(&["conversation", &target.character_id, &target.conversation_id, "note"])?,
-        note_preset: key(&["conversation", &target.character_id, &target.conversation_id, "authorNotePreset"])?,
         memory: key(&["conversation", &target.character_id, &target.conversation_id, "lastMemory"])?,
         supa_memory_data: key(&["conversation", &target.character_id, &target.conversation_id, "supaMemoryData"])?,
         hypa_v2_data: key(&["conversation", &target.character_id, &target.conversation_id, "hypaV2Data"])?,
@@ -373,10 +371,8 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
             }
         }
     }
-    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref()) {
-        if note != Some(&planned.value) { mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() }); }
-        // A script's note is the chat's own, so the chat no longer reads a preset.
-        if history.conversation.get("authorNotePreset").is_some() { mutations.push(UnitMutation::Delete { key: keys.note_preset.clone() }); }
+    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref() && note != Some(&planned.value)) {
+        mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
     }
     for (field, key, planned) in [
         ("lastMemory", &keys.memory, &plan.last_memory),
@@ -3494,7 +3490,7 @@ impl PersistentStore {
             let records_written = match mutations.as_ref().filter(|_| effect == SendEffect::Variables) {
                 Some(units) => {
                     let keys = send_effect_unit_keys(&previous.target)?;
-                    let own = [&keys.variables, &keys.note, &keys.note_preset, &keys.memory, &keys.supa_memory_data, &keys.hypa_v2_data, &keys.hypa_v3_data];
+                    let own = [&keys.variables, &keys.note, &keys.memory, &keys.supa_memory_data, &keys.hypa_v2_data, &keys.hypa_v3_data];
                     units.iter().map(UnitMutation::key).filter(|key| !own.contains(key)).map(|key| key.as_str().to_owned()).collect()
                 }
                 None => Vec::new(),

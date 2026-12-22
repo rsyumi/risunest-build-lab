@@ -27,13 +27,6 @@ export function startNativeInputHost(operation: string, inputStopped?: () => boo
     return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined, undefined, { inputStopped })
 }
 
-/** Serves what the scripts of the chat interaction `operation` show, ask and request, until the run ends. */
-export function startNativeInteractionHost(operation: string,
-    options: Required<Pick<NativePluginHostOptions, 'target' | 'avatarTarget' | 'preparingProviders'>>): NativePluginHost {
-    return startPump(JSON.stringify(['interaction', operation]), request => inputHostExchange(operation, request), undefined, undefined,
-        { ...options, bufferedProviders: true })
-}
-
 /**
  * Ends the handlers call of `operation`: `withdraw` unless a handler has received it, which then runs to its answer,
  * and `close` in any case, which ends it lost.

@@ -70,7 +70,11 @@ class TestIntersectionObserver {
 }
 
 vi.mock('../SideBars/Scripts/RegexData.svelte', () => ({ default: () => {} }))
-vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
+const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri', prepare: vi.fn() }))
+vi.mock('src/ts/platform', async () => (await import('src/ts/platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
+vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule({
+    prepareNativeDisplaySource: app.prepare,
+}))
 vi.mock('./ChatBody.svelte', async () => ({
     default: (await import('./ChatBodyCaptureProbe.test.svelte')).default,
 }))
@@ -107,7 +111,7 @@ vi.mock('src/ts/globalApi.svelte', () => ({
     getFileSrc: vi.fn(async (source: string) => source),
     createChatCopyName: vi.fn(),
 }))
-vi.mock('src/ts/process/scripts', async () => {
+vi.mock('src/ts/text/webParser', async () => {
     const { getChatVar } = await import('src/ts/parser/chatVar.svelte')
     return {
     risuChatParser: (value: string, arg: {
@@ -173,6 +177,9 @@ import ChatsHarness from './ChatsHarness.test.svelte'
 import { probedDisplayRows } from './ChatBodyCaptureProbe.test.svelte'
 import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
 import { requestScriptDisplayRefresh } from 'src/ts/process/scriptDisplayRefresh'
+import { DisplayReadRecord } from 'src/ts/process/scriptVariableReads'
+import { createLocalDeviceMarkers } from 'src/ts/storage/deviceMarkers'
+import { loadDeviceSettings } from 'src/ts/storage/deviceSettings'
 import type { ChatViewEvent } from 'src/ts/plugins/chatViewEvents'
 
 function context(overrides: Record<string, unknown> = {}) {
@@ -368,6 +375,8 @@ describe('Chat frozen capture presentation', () => {
     beforeEach(() => {
         chatScreenState.clear()
         live.reactive = false
+        app.runtime = 'web'
+        app.prepare.mockReset()
         parserCalls.length = 0
         actionMocks.runTrigger.mockReset()
         actionMocks.runLuaInteractionTrigger.mockReset()
@@ -941,6 +950,129 @@ describe('Chat frozen capture presentation', () => {
             'data-parser-projection',
         )).toBe('bounded')
         expect(target.querySelector('.button-icon-edit')).not.toBeNull()
+    })
+
+    describe('while the app core evaluates the text', () => {
+        const message = { role: 'char', data: 'one {{char}}' } as Message
+        const shown = () => target.querySelector('[data-chat-body-probe]')?.textContent
+        const answers: { source: string, answer(text: string, ...reads: string[]): Promise<void>, fail(): Promise<void> }[] = []
+        const redisplay = (data: string) => (mounted as { refreshMessageDisplay(state: import('src/ts/chatDisplayRefresh').ChatDisplayRefresh): void })
+            .refreshMessageDisplay({ message: data, totalMessages: 7, index: 6, character: 'live-character', parserProjection: projection() })
+        const settle = async () => {
+            for (let turn = 0; turn < 5; turn++) await Promise.resolve()
+            await tick()
+        }
+
+        function projection(prepared: Record<string, unknown> = {}) {
+            const { parserContext, presetRegex, moduleRegexScripts, moduleAssets } = context()
+            return {
+                kind: 'bounded', characterId: 'frozen', conversationId: 'live-chat', revision: 1, totalMessages: 7, chatID: 6,
+                projectedChatID: 0, historyOffset: 6, messages: [message],
+                context: { presetRegex, moduleRegexScripts, moduleAssets, dynamicAssets: false, dynamicAssetsEditDisplay: false, parserContext },
+                ...prepared,
+            } as any
+        }
+
+        function mountRow(prepared?: Record<string, unknown>, db: Record<string, unknown> = {}) {
+            live.db = {
+                ...live.db, theme: '', clickToEdit: false, ...db,
+                characters: [{ type: 'character', name: 'Live Character', chaId: 'live-character', chatPage: 0, chats: [{ id: 'live-chat', message: [] }], ttsMode: 'none' }],
+            }
+            mounted = mount(Chat, {
+                target,
+                props: { message: message.data, name: 'Live Character', role: 'char', idx: 6, totalLength: 7, isLastMemory: false, parserProjection: projection(prepared) },
+            })
+        }
+
+        beforeEach(() => {
+            app.runtime = 'tauri'
+            answers.length = 0
+            loadDeviceSettings(createLocalDeviceMarkers(localStorage))
+            app.prepare.mockImplementation((_projection, source: string) => new Promise((resolve, reject) => {
+                answers.push({
+                    source,
+                    async answer(text, ...keys) {
+                        const reads = new DisplayReadRecord()
+                        for (const key of keys) reads.note(key)
+                        resolve({ source, text, reads })
+                        await settle()
+                    },
+                    async fail() {
+                        reject(new Error('synthetic'))
+                        await settle()
+                    },
+                })
+            }))
+        })
+
+        afterEach(() => expect(parserCalls).toEqual([]))
+
+        test('shows the prepared text and layout at once', async () => {
+            const guiHTML = '<p class="{{char}}"><RISUTEXTBOX></RISUTEXTBOX></p>'
+            mountRow({
+                preparedText: { source: message.data, text: 'prepared', reads: new DisplayReadRecord() },
+                preparedLayout: { source: guiHTML, text: '<p class="layout"><RISUTEXTBOX></RISUTEXTBOX></p>', reads: new DisplayReadRecord() },
+            }, { theme: 'customHTML', guiHTML })
+            expect(target.querySelector('p.layout [data-chat-body-probe]')?.textContent).toBe('prepared')
+            expect(answers).toEqual([])
+        })
+
+        test('keeps the shown text until the answer to the last message', async () => {
+            mountRow({ preparedText: { source: message.data, text: 'one', reads: new DisplayReadRecord() } })
+            await settle()
+            redisplay('two {{char}}')
+            await settle()
+            redisplay('three {{char}}')
+            await settle()
+            expect(shown()).toBe('one')
+            await answers[0].answer('two')
+            expect(shown()).toBe('one')
+            await answers.at(-1)!.answer('three')
+            expect([answers.at(-1)!.source, shown()]).toEqual(['three {{char}}', 'three'])
+
+            redisplay('four {{char}}')
+            await settle()
+            redisplay('plain')
+            await answers.at(-1)!.answer('four')
+            expect(shown()).toBe('plain')
+
+            redisplay('five {{char}}')
+            await settle()
+            await answers.at(-1)!.fail()
+            expect(shown()).toBe('five {{char}}')
+        })
+
+        test('evaluates again after a variable changes before the answer, and then only for a variable it read', async () => {
+            mountRow({ preparedText: { source: message.data, text: 'one', reads: new DisplayReadRecord() } })
+            await settle()
+            redisplay('HP {{getvar::hp}}')
+            await settle()
+            requestScriptDisplayRefresh({ keys: ['hp'] })
+            await settle()
+            await answers[0].answer('HP 10', 'hp')
+            expect(shown()).not.toBe('HP 10')
+            await answers[1].answer('HP 4', 'hp')
+            expect(shown()).toBe('HP 4')
+            requestScriptDisplayRefresh({ keys: ['mood'] })
+            await settle()
+            expect(answers).toHaveLength(2)
+        })
+
+        test('names a translation by the text of the message, not by the one still shown', async () => {
+            const { getLLMCache } = await import('../../ts/translator/translator')
+            vi.mocked(getLLMCache).mockReset().mockResolvedValue('Cached translation')
+            mountRow({ preparedText: { source: message.data, text: 'one', reads: new DisplayReadRecord() } },
+                { translator: 'llm', translatorType: 'llm', translateBeforeHTMLFormatting: true })
+            target.querySelector<HTMLButtonElement>('.button-icon-translate')!.click()
+            await settle()
+            redisplay('two {{char}}')
+            await settle()
+            ;[...target.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.includes(language.editTranslation))!.click()
+            await settle()
+            expect(getLLMCache).not.toHaveBeenCalled()
+            await answers.at(-1)!.answer('two')
+            await vi.waitFor(() => expect(getLLMCache).toHaveBeenCalledWith('two'))
+        })
     })
 
     test.each(['save-unchanged', 'save-conflict', 'delete'] as const)(
@@ -2186,8 +2318,6 @@ describe('Chat frozen capture presentation', () => {
 
     async function mountWindowedTriggerRow() {
         const harness = makeWindowedEditHarness()
-        // The web app has no native engine, so a press runs in TypeScript.
-        runtime.persistent = { captureSelectedConversationTarget: () => null }
         live.db = {
             ...live.db,
             theme: 'cardboard',
@@ -2272,8 +2402,8 @@ describe('Chat frozen capture presentation', () => {
         actionMocks.runTrigger.mockResolvedValue({ chat: harness.completeConversation })
         trigger.click()
         await vi.waitFor(() => expect(requireCurrent).toHaveBeenCalledTimes(4))
-        await vi.waitFor(() => expect(get(ReloadChatPointer)[1]).toBe(pointer + 1))
         expect(row.rebuildRevision).not.toBe(revision)
+        expect(get(ReloadChatPointer)[1]).toBe(pointer + 1)
     })
 
     test('passes a failing message button script to the app error handler but not one whose conversation was left', async () => {

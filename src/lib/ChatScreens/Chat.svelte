@@ -11,9 +11,17 @@
     import { closeTextEditorPopup, openTextEditorPopup } from "src/ts/gui/textEditorPopup.svelte"
     import { forgetEditorPopup, type ChatEditorDraft, type ChatEditorPopup, type ChatEditorPopupHandlers } from "src/ts/chatEditorDrafts"
     import { getModelInfo } from "src/ts/model/modellist"
-    import { runChatInteraction } from 'src/ts/process/nativeInteraction'
-    import { risuChatParser } from "src/ts/process/scripts"
+    import { runLuaInteractionTrigger } from 'src/ts/process/scriptings'
+    import { isConversationStop } from 'src/ts/process/conversationStop'
+    import { latestEvaluation } from 'src/ts/text/latestEvaluation'
+    import { evaluateText } from 'src/ts/text/textService'
+    import { risuChatParser } from 'src/ts/text/webParser'
+    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
+    import { routesDisplayNatively } from 'src/ts/parser/nativeDisplayRouting'
     import { DisplayReadRecord, recordChatVariableReads, registerDisplayRow } from 'src/ts/process/scriptVariableReads'
+    import { rebuildScriptDisplayRow } from 'src/ts/process/scriptDisplayRefresh'
+    import { holdScriptRun } from 'src/ts/process/generationBackground'
+    import { runTrigger } from 'src/ts/process/triggers'
     import { sayTTS } from "src/ts/process/tts"
     import { DBState, ReloadChatPointer, CurrentTriggerIdStore, popupStore } from 'src/ts/stores.svelte'
 
@@ -25,8 +33,8 @@
     import { language } from "../../lang"
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
-    import { ParseMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
-    import { getCurrentCharacter, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
+    import { ParseMarkdown, prepareNativeDisplaySource, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
+    import { getCurrentCharacter, getCurrentChat, setCurrentChat, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
     import { selectedCharID } from "../../ts/stores.svelte"
     import { HideIconStore, ReloadGUIPointer, selIdState } from "../../ts/stores.svelte"
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte"
@@ -274,6 +282,9 @@
     // Script variable changes refresh this row only when its display read a changed variable.
     const displayRow = untrack(() => captureContext || liveReplyMessage) ? null : registerDisplayRow(() => idx)
     let msgDisplay = $state('')
+    const evaluateDisplay = latestEvaluation()
+    // Settles once `msgDisplay` belongs to the message of the row.
+    let displayEvaluated: Promise<void> = Promise.resolve()
     let translated = $state(false)
     let partialEditEnabled = $state(true)
     let translationViewControlsDisabled = $derived(editMode || editTranslationMode || loadingTranslationEdit)
@@ -748,7 +759,16 @@
         }
     }
 
+    async function evaluatedDisplay(): Promise<string> {
+        for (let settled: Promise<void> | undefined; settled !== displayEvaluated;) {
+            settled = displayEvaluated
+            await settled
+        }
+        return msgDisplay
+    }
+
     async function getTranslationCacheKey(): Promise<string> {
+        const msgDisplay = await evaluatedDisplay()
         if (DBState.db.translateBeforeHTMLFormatting) {
             return msgDisplay
         }
@@ -824,7 +844,39 @@
         translationEvidence = null
     }
 
+    /** The CBS of a text of this row in the app core, with the row as it is when this is called. */
+    function rowTextEvaluation(source: string): () => Promise<{ text: string, reads: DisplayReadRecord }> {
+        const projection = parserProjection
+        const signal = parserAbortSignal
+        if (projection) return () => prepareNativeDisplaySource(projection, source, false, signal)
+        const reads = new DisplayReadRecord()
+        const options = { charaName: name, index: idx, rmVar: true, visualize: true, conditions: getCbsCondition(), reads }
+        return async () => ({ text: await evaluateText(source, options), reads })
+    }
+
+    /** Shows the text once the app core has evaluated it. The row keeps the text it shows until then. */
+    async function displayEvaluatedText(message: string) {
+        const signal = parserAbortSignal
+        // Any variable that changes before the answer displays the message again.
+        const pending = new DisplayReadRecord()
+        pending.markUntracked()
+        displayRow?.track('message', pending)
+        try {
+            const evaluated = await evaluateDisplay(rowTextEvaluation(message))
+            if (!evaluated) return
+            msgDisplay = evaluated.text
+            displayRow?.track('message', evaluated.reads)
+        } catch (error) {
+            // The projection was replaced, and the row displays the message again with the new one.
+            if (signal?.aborted) return
+            console.error(error)
+            msgDisplay = message
+            displayRow?.track('message', new DisplayReadRecord())
+        }
+    }
+
     function displaya(message:string){
+        evaluateDisplay.cancel()
         const liveDisplayText = liveReplyMessage ? parserProjection?.parsedSource : undefined
         if (liveDisplayText !== undefined) {
             msgDisplay = liveDisplayText
@@ -842,6 +894,17 @@
             return
         }
         const reads = new DisplayReadRecord()
+        if (routesDisplayNatively(message)) {
+            if (!hasCbsSyntax(message)) {
+                msgDisplay = message
+                displayRow?.track('message', reads)
+                return
+            }
+            if (!captureContext) {
+                displayEvaluated = displayEvaluatedText(message)
+                return
+            }
+        }
         msgDisplay = recordChatVariableReads(reads, () => risuChatParser(message, {
             chara: name,
             chatID: idx,
@@ -936,6 +999,7 @@
         editIntent?.windowedEditor?.release()
         partialEditIntent?.windowedEditor?.release()
         unsubscribers.forEach(u => u())
+        evaluateDisplay.cancel()
         displayRow?.dispose()
     })
 
@@ -954,14 +1018,24 @@
         untrack(() => onBodyRendered?.())
     })
 
+    function layoutMarkup(html: string): string {
+        const prepared = captureContext?.preparedLayout?.[idx] ?? parserProjection?.preparedLayout
+        if (prepared?.source === html) return prepared.text
+        if (routesDisplayNatively(html)) {
+            if (!hasCbsSyntax(html)) return html
+            // The row keeps the layout it was prepared with until it is prepared again.
+            if (!captureContext) return prepared?.text ?? html
+        }
+        return risuChatParser(html, {
+            cbsConditions: getCbsCondition(),
+            ...parserArgs(),
+        })
+    }
+
     function RenderGUIHtml(html:string){
         try {
             const parser = new DOMParser()
-            const prepared = captureContext?.preparedLayout?.[idx] ?? parserProjection?.preparedLayout
-            const doc = parser.parseFromString(prepared && prepared.source === html ? prepared.text : risuChatParser(html ?? '', {
-                cbsConditions: getCbsCondition(),
-                ...parserArgs(),
-            }), 'text/html')
+            const doc = parser.parseFromString(layoutMarkup(html ?? ''), 'text/html')
             return doc.body   
         } catch (error) {
             if (error instanceof CbsHistoryAccessError) throw error
@@ -985,11 +1059,15 @@
         const triggerId = origin.getAttribute('risu-id')
         const btnEvent = origin.getAttribute('risu-btn')
 
-        if (triggerName) {
-            await runChatInteraction({ kind: 'trigger', name: triggerName, id: triggerId || undefined }, () => idx, selectedConversationOperations)
-        } else if (btnEvent) {
-            await runChatInteraction({ kind: 'button', data: btnEvent }, () => idx, selectedConversationOperations)
-        }
+        await runMessageTrigger(async (currentChar, currentChat) => triggerName
+            ? runTrigger(currentChar, 'manual', {
+                chat: currentChat,
+                manualName: triggerName,
+                triggerId: triggerId || undefined,
+            })
+            : btnEvent
+                ? runLuaInteractionTrigger('button', currentChar, btnEvent)
+                : null)
 
         if(triggerName && triggerId) {
             setTimeout(() => {
@@ -1023,7 +1101,50 @@
             }
         }
 
-        await runChatInteraction({ kind: 'form', data: formEvent, meta: { data } }, () => idx, selectedConversationOperations)
+        await runMessageTrigger((currentChar) =>
+            runLuaInteractionTrigger('form', currentChar, formEvent, { data }))
+    }
+
+    async function runMessageTrigger(
+        runManualTrigger: (
+            currentChar: CharacterRecord,
+            currentChat: ReturnType<typeof getCurrentChat>,
+        ) => Promise<{ chat: ReturnType<typeof getCurrentChat> } | null | undefined>,
+    ) {
+        if (liveReplyMessage) return
+        await holdScriptRun(async () => {
+            if (selectedConversationOperations) {
+                try {
+                    await selectedConversationOperations.withCompleteSelectedConversation(
+                        'manual-chat-trigger',
+                        async (context) => {
+                            const authority = context.requireCurrent()
+
+                            const triggerResult = await runManualTrigger(
+                                authority.character,
+                                authority.conversation,
+                            )
+                            context.requireCurrent()
+                            if (triggerResult) setCurrentChat(triggerResult.chat)
+                            if (triggerResult) rebuildScriptDisplayRow(idx)
+                        },
+                    )
+                } catch (error) {
+                    if (!(error instanceof SelectedConversationPromotionStaleError)) throw error
+                }
+            } else {
+                const currentChar = getCurrentCharacter()
+                if(!currentChar) return
+                const triggerResult = await runManualTrigger(currentChar, getCurrentChat())
+                if(triggerResult) {
+                    setCurrentChat(triggerResult.chat)
+                    rebuildScriptDisplayRow(idx)
+                }
+            }
+        }).catch((error: unknown) => {
+            // Leaving or changing the conversation ends the script; that is not a failure to show.
+            if (!isConversationStop(error)) throw error
+        })
     }
 
     let isBookmarked = $derived.by(() => {
@@ -1298,8 +1419,11 @@
 {#snippet majorIconButtonsBody(showNames:boolean)}
     {#if DBState.db.useChatCopy && !blankMessage}
     <button class="flex items-center hover:text-blue-500 transition-colors button-icon-copy" onclick={async ()=>{
-        const copyText = renderRawStreaming || thoughtPreview
-            ? risuChatParser(rawStreamingText, {
+        const copyText = !(renderRawStreaming || thoughtPreview)
+            ? await evaluatedDisplay()
+            : routesDisplayNatively(rawStreamingText)
+            ? await rowTextEvaluation(rawStreamingText)().then(({ text }) => text, () => rawStreamingText)
+            : risuChatParser(rawStreamingText, {
                 chara: name,
                 chatID: idx,
                 rmVar: true,
@@ -1307,7 +1431,6 @@
                 cbsConditions: getCbsCondition(),
                 ...parserArgs(),
             })
-            : msgDisplay
         if(window.navigator.clipboard.write){
             try {
                 alertWait(language.loading)
