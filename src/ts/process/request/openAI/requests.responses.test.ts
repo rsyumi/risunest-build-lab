@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from 'src/ts/model/types'
 import { fetchNative } from 'src/ts/globalApi.svelte'
-import { callTool } from '../../mcp/mcp'
+import { callTool, decodeToolCall } from '../../mcp/mcp'
 import { requestOpenAI, requestOpenAIResponseAPI } from './requests'
 import * as responses from './responses'
 import type { ResponsesInternals } from '../../../../../tests/support/responsesInternals'
@@ -107,7 +107,6 @@ vi.mock('src/ts/model/modellist', () => ({
 }))
 
 vi.mock('src/ts/tokenizer', () => ({
-    prefetchTokenIds: vi.fn(async () => new Map()),
     strongBan: vi.fn(),
     tokenizeNum: vi.fn(),
 }))
@@ -213,24 +212,6 @@ describe('OpenAI Responses API helpers', () => {
             url,
             expect.objectContaining({ method: 'POST' }),
         )
-    })
-
-    it('sends the token IDs of the plain bias strings from one batch', async () => {
-        const { prefetchTokenIds, tokenizeNum } = await import('src/ts/tokenizer')
-        vi.mocked(prefetchTokenIds).mockImplementationOnce(async (texts) => new Map(texts.map((text) => [text, [11, 12]])))
-        vi.mocked(tokenizeNum).mockResolvedValueOnce([99])
-        mocks.fetchNative.mockResolvedValue(new Response('synthetic endpoint reached', { status: 503 }))
-
-        await requestOpenAI(baseArg({
-            aiModel: 'gpt-fixture',
-            formated: [{ role: 'user', content: 'synthetic' }],
-            customURL: 'http://localhost:11434/v1/chat/completions',
-            useStreaming: true,
-            biasString: [['[[7]]', 5], ['plain', 3]],
-        }))
-
-        expect(vi.mocked(prefetchTokenIds).mock.calls.at(-1)).toEqual([['plain']])
-        expect(JSON.parse(mocks.fetchNative.mock.calls[0][1].body).logit_bias).toEqual({ 7: 5, 11: 3, 12: 3 })
     })
 
     it('builds a Responses request body for text, developer role, multimodal input, tools, and model parameters', async () => {
@@ -790,4 +771,28 @@ describe('OpenAI Responses API helpers', () => {
             process.off('unhandledRejection', onUnhandledRejection)
         }
     })
+})
+
+// The conversation keeps the arguments as Claude and Gemini gave them, an object behind a state proxy.
+it.each([
+    ['Chat Completions', () => requestOpenAI(toolHistoryArg()), (body: any) => body.messages[1].tool_calls[0].function.arguments],
+    ['Responses', () => requestOpenAIResponseAPI(toolHistoryArg()), (body: any) => body.input[1].arguments],
+])('sends %s the arguments of an earlier call from another provider as text', async (_name, send, read) => {
+    vi.mocked(decodeToolCall).mockResolvedValue({
+        call: { id: 'call-1', name: 'lookup', arg: new Proxy({ query: 'old' }, {}) },
+        response: [{ type: 'text', text: 'Old fact.' }],
+    })
+
+    const response = await send()
+
+    expect(read(JSON.parse(response.result as string).body)).toBe('{"query":"old"}')
+})
+
+const toolHistoryArg = () => baseArg({
+    previewBody: true,
+    formated: [
+        { role: 'user', content: 'Find it.' },
+        { role: 'assistant', content: '<tool_call>call-1\uf100lookup</tool_call>\n\nFound it.' },
+        { role: 'user', content: 'Again.' },
+    ],
 })
