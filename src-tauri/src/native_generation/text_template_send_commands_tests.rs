@@ -278,7 +278,7 @@ async fn a_custom_legacy_ooba_stream_opens_the_configured_socket_without_the_cus
     let before = harness.messages();
     let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
     let emotions = Mutex::new(Vec::new());
-    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None, Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("Ooba does not read schema variables")).await else {
         panic!("missing Ooba body preview");

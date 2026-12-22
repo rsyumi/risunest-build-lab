@@ -1202,7 +1202,7 @@ fn ollama_cloud_request_formats_select_the_corresponding_prompt() {
 
 #[test]
 fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
-    use crate::native_generation::service::{self, GenerationError};
+    use crate::native_generation::service;
     let custom = |preset: Value, mut patch: Value| {
         patch["preset"] = json!({"customAPIFormat":5,"customProxyRequestModel":"gemini-2.5-pro","forceReplaceUrl":"https://proxy.example.test/gemini"});
         for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
