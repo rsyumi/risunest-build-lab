@@ -7,7 +7,7 @@ use super::{aux_request::{self, AuxPlan, Overrides}, host_port::HostPort, inlay_
     preparation_effects::saved_text, preparation_owner::{self, AuxConfig, OwnerError}, prepare};
 use crate::native_script::lua_thread::{HostAnswer, ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
 use futures::{future::LocalBoxFuture, FutureExt};
-use risunest_ir::chat::{MessageRole, Multimodal, MultimodalData, MultimodalKind, PromptMessage};
+use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage};
 use risunest_ir::stage::{HostReply, InlayAnswer, InlayMedia, StageError, SubRequest};
 use risunest_ir::{json, provider::OutputShape, Budget, OwnedVec, Text, Value as Ir};
 use risunest_native_lua_experimental::HostValue;
@@ -43,14 +43,17 @@ impl Models {
 
 fn plan(snapshot: &PreparationSnapshot, db: &Value, mode: &'static str, streaming: bool, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     let options = Overrides { no_multi_gen: true, use_streaming: streaming, force_streaming: streaming, ..Default::default() };
-    aux_request::resolve_script(mode, options, snapshot, db, snapshot.host.as_ref(), user_agent)
+    let plan = aux_request::resolve_script(mode, options, snapshot, db, snapshot.host.as_ref(), user_agent)?;
+    // The request is sent without a schema that is rendered from the conversation.
+    if plan.defers_schema() { return Err(unsupported("jsonSchema")); }
+    Ok(plan)
 }
 
 /// Refuses what no call of `models` can send, and returns whether a call needs the page.
-pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot) -> Result<bool, PreparationError> {
+pub(super) fn admit(models: &Models, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<bool, PreparationError> {
     if models.is_empty() { return Ok(false); }
     let db = effective_settings(snapshot)?;
-    aux_request::screen_request(snapshot, &db)?;
+    aux_request::screen_request(snapshot, &db, budget)?;
     let mut page = false;
     for mode in &models.modes {
         page |= plan(snapshot, &db, mode, false, "")?.needs_plugin_port();
@@ -88,16 +91,13 @@ impl Drop for Request<'_> {
     }
 }
 
-pub(super) fn serve<'a>(mut call: ModelCall, snapshot: &'a PreparationSnapshot, host: ModelHost<'a>, budget: &Budget, transport: TransportLimits,
+pub(super) fn serve<'a>(call: ModelCall, snapshot: &'a PreparationSnapshot, host: ModelHost<'a>, budget: &Budget, transport: TransportLimits,
     cancel: &'a Cancellation, output: Option<&'a OutputLua<'a>>) -> Served<'a> {
-    let (rendered, view) = (std::mem::take(&mut call.rendered), call.view.take().unwrap_or_default());
     let planned = || -> Result<(AuxPlan, String), PreparationError> {
         let db = effective_settings(snapshot)?;
-        aux_request::screen_request(snapshot, &db)?;
-        let mut plan = plan(snapshot, &db, call.mode, call.streaming, host.host.user_agent())?;
+        aux_request::screen_request(snapshot, &db, budget)?;
+        let plan = plan(snapshot, &db, call.mode, call.streaming, host.host.user_agent())?;
         if plan.needs_plugin_port() && host.port.is_none() { return Err(unsupported("lua-host:LLMMain")); }
-        plan.set_rendered(rendered, snapshot, budget)?;
-        plan.capture_rules(snapshot, *view, budget)?;
         Ok((plan, prepare::names(snapshot, &db, budget)?.user_name))
     };
     let (mut plan, user_name) = match planned() {
@@ -137,65 +137,31 @@ async fn request(call: ModelCall, plan: AuxPlan, user_name: &str, host: ModelHos
     let reply = preparation_owner::script_request(&request, &mut config, transport, operation, host.port, host.host, host.lost).await
         .map_err(stage_error)?;
     let (success, result) = match reply {
-        HostReply::Llm(Ok(mut output)) => match output.shape {
-            // A reply of several lines is no success, but a script still gets its `[role, text]` pairs.
-            OutputShape::Multiline(roles) if roles.len() == output.texts.len() => (false, ReplyValue::Lines(roles, output.texts)),
-            shape => match output.texts.pop().filter(|_| output.texts.is_empty()) {
-                Some(text) if shape == OutputShape::Text => (true, ReplyValue::Text(text)),
-                Some(text) if shape == OutputShape::Streamed && call.form == ModelReplyForm::Json => (true, ReplyValue::Text(text)),
-                // `simpleLLM` returns the `ReadableStream` itself, which reaches Lua as an empty table.
-                Some(_) if shape == OutputShape::Streamed => (false, ReplyValue::Lines(Vec::new(), Vec::new())),
-                _ => return Err(StageError::Invalid("lua-model-reply".into())),
-            },
+        HostReply::Llm(Ok(mut output)) if output.texts.len() == 1 => match output.shape {
+            OutputShape::Text => (true, output.texts.pop()),
+            OutputShape::Streamed if call.form == ModelReplyForm::Json => (true, output.texts.pop()),
+            // `simpleLLM` returns the `ReadableStream` itself, which reaches Lua as an empty table.
+            OutputShape::Streamed => (false, None),
+            _ => return Err(StageError::Invalid("lua-model-reply".into())),
         },
         HostReply::Llm(Err(failure)) => {
             let mut text = Text::from_str("Error: ", budget)?;
             text.append(&failure.sdk_message.ok_or_else(|| StageError::Invalid("lua-model-failure-text".into()))?)?;
-            (false, ReplyValue::Text(text))
+            (false, Some(text))
         }
         HostReply::Failed { message } => return Ok(HostAnswer::ModelError(message)),
         HostReply::Cancelled => return Err(StageError::Cancelled),
         HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
         _ => return Err(StageError::Invalid("lua-model-reply".into())),
     };
-    if call.form == ModelReplyForm::Object { return Ok(HostAnswer::ModelObject { success, result: result.into_host() }); }
+    if call.form == ModelReplyForm::Object {
+        let result = result.map_or(HostValue::List(Vec::new()), |text| HostValue::Text(text.units().collect()));
+        return Ok(HostAnswer::ModelObject { success, result });
+    }
     let mut answer = Ir::Object(OwnedVec::new(budget)?);
     answer.define(Text::from_str("success", budget)?, Ir::Bool(success), budget)?;
-    answer.define(Text::from_str("result", budget)?, result.into_ir(budget)?, budget)?;
+    answer.define(Text::from_str("result", budget)?, result.map_or(Ir::Undefined, Ir::Text), budget)?;
     Ok(HostAnswer::Model(json::stringify(&answer, budget)?.ok_or_else(|| StageError::Invalid("lua-model-reply".into()))?))
-}
-
-/// What a script reads as the `result` of its call.
-enum ReplyValue { Text(Text), Lines(Vec<MessageRole>, Vec<Text>) }
-
-fn role_name(role: MessageRole) -> &'static str {
-    match role { MessageRole::User => "user", MessageRole::Char => "char" }
-}
-
-impl ReplyValue {
-    fn into_host(self) -> HostValue {
-        let text = |text: &Text| HostValue::Text(text.units().collect());
-        match self {
-            Self::Text(value) => text(&value),
-            Self::Lines(roles, texts) => HostValue::List(roles.iter().zip(&texts)
-                .map(|(role, line)| HostValue::List(vec![HostValue::Text(role_name(*role).encode_utf16().collect()), text(line)])).collect()),
-        }
-    }
-
-    fn into_ir(self, budget: &Budget) -> Result<Ir, StageError> {
-        let (roles, texts) = match self {
-            Self::Text(value) => return Ok(Ir::Text(value)),
-            Self::Lines(roles, texts) => (roles, texts),
-        };
-        let mut lines = OwnedVec::new(budget)?;
-        for (role, line) in roles.into_iter().zip(texts) {
-            let mut pair = OwnedVec::new(budget)?;
-            pair.push(Ir::Text(Text::from_str(role_name(role), budget)?))?;
-            pair.push(Ir::Text(line))?;
-            lines.push(Ir::Array(pair))?;
-        }
-        Ok(Ir::Array(lines))
-    }
 }
 
 /// The message with the inlays it names, as they are stored, or the message of a failed read.
@@ -249,7 +215,7 @@ mod tests {
         let page = uuid::Uuid::new_v4();
         let (mut asked, mut ended) = (Vec::new(), Vec::new());
         for _ in 0..2 {
-            let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(), view: None,
+            let call = ModelCall { mode: "submodel", streaming: false, form: ModelReplyForm::Object, character_name: None,
                 messages: vec![ModelMessage { role: Role::User, content: Text::from_str("Hi.", &budget).unwrap(), inlays: Vec::new() }] };
             let served = serve(call, &snapshot, ModelHost { host: &host, port: Some(&port), lost: None }, &budget,
                 OwnerLimits::production().transport, &cancel, None);

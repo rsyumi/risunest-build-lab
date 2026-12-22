@@ -8,7 +8,7 @@ use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, O
 use crate::native_generation::inputs::{LocalEmbedding, OllamaIntent, PreparationError, PreparationSnapshot, PreparedHypaV3Window, SendMode};
 use crate::native_generation::preparation_effects::{selected_persona_id, PreparedRecord, PreparedVariablePlan, RecordUnit};
 use reply_edits::ReplyPlace;
-use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode::{self, RerollUse}, service::{GenerationError, ReservedInference}};
+use crate::native_generation::{cbs::HostCapture, prepare::{admit_ollama, next_statics}, send_mode, service::{GenerationError, ReservedInference}};
 use risunest_ir::chat::MessageRole;
 use risunest_sync_wire::unit::UnitKey;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -708,9 +708,6 @@ struct Preparation {
     // The wrapper removes the old reply before admission. Pin the attempt that owns the replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_attempt: Option<String>,
-    // The record of an unfinished reroll that this send leaves alone. Pin it, so a changed record still stops the send.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    untracked_reroll: Option<String>,
     // Only a live reservation can bind its page. Stop before settlement withdraws that authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reroll_document: Option<String>,
@@ -1318,8 +1315,14 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             return Err(invalid("protection-journal"));
         }
         let window = record.preparation.as_ref().and_then(|preparation| preparation.window);
-        let holds_window = |count: i64| usize::try_from(count).is_ok_and(|count| count >= window.map_or(0, |window| window.start));
-        if (window.is_some() && !holds_window(record.initial_count))
+        let within_history_limit = |count: i64| {
+            let Ok(count) = usize::try_from(count) else { return false };
+            match window {
+                Some(window) => count.checked_sub(window.start).is_some_and(|rows| rows <= MAX_WINDOW_MESSAGES),
+                None => count <= MAX_HISTORY_MESSAGES as usize,
+            }
+        };
+        if (window.is_some() && !within_history_limit(record.initial_count))
             || record.preparation.as_ref().is_some_and(|preparation| preparation.hypa_v3_window.is_some() && window.is_none()) {
             return Err(invalid("protection-window"));
         }
@@ -1356,7 +1359,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 || ((attempt.settles_memory || attempt.supa_memory_written || attempt.hypa_v2_written || attempt.hypa_v3_written)
                     && attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || !record_subset(&attempt.records_written, reserved)
-                || attempt.edited_count.is_some_and(|count| !holds_window(count)
+                || attempt.edited_count.is_some_and(|count| !within_history_limit(count)
                     || attempt.kind != AttemptKind::Effect { effect: SendEffect::Variables })
                 || attempt.reply_place.as_ref().is_some_and(|place| !place.valid() || !dispatched
                     || !matches!(attempt.kind, AttemptKind::Output { .. })) {
@@ -1397,9 +1400,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                         SendEffect::Variables => matches!(preparation.normalization, Normalization::Settled { .. })
                             && effect_settled(record, SendEffect::Interaction) && !effect_settled(record, SendEffect::Memory)
                             && if preparation.ready { preparation.error.is_none() && record.execution.as_ref().is_some_and(|execution| execution.dispatch_id.is_none()) }
-                                else { (preparation.pinned_phase().is_some() || record.preparing.as_ref().is_some_and(|value| value.completion.is_some()
-                                        // Memory that was paid for is stored before the preparation has an end.
-                                        || attempt.settles_memory && attempt.edited_count.is_none() && attempt.records_written.is_empty()))
+                                else { (preparation.pinned_phase().is_some() || record.preparing.as_ref().is_some_and(|value| value.completion.is_some()))
                                     && record.execution.is_none() },
                         SendEffect::Memory => preparation.ready && matches!(preparation.normalization, Normalization::Settled { .. })
                             && effect_settled(record, SendEffect::Variables)
@@ -1415,7 +1416,6 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
         if let Some(preparation) = &record.preparation {
             if preparation.reroll_attempt.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512
                 || preparation.mode.is_continue() && preparation.continued_message_id.is_none())
-                || preparation.untracked_reroll.as_ref().is_some_and(|value| !digest(value) || preparation.reroll_attempt.is_some())
                 || preparation.reroll_document.as_ref().is_some_and(|document| document.is_empty() || preparation.reroll_attempt.is_none()) {
                 return Err(invalid("protection-preparation"));
             }
@@ -1427,7 +1427,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
             if let Normalization::Pending { assignments: Some(assignments) } = &preparation.normalization {
                 let start = window.map_or(0, |window| window.start);
                 let recorded_rows = usize::try_from(record.initial_count).map_err(|_| invalid("protection-attempt"))? - start;
-                if assignments.is_empty() || assignments.len() > recorded_rows { return Err(invalid("protection-attempt")); }
+                if assignments.is_empty() || assignments.len() > recorded_rows.min(MAX_WINDOW_MESSAGES) { return Err(invalid("protection-attempt")); }
                 let mut previous = None;
                 for assignment in assignments {
                     if assignment.index < start || assignment.index as u64 >= record.initial_count as u64
@@ -1443,7 +1443,7 @@ fn validate_protection_journal(journal: &Journal) -> StoreResult<()> {
                 return Err(invalid("protection-effects"));
             }
             // Edits, summary and preparation record writes must be backed by a Variables receipt.
-            if preparation.edited_count.is_some_and(|count| !holds_window(count))
+            if preparation.edited_count.is_some_and(|count| !within_history_limit(count))
                 || ((preparation.edited_count.is_some() || preparation.supa_memory_written
                     || preparation.hypa_v2_written || preparation.hypa_v3_written || !preparation.records_written.is_empty())
                     && !matches!(preparation.effects.variables, EffectState::Settled { receipt: Some(_) }))
@@ -1828,10 +1828,6 @@ fn reroll_mutation(conversation: &mut Value, keys: &SendEffectKeys, message: &mu
     Ok(UnitMutation::Set { key: keys.reroll_recovery.clone(), value: std::mem::take(recovery) })
 }
 
-fn reroll_digest(recovery: &Value) -> StoreResult<String> {
-    Ok(risunest_sync_wire::hash(&risunest_sync_wire::payload_value::encode(recovery).map_err(super::lww::error)?))
-}
-
 fn reroll_matches(record: &Record, conversation: &Value) -> bool {
     record.preparation.as_ref().is_none_or(|preparation| match preparation.reroll_attempt.as_deref() {
         Some(attempt) => send_mode::generating_reroll(conversation) == Some(attempt),
@@ -1840,7 +1836,6 @@ fn reroll_matches(record: &Record, conversation: &Value) -> bool {
             // Before dispatch only a verified automatic Continue has a pinned tail.
             recovery.is_null() || recovery["phase"] == "prepared"
                 && (!preparation.mode.is_continue() || preparation.continued_message_id.is_some())
-                || preparation.untracked_reroll.is_some() && reroll_digest(recovery).ok() == preparation.untracked_reroll
         }
     })
 }
@@ -2036,10 +2031,10 @@ fn projection_count(db: &Connection, target: &Target) -> StoreResult<Option<i64>
 fn unavailable(reason: ProjectionUnavailable) -> NormalizationMapping { NormalizationMapping::Unavailable(reason) }
 
 #[derive(Clone, Copy)]
-struct ProjectionLimits { history_bytes: usize, resident_rows: usize }
+struct ProjectionLimits { history_rows: usize, history_bytes: usize, resident_rows: usize }
 
 const PROJECTION_LIMITS: ProjectionLimits = ProjectionLimits {
-    history_bytes: RECORDED_HISTORY_BYTES, resident_rows: MAX_PROJECTION_ROWS,
+    history_rows: MAX_HISTORY_MESSAGES as usize, history_bytes: MAX_HISTORY_BYTES, resident_rows: MAX_PROJECTION_ROWS,
 };
 
 impl PersistentStore {
@@ -2050,22 +2045,32 @@ impl PersistentStore {
     }
 
     fn generation_projection_rows(&self, target: &Target, lease: &GenerationLease, start: usize, count: usize,
-        max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
-        if self.read_view(Some(&lease.token))?.1.revision != lease.revision { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
-        let Some(end) = start.checked_add(count) else { return Ok(Err(ProjectionUnavailable::Limit)) };
-        match self.generation_message_range(&target.character_id, &target.conversation_id, &lease.token, start..end, max_bytes) {
-            Ok(rows) => Ok(Ok(rows)),
-            Err(error) if error == invalid("history-limit") => Ok(Err(ProjectionUnavailable::Limit)),
-            Err(error) if error == invalid("history-gap") => Ok(Err(ProjectionUnavailable::HistoryChanged)),
-            Err(error) => Err(error),
+        max_rows: usize, max_bytes: usize) -> StoreResult<Result<Vec<Value>, ProjectionUnavailable>> {
+        if count > max_rows { return Ok(Err(ProjectionUnavailable::Limit)); }
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        while rows.len() < count {
+            let Some(page) = self.read_conversation_window(&ConversationWindowQuery {
+                character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+                start_index: Some((start + rows.len()) as i64), limit: Some((count - rows.len()).min(128) as i64),
+                anchor_message_id: None, anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
+            }, Some(&lease.token))? else { return Ok(Err(ProjectionUnavailable::HistoryChanged)) };
+            if page.revision != lease.revision || page.value.messages.is_empty() { return Ok(Err(ProjectionUnavailable::HistoryChanged)); }
+            for row in &page.value.messages {
+                let Some(next) = bytes.checked_add(serde_json::to_vec(row)?.len()) else { return Ok(Err(ProjectionUnavailable::Limit)) };
+                bytes = next;
+                if bytes > max_bytes { return Ok(Err(ProjectionUnavailable::Limit)); }
+            }
+            rows.extend(page.value.messages);
         }
+        Ok(Ok(rows))
     }
 
     fn generation_projection_witness_rows(&self, target: &Target, lease: &GenerationLease, indices: impl IntoIterator<Item = usize>,
         mut max_bytes: usize) -> StoreResult<Result<Vec<OriginalRowWitness>, ProjectionUnavailable>> {
         let mut witnesses = Vec::new();
         for index in indices {
-            let rows = match self.generation_projection_rows(target, lease, index, 1, max_bytes)? {
+            let rows = match self.generation_projection_rows(target, lease, index, 1, 1, max_bytes)? {
                 Ok(rows) => rows,
                 Err(reason) => return Ok(Err(reason)),
             };
@@ -2097,8 +2102,16 @@ impl PersistentStore {
         let count = usize::try_from(count).map_err(|_| invalid("projection-limit"))?;
         if indices.iter().any(|index| *index >= count) || indices.windows(2).any(|pair| pair[0] >= pair[1]) { return Err(invalid("projection-witness")); }
         let projection_error = |reason| invalid(if reason == ProjectionUnavailable::Limit { "projection-limit" } else { "projection-history" });
-        let rows = self.generation_projection_witness_rows(&record.target, original, indices.iter().copied(), limits.history_bytes)?
-            .map_err(projection_error)?;
+        let rows = if record.preparation.as_ref().and_then(|value| value.window).is_some() {
+            self.generation_projection_witness_rows(&record.target, original, indices.iter().copied(), limits.history_bytes)?
+                .map_err(projection_error)?
+        } else {
+            if count > MAX_HISTORY_MESSAGES as usize || count > limits.history_rows { return Err(invalid("projection-limit")); }
+            let rows = self.generation_projection_rows(&record.target, original, 0, count, limits.history_rows, limits.history_bytes)?
+                .map_err(projection_error)?;
+            indices.iter().map(|index| Ok(OriginalRowWitness { original_index: *index,
+                row_hash: row_hash(&rows[*index])?, id_state: original_id_state(&rows[*index]) })).collect::<StoreResult<Vec<_>>>()?
+        };
         if identity != projection_identity(&self.connection)? || self.lww_binding_authority()? != record.target.binding_authority { return Err(invalid("projection-identity")); }
         Ok(NormalizationWitness { ticket: ticket.clone(), target: record.target, identity,
             original_revision: original.revision, original_count: count, rows })
@@ -2171,6 +2184,8 @@ impl PersistentStore {
         let window = record.preparation.as_ref().and_then(|value| value.window);
         let start = window.map_or(0, |window| window.start);
         let Some(loaded_rows) = witness.original_count.checked_sub(start) else { return Ok(unavailable(U::InvalidWitness)); };
+        let max_rows = if window.is_some() { MAX_WINDOW_MESSAGES } else { MAX_HISTORY_MESSAGES as usize };
+        if loaded_rows > max_rows || loaded_rows > limits.history_rows { return Ok(unavailable(U::Limit)); }
         let prefix_witnesses: Vec<_> = witness.rows.iter().take_while(|row| row.original_index < start).collect();
         if !prefix_witnesses.is_empty() {
             let expected = match self.generation_projection_witness_rows(&record.target, original,
@@ -2186,11 +2201,12 @@ impl PersistentStore {
                     let Some(count) = projection_count(new_db, &record.target)? else { return Ok(unavailable(U::HistoryChanged)); };
                     if capture_fence(new_db, &record.target, count)? != record.fence { return Ok(unavailable(U::MessageFenceChanged)); }
                 }
-                let expected = match self.generation_projection_witness_rows(&record.target, original,
-                    suffix_witnesses().map(|row| row.original_index), limits.history_bytes)? {
+                let rows = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
                     Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
                 };
-                if !suffix_witnesses().eq(expected.iter()) { return Ok(unavailable(U::InvalidWitness)); }
+                for row in suffix_witnesses() {
+                    if row.row_hash != row_hash(&rows[row.original_index - start])? || row.id_state != original_id_state(&rows[row.original_index - start]) { return Ok(unavailable(U::InvalidWitness)); }
+                }
                 return Ok(NormalizationMapping::NoIdEffects);
             }
             NormalizationEvidence::Recorded(receipt) => receipt.clone(),
@@ -2255,16 +2271,16 @@ impl PersistentStore {
                 }
             }
             let slot = usize::try_from(output_index(record)).map_err(|_| invalid("history-limit"))?;
-            let output = match self.generation_projection_rows(&record.target, current, slot, 1, MAX_OUTPUT_BYTES + 4096)? {
+            let output = match self.generation_projection_rows(&record.target, current, slot, 1, 1, MAX_OUTPUT_BYTES + 4096)? {
                 Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
             };
             if output[0]["chatId"].as_str() != Some(output_message_id(record))
                 || output[0]["data"].as_str().map(|text| risunest_sync_wire::hash(text.as_bytes())) != record.output_hash { return Ok(unavailable(U::HistoryChanged)); }
         }
-        let old = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_bytes)? {
+        let old = match self.generation_projection_rows(&record.target, original, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
             Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
         };
-        let new = match self.generation_projection_rows(&record.target, current, start, loaded_rows, limits.history_bytes)? {
+        let new = match self.generation_projection_rows(&record.target, current, start, loaded_rows, limits.history_rows, limits.history_bytes)? {
             Ok(rows) => rows, Err(reason) => return Ok(unavailable(reason)),
         };
         for row in suffix_witnesses() {
@@ -2440,20 +2456,10 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_reserve_ollama(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>) -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
-        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_BYTES).map_err(|error| match error {
+        self.generation_reserve_ollama_limited(intent, parent_ticket, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).map_err(|error| match error {
             GenerationError::Store(error) if error == invalid("journal-newer") => PreparationError::Unsupported("generationJournalVersion".into()).into(),
             error => error,
         })
-    }
-
-    /// The complete conversation as it now stands, for a view of `ticket` that renders its request with it.
-    pub(crate) fn generation_view_snapshot(&mut self, ticket: &Ticket) -> Result<PreparationSnapshot, GenerationError> {
-        let record = self.generation_record(ticket)?;
-        let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
-        let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(),
-            mode: preparation.mode, host: preparation.host.clone(), history_window: None };
-        self.generation_history_on_lease(&record.target, |store, lease| store.generation_preparation_with_fence(&intent, lease,
-            HistoryRead::Complete, MAX_HISTORY_BYTES)).map(|(snapshot, _)| snapshot).map_err(|error| history_error(error.into()))
     }
 
     // Only the live command owns the one-shot claim. Recheck its committed reply and settings
@@ -2474,7 +2480,7 @@ impl PersistentStore {
             mode: preparation.mode, host: preparation.host.clone(), history_window: None };
         let result = self.generation_history_on_lease(target, |store, lease| {
             let (mut snapshot, fence) = store.generation_preparation_with_fence(&intent, lease, HistoryRead::Metadata,
-                MAX_HISTORY_BYTES)?;
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
             let slot = output_index(&record);
             if fence != record.fence || !(0..fence.count).contains(&slot) || record.reply_place.is_none() && slot != fence.count - 1
                 || !reroll_matches(&record, &snapshot.history.conversation) {
@@ -2505,7 +2511,7 @@ impl PersistentStore {
                     // The reply has its own byte limit.
                     if index != slot {
                         bytes = bytes.checked_add(serde_json::to_vec(&row)?.len()).ok_or_else(|| invalid("history-limit"))?;
-                        if bytes > RECORDED_HISTORY_BYTES { return Err(invalid("history-limit")); }
+                        if fence.count - 1 - index > MAX_WINDOW_MESSAGES as i64 || bytes > MAX_WINDOW_BYTES { return Err(invalid("history-limit")); }
                     }
                     reached_user = row["role"] != "char";
                     let role = if reached_user { "user" } else { "character" };
@@ -2553,24 +2559,23 @@ impl PersistentStore {
         tail.map(str::to_owned).ok_or_else(refused)
     }
 
-    /// Reserves with at most `max_bytes` of stored history.
-    pub(crate) fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_bytes: usize)
+    fn generation_reserve_ollama_limited(&mut self, intent: &OllamaIntent, parent_ticket: Option<&Ticket>, max_messages: i64, max_bytes: usize)
         -> Result<(Ticket, bool, ReservedInference, bool, bool, bool, Vec<String>), GenerationError> {
         // Check this unit only if a tool ran. The reservation lease below still requires the original revision.
         let tool_calls_fence = tool_calls_fence(&self.connection, &intent.target)?;
-        let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_bytes).map_err(history_error)?;
+        let (snapshot, fence, hypa_v3_window) = self.generation_reservation_snapshot(intent, max_messages, max_bytes).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
         let continued_message_id = parent_ticket.map(|ticket| self.generation_follow_up_parent(ticket, intent, &snapshot, &fence)).transpose()?;
-        let reroll = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?;
-        let (reroll_attempt, untracked_reroll) = match reroll {
-            Some(RerollUse::Tracked(attempt)) => (Some(attempt.to_owned()), None),
-            Some(RerollUse::Untracked(recovery)) => (None, Some(reroll_digest(recovery)?)),
-            None => (None, None),
-        };
-        // A tracked Continue replaces exactly the output it was admitted for.
-        let continued_message_id = continued_message_id.or_else(|| {
-            let tail = snapshot.history.messages.last().filter(|_| intent.mode.is_continue() && reroll_attempt.is_some())?;
-            tail["chatId"].as_str().map(str::to_owned)
-        });
+        let reroll_attempt = send_mode::admit(&snapshot, intent.mode, continued_message_id.is_some())?.map(str::to_owned);
+        if snapshot.history.window.is_some() {
+            prepared_history_fits(&snapshot.history, MAX_WINDOW_BYTES).map_err(|error| {
+                if error == invalid("history-limit") { PreparationError::Unsupported("historyWindowLimit".into()).into() } else { GenerationError::Store(error) }
+            })?;
+        } else {
+            prepared_history_fits(&snapshot.history, max_bytes).map_err(history_read_decline)?;
+        }
         let admission = admit_ollama(&snapshot)?;
         let preference = snapshot.raw_streaming();
         let batching = snapshot.raw_batching();
@@ -2579,8 +2584,7 @@ impl PersistentStore {
             record_unit_key(unit, &intent.target.character_id, &intent.target.conversation_id).map(|key| key.as_str().to_owned())
         }).collect::<StoreResult<Vec<_>>>();
         let ticket = self.generation_reserve_record(intent.target.clone(), fence, Some(Preparation {
-            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, untracked_reroll,
-            window: snapshot.history.window,
+            preset_id: intent.effective_preset_id.clone(), mode: intent.mode, continued_message_id, reroll_attempt, window: snapshot.history.window,
             follow_up_claimed: false, reroll_document: None, plugin_stream_opened: false,
             hypa_v3_window, tool_calls_fence, streaming: admission.streaming, anthropic_batch: batching,
             stream_preference: (admission.streaming != preference).then_some(preference), image_output,
@@ -2604,8 +2608,12 @@ impl PersistentStore {
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
     pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
-        let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
-        send_mode::continue_target(&snapshot, intent.mode)?;
+        let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, None).map_err(|error| match error {
+            GenerationError::Store(error) => history_read_decline(error),
+            error => error,
+        })?;
+        send_mode::admit(&snapshot, intent.mode, false)?;
+        prepared_history_fits(&snapshot.history, MAX_HISTORY_BYTES).map_err(history_read_decline)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
         snapshot.defer_streaming_display = Some(true);
         let admission = crate::native_generation::prepare::admit_preview(&snapshot, body)?;
@@ -2750,7 +2758,7 @@ impl PersistentStore {
             let (target, count) = (previous.target.clone(), previous.fence.count);
             let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
             self.generation_commit_effect(owner, previous, SendEffect::Variables, end, completion.as_ref(), selection, true, external_hard,
-                false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
+                &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
         };
         Ok(status(&owner.ticket, &self.generation_finish_preparing_record(&owner.ticket, &record, false)?))
     }
@@ -2801,28 +2809,6 @@ impl PersistentStore {
         next.execution = Some(Execution { lifecycle_id: lifecycle_id.into(), dispatch_id: None, dispatch_attempts: 0, cancel: None, terminal: None, output_receipt: None, igp_claimed: false });
         self.generation_replace_record_checked(&owner.ticket, &previous, &next, external_hard)?;
         Ok(status(&owner.ticket, &next))
-    }
-
-    /// Stores memory a run paid for whose preparation ends without its own Variables write. A hard cancel and a changed
-    /// history do not refuse this one; a stored record that is no longer the one the run read stays. Unless the
-    /// preparation is `ending`, only a changed history needs it.
-    pub(crate) fn generation_keep_paid_memory(&mut self, owner: &Owner, lifecycle_id: &str, plan: &PreparedVariablePlan, ending: bool) -> StoreResult<()> {
-        let gate = segment_gate(&owner.ticket)?;
-        let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
-        let previous = self.generation_record(&owner.ticket)?;
-        require_preparing(&previous, owner, lifecycle_id)?;
-        let previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
-        if previous.phase != Phase::Running || !effect_settled(&previous, SendEffect::Interaction) || effect_settled(&previous, SendEffect::Variables)
-            || !previous.preparation.as_ref().is_some_and(|preparation| matches!(preparation.normalization, Normalization::Settled { .. })) {
-            return Ok(());
-        }
-        if !ending && matches!(self.generation_snapshot(&previous.target, false), Ok((_, fence)) if fence == previous.fence) { return Ok(()); }
-        if self.generation_blocking_receive()?.is_some() { return Err(StoreError::CommitBusy); }
-        let keys = send_effect_unit_keys(&previous.target)?;
-        let (target, count) = (previous.target.clone(), previous.fence.count);
-        self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, None, true, None, true,
-            &[], &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
-        Ok(())
     }
 
     pub(crate) fn generation_settle_preparing_hard(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<Status> {
@@ -2951,10 +2937,10 @@ impl PersistentStore {
             let (root, preset) = if preparation.ready { self.generation_response_records(&intent, followed, &lease)? }
                 else { self.generation_bound_provider_records(&intent, &lease)? };
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
-                RECORDED_HISTORY_BYTES, root, preset)?;
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, root, preset)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
                 snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence,
-                    RECORDED_HISTORY_BYTES, &lease)?;
+                    MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?;
                 snapshot.history.window = history.window();
             }
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
@@ -3028,6 +3014,7 @@ impl PersistentStore {
             Err(error) => return Err(error.into()),
         };
         if fence != previous.fence { return Ok(Err(self.generation_stale(ticket, previous)?)); }
+        prepared_history_fits(&snapshot.history, MAX_HISTORY_BYTES)?;
         Ok(Ok(snapshot))
     }
 
@@ -3058,11 +3045,11 @@ impl PersistentStore {
     // its end in the same replacement as the attempt; only this live call may retry its retained plan.
     fn generation_commit_effect(&mut self, owner: &Owner, mut previous: Record, effect: SendEffect,
         end: Option<PreparationEnd>, completion: Option<&PreparingCompletion>, expected_selection: Option<Option<&str>>, settles_memory: bool, external_hard: Option<&AtomicBool>,
-        paid: bool, prepared_inlays: &[String], fields: &GuardedFields,
+        prepared_inlays: &[String], fields: &GuardedFields,
         plan: &mut dyn FnMut(&StoredHistory, &Value) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> {
         let mut retries = 0;
         loop {
-            if !paid && previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
+            if previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
                 return Ok(self.generation_finish_preparing_record(&owner.ticket, &previous, false)?);
             }
             let preset = expected_selection.map(|_| previous.preparation.as_ref().ok_or_else(|| invalid("preparation-required")))
@@ -3071,17 +3058,14 @@ impl PersistentStore {
                 .filter(|_| effect == SendEffect::Variables);
             let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset, hypa_v3_window, fields) {
                 Ok(view) => view,
-                // The settlement that follows answers for the target of a paid write.
-                Err(StoreError::Validation { .. }) if paid => return Ok(previous),
                 Err(StoreError::Validation { .. }) => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 Err(error) => return Err(error.into()),
             };
-            if !paid && (fence != previous.fence || !reroll_matches(&previous, &history.conversation)
-                || expected_selection.is_some_and(|expected| selected.as_deref() != expected)) {
+            if fence != previous.fence || !reroll_matches(&previous, &history.conversation)
+                || expected_selection.is_some_and(|expected| selected.as_deref() != expected) {
                 return Ok(self.generation_stale_record(&owner.ticket, &previous)?);
             }
             let mutations = match plan(&history, &root)? {
-                EffectPlan::Stale | EffectPlan::Settled if paid => return Ok(previous),
                 EffectPlan::Stale => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 EffectPlan::Settled => {
                     let mut next = previous.clone();
@@ -3099,7 +3083,8 @@ impl PersistentStore {
                     if let Some(window) = previous.preparation.as_ref().and_then(|value| value.window) {
                         if !matches!(&messages, ConversationMutation::ReplaceRange { start, .. }
                             if usize::try_from(*start).is_ok_and(|start| start >= window.start))
-                            || !usize::try_from(count).is_ok_and(|count| count >= window.start) {
+                            || !usize::try_from(count).ok().and_then(|count| count.checked_sub(window.start))
+                                .is_some_and(|rows| rows <= MAX_WINDOW_MESSAGES) {
                             return Err(invalid("window-edits").into());
                         }
                     }
@@ -3136,7 +3121,7 @@ impl PersistentStore {
             issued.attempt = Some(attempt.clone());
             let entered = std::cell::Cell::new(false);
             let hold = |store: &Self| {
-                let barrier = store.generation_barrier_for(owner, &attempt, paid)?;
+                let barrier = store.generation_barrier(owner, &attempt)?;
                 entered.set(true);
                 Ok(barrier)
             };
@@ -3170,7 +3155,7 @@ impl PersistentStore {
         let now = now_millis()?;
         let keys = send_effect_unit_keys(&previous.target)?;
         let fields = GuardedFields { root: vec!["statics"], ..Default::default() };
-        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, false, &[], &fields, &mut |_, root| {
+        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, &[], &fields, &mut |_, root| {
             let value = next_statics(root)?;
             Ok(EffectPlan::Mutations(vec![UnitMutation::Set { key: keys.statics.clone(), value },
                 UnitMutation::Set { key: keys.interaction.clone(), value: json!(now) }]))
@@ -3197,7 +3182,7 @@ impl PersistentStore {
         let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, selection, plan.last_memory.is_some(), None,
-            false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &record))
     }
 
@@ -3232,7 +3217,7 @@ impl PersistentStore {
         let keys = send_effect_unit_keys(&previous.target)?;
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, Some(end), None, Some(plan.selected_preset_id.as_deref()), plan.last_memory.is_some(), None,
-            false, &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &self.generation_finish_preparation_end(&owner.ticket, &record)?))
     }
 
@@ -3254,7 +3239,7 @@ impl PersistentStore {
         if !effect_settled(&previous, SendEffect::Variables) { return Err(invalid("effects-pending")); }
         let key = send_effect_unit_keys(&previous.target)?.memory;
         let fields = GuardedFields { conversation: vec!["lastMemory"], ..Default::default() };
-        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, false, &[], &fields, &mut |history, _| {
+        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, &[], &fields, &mut |history, _| {
             let mutation = last_memory.and_then(|value| memory_mutation(&key, history.conversation.get("lastMemory"), value));
             Ok(mutation.map_or(EffectPlan::Settled, |mutation| EffectPlan::Mutations(vec![mutation])))
         }).map_err(effect_error)?;
@@ -3658,16 +3643,12 @@ impl PersistentStore {
     }
 
     fn generation_barrier(&self, owner: &Owner, attempt: &Attempt) -> StoreResult<DeviceBarrier> {
-        self.generation_barrier_for(owner, attempt, false)
-    }
-
-    fn generation_barrier_for(&self, owner: &Owner, attempt: &Attempt, paid: bool) -> StoreResult<DeviceBarrier> {
         let db = self.generation_device_lock()?;
         let journal = read_journal(&db)?.ok_or_else(|| invalid("expired-ticket"))?;
         let record = journal.record(&owner.ticket)?;
         require_owner(record, owner)?;
         if record.phase != Phase::Running || record.attempt.as_ref() != Some(attempt) { return Err(invalid("stale-owner")); }
-        if !paid && record.preparing.as_ref().is_some_and(|value| value.hard_cancel) { return Err(invalid("preparing-invalidated")); }
+        if record.preparing.as_ref().is_some_and(|value| value.hard_cancel) { return Err(invalid("preparing-invalidated")); }
         if super::lww::authority(&db)? != record.target.binding_authority { return Err(invalid("stale-target")); }
         let digest: String = db.query_row("SELECT digest FROM lww_intents WHERE request_id=?1", [&attempt.request_id], |row| row.get(0))?;
         if digest != attempt.intent_digest { return Err(invalid("intent-integrity")); }

@@ -46,27 +46,56 @@ pub(in crate::native_generation) fn auto_continue_settings(db: &Value) -> (f64, 
     (db["autoContinueMinTokens"].as_f64().unwrap_or(0.0), truth(&db["autoContinueChat"]))
 }
 
-/// A preview ends before the request is sent, so nothing that only a reply runs holds it back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::native_generation) enum AdmissionStage { Reservation, Preview { body: bool }, Owned }
-
-impl AdmissionStage {
-    pub(super) fn has_reply(self) -> bool { !matches!(self, Self::Preview { .. }) }
+pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Option<&PreparationSnapshot>) -> Result<(), PreparationError> {
+    let (minimum, unfinished) = auto_continue_settings(&snapshot.root);
+    if minimum > 0.0 || unfinished {
+        // Admission already has the targets. On response the request override may have changed since reservation.
+        if let Some(issued) = issued {
+            profile::send_targets(issued)?;
+            profile::send_targets(snapshot)?;
+        }
+        for send in std::iter::once(snapshot).chain(issued) {
+            // A separate request target can use a different provider from the base tokenizer.
+            if let Some(base) = send.preset["aiModel"].as_str().filter(|id| profile::is_plugin_model(id)) {
+                if !send.host.as_ref().and_then(HostCapture::provider)
+                    .is_some_and(|provider| provider.matches_model(base, &send.preset, &send.root)) {
+                    return Err(unsupported("tokenizer"));
+                }
+            }
+        }
+        // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
+        if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
+            return Err(unsupported("autoContinue.reroll"));
+        }
+    }
+    Ok(())
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum AdmissionStage { Reservation, Preview, Owned }
 
 // Returns the `editprocess` scripts, delivery mode and banned scripts.
 pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, targets: &[SendTarget<'_>], stage: AdmissionStage)
     -> Result<(Vec<&'a Value>, bool, BannedScripts), PreparationError> {
+    let chara = &snapshot.history.character;
     for target in targets { target.admit(snapshot, db)?; }
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());
     let scripts = edit_process_scripts(snapshot, db)?;
+    let block_output = streaming && matches!(stage, AdmissionStage::Preview);
+    if block_output && super::triggers::runs_card_effects(chara, "output") { return Err(unsupported("triggers")); }
     plugin_participation(db, snapshot.host.as_ref())?;
-    super::memory::admit_history(snapshot, db)?;
-    if !stage.has_reply() { return Ok((scripts, streaming, BannedScripts::default())); }
+    super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
-    Ok((scripts, streaming, BannedScripts::compile(db)?))
+    admit_response_prompts(snapshot, None)?;
+    let banned = BannedScripts::compile(db)?;
+    Ok((scripts, streaming, banned))
+}
+
+pub(super) fn additional_model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<super::trigger_similarity::Model>, StageError> {
+    if !snapshot.has_additional_text() { return Ok(None); }
+    super::trigger_similarity::model(snapshot, db).map(Some)
 }
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
@@ -74,21 +103,24 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
 // `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
 // description or start trigger uses a similarity search, whether the trigger needs the page for dialogs or model
 // calls, and the record fields it can write.
-fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
+fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, preview: bool, budget: &Budget)
+    -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), PreparationError> {
     profile::snapshot_counter(snapshot, budget)?;
-    let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
+    let check = || -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
         risunest_prompt::machine::admit_records(input, modules, budget)?;
         let dialogs = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
-        let llm_page = super::triggers::admit_llm(&trigger, &super::triggers::start(), snapshot, db, budget)? == Some(true);
+        let request_triggers = super::request_triggers::active(snapshot, evaluation);
+        let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
+        if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
+        if request_triggers { super::request_triggers::admit(snapshot, &trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
-        let search = snapshot.has_additional_text()
-            || super::trigger_similarity::reached(&trigger, &super::triggers::start(), budget)?;
-        super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
-        super::memory::admit_summary(snapshot, db, budget).map(|()| (search, dialogs || llm_page, records))
+        let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
+        let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
+        RouteScripts::admit_process(&scripts, &input.character, snapshot.history.total(), budget)?;
+        super::memory::admit_summary(snapshot, db, request_triggers, budget).map(|()| (search, dialogs || llm_page, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
@@ -117,17 +149,25 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Reservation)
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
-    let (scripts, streaming, _) = admit(snapshot, &db, &targets, stage)?;
-    if stage.has_reply() { super::emotion::admit(snapshot, &db)?; }
+    let (scripts, streaming, banned) = admit(snapshot, &db, &targets, stage)?;
+    let preview = matches!(stage, AdmissionStage::Preview);
+    if !preview { super::emotion::admit(snapshot, &db)?; }
+    if preview && !banned.is_empty() { return Err(unsupported("banCharacterset")); }
     let (budget, mut evaluation) = evaluation(snapshot)?;
-    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, stage, &budget)?;
-    if stage.has_reply() { super::igp::admit(snapshot, &db)?; }
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, preview, &budget)?;
+    super::igp::admit(snapshot, &db, &budget)?;
+    if preview && streaming && (evaluation.module_start || evaluation.module_output) {
+        return Err(unsupported("modules"));
+    }
+    admit_module_start(snapshot, &db, &evaluation)?;
     let mut records = None;
     for target in &targets { target.capture_provider(snapshot, &mut records)?; }
     let all_streaming = targets.iter().all(|target| target.streaming);
@@ -135,28 +175,33 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
     let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     names(snapshot, &db, &budget)?;
-    let (output, output_record_units) = if stage.has_reply() {
-        admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?
-    } else { Default::default() };
+    let (output_page, tokenize, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     // Prompt and Body previews have no response to rewrite.
-    let local_model = super::trigger_similarity::local(&db);
-    let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets && local_model;
+    let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
+        && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
+            == super::trigger_similarity::Model::Local;
     let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.lua(),
         evaluation.module_manual_targets.as_slice());
-    let local_lua = (lua.similarity || lua.dynamic_low_level) && local_model;
-    let model_page = super::lua_models::admit(&lua.models, snapshot)?;
+    // Only a page that takes no calls, as that of a preview, cannot serve a dialog or an image.
+    let host_page = page_calls(snapshot);
+    if let Some(name) = lua.page.filter(|_| !host_page) { return Err(unsupported(&format!("lua-host:{name}"))); }
+    let local_lua = lua.similarity && super::trigger_similarity::model(snapshot, &db)
+            .map_err(|error| preparation_error(error, &TokenizerFailure::default()))? == super::trigger_similarity::Model::Local
+        || lua.dynamic_low_level && super::trigger_similarity::model(snapshot, &db).is_ok_and(|model| model == super::trigger_similarity::Model::Local);
+    let model_page = super::lua_models::admit(&lua.models, snapshot, &budget)?;
+    if model_page && preview { return Err(unsupported("plugins")); }
+    if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
-    let host_page = page_calls(snapshot);
-    let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    let local_search = (search || output.calls.search) && local_model;
+    let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, preview, &budget)?;
+    let local_search = search == Some(super::trigger_similarity::Model::Local);
     // A memory policy keeps its own Stop rule for the page's embedding calls.
     let local_embedding = super::memory::local_embedding(snapshot, &db)
         .or((local_search || local_lua || local_assets).then_some(LocalEmbedding::FinishOnStop));
-    let local_distil_bart = super::memory::local_summary(snapshot, &db);
+    let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
     let summary_calls = super::memory::summary_page_calls(snapshot);
     let image_page = inline_image(&snapshot.history.character);
-    let page_calls = page_calls || output.page || lua.page.is_some() || lua.dynamic && host_page || model_page || igp_page
+    let page_calls = page_calls || output_page || lua.page.is_some() || lua.dynamic && host_page || model_page || igp_page
         || summary_calls || image_page || tools.has_page() || graphmem_page;
     let mut record_units = record_units(snapshot, records.into_iter().chain(super::lua_admission::record_writes(&snapshot.history.character,
         evaluation.lua(), evaluation.module_manual_targets.as_slice())));

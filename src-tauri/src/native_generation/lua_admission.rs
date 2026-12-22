@@ -1,7 +1,7 @@
 //! Card and selected-module Lua triggers and edit listeners for input and Send:
 //! the static screen that runs before reservation and the owned run's answers through the process's Lua workers.
 
-use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, PreparationError, PreparationSnapshot},
+use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
     ollama_decode::Cancellation, ollama_transport::TransportLimits, owner::OutputLua,
     lua_models::{self, ModelHost, Models}, redraw::RedrawSink};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -208,6 +208,7 @@ pub(super) struct Interactions {
     pub page: Option<&'static str>,
     pub similarity: bool,
     pub request: bool,
+    pub tokens: bool,
     pub models: Models,
     /// A source can call any host its key allows by a name built at run time. The send then provides what it can, and a
     /// call of what it lacks fails by name.
@@ -216,14 +217,25 @@ pub(super) struct Interactions {
     pub dynamic_low_level: bool,
 }
 
+enum TokenScope { All, Preview, Response }
+
 impl Interactions {
-    fn scan(&mut self, source: &str, low_level: bool) {
-        for (_, word) in code_identifiers(source) {
+    fn scan(&mut self, source: &str, low_level: bool, scope: TokenScope) {
+        // Only a handler in this script gets a key for counting. It can use helpers anywhere in the script.
+        let mut trigger = matches!(scope, TokenScope::All);
+        let mut edit = false;
+        let mut tokens = false;
+        let mut lore = false;
+        for (at, word) in code_identifiers(source) {
+            edit |= registers_output_listener(source, at, word);
             match word {
                 word if DYNAMIC.contains(&word) => {
                     self.dynamic = true;
                     self.dynamic_low_level |= low_level;
                 }
+                "onOutput" if matches!(scope, TokenScope::Response) => trigger = true,
+                "getTokens" => tokens = true,
+                "loadLoreBooks" | "loadLoreBooksMain" if low_level => lore = true,
                 "similarity" if low_level => self.similarity = true,
                 "request" if low_level => self.request = true,
                 "LLM" | "LLMMain" | "simpleLLM" if low_level => self.models.chat(source),
@@ -236,6 +248,7 @@ impl Interactions {
                 _ => {}
             }
         }
+        self.tokens |= (trigger || edit) && tokens || trigger && lore;
     }
 }
 
@@ -244,17 +257,17 @@ pub(super) fn interactions(character: &Value, modules: ModuleLua<'_>, targets: &
     let card = has_lua(character);
     if !card && modules.is_empty() { return needs; }
     let low_level = card && truth(&character["lowLevelAccess"]);
-    for code in lua_sources(character) { needs.scan(&code, low_level); }
-    for (code, low) in modules.iter() { needs.scan(&source_text(code), *low); }
+    for code in lua_sources(character) { needs.scan(&code, low_level, TokenScope::All); }
+    for (code, low) in modules.iter() { needs.scan(&source_text(code), *low, TokenScope::All); }
     let manual_low = low_level || modules.iter().any(|(_, low)| *low);
-    for name in targets { needs.scan(&source_text(name), manual_low); }
+    for name in targets { needs.scan(&source_text(name), manual_low, TokenScope::All); }
     for effect in array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"])) {
         let name = match effect["type"].as_str() {
             Some("runtrigger") => effect["value"].as_str(),
             Some("v2RunTrigger") => effect["target"].as_str(),
             _ => None,
         };
-        if let Some(name) = name { needs.scan(name, manual_low); }
+        if let Some(name) = name { needs.scan(name, manual_low, TokenScope::All); }
     }
     needs
 }
@@ -262,8 +275,8 @@ pub(super) fn interactions(character: &Value, modules: ModuleLua<'_>, targets: &
 /// Edit batches visit the card's first-effect scripts and selected modules with the safe key.
 pub(super) fn edit_interactions(character: &Value, modules: &[(Text, bool)]) -> Interactions {
     let mut needs = Interactions::default();
-    for code in edit_effects(character).map(code_text) { needs.scan(&code, false); }
-    for (code, _) in modules { needs.scan(&source_text(code), false); }
+    for code in edit_effects(character).map(code_text) { needs.scan(&code, false, TokenScope::Preview); }
+    for (code, _) in modules { needs.scan(&source_text(code), false, TokenScope::Preview); }
     needs
 }
 
@@ -272,8 +285,8 @@ pub(super) fn output_interactions(character: &Value, modules: ModuleLua<'_>) -> 
     let mut needs = Interactions::default();
     if !modules.is_empty() || has_output_trigger(character) {
         let low_level = truth(&character["lowLevelAccess"]);
-        for code in output_effects(character).map(code_text) { needs.scan(&code, low_level); }
-        for (code, low) in modules.iter() { needs.scan(&source_text(code), *low); }
+        for code in output_effects(character).map(code_text) { needs.scan(&code, low_level, TokenScope::Response); }
+        for (code, low) in modules.iter() { needs.scan(&source_text(code), *low, TokenScope::Response); }
     } else if has_output_listener(character) {
         return edit_interactions(character, &[]);
     }
@@ -284,29 +297,13 @@ pub(super) fn output_interactions(character: &Value, modules: ModuleLua<'_>) -> 
 /// `runtrigger` name beside one names, directly or through a prelude helper. A name inside a string or comment counts too.
 pub(super) fn record_writes<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> Vec<&'static str> {
     if !has_lua(character) && modules.is_empty() { return Vec::new(); }
-    named_record_writes(called_sources(character, modules, targets))
-}
-
-/// The scripts of the card and the selected modules, and the names their triggers run.
-fn called_sources<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> impl Iterator<Item = Cow<'a, str>> {
     let named = array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
         .filter_map(|effect| match effect["type"].as_str() {
             Some("runtrigger") => effect["value"].as_str(),
             Some("v2RunTrigger") => effect["target"].as_str(),
             _ => None,
         }).map(Cow::Borrowed);
-    lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text))
-}
-
-/// Whether a script of the card or of `modules` can call a host function that reads or edits messages by index or as a
-/// list.
-pub(super) fn reads_rows<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> bool {
-    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    if !has_lua(character) && modules.is_empty() { return false; }
-    let names = NAMES.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
-        "setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
-    called_sources(character, modules, targets)
-        .any(|code| is_dynamic(&code) || identifiers(&code).any(|(_, word)| names.iter().any(|name| *name == word)))
+    named_record_writes(lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text)))
 }
 
 /// The record fields the scripts that run after the reply can write.
@@ -405,7 +402,7 @@ pub(super) fn press_interactions(sources: &[LuaSource], name: Option<&Text>) -> 
         LuaSource::Script { code, low_level, .. } => (source_text(code), *low_level),
         LuaSource::Manual(entry) => (source_text(entry), privileged),
     }).chain(name.map(|name| (source_text(name), privileged)));
-    for (code, low_level) in codes { needs.scan(&code, low_level); }
+    for (code, low_level) in codes { needs.scan(&code, low_level, TokenScope::All); }
     needs
 }
 
@@ -497,7 +494,6 @@ impl LuaRecords {
             records.root["username"] = Value::String(seed.username.to_string());
             records.root["personaPrompt"] = Value::String(seed.persona_prompt.to_string());
             records.root["maxContext"] = Value::from(seed.max_context);
-            records.model_texts = super::aux_request::dynamic_texts(snapshot, budget).map_err(|_| StageError::Limit("lua-model-texts".into()))?;
             records.module_lore = seed.module_lore.clone();
             records.lore_rng = seed.lore_rng.clone();
         }
@@ -1240,7 +1236,7 @@ mod tests {
     }
 
     #[test]
-    fn avatar_reads_ask_for_the_page_of_a_send_and_of_a_streamed_reply() {
+    fn avatar_reads_require_a_page_at_reservation_and_in_a_streamed_preview() {
         use super::super::{cbs::HostCapture, prepare::{admit_ollama, admit_output_hosts, admit_response, admit_stream_preview}};
         super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
         let (_directory, mut store, mut intent) = stored(&database(&json!({})));
@@ -1252,17 +1248,25 @@ mod tests {
         assert!(!admit_ollama(&issued).unwrap().page_calls);
 
         current.history.character["lowLevelAccess"] = json!(false);
-        for call in ["getCharacterImage(id)", "getPersonaImage(id)", "getCharacterImageMain(id):await()", "getPersonaImageMain(id):await()"] {
+        for (call, host) in [
+            ("getCharacterImage(id)", "getCharacterImageMain"),
+            ("getPersonaImage(id)", "getPersonaImageMain"),
+            ("getCharacterImageMain(id):await()", "getCharacterImageMain"),
+            ("getPersonaImageMain(id):await()", "getPersonaImageMain"),
+        ] {
             let code = format!("listenEdit('editOutput', function(id, text) return text .. {call} end)");
             current.history.character["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],
                 "effect":[{"type":"triggerlua","code":code}]}]);
+            current.host = None;
+            let reason = format!("lua-host:{host}");
+            assert_eq!(admit_ollama(&current).map(|_| ()), declined(&reason), "{call}");
             current.host = issued.host.clone();
             assert!(admit_ollama(&current).unwrap().page_calls, "{call}");
-            let (evaluation, trigger_page) = admit_response(&current).unwrap();
+            let (evaluation, trigger_page) = admit_response(&current, &issued).unwrap();
             for page in [false, true] {
                 // Without the page the final text runs the listener up to such a call.
-                admit_output_hosts(&current, &evaluation, trigger_page, page, false).unwrap();
-                assert_eq!(admit_stream_preview(&current, true, page, false).is_ok(), page, "{call}");
+                admit_output_hosts(&current, &evaluation, trigger_page, page, false, false).unwrap();
+                assert_eq!(admit_stream_preview(&current, &issued, true, page, false, false).is_ok(), page, "{call}");
             }
         }
     }
@@ -1319,6 +1323,35 @@ mod tests {
         assert!(check(true, "unused", image).is_ok());
         // A denied low-level call stays inside Lua. A non-leading effect never joins the edit batch.
         assert_eq!(check(false, "nested", image).unwrap().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_privileged_lore_triggers_need_the_refreshed_tokenizer() {
+        use super::super::prepare;
+
+        super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let issued = store.generation_preparation_snapshot(&intent).unwrap();
+        let mut current = store.generation_preparation_snapshot(&intent).unwrap();
+        current.preset["aiModel"] = json!("custom");
+        current.preset["currentPluginProvider"] = json!("uncaptured");
+        for (low_level, code, needs_counter) in [
+            (true, "function onOutput(id) loadLoreBooksMain(id, 1):await() end", true),
+            (true, "function onOutput(id) loadLoreBooks(id) end", true),
+            (false, "function onOutput(id) loadLoreBooksMain(id, 1):await() end", false),
+            (true, "listenEdit('editOutput', function(id, s) loadLoreBooksMain(id):await() return s end)", false),
+            (true, "listenEdit('editOutput', function(id, s) return s end) function onOutput(id) loadLoreBooks(id) end", true),
+        ] {
+            current.history.character["lowLevelAccess"] = json!(low_level);
+            current.history.character["triggerscript"] = json!([{"type":"output","comment":"","conditions":[],
+                "effect":[{"type":"triggerlua","code":code}]}]);
+            let preview = prepare::admit_stream_preview(&current, &issued, true, false, false, false);
+            assert_eq!(preview.map(|_| ()), Ok(()), "preview: {code}");
+            let (evaluation, trigger_page) = prepare::admit_response(&current, &issued).unwrap();
+            let result = prepare::admit_output_hosts(&current, &evaluation, trigger_page, false, false, false);
+            let expected = if needs_counter { Err(StageError::Unsupported("tokenizer".into())) } else { Ok(()) };
+            assert_eq!(result, expected, "low_level={low_level}: {code}");
+        }
     }
 
     // A long history passes through a reader and a writer under the limits of the process's engines.

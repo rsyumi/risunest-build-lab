@@ -497,7 +497,7 @@ async fn lua_google_counts_commit_the_memoized_total_gemma_fallback_and_caught_f
     assert_eq!(harness.messages().last().unwrap()["data"], COUNTED_REPLY);
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let gemma = GenerationCounter::resolve(TokenizerId::Gemma).unwrap()
-        .evaluate(&Text::from_str(GEMMA, &budget).unwrap(), &budget).unwrap();
+        .evaluate(&Text::from_str(GEMMA, &budget).unwrap(), &budget, true).unwrap();
     let stored = harness.conversation();
     assert_eq!(stored["scriptstate"]["$fallback"], gemma.to_string());
     assert_eq!(stored["scriptstate"]["$counts"], "37/37");

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
@@ -26,9 +25,6 @@ vi.mock('../platform', async () => (await import('../platform.testSupport')).pla
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
 }))
-
-const webllm = vi.hoisted(() => ({ CreateMLCEngine: vi.fn() }))
-vi.mock('@mlc-ai/web-llm', () => webllm)
 
 // The synthetic host boots against the same fully initialized store graph as an app test.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -106,75 +102,6 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
 }
-
-describe('native preview calls', () => {
-    /** Every call the native preview tests see a preview send, by the fields that decide whether the page serves it. */
-    const sent: ({ kind: NativeHostCall['kind'] } & Record<string, unknown>)[] =
-        JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-call-list.json', 'utf8'))
-    const fields: Record<NativeHostCall['kind'], object> = {
-        mcp: { entry: 'plugin:synthetic', name: 'shared', arguments: {} },
-        provider: { name: 'synthetic', argument: null },
-        igpPrimary: { messageId: 'message', outputHash: '' },
-        replacerBeforeRequest: { mode: 'submodel', messages: [] },
-        replacerAfterRequest: { mode: 'submodel', text: '' },
-        previewBody: { body: '' },
-        localSummary: { text: '', finishOnStop: true },
-        embed: { model: 'MiniLM', texts: [''] },
-        script: { text: '' },
-        bodyIntercepter: { label: 'openai_basic', body: {} },
-        toolRoundIntercepter: { label: 'openai_basic', body: {} },
-        inlayImage: { key: 'photo' },
-        inlayCaption: { key: 'photo' },
-        inlayPublished: {},
-        luaAvatar: { avatar: 'character', characterId: 'character' },
-        assetImage: { path: 'legacy.png' },
-        storeInlay: { key: 'photo', data: '' },
-        image: { prompt: '', negative: '', v2: true, character: { chaId: 'character' } },
-        dialog: { msg: '' },
-    }
-
-    async function outcome(form: typeof sent[number]) {
-        const active = serve(args => {
-            if (args.answer?.opened) return closed
-            return args.serve ? { state: 'call', id: '1', call: { ...fields[form.kind], ...form } as NativeHostCall } : observation.promise
-        }, {
-            target: { characterId: 'character', conversationId: 'conversation' },
-            // The page checks a call before this and acts on it after this.
-            async beforePlugin() { throw new Error('served') },
-            preview: {
-                ...captureNativePreviewHooks({ settled: true, editProcess: 1, editOutput: 0, replacerBeforeRequest: 1, replacerAfterRequest: 1,
-                    chatOutput: 0, bodyIntercepters: 1, auxProviders: [{ name: 'synthetic', registered: false }] }, 'body'),
-                localMiniLM: true, localSummary: true, target: { characterId: 'character', conversationId: 'conversation' },
-                assertTarget() {}, assertCurrent() {}, afterHook() {}, async recordProcessEmotions() {}, checkBody: async () => false,
-            },
-        })
-        try {
-            await active.finished
-            return form.deferred ? 'served' : 'ended' // Native closes an opened question here.
-        } catch (error) {
-            return (error as Error).message
-        } finally {
-            host = undefined
-            if (form.deferred) alertStore.set({ type: 'none', msg: '' })
-        }
-    }
-
-    it('serves every call that native sends', async () => {
-        for (const form of sent) expect([form, await outcome(form)]).toEqual([form, 'served'])
-    })
-
-    it('refuses the calls that native never sends', async () => {
-        const kinds = (Object.keys(fields) as NativeHostCall['kind'][]).filter(kind => !sent.some(call => call.kind === kind))
-        for (const form of [
-            ...kinds.flatMap(kind => [{ kind }, { kind, preparing: true }]),
-            { kind: 'mcp', action: 'call' }, { kind: 'script', mode: 'editinput' }, { kind: 'script', mode: 'editoutput' },
-            ...(['replacerBeforeRequest', 'replacerAfterRequest', 'bodyIntercepter', 'toolRoundIntercepter', 'provider', 'storeInlay',
-                'luaAvatar', 'image'] as const).map(kind => ({ kind })),
-        ] as typeof sent) {
-            expect([form, await outcome(form)]).toEqual([form, 'Unexpected native preview call'])
-        }
-    })
-})
 
 describe('native MCP page entries', () => {
     const entry = 'plugin:synthetic-a'
@@ -301,30 +228,23 @@ describe('native MCP page entries', () => {
         expect(cancellations).toEqual(['authority'])
     })
 
-    it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
+    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
         await register(entry)
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return observation.promise
             return args.answer ? closed : { state: 'call', id: '1', call: list }
         })
-        const active = kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow('Unexpected native MCP call')
-        expect(effects).toEqual([])
-    })
-
-    it('lists tools for a preview and never runs one', async () => {
-        await register(entry)
-        const active = exchange([initialize, list, call], { preview: {
-            ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false, localSummary: false,
+        const preview = {
+            ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
             async recordProcessEmotions() {}, checkBody: async () => false,
-        } })
-        await expect(active.finished).rejects.toThrow('Unexpected native preview call')
-        host = undefined
-        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }])
-        expect(effects).toEqual([entry])
+        }
+        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
+            : kind === 'input' ? startNativeInputHost('synthetic')
+            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
+        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
+        expect(effects).toEqual([])
     })
 
     it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {
@@ -369,80 +289,6 @@ describe('native MCP page entries', () => {
         ])
         const invoked = { identifier: entry, name: call.name, args: call.arguments }
         expect(effects).toEqual(action === 'Stop' ? [entry, entry, invoked, entry, invoked] : [entry, entry, invoked])
-    })
-})
-
-describe('HypaV3 summaries by a chat model of this page', () => {
-    const summary = (text: string) => ({ kind: 'localSummary', model: 'synthetic-chat', messages: [
-        { role: 'system', content: 'Summarize.' }, { role: 'user', content: text },
-    ] }) satisfies NativeHostCall
-    const completion = (content: string | null) => ({ choices: [{ message: { content } }] })
-
-    function loadEngine() {
-        const engine = { chat: { completions: { create: vi.fn() } }, interruptGenerate: vi.fn(), unload: vi.fn(async () => {}) }
-        webllm.CreateMLCEngine.mockReset().mockResolvedValue(engine)
-        return engine
-    }
-
-    // One preparation per ticket sequence. Each host receives its calls in turn and then closes.
-    function prepare(sequence: string, calls: NativeHostCall[], signal?: AbortSignal) {
-        const replies: unknown[] = []
-        const watched = deferred<NativeHostExchange>()
-        onTestFinished(() => watched.resolve(closed))
-        hosts.set(sequence, async args => {
-            if (!args.serve) return watched.promise
-            if (args.answer) replies.push(JSON.parse(args.answer.text))
-            const next = calls[replies.length]
-            return next ? { state: 'call', id: String(replies.length + 1), call: next } : closed
-        })
-        boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => hosts.get(args.ticket.sequence)!(args))
-        const active = startNativeInferenceHost({ ...ticket, sequence },
-            { localEmbedding: undefined, localSummary: true, assertCurrent() {} }, signal)
-        return { ...active, replies }
-    }
-    const hosts = new Map<string, (args: ExchangeArgs) => Promise<NativeHostExchange>>()
-
-    it('loads the model once, answers each summary or its error, and unloads the model afterwards', async () => {
-        const engine = loadEngine()
-        engine.chat.completions.create.mockResolvedValueOnce(completion('<think>x</think> First summary'))
-            .mockRejectedValueOnce(new Error('Synthetic device loss')).mockResolvedValueOnce(completion(null))
-        const active = prepare('1', [summary('one'), summary('two'), summary('three')])
-        await active.finished
-        expect(active.replies).toEqual([
-            { ok: true, value: '<think>x</think> First summary' },
-            { ok: false, message: 'Error: Synthetic device loss' },
-            { ok: true, value: '' },
-        ])
-        expect(webllm.CreateMLCEngine).toHaveBeenCalledExactlyOnceWith('synthetic-chat', expect.anything(), { context_window_size: 16384 })
-        expect(engine.chat.completions.create.mock.calls[0]).toEqual([{
-            messages: summary('one').messages, max_tokens: 8192, temperature: 0, extra_body: { enable_thinking: false },
-        }])
-        await vi.waitFor(() => expect(engine.unload).toHaveBeenCalledOnce())
-    })
-
-    it('stops only the summary of the stopped Send and keeps the model for the other one', async () => {
-        const engine = loadEngine()
-        const first = deferred<ReturnType<typeof completion>>()
-        const second = deferred<ReturnType<typeof completion>>()
-        engine.chat.completions.create.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-        engine.interruptGenerate.mockImplementation(() => first.resolve(completion('Partial')))
-        const stop = new AbortController()
-        const stopped = prepare('1', [summary('one')], stop.signal)
-        await vi.waitFor(() => expect(engine.chat.completions.create).toHaveBeenCalledOnce())
-        const other = prepare('2', [summary('two')])
-        await vi.waitFor(() => expect(boundary.invoke.mock.calls.some(([, args]) => args.ticket.sequence === '2' && !args.serve)).toBe(true))
-        expect(engine.chat.completions.create).toHaveBeenCalledOnce()
-        stop.abort()
-        await stopped.finished
-        await vi.waitFor(() => expect(engine.chat.completions.create).toHaveBeenCalledTimes(2))
-        expect(engine.interruptGenerate).toHaveBeenCalledOnce()
-        expect(engine.unload).not.toHaveBeenCalled()
-        second.resolve(completion('Second summary'))
-        await other.finished
-        expect(stopped.replies).toEqual([])
-        expect(other.replies).toEqual([{ ok: true, value: 'Second summary' }])
-        await vi.waitFor(() => expect(engine.unload).toHaveBeenCalledOnce())
-        expect(webllm.CreateMLCEngine).toHaveBeenCalledOnce()
     })
 })
 
