@@ -1,11 +1,10 @@
 use super::{
     profile::TextOptions,
     chat_template::ChatTemplate,
-    prepare::RequestSchema,
     ollama_transport::{self as transport, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     provider_http::{self as http, BufferedResponse, DiagnosticSecrets},
 };
-use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ModelDescriptor, ProviderCall, ProviderFailure}, stage::StageError, Budget, Text};
+use risunest_ir::{chat::PromptMessage, provider::{FailureCategory, ModelDescriptor, ProviderCall, ProviderFailure}, Budget, Text};
 use risunest_providers::{
     common::{built::BuiltRequest, owner::BufferedReply, reformat::reformat, BuildError},
     horde::{self, project::Projected as HordeProjected},
@@ -24,8 +23,6 @@ pub(super) struct TextTemplateConfig {
     pub(super) clock: Box<dyn risunest_ir::clock::Clock + Send + Sync>,
     retry_count: u32,
     options: TextOptions,
-    /// `db.localStopStrings` as stored, for a request that evaluates it at each attempt.
-    stored_stops: Option<Vec<Text>>,
     #[cfg(test)]
     pub(super) horde_loopback: Option<super::horde_transport::Loopback>,
 }
@@ -39,7 +36,7 @@ enum Read { Success(Text), Fail(Text, Option<ProviderFailure>) }
 
 impl TextTemplateConfig {
     pub(super) fn new(family: Family, template: ChatTemplate, options: TextOptions, retry_count: u32) -> Self {
-        Self { family, template, options, clock: Box::new(risunest_ir::clock::System), retry_count, stored_stops: None, #[cfg(test)] horde_loopback: None }
+        Self { family, template, options, clock: Box::new(risunest_ir::clock::System), retry_count, #[cfg(test)] horde_loopback: None }
     }
 
     pub(super) fn retained_name_bytes(&self) -> usize {
@@ -79,15 +76,6 @@ impl TextTemplateConfig {
         if let Family::Ooba(projected) = &mut self.family { projected.settings.local_stop_strings = list; }
     }
 
-    pub(super) fn store_stop_strings(&mut self, list: Vec<Text>) { self.stored_stops = Some(list); }
-
-    pub(super) fn render_stop_strings(&mut self, context: &mut RequestSchema, budget: &Budget) -> Result<(), StageError> {
-        let Some(stored) = &self.stored_stops else { return Ok(()) };
-        let list = stored.iter().map(|entry| context.render(entry, budget)).collect::<Result<_, _>>()?;
-        self.set_stop_strings(Some(list));
-        Ok(())
-    }
-
     fn descriptor(&self, budget: &Budget) -> Result<ModelDescriptor, risunest_ir::Error> {
         match &self.family {
             Family::Kobold(projected) => projected.model_copy(budget),
@@ -98,15 +86,11 @@ impl TextTemplateConfig {
 
     fn legacy(&self) -> bool { matches!(&self.family, Family::Ooba(projected) if projected.legacy()) }
 
-    fn call(&self, budget: &Budget) -> Result<ProviderCall, BuildError> {
-        Ok(ProviderCall {
+    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let call = ProviderCall {
             model: self.descriptor(budget)?, messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
-        })
-    }
-
-    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let call = self.call(budget)?;
+        };
         match &self.family {
             Family::Horde(projected) => horde::build_request(&call, &projected.inputs(prompt), budget),
             Family::Kobold(projected) => {
@@ -154,10 +138,6 @@ impl TextTemplateConfig {
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         if matches!(self.family, Family::Horde(_)) {
             return Text::from_str(horde::PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error));
-        }
-        if let Some(projected) = self.mancer_stream() {
-            let (prompt, _) = self.render(messages, budget)?;
-            return self.call(budget).and_then(|call| legacy::preview(&call, &projected.inputs(&prompt), true, budget)).map_err(build_failure);
         }
         self.built(messages, budget)?.request.preview(budget).map_err(build_failure)
     }

@@ -17,8 +17,9 @@ fn request(display: Option<Text>) -> TriggerRequest {
         trigger_id: None, cbs_variables: TriggerCbsVariables::Conversation }
 }
 
-pub(super) fn admit(trigger: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit_request(trigger, &request(None), &mut JsPatternEngine::default(), budget).map(|_| ()).map_err(triggers::route_error)
+pub(super) fn admit(snapshot: &PreparationSnapshot, trigger: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
+    runner::admit_request(trigger, &request(None), &mut JsPatternEngine::default(), budget).map_err(triggers::route_error)?;
+    triggers::screen_cbs(trigger, &request(None), snapshot.host.as_ref(), budget)
 }
 
 fn selected(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Option<(Evaluation, TriggerInput)>, StageError> {
@@ -39,7 +40,7 @@ pub(super) fn admit_selected(snapshot: &PreparationSnapshot, budget: &Budget) ->
     std::thread::scope(|scope| {
         worker().spawn_scoped(scope, || {
             let Some((_, trigger)) = selected(snapshot, budget)? else { return Ok(()) };
-            admit(&trigger, budget)
+            admit(snapshot, &trigger, budget)
         }).map_err(|_| worker_error())?.join().map_err(|_| worker_error())?
     })
 }
@@ -65,7 +66,8 @@ pub(super) fn apply(snapshot: &PreparationSnapshot, raw: &mut Value, runtime: Ru
     let Some((evaluation, mut trigger)) = selected(snapshot, budget)? else { return Ok(()) };
     trigger.previous_trigger_id = snapshot.host.as_ref().and_then(|host| host.cbs.as_ref())
         .and_then(|cbs| cbs.trigger_id.as_deref()).map(|id| Text::from_str(id, budget)).transpose()?;
-    let text = cbs::scoped_processor(&evaluation.input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
+    let read = cbs::snapshot(&evaluation.input, budget, snapshot.host.as_ref())?;
+    let text = cbs::ScopedText::from_snapshot(read, runtime.rng.clone(), runtime.clock);
     drop(evaluation);
 
     // Keep the complete replacer array until the invocation succeeds. Temporary variables live only in this run.
@@ -75,7 +77,7 @@ pub(super) fn apply(snapshot: &PreparationSnapshot, raw: &mut Value, runtime: Ru
     budget.check()?;
     let display = match result {
         Ok(Step::Done(output)) => output.display,
-        Ok(_) => return Err(StageError::Unsupported(Cow::Borrowed("triggers"))),
+        Ok(_) => return Err(StageError::Invalid(Cow::Borrowed("request-trigger-step"))),
         Err(StageError::Invalid(_)) => return Ok(()),
         Err(error) => return Err(triggers::route_error(error)),
     };

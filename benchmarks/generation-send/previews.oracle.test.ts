@@ -29,7 +29,6 @@ import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
-import { pinDefaultLocale } from '../rust-core-oracles/pinnedLocale'
 import { compactRoots, databaseFor, installCase, observeAlerts, readBase, storedRecords, tsSources, type Overrides } from './openaiOracleSupport'
 
 type Case = Overrides & { id: string; family: string; image?: boolean; requestHooks?: boolean }
@@ -138,7 +137,7 @@ it('captures the prompt and request body each wired family previews in TypeScrip
     const store = getPersistentDataStore()
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)
-    pinDefaultLocale()
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR')
     vi.stubEnv('TZ', 'UTC')
     const results = []
     try {

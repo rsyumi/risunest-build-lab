@@ -824,7 +824,7 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent).unwrap();
+        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
         let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, (rows.len() - start) as i64, MAX_HISTORY_BYTES).unwrap();
@@ -1708,7 +1708,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1717,7 +1717,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
 }
 
 #[test]
@@ -1726,7 +1726,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
+        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
@@ -1740,7 +1740,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }

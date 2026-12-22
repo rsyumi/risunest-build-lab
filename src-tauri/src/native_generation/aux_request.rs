@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport,
-    cbs::{Draws, HostCapture, PluginProvider},
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
@@ -28,7 +28,7 @@ use async_trait::async_trait;
 use risunest_ir::{
     chat::{MessageRole, PromptMessage, Role},
     provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput},
-    stage::{Effect, HostReply, PageCall, StageError, SubRequest},
+    stage::{HostReply, PageCall, StageError, SubRequest},
     Budget, Error, Text, Value as Ir,
 };
 use risunest_providers::{
@@ -66,7 +66,6 @@ pub(crate) use standalone::*;
 
 #[path = "aux_context.rs"]
 mod aux_context;
-pub(super) use aux_context::dynamic_texts;
 
 pub(super) const BLOCKED_PLUGIN_MESSAGE: &str = "Plugin calls are blocked by the caller.";
 
@@ -140,9 +139,8 @@ pub(super) struct Overrides {
     pub(super) bias: BTreeMap<String, Option<f64>>,
     pub(super) direct: bool,
     pub(super) expected_model: Option<String>,
-    /// The choice counts of a direct request as the page holds them.
-    pub(super) gen_time: Option<f64>,
-    pub(super) n_overrides: Vec<String>,
+    pub(super) expected_gen_time: Option<f64>,
+    pub(super) expected_n_overrides: Vec<String>,
     pub(super) static_model: Option<String>,
     pub(super) block_plugins: bool,
     pub(super) use_streaming: bool,
@@ -151,11 +149,10 @@ pub(super) struct Overrides {
     pub(super) accept_stream: bool,
     pub(super) has_current_char: bool,
     pub(super) ban_characterset: Vec<String>,
+    pub(super) has_tools: bool,
     /// Offers the tools of `internal:risuai`, which the page lists and runs.
     pub(super) risu_access: bool,
-    /// The page holds a model that answers with images, which it stores.
-    pub(super) stores_images: bool,
-    /// A schema the caller names in place of the stored one. It reads the whole reply.
+    pub(super) has_schema: bool,
     pub(super) schema: Option<String>,
 }
 
@@ -236,8 +233,6 @@ pub(super) struct AuxPlan {
     before_request: bool,
     after_request: bool,
     body_intercepters: bool,
-    /// What renders a deferred schema, for a caller without a prompt in progress to lend it.
-    schema: Option<prepare::RequestSchema>,
 }
 
 struct Target {
@@ -247,13 +242,19 @@ struct Target {
     attempt: Attempt,
 }
 
-/// Postpones rendering stored CBS (a schema, or the stop strings of a chat template) to each attempt, for a caller
-/// that holds the conversation state it reads.
-#[derive(Default)]
-pub(super) struct SchemaDeferral { used: bool }
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
 
-impl SchemaDeferral {
-    pub(super) fn defer(&mut self) { self.used = true; }
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
 }
 
 impl Target {
@@ -278,7 +279,7 @@ struct OllamaTarget {
 }
 
 impl Attempt {
-    fn openai_mut(&mut self) -> Option<&mut openai_transport::OpenAiConfig> {
+    fn openai(&self) -> Option<&openai_transport::OpenAiConfig> {
         match self {
             Self::Compatible(CompatibleProvider::OpenAiCompatible(config)) => Some(config),
             _ => None,
@@ -304,23 +305,6 @@ impl Attempt {
 }
 
 impl AuxPlan {
-    /// A target renders the stored schema with the conversation only when it is sent.
-    pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
-
-    /// Renders a deferred schema with the conversation of `snapshot`, whose history is complete, and the `writes` its
-    /// caller made since.
-    pub(super) fn capture_schema(&mut self, snapshot: &PreparationSnapshot, draws: &Draws, writes: &[&Effect], budget: &Budget)
-        -> Result<(), PreparationError> {
-        if self.defers_schema() { self.schema = Some(aux_context::schema(snapshot, draws, writes, budget)?); }
-        Ok(())
-    }
-
-    /// Takes the texts of a deferred schema as a script's own context rendered them, each after its stored form.
-    pub(super) fn set_rendered(&mut self, texts: Vec<(Text, Text)>, snapshot: &PreparationSnapshot, budget: &Budget) -> Result<(), PreparationError> {
-        if self.defers_schema() { self.schema = Some(aux_context::rendered(texts, snapshot, budget)?); }
-        Ok(())
-    }
-
     pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
         for target in &mut self.targets {
             match &mut target.attempt {
@@ -350,12 +334,7 @@ impl AuxPlan {
 
     pub(super) fn needs_plugin_port(&self) -> bool {
         self.before_request || self.after_request || self.body_intercepters || self.risu_access
-            || self.targets.iter().any(|target| match &target.attempt {
-                Attempt::Compatible(CompatibleProvider::Plugin(_)) => true,
-                // The page stores the images of the reply.
-                Attempt::Compatible(CompatibleProvider::Gemini(config)) => config.answers_with_images(),
-                _ => false,
-            })
+            || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
     }
 
     /// The heap the plan holds outside any budget.
@@ -391,7 +370,7 @@ impl AuxPlan {
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
-        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)], schema: None,
+        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
             blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
     }
 

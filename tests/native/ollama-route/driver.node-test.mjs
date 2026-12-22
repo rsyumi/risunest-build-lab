@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 import { verifyColdModuleImport, verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyJsStartTrigger, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario, unsupportedPattern } from './driver.mjs'
+    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
@@ -458,7 +458,7 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
             assert.equal(stored.root.aiModel, 'ollama-hosted', name)
             assert.deepEqual(stored.presets.map(preset => preset.aiModel), ['ollama-hosted'], name)
             const outputRules = stored.characters[0].customscript.filter(rule => rule.type === 'editoutput')
-            assert.deepEqual(outputRules.map(rule => rule.in), name.startsWith('UNSUPPORTED') ? [unsupportedPattern] : [], name)
+            assert.deepEqual(outputRules.map(rule => rule.out), name.startsWith('UNSUPPORTED') ? ['@@inject'] : [], name)
             if (name.endsWith('-HISTORY')) {
                 assert.deepEqual(stored.settings.risuNestDeviceSettings, {
                     schema: 'risunest.device-settings/v1', performanceProfile: 'normal',
@@ -563,12 +563,12 @@ test('the history witness rejects a complete request, gaps and the wrong endpoin
 test('UNSUPPORTED requires its seeded refusal and names a lifted refusal as a stale trigger', () => {
     const reservation = (result, state = 'resolved') => ({ events: [event('native_generation_host_init', null),
         event('native_generation_reserve_ollama', result, state)] })
-    verifyUnsupportedReservation(reservation({ unsupported: 'regex.engine' }))
+    verifyUnsupportedReservation(reservation({ unsupported: 'regex.inject' }))
     for (const [witness, observed] of [[reservation({ ticket }), 'a reserved ticket'],
         [reservation({ unsupported: 'requestRetrys' }), 'refusal requestRetrys'],
         [reservation(null, 'rejected'), 'a rejected reservation'], [{ events: [] }, 'a missing reservation']]) {
         assert.throws(() => verifyUnsupportedReservation(witness),
-            new RegExp(`Stale UNSUPPORTED trigger: expected refusal regex\\.engine, observed ${observed}`))
+            new RegExp(`Stale UNSUPPORTED trigger: expected refusal regex\\.inject, observed ${observed}`))
     }
 })
 
@@ -900,28 +900,27 @@ function triggerOracleBoundary() {
         effects: fixture.effects.map(entry => entry.id === 'trigger-stop' ? stop : { id: entry.id }) }
     return { oracle, fixture, trigger: name => qualifyTriggerOracle(oracle, loreFixtureSource, name) }
 }
-const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-DECLINE', 'TRIGGER-STOP', 'LUA-REQUEST',
+const triggerNames = ['TRIGGER-VAR', 'TRIGGER-NOTE', 'TRIGGER-COMMAND', 'TRIGGER-STOP', 'LUA-REQUEST',
     'LUA-MODULE-START', 'LUA-MODULE-REQUEST', 'LUA-MODULE-DESELECTED', 'TRIGGER-MODULE-START', 'TRIGGER-MODULE-DESELECTED']
 
-test('trigger oracle qualification takes each refusal from its fixture row and rejects stale or incomplete oracle rows', () => {
+test('trigger oracle qualification takes rows that run natively and rejects stale or incomplete oracle rows', () => {
     const { oracle, fixture, trigger } = triggerOracleBoundary()
     const qualified = Object.fromEntries(triggerNames.map(name => [name, trigger(name)]))
-    assert.deepEqual(Object.values(qualified).map(value => [value.caseId, value.decline]), [['trigger-setvar-string', null],
-        ['trigger-author-note', null], ['trigger-decline-command', 'triggers'], ['trigger-stop', null], ['lua-edit-request-listener', null],
-        ['lua-module-trigger', null], ['lua-module-edit-request', null], ['lua-module-edit-request-deselected', null],
-        ['trigger-decline-module-trigger', null], ['trigger-module-deselected', null]])
+    assert.deepEqual(Object.values(qualified).map(value => value.caseId), ['trigger-setvar-string', 'trigger-author-note',
+        'trigger-decline-command', 'trigger-stop', 'lua-edit-request-listener', 'lua-module-trigger', 'lua-module-edit-request',
+        'lua-module-edit-request-deselected', 'trigger-decline-module-trigger', 'trigger-module-deselected'])
     assert.deepEqual(qualified['TRIGGER-VAR'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-MODULE-START'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-STOP'].units, ['scriptstate'])
     assert.deepEqual(qualified['TRIGGER-NOTE'].units, ['scriptstate', 'note'])
-    assert.equal(qualified['TRIGGER-DECLINE'].input, fixture.messages.at(-1).data)
+    assert.equal(qualified['TRIGGER-COMMAND'].input, fixture.messages.at(-1).data)
     assert.deepEqual(qualified['TRIGGER-STOP'].triggerscript, fixture.effects.find(entry => entry.id === 'trigger-stop').character.triggerscript)
     const row = (value, id) => value.cases.find(entry => entry.id === id) ?? value.effects.find(entry => entry.id === id)
     for (const [name, change, expected = /Trigger oracle/] of [['TRIGGER-VAR', value => { value.fixtureSha256 = 'stale' }],
         ['TRIGGER-STOP', value => { value.effects.shift() }],
         ['TRIGGER-VAR', value => { delete row(value, 'trigger-setvar-string').triggerObservation.storedScriptstate }],
         ['TRIGGER-NOTE', value => { row(value, 'trigger-author-note').triggerObservation.storedNote = 'Old author note.' }],
-        ['TRIGGER-DECLINE', value => { row(value, 'trigger-decline-command').output.text = 'no|no' }],
+        ['TRIGGER-COMMAND', value => { row(value, 'trigger-decline-command').output.text = 'no|no' }],
         ['TRIGGER-STOP', value => { row(value, 'trigger-stop').requests = 1 }],
         ['LUA-REQUEST', value => { delete row(value, 'lua-edit-request-listener').triggerObservation.requestScriptstate.$requestLength }, /writes its request length before dispatch/],
         ['LUA-MODULE-START', value => { row(value, 'lua-module-trigger').triggerObservation.storedScriptstate.$moduleLua += '>duplicate' }, /expected stored variables/],
@@ -935,18 +934,12 @@ test('trigger oracle qualification takes each refusal from its fixture row and r
         change(changed)
         assert.throws(() => qualifyTriggerOracle(changed, loreFixtureSource, name), expected)
     }
-    // A refused row whose fixture stops naming a refusal no longer qualifies as the refusal scenario.
-    const lifted = JSON.parse(loreFixtureSource)
-    delete lifted.cases.find(entry => entry.id === 'trigger-decline-command').decline
-    const liftedSource = JSON.stringify(lifted)
-    const relabeled = { ...structuredClone(oracle), fixtureSha256: createHash('sha256').update(liftedSource).digest('hex') }
-    assert.throws(() => qualifyTriggerOracle(relabeled, liftedSource, 'TRIGGER-DECLINE'), /runs natively or names its refusal/)
-    // A stop row whose fixture names a refusal again no longer qualifies as the native stop scenario.
+    // A row whose fixture names a refusal no longer qualifies.
     const declined = JSON.parse(loreFixtureSource)
     declined.effects.find(entry => entry.id === 'trigger-stop').decline = 'trigger-stop-sending'
     const declinedSource = JSON.stringify(declined)
     const redeclined = { ...structuredClone(oracle), fixtureSha256: createHash('sha256').update(declinedSource).digest('hex') }
-    assert.throws(() => qualifyTriggerOracle(redeclined, declinedSource, 'TRIGGER-STOP'), /runs natively or names its refusal/)
+    assert.throws(() => qualifyTriggerOracle(redeclined, declinedSource, 'TRIGGER-STOP'), /runs natively/)
     assert.throws(() => qualifyTriggerOracle(oracle, loreFixtureSource, 'LORE'), /Qualified trigger oracle scenario/)
 })
 
@@ -1002,7 +995,7 @@ test('trigger requests carry the real TS bytes once under the trigger labels', (
 
 test('trigger rows keep the earlier rows TS stored, one composer row and the TS output', () => {
     const { trigger } = triggerOracleBoundary()
-    for (const name of ['TRIGGER-VAR', 'TRIGGER-DECLINE']) {
+    for (const name of ['TRIGGER-VAR', 'TRIGGER-COMMAND']) {
         const qualified = trigger(name)
         const earlier = structuredClone(qualified.expected.triggerObservation.storedMessages.slice(0, -1))
         const composer = { role: 'user', data: qualified.input, chatId: 'composer-generated', time: 1 }
@@ -1017,11 +1010,11 @@ test('trigger rows keep the earlier rows TS stored, one composer row and the TS 
         }
     }
     // The earlier rows are the ones TS stored, so seeded rows a TS trigger edited do not satisfy it.
-    const decline = trigger('TRIGGER-DECLINE')
-    const seeded = decline.expected.database.characters[0].chats[0].message.slice(0, -1)
-    decline.expected.triggerObservation.storedMessages[0] = { ...seeded[0], data: 'Edited by the TS trigger.' }
-    assert.throws(() => verifyTriggerRows([...seeded, { role: 'user', data: decline.input }, { role: 'char', data: decline.expected.output.text }],
-        decline), /earlier rows TS stored/)
+    const command = trigger('TRIGGER-COMMAND')
+    const seeded = command.expected.database.characters[0].chats[0].message.slice(0, -1)
+    command.expected.triggerObservation.storedMessages[0] = { ...seeded[0], data: 'Edited by the TS trigger.' }
+    assert.throws(() => verifyTriggerRows([...seeded, { role: 'user', data: command.input }, { role: 'char', data: command.expected.output.text }],
+        command), /earlier rows TS stored/)
 })
 
 test('a Lua trigger request compares every member and keeps message order when JSON key order differs', () => {
@@ -1039,18 +1032,6 @@ test('a Lua trigger request compares every member and keeps message order when J
     const messages = reordered.messages.map((row, index) => index === reordered.messages.length - 1
         ? { ...row, content: 'Synthetic author note.' } : row)
     assert.throws(() => verifyLoreRequest([request({ ...reordered, messages })], lua, null, 'Trigger', options), /request members match/)
-})
-
-function startTriggerSnapshot(entries) {
-    const profile = installExecutionProfile(jsManifest, {})
-    profile.begin(jsManifest.identity)
-    for (const [id, mode] of entries) profile.enter(jsManifest.identity, id, mode)
-    return profile.end(jsManifest.identity)
-}
-
-test('the refused-effect fallback shows the JS start trigger beside the ordinary JS control', () => {
-    verifyJsStartTrigger(startTriggerSnapshot([['send.entry'], ['triggers.mode', 'start']]))
-    assert.throws(() => verifyJsStartTrigger(jsSnapshot(false)), /ran the start trigger/)
 })
 
 test('a stopped native Send ends Cancelled without dispatch, output or error, with trigger receipts and unchanged stored Memory', () => {

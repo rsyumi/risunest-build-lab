@@ -1,4 +1,4 @@
-//! What a user starts by hand in a chat: a manual trigger, a Lua button or a Lua form.
+//! What a user starts by hand in a chat: a manual trigger, a Lua button or a Lua form, and the scripts of a composer send.
 //!
 //! The run has its own thread and works on the records read at its start. It hands its writes over in numbered segments:
 //! the variables and records before each wait, as TypeScript stores them there, and the rest with the message edits at
@@ -10,7 +10,6 @@ use super::{
     host_port::HostPort,
     inputs::{effective_settings, PreparationError, PreparationSnapshot, SendMode},
     lua_admission::{self, LuaRecords, Services, Served},
-    lua_models::ModelHost,
     memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure,
     ollama_decode::CancelOrigin,
@@ -20,7 +19,6 @@ use super::{
     preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
-    redraw::trigger_row,
     rng::{Dependency, DependencyCut, RunEntropy},
     trigger_similarity::{self, Model, Search},
     triggers,
@@ -34,8 +32,8 @@ use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttemp
     Splice, Target};
 use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
-use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaTrigger, LuaView, PageCall, StageError,
-    Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
+use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, PageCall,
+    ScriptMode, StageError, Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::{Budget, OwnedVec, Text, Value as Ir};
 use risunest_records::root::is_text;
 use risunest_regex::engine::JsPatternEngine;
@@ -69,6 +67,8 @@ pub(crate) enum Action {
     Button { data: String },
     /// `onFormSubmit(key, data, meta)` of every script, `meta` as the page's `JSON.stringify` writes it.
     Form { data: String, meta: String },
+    /// `runTrigger(char, 'input')` of a composer send, then its `editInput` listeners over `text`.
+    Input { text: String },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +111,12 @@ pub(crate) struct End {
     /// What the page draws again: a message by the index its script gave, or every message.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub redraw: Vec<Option<Value>>,
+    /// The text of [`Action::Input`] as its listeners leave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// An `editInput` listener failed, and the others went on without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub listener_failed: bool,
 }
 
 /// What a status call asks of a run.
@@ -567,8 +573,11 @@ impl Env {
 /// One call of a script's handler for a button or a form.
 struct Handler { trigger: usize, code: Text, low_level: bool }
 
+/// The scripts of a composer send that hold its `editInput` listeners, with the text they edit.
+struct Listeners { codes: Vec<(Text, bool)>, text: String }
+
 enum Work {
-    Trigger { request: TriggerRequest, run: Box<ManualRun>, cut: DependencyCut },
+    Trigger { request: TriggerRequest, run: Box<ManualRun>, cut: DependencyCut, input: Option<Listeners> },
     Batch { handlers: Vec<Handler>, entry: &'static str, data: Vec<String> },
 }
 
@@ -580,6 +589,12 @@ fn manual_request(name: &str, id: Option<&str>, budget: &Budget) -> Result<Trigg
     Ok(TriggerRequest { mode: TriggerMode::Manual, display: None, manual_name: Some(Text::from_str(name, budget)?), display_mode: false,
         temp_vars: None, trigger_id: id.filter(|id| !id.is_empty()).map(|id| Text::from_str(id, budget)).transpose()?,
         cbs_variables: TriggerCbsVariables::TriggerScope })
+}
+
+/// `runTrigger(char, 'input', { chat })`, as `sendMain` runs it for a nonblank input.
+pub(crate) fn input_request() -> TriggerRequest {
+    TriggerRequest { mode: TriggerMode::Input, display: None, manual_name: None, display_mode: false, temp_vars: None,
+        trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
 }
 
 /// The scripts a button or a form calls: each trigger whose first effect is `triggerlua`, card first.
@@ -622,11 +637,11 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let mut records = LuaRecords::press();
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
-        let needs = lua_admission::screen_press(sources, name).map_err(admission_error)?;
+        let needs = lua_admission::screen_press(snapshot, sources, name).map_err(admission_error)?;
         if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         if needs.request && env.host.lua_request.is_none() { return Err(StageError::Unsupported("lua-host:request".into())); }
         if needs.similarity { search(true)?; }
-        super::lua_models::admit(&needs.models, snapshot, budget).map_err(admission_error)?;
+        if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -639,13 +654,15 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             let (entry, data) = match action {
                 Action::Form { data, meta } => ("onFormSubmit", vec![data.clone(), meta.clone()]),
                 Action::Button { data } => ("onButtonClick", vec![data.clone()]),
-                Action::Trigger { .. } => unreachable!("matched above"),
+                Action::Trigger { .. } | Action::Input { .. } => unreachable!("matched above"),
             };
             Work::Batch { handlers, entry, data }
         }
-        Action::Trigger { name, id } => {
-            let request = || manual_request(name, id.as_deref(), budget);
-            let first = request()?;
+        Action::Trigger { .. } | Action::Input { .. } => {
+            let first = match action {
+                Action::Trigger { name, id } => manual_request(name, id.as_deref(), budget)?,
+                _ => input_request(),
+            };
             let wired = |similarity| Dependencies { llm: true, lua: true, records: true, page: host.is_some_and(|host| host.page_calls),
                 similarity, ..Dependencies::default() };
             runner::admit(&trigger, &first, wired(true), budget)?;
@@ -665,8 +682,16 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
             })?;
             let sources = runner::lua_sources(&trigger, &first, budget)?;
             screen(&sources, first.manual_name.as_ref())?;
+            let listeners = match action {
+                Action::Input { text } => Some(Listeners { text: text.clone(), codes: sources.into_iter().filter_map(|source| match source {
+                    LuaSource::Script { code, low_level, first: true } => Some((code, low_level)),
+                    _ => None,
+                }).collect() }),
+                _ => None,
+            };
             let counter = if runner::reaches_tokenize(&trigger, &first, budget)? {
-                Counter::Counted(Box::new(prepare::script_counter(snapshot, budget).map_err(admission_error)?))
+                super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?;
+                Counter::Counted(Box::new(prepare::lua_counter(snapshot, budget).map_err(admission_error)?))
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
@@ -680,7 +705,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 }
                 None => run,
             };
-            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone() }, records, ran });
+            return Ok(Program { work: Work::Trigger { request: first, run: Box::new(run), cut: runtime.cut.clone(), input: listeners }, records, ran });
         }
     };
     let ran = matches!(&work, Work::Batch { handlers, .. } if !handlers.is_empty());
@@ -726,6 +751,17 @@ struct Thread {
     ledger: Ledger,
     rows: Option<Vec<Value>>,
     timed_out: Arc<AtomicBool>,
+    listener_failed: Arc<AtomicBool>,
+}
+
+fn lua_reply(reply: HostReply) -> Result<LuaReply, StageError> {
+    match reply {
+        HostReply::Lua(reply) => Ok(reply),
+        HostReply::Failed { message } => Err(StageError::Host(message.units().collect())),
+        HostReply::Cancelled => Err(StageError::Cancelled),
+        HostReply::Unsupported(name) => Err(StageError::Unsupported(name)),
+        _ => Err(invalid("lua-reply")),
+    }
 }
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runtime::Handle::current().block_on(future) }
@@ -733,9 +769,11 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T { tokio::runti
 impl Thread {
     fn drive(&mut self, program: Program) -> Outcome {
         let Program { work, mut records, ran } = program;
+        let mut text = None;
         let verdict = match work {
-            Work::Trigger { request, run, cut } => match self.trigger(request, *run, cut, &mut records) {
-                Ok(()) => Verdict::Whole(None),
+            Work::Trigger { request, run, cut, input } => match self.trigger(request, *run, cut, &mut records)
+                .and_then(|()| input.map(|input| self.listen(input, &mut records)).transpose()) {
+                Ok(edited) => { text = edited; Verdict::Whole(None) }
                 Err(error) => Verdict::WithoutMessages(error),
             },
             Work::Batch { handlers, entry, data } => match self.batch(&handlers, entry, &data, &mut records) {
@@ -744,7 +782,8 @@ impl Thread {
                 Err(error) => Verdict::WithoutMessages(error),
             },
         };
-        let mut end = End { ran, timed_out: self.timed_out.load(Ordering::Acquire), ..End::default() };
+        let mut end = End { ran, timed_out: self.timed_out.load(Ordering::Acquire), text,
+            listener_failed: self.listener_failed.load(Ordering::Acquire), ..End::default() };
         let whole = match verdict {
             Verdict::Whole(error) => { end.error = error; true }
             Verdict::WithoutMessages(StageError::Cancelled) => return Outcome::End(End::stopped()),
@@ -773,7 +812,10 @@ impl Thread {
         run = run.with_stop(Arc::clone(&self.run.halt));
         let mut step = run.run(request, budget);
         loop {
-            self.ledger.redraw.extend(run.take_refreshes().iter().filter_map(|row| trigger_row(row.as_ref())));
+            self.ledger.redraw.extend(run.take_refreshes().into_iter().filter_map(|row| match row {
+                None => Some(None),
+                Some(index) => stored(&index).filter(|index| !index.is_null()).map(Some),
+            }));
             let call = match step {
                 Ok(Step::Done(output)) => return self.ingest(output.effects),
                 Ok(Step::NeedsHost(call)) => { self.ingest(run.take_effects())?; call }
@@ -803,9 +845,23 @@ impl Thread {
         }
     }
 
+    /// `runLuaEditTrigger(char, 'editinput', text, { index: -1 })`. A send that stopped does not process its input.
+    fn listen(&mut self, input: Listeners, records: &mut LuaRecords) -> Result<String, StageError> {
+        if input.codes.is_empty() || self.run.halt.load(Ordering::Acquire) { return Ok(input.text); }
+        let call = HostRequest::Lua { trigger: LuaTrigger::Edit { index: Some(-1) }, mode: LuaMode::Script(ScriptMode::EditInput),
+            payload: Ir::Text(Text::from_str(&input.text, self.env.budget())?), view: LuaView::default() };
+        let reply = lua_reply(self.lua(call, &input.codes, records)?)?;
+        self.ingest(reply.effects)?;
+        match reply.value {
+            Ir::Text(text) => Ok(lossy(&text)),
+            Ir::Undefined | Ir::Null => Ok(input.text),
+            _ => Err(invalid("lua-edit-result")),
+        }
+    }
+
     fn answer(&mut self, call: HostRequest, records: &mut LuaRecords) -> Result<HostReply, StageError> {
         match call {
-            call @ HostRequest::Lua { .. } => self.lua(call, records),
+            call @ HostRequest::Lua { .. } => self.lua(call, &[], records),
             HostRequest::Page(call) => {
                 if matches!(call, PageCall::Normal(_) | PageCall::Error(_)) { self.ledger.acted = true; } else { self.flush(Vec::new())?; }
                 block_on(preparation_owner::page_call(call, Some(&self.env.snapshot.history.character), Some(&self.env.page),
@@ -819,7 +875,7 @@ impl Thread {
                 self.flush(Vec::new())?;
                 let mut config = self.model(&request)?;
                 block_on(preparation_owner::script_request(&request, &mut config, self.env.transport, &self.env.operation,
-                    Some(self.env.port.as_ref()), &self.env.host, None)).map_err(owner_error)
+                    Some(self.env.port.as_ref()), &self.env.host)).map_err(owner_error)
             }
             HostRequest::Embed(request) => {
                 self.flush(Vec::new())?;
@@ -840,9 +896,6 @@ impl Thread {
             _ => None,
         });
         if let Some(name) = renamed { plan.set_template_names(&name, &self.env.user_name); }
-        // The conversation reads what this run has stored of it so far.
-        let writes = self.ledger.writes.iter().map(|(effect, _)| effect).filter(|effect| early_key(effect).is_some()).collect::<Vec<_>>();
-        plan.capture_schema(&self.env.snapshot, &Draws::Fresh, &writes, budget).map_err(admission_error)?;
         AuxConfig::new(&Text::from_str(&self.env.user_name, budget)?, plan, budget)
     }
 
@@ -857,39 +910,38 @@ impl Thread {
             let call = HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Manual), payload: Ir::Array(payload), view: LuaView::default(),
                 trigger: LuaTrigger::Effect { trigger: handler.trigger, effect: 0, call: LuaCall { code: handler.code.copy(budget)?,
                     entry: Text::from_str(entry, budget)?, low_level: handler.low_level, deadline: LuaDeadline::UserStarted } } };
-            match self.lua(call, records)? {
-                HostReply::Lua(reply) => self.ingest(reply.effects)?,
-                HostReply::Failed { message } => return Err(StageError::Host(message.units().collect())),
-                HostReply::Cancelled => return Err(StageError::Cancelled),
-                HostReply::Unsupported(name) => return Err(StageError::Unsupported(name)),
-                _ => return Err(invalid("lua-reply")),
-            }
+            let reply = lua_reply(self.lua(call, &[], records)?)?;
+            self.ingest(reply.effects)?;
         }
         Ok(())
     }
 
-    fn lua(&mut self, mut call: HostRequest, records: &mut LuaRecords) -> Result<HostReply, StageError> {
-        let Self { env, run, ledger, timed_out, .. } = self;
+    /// One call of a trigger's script, or of the `editInput` listeners in `listeners`.
+    fn lua(&mut self, mut call: HostRequest, listeners: &[(Text, bool)], records: &mut LuaRecords) -> Result<HostReply, StageError> {
+        let Self { env, run, ledger, timed_out, listener_failed, .. } = self;
         let budget = env.operation.budget();
         let mut prior = 0;
+        let edits = matches!(&call, HostRequest::Lua { trigger: LuaTrigger::Edit { .. }, .. });
         if let HostRequest::Lua { view, payload, .. } = &mut call {
             let mut effects = ledger.writes.iter().map(|(effect, _)| effect.copy(budget)).collect::<Result<Vec<_>, _>>()?;
             effects.append(&mut view.effects);
-            prior = effects.iter().filter(|effect| matches!(effect, Effect::ChatVariable { .. })).count();
+            // A trigger's script repeats them in its first wait, a listener only what the listeners wrote.
+            if !edits { prior = effects.iter().filter(|effect| matches!(effect, Effect::ChatVariable { .. })).count(); }
             view.effects = effects;
-            // A manual trigger's script gets no data, and the user sees its error.
+            // A trigger's script gets no data, and the user sees its error.
             if matches!(payload, Ir::Undefined) { *payload = Ir::Array(OwnedVec::new(budget)?); }
         }
-        let late = Arc::clone(timed_out);
-        let notice: RequestListenerNoticeSink = Arc::new(move |notice| {
-            if notice == RequestListenerNotice::Timeout { late.store(true, Ordering::Release); }
+        let (late, failed) = (Arc::clone(timed_out), Arc::clone(listener_failed));
+        let notice: RequestListenerNoticeSink = Arc::new(move |notice| match notice {
+            RequestListenerNotice::Timeout => late.store(true, Ordering::Release),
+            // A trigger's script has already shown its own error.
+            RequestListenerNotice::Error => if edits { failed.store(true, Ordering::Release); },
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None,
-            models: Some(ModelHost { host: &env.host, port: Some(env.port.as_ref()), lost: None }) };
+            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport };
         let mut handed = Vec::new();
-        lua_admission::answer_press(call, &env.snapshot, records, budget, notice, &mut |call| {
+        lua_admission::answer_press(call, &env.snapshot, records, listeners, budget, notice, &mut |call| {
             let call = match call {
                 HostCall::OutputWait(inner, effects) => {
                     // The first one repeats the variables written before this script.
@@ -1177,7 +1229,8 @@ fn start(store: &mut PersistentStore, target: Target, revision: i64, action: &Ac
     let (env, program) = match admitted { Ok(admitted) => admitted, Err(error) => return Ok(Err(declined(failure_name(&error)))) };
     let run = Arc::new(Run { target, existence, fence, rows, operation, halt: Arc::default(), shared: Mutex::new(Shared { stage: Stage::Running, committed: None }),
         changed: Condvar::new(), notify: Notify::new() });
-    let mut thread = Thread { env, run: Arc::clone(&run), ledger: Ledger::default(), rows: None, timed_out: Arc::default() };
+    let mut thread = Thread { env, run: Arc::clone(&run), ledger: Ledger::default(), rows: None, timed_out: Arc::default(),
+        listener_failed: Arc::default() };
     Ok(Ok((run, Box::new(move || {
         // The page stops serving the port when the run ends, whatever ends it.
         let _finish = finish;
@@ -1218,7 +1271,7 @@ pub(crate) async fn native_script_interaction(app: AppHandle, request: Interacti
         let mut store = state.open_admitted_native_job_store(&permit)?;
         store.waiting_for_admission(|store| interaction_in(store, request, |user_agent| {
             super::commands::host_init(user_agent)?;
-            Ok(Resources { host: OwnerHost::new(user_agent)?.with_lua_request(app.clone()).with_inlays(app.clone()), cache: Some(NativeCache::for_app(app.clone())),
+            Ok(Resources { host: OwnerHost::new(user_agent)?.with_lua_request(app.clone()), cache: Some(NativeCache::for_app(app.clone())),
                 draws: Draws::Fresh })
         }))
     }).await;

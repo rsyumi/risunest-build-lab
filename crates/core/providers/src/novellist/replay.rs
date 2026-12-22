@@ -45,7 +45,7 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize) {
             model: common.descriptor, messages: formated, sampling: Vec::new(), bias, tools: Vec::new(), schema: None, stream: false, mode: common.mode,
         };
         let inputs = NovelListInputs {
-            ai_model: &common.ai_model, custom_url: common.custom_url.as_ref(), preview_custom_url: false, max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
+            ai_model: &common.ai_model, custom_url: common.custom_url.as_ref(), max_tokens: entry.get("maxTokens").map(Jv::num).unwrap_or_else(|| db.num("maxResponse")),
             temperature: db.num("temperature") / 100.0, char_name: &char_name, user_name: &user_name, continued: entry.get("continue").is_some_and(Jv::flag), settings: &settings,
         };
         let decline = entry.get("declines").map(Jv::string);
