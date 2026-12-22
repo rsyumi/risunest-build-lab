@@ -161,13 +161,14 @@ fn a_locale_time_asks_the_page_for_its_strings() {
 }
 
 #[test]
-fn a_pinned_revision_the_store_has_left_is_stale() {
+fn a_pinned_revision_the_store_has_left_or_a_busy_store_is_stale() {
     on_stack(|| {
         let (_directory, mut store, _) = stored(&database());
         let mut pinned = target();
         pinned["revision"] = json!(store.revision().unwrap() - 1);
         let failure = |target: Json, store: &mut PersistentStore| run(store, &request(target, json!([{"text": "{{user}}"}])), vec![]).unwrap_err();
         assert_eq!(failure(pinned, &mut store).code, "stale");
+        assert_eq!(TextFailure::from(DisplayReadError::Store(StoreError::CommitBusy)).code, "stale");
         assert_eq!(failure(json!({"characterId": "absent"}), &mut store), TextFailure { code: "missing", name: Some("character".into()) });
     });
 }

@@ -115,7 +115,7 @@ impl Projected {
     /// Builds the Responses request from the captured owner settings.
     pub fn build_responses_request(&self, call: &ProviderCall,
         decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let sampling = self.responses_sampling.as_ref().ok_or(BuildError::Unsupported("format"))?;
+        let sampling = self.responses_sampling.as_ref().ok_or(BuildError::Unsupported("model"))?;
         let settings = ResponsesSettings {
             openai_key: self.settings.openai_key.copy(budget)?,
             proxy_key: self.settings.proxy_key.copy(budget)?,
@@ -178,10 +178,11 @@ pub fn generation_label(model: &Text, source: &dyn Source, budget: &Budget) -> R
 }
 
 /// Projects the stored settings onto a request for `descriptor`, the [`catalog::describe`] result of the target id,
-/// in the model mode `mode` (`model`, `submodel`, `memory`, ...). A
-/// `customAPIFormat` that is no `LLMFormat` number declines as `format`.
+/// in the model mode `mode` (`model`, `submodel`, `memory`, ...). An id outside the catalog declines as `model`, and a
+/// `customAPIFormat` that is no `LLMFormat` number as `format`.
 pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
-    let model = catalog::resolve(&descriptor.id, source);
+    let entry = catalog::entry(&descriptor.id);
+    if entry.is_none() && catalog::custom_model(&descriptor.id, source).is_none() { return Err(BuildError::Unsupported("model")); }
     let reader = Reader { source, budget };
     let ai_model = descriptor.id.copy(budget)?;
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
@@ -189,11 +190,11 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
     let target = reader.target(&ai_model)?;
     target.apply(&mut descriptor, budget)?;
     if reverse_proxy {
-        descriptor.format = reader.custom_api_format()?;
+        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))?;
     }
 
     let responses = descriptor.format == LlmFormat::OpenAIResponseAPI;
-    let additional_params = if responses && !reverse_proxy && !js::starts_with(&ai_model, "xcustom:::") { Vec::new() }
+    let additional_params = if responses && !reverse_proxy && entry.is_some() { Vec::new() }
         else { reader.additional_parameters(&ai_model)? };
     let openrouter_provider = match reader.get("openrouterProvider") {
         Some(value) if value.object().is_some() => Some(OpenRouterProvider {
@@ -247,8 +248,8 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
     let main_model = reader.text("aiModel")?;
     let main_model_has_image_input = if main_model.equals(&ai_model) {
         descriptor.flags.contains(&LlmFlag::HasImageInput)
-    } else if let Some(flags) = source.main_plugin_flags().filter(|_| js::starts_with(&main_model, "pluginmodel:::")) {
-        flags.contains(&LlmFlag::HasImageInput)
+    } else if js::starts_with(&main_model, "pluginmodel:::") {
+        source.main_plugin_flags().ok_or(BuildError::Unsupported("model"))?.contains(&LlmFlag::HasImageInput)
     } else {
         catalog::describe(&main_model, source, budget)?.flags.contains(&LlmFlag::HasImageInput)
     };
@@ -256,11 +257,8 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
 
     Ok(Projected {
         model: descriptor,
-        provider_is_openai: model.provider() == Provider::OpenAI as u8,
-        key_identifier: match model {
-            catalog::Model::Static(entry) => entry.key_identifier.map(|name| Text::from_str(name, budget)).transpose()?,
-            _ => None,
-        },
+        provider_is_openai: entry.is_some_and(|entry| entry.provider == Provider::OpenAI),
+        key_identifier: entry.and_then(|entry| entry.key_identifier).map(|name| Text::from_str(name, budget)).transpose()?,
         key: target.key,
         custom_url: target.custom_url,
         max_tokens: reader.number("maxResponse", f64::NAN)?,
@@ -282,6 +280,7 @@ pub const OLLAMA_CLOUD_FIELDS: &[&str] = &["ollamaApiKey", "ollamaCloudModel", "
 /// [`project`] for `ollama-cloud` when `ollamaRequestFormat` selects this format: `requestOllama` passes `ollamaApiKey`,
 /// an empty one included, the ollama.com endpoint and `ollamaCloudModel` as the `internalID`.
 pub fn project_ollama_cloud(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text, responses: bool, budget: &Budget) -> Result<Projected, BuildError> {
+    if !descriptor.id.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
     let reader = Reader { source, budget };
     descriptor.format = if responses { LlmFormat::OpenAIResponseAPI } else { LlmFormat::OpenAICompatible };
     let mut projected = project(source, descriptor, mode, budget)?;
