@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
     import { contextHold } from 'src/ts/gui/contextHold'
 
     interface CustomTree {
@@ -70,20 +69,6 @@
     ]
 
 
-    function treeLabel(type: string) {
-        switch (type) {
-            case 'leftToRightContainer': return language.modelSettings.leftToRightContainer
-            case 'topToBottomContainer': return language.modelSettings.topToBottomContainer
-            case 'centeredleftToRightContainer': return language.modelSettings.centeredleftToRightContainer
-            case 'centeredTopToBottomContainer': return language.modelSettings.centeredTopToBottomContainer
-            case 'fullWidthChat': return language.modelSettings.fullWidthChat
-            case 'fixedWidthChat': return language.modelSettings.fixedWidthChat
-            case 'sideBarWithCharacter': return language.modelSettings.sideBarWithCharacter
-            case 'sideBarWithoutCharacter': return language.modelSettings.sideBarWithoutCharacter
-            default: return type
-        }
-    }
-
     function renderTree(dom:HTMLElement, currentTree:CustomTree, treeChain:string = "") {
         let element = document.createElement(currentTree.name)
         element.classList.add(...currentTree.class)
@@ -96,7 +81,7 @@
         }
         else{
             const textElement = document.createElement('p')
-            textElement.innerText = treeLabel(currentTree.type)
+            textElement.innerText = currentTree.type
             if(treeChain === selectedContatiner){
                 element.classList.add("bg-blue-200/50", "border-2", "border-blue-400", "relative", "p-4", "z-20")
                 textElement.classList.add("absolute", "top-0", "left-0", "bg-blue-200", "p-1", "text-black")
@@ -256,13 +241,13 @@
     <div class="flex">
         <button class="mr-2 p-2 border border-black rounded-sm" class:text-gray-500={subMenu !== 0} onclick={() => {
             subMenu = 0
-        }}>{language.modelSettings.component}</button>
+        }}>Component</button>
         <button class="mr-2 p-2 border border-black rounded-sm" class:text-gray-500={subMenu !== 1} onclick={() => {
             subMenu = 1
-        }}>{language.modelSettings.container}</button>
+        }}>Container</button>
         <button class="mr-2 p-2 border border-black rounded-sm" class:text-gray-500={subMenu !== 2} onclick={() => {
             subMenu = 2
-        }}>{language.modelSettings.help}</button>
+        }}>Help</button>
     </div>
     <div class="border-b border-b-gray-200">
 
@@ -272,22 +257,22 @@
             <button class="p-2 border border-black rounded-sm" onclick={() => {
                 addContainerToTree(safeStructuredClone(component), selectedContatiner)
                 renderMainTree(tree)
-            }}>{treeLabel(component.type)}</button>
+            }}>{component.type}</button>
         {/each}
     {:else if subMenu === 1}
         {#each builtContainerTrees as container, i}
             <button class="p-2 border border-black rounded-sm" onclick={() => {
                 addContainerToTree(safeStructuredClone(container), selectedContatiner)
                 renderMainTree(tree)
-            }}>{treeLabel(container.type)}</button>
+            }}>{container.type}</button>
         {/each}
     {:else if subMenu === 2}
-        <p>{language.modelSettings.click}</p>
-        <p>{language.modelSettings.add}</p>
+        <p>Left click to select, Right click to delete</p>
+        <p>Press a component/container in the menu to add it to the selected container</p>
     {/if}
 </div>
 {:else}
     <button class="absolute top-0 right-0 z-20 p-2 border bg-white rounded-sm" onclick={() => {
         menuOpen = !menuOpen
-    }}>{language.menu}</button>
+    }}>Menu</button>
 {/if}

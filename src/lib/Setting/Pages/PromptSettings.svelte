@@ -4,6 +4,7 @@
     import PromptDataItem from "src/lib/UI/PromptDataItem.svelte";
     import { tokenizePreset, type PromptItem, type PromptType } from "src/ts/process/prompt";
     import { newPromptBlock, promptBlockTypeName, promptBlockTypes } from "src/ts/process/promptBlockTypes";
+    import { countTogether } from "src/ts/tokenizer";
     import { templateCheck } from "src/ts/process/templates/templateCheck";
     
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
@@ -30,7 +31,7 @@
     import { blockMatches, buildMatcher, fieldText, matchLine, replaceAllInBlocks, replaceOneInBlock, undoWrites, type PromptFieldChange, type PromptFieldMatch, type PromptFieldWrite, type PromptSearchField, type TextRange } from "src/ts/process/promptSearch";
     import { isCompositionKey, shortcutModifier } from "src/ts/hotkeyModifier";
 
-    const warns = $derived(templateCheck(DBState.db, language))
+    let warns: string[] = $state([])
     let tokens = $state(0)
     let extokens = $state(0)
     let draggedIndex = $state(-1)
@@ -55,8 +56,11 @@
             while (tokenizeQueued) {
                 const template = tokenizeQueued
                 tokenizeQueued = null
-                const fixed = await tokenizePreset(template, true, DBState.db)
-                const exact = await tokenizePreset(template, false, DBState.db)
+                const db = DBState.db
+                const [fixed, exact] = await countTogether(db,
+                    () => tokenizePreset(template, true, db),
+                    () => tokenizePreset(template, false, db),
+                )
                 if (!tokenizeQueued) {
                     tokens = fixed
                     extokens = exact
@@ -67,6 +71,9 @@
         }
     }
 
+    $effect.pre(() => {
+    warns = templateCheck(DBState.db)
+  });
   $effect.pre(() => {
     // The count reads blocks across awaits, so every counted field is read here for the count to follow it.
     for (const prompt of DBState.db.promptTemplate) void [prompt.type, (prompt as { text?: string }).text, (prompt as { innerFormat?: string }).innerFormat]
@@ -380,7 +387,7 @@
 {/if}
 {#if warns.length > 0 && subMenu === 0}
     <div class="text-red-500 flex flex-col items-start p-2 rounded-md border-red-500 border mt-4">
-        <h2 class="text-xl font-bold">{language.modelSettings.warning}</h2>
+        <h2 class="text-xl font-bold">Warning</h2>
         <div class="border-b border-b-red-500 mt-1 mb-2 w-full"></div>
         {#each warns as warn}
             <span class="ml-4">{warn}</span>
@@ -415,7 +422,7 @@
     {/if}
     <div class="contain isolate w-full max-w-full mt-2 flex flex-col px-3 rounded-md" use:htmlTouchDrag bind:this={promptListDom}>
         {#if DBState.db.promptTemplate.length === 0}
-                <div class="text-textcolor2">{language.modelSettings.noFormat}</div>
+                <div class="text-textcolor2">No Format</div>
         {/if}
         {#if searchShown?.size === 0}
             <div class="text-textcolor2 text-sm py-2">{language.risuNest.promptSearch.noMatch}</div>
@@ -497,9 +504,9 @@
     <DependentOptions parentOn={DBState.db.promptSettings.sendName}>
         <span class="text-textcolor mt-4">{language.namedMessageRole} <Help key="namedMessageRole"/></span>
         <SelectInput bind:value={DBState.db.namedMessageRole}>
-            <OptionInput value="user">{language.user}</OptionInput>
-            <OptionInput value="system">{language.modelSettings.system}</OptionInput>
-            <OptionInput value="assistant">{language.modelSettings.assistant}</OptionInput>
+            <OptionInput value="user">User</OptionInput>
+            <OptionInput value="system">System</OptionInput>
+            <OptionInput value="assistant">assistant</OptionInput>
         </SelectInput>
         <span class="text-textcolor mt-4">{language.messageNameFormat} <Help key='messageNameFormat' /></span>
         <TextAreaInput placeholder={`<{{char}}\'s Message>\n{{slot}}\n</{{char}}\'s Message>`} bind:value={DBState.db.messageNameTemplate}/>
@@ -519,8 +526,8 @@
     <TextAreaInput bind:value={DBState.db.systemContentReplacement}/>
     <span class="text-textcolor mt-4">{language.systemRoleReplacement} <Help key="systemRoleReplacement"/></span>
     <SelectInput bind:value={DBState.db.systemRoleReplacement}>
-        <OptionInput value="user">{language.user}</OptionInput>
-        <OptionInput value="assistant">{language.modelSettings.assistant}</OptionInput>
+        <OptionInput value="user">User</OptionInput>
+        <OptionInput value="assistant">assistant</OptionInput>
     </SelectInput>
     <span class="text-textcolor mt-4">{language.defaultVariables} <Help key='defaultVariables' /></span>
     <TextAreaInput bind:value={DBState.db.templateDefaultVariables}/>
@@ -576,16 +583,16 @@
         <Accordion name={language.model} styled>
             {@render fallbackModelList('model')}
         </Accordion>
-        <Accordion name={language.axModelMemory} styled>
+        <Accordion name={"Memory"} styled>
             {@render fallbackModelList('memory')}
         </Accordion>
-        <Accordion name={language.axModelTranslate} styled>
+        <Accordion name={"Translations"} styled>
             {@render fallbackModelList('translate')}
         </Accordion>
-        <Accordion name={language.axModelEmotion} styled>
+        <Accordion name={"Emotion"} styled>
             {@render fallbackModelList('emotion')}
         </Accordion>
-        <Accordion name={language.axModelOther} styled>
+        <Accordion name={"OtherAx"} styled>
             {@render fallbackModelList('otherAx')}
         </Accordion>
     </Accordion>
