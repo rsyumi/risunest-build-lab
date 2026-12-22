@@ -43,7 +43,7 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
         local_stop_strings: db.get("localStopStrings").map(|items| items.list().iter().map(|item| unescape_stop_string(&item.text(b), b).unwrap()).collect()),
         top_p: db.num("top_p"), presence_penalty: db.num("PresensePenalty"), frequency_penalty: db.num("frequencyPenalty"),
         max_response: db.num("maxResponse"), temperature: db.num("temperature"), ooba_args: to_value(db.need("reverseProxyOobaArgs"), b),
-        mancer_header: db.text("mancerHeader", b), legacy_server: Default::default(), additional_params: common.additional_params,
+        mancer_header: db.text("mancerHeader", b), additional_params: common.additional_params,
     };
     let prompt = result.need("prompts").list().first().map(|value| value.text(b)).expect("a rendered template");
     let inputs = OobaInputs {
@@ -78,7 +78,7 @@ fn assert_stream(id: &str, socket: &legacy::StreamRequest, entry: &Jv, outcome: 
         }
     }
     assert!(ended, "{id}: stream end");
-    let expected: Vec<Vec<u16>> = outcome.need("snapshots").list().iter().map(|item| item.text(b).units().collect()).collect();
+    let expected: Vec<Vec<u16>> = outcome.need("snapshots").list().iter().map(|item| item.need("0").text(b).units().collect()).collect();
     assert_eq!(snapshots, expected, "{id}: snapshots");
 }
 

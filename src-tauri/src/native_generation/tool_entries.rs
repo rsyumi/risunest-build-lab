@@ -1,5 +1,5 @@
-//! The tool entries of a send: the selected modules' `mcp.url` values for which `initializeMCPs`
-//! (`src/ts/process/mcp/mcp.ts`) starts a client, classified from the stored records before any effect. An entry kind
+//! The tool entries of a send: the selected modules' `mcp.url` values that `connectMCPs`
+//! (`src/ts/process/mcp/mcp.ts`) tries to use, classified from the stored records before any effect. An entry kind
 //! without a native executor refuses the send under its own name, so TypeScript lists and runs it.
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
@@ -9,24 +9,22 @@ use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
 use risunest_records::modules::SelectedModules;
 
-/// The `internal:` clients `initializeMCPs` creates.
+/// The `internal:` clients `createInternalMCP` creates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Internal { Fs, RisuAi, AiAccess, GoogleSearch, GraphMem, Dice }
 
-/// What `initializeMCPs` makes of one selected entry it does not skip.
+/// What `connectMCPs` makes of one selected entry it does not skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Kind {
     /// `MCPClient` over HTTP at `url`: the entry itself, or the `url` of `stdio:` JSON, starting with `https://` or `http://`.
     Remote { url: String },
     /// `stdio:` JSON with a truthy `command` and `args`: a spawned process on desktop, `mcpDesktopOnly` elsewhere.
     StdioCommand,
-    /// Other `stdio:` text, which fails the send with `Failed to initialize stdio MCP`.
-    StdioInvalid,
+    /// Text no client can use, with `String(error)` of what `openMCP` throws. The send goes on without it.
+    Unusable(&'static str),
     /// A `plugin:` id the page registered.
     Plugin,
     Internal(Internal),
-    /// An `internal:` name with no client: `checkHandshake` of `undefined` throws and fails the send.
-    UnknownInternal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +37,8 @@ pub(super) struct Entry {
 /// Call-only unless a module explicitly selects it.
 pub(super) const RISU_ACCESS: &str = "internal:risuai";
 
-/// What `initializeMCPs` works from: every selected `mcp.url` with the call-only entries it adds, which the MCP owner
-/// orders, and the entries it keeps.
+/// What `connectMCPs` works from: every selected `mcp.url` with the call-only entries it adds, whose clients the MCP
+/// owner keeps, and the entries it uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ToolSelection {
     pub(super) selected: Vec<String>,
@@ -57,12 +55,13 @@ impl ToolSelection {
         self.entries.iter().any(|entry| matches!(entry.kind, Kind::Internal(Internal::GraphMem)))
     }
 
+    /// Whether the page has to serve the MCP owner's requests, the notice of an entry the send goes without included.
     pub(super) fn needs_mcp_page(&self) -> bool {
-        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. } | Kind::StdioCommand | Kind::Internal(Internal::GoogleSearch)))
+        self.entries.iter().any(|entry| !matches!(entry.kind, Kind::Internal(Internal::Dice | Internal::GraphMem)) && !self.call_only.contains(&entry.key))
     }
 }
 
-/// `getModuleMcps()` with the call-only entries `initializeMCPs` adds, and the entries it keeps.
+/// `getModuleMcps()` with the call-only entries `connectMCPs` adds, and the entries it uses.
 pub(super) fn selection(modules: &SelectedModules, registered: Option<&[String]>, budget: &Budget) -> Result<ToolSelection, StageError> {
     let mut selected: Vec<String> = Vec::new();
     for module in modules.records() {
@@ -82,14 +81,14 @@ pub(super) fn selection(modules: &SelectedModules, registered: Option<&[String]>
     Ok(ToolSelection { selected, call_only, entries: entries(modules, registered, budget)? })
 }
 
-/// The entries `initializeMCPs` keeps from the selection, in selection order and each key once, as `MCPs` holds them.
+/// The entries `connectMCPs` uses from the selection, in selection order and each key once.
 /// `registered` is the plugin MCP ids of the participation report; without a report every `plugin:` entry counts as
-/// registered. The call-only `internal:risuai` that `initializeMCPs` adds when no module selects it is not listed.
+/// registered. The call-only `internal:risuai` that `connectMCPs` adds when no module selects it is not listed.
 pub(super) fn entries(modules: &SelectedModules, registered: Option<&[String]>, budget: &Budget) -> Result<Vec<Entry>, StageError> {
     let mut entries: Vec<Entry> = Vec::new();
     for module in modules.records() {
         budget.work(1)?;
-        // `getModuleMcps`: a truthy `v.mcp?.url`. A stored URL that is not text names no server.
+        // `getModuleMcps`: a truthy `v.mcp?.url`. The module admission refuses a truthy URL that is not text.
         let Some(mcp) = module.get(b"mcp", budget)? else { continue };
         let Some(Value::Text(url)) = mcp.get(b"url", budget)? else { continue };
         if url.len_units() == 0 { continue; }
@@ -106,7 +105,9 @@ fn starts_with(text: &Text, prefix: &str) -> bool {
     prefix.bytes().all(|byte| units.next() == Some(u16::from(byte)))
 }
 
-// `None` for an entry `initializeMCPs` skips with no effect.
+const NOT_HTTP: &str = "Error: Invalid MCP URL";
+
+// `None` for an entry `connectMCPs` skips with no effect.
 fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budget) -> Result<Option<Kind>, StageError> {
     if starts_with(url, "internal:") {
         let internal = match key {
@@ -116,7 +117,8 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
             "internal:googlesearch" => Internal::GoogleSearch,
             "internal:graphmem" => Internal::GraphMem,
             "internal:dice" => Internal::Dice,
-            _ => return Ok(Some(Kind::UnknownInternal)),
+            // `createInternalMCP` knows no other name.
+            _ => return Ok(None),
         };
         return Ok(Some(Kind::Internal(internal)));
     }
@@ -126,28 +128,28 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
         return Ok(known.then_some(Kind::Plugin));
     }
     let client = if starts_with(url, "stdio:") {
-        // Every error inside this `try` is thrown again and fails the send. JSON past the parser's limits stays there too.
+        // `parseStdioEntry`. JSON past the parser's limits counts as invalid too.
         let json = url.slice("stdio:".len(), url.len_units(), budget)?;
         let data = match parse_json_text(&json, budget) {
-            Ok(Value::Null) | Err(risunest_ir::Error::Syntax { .. } | risunest_ir::Error::Limit(_)) => return Ok(Some(Kind::StdioInvalid)),
-            Ok(data) => data,
+            Ok(data @ (Value::Object(_) | Value::Array(_))) => data,
+            Ok(_) | Err(risunest_ir::Error::Syntax { .. } | risunest_ir::Error::Limit(_)) =>
+                return Ok(Some(Kind::Unusable("Error: Failed to initialize stdio MCP: Error: Invalid MCP JSON"))),
             Err(error) => return Err(error.into()),
         };
         let truthy = |name: &[u8]| data.get(name, budget).map(|value| value.is_some_and(Value::truthy));
         let command = truthy(b"command")? && truthy(b"args")?;
         match data.get(b"url", budget)? {
             Some(Value::Text(url)) if url.len_units() != 0 => url.copy(budget)?,
-            // `mcpUrl.startsWith` throws inside the client's `try`, which logs the error and skips the entry.
-            Some(url) if url.truthy() => return Ok(None),
+            // `connectRemoteMCP` reads the URL as text.
+            Some(url) if url.truthy() => return Ok(Some(Kind::Unusable("TypeError: url.startsWith is not a function"))),
             _ if command => return Ok(Some(Kind::StdioCommand)),
-            _ => return Ok(Some(Kind::StdioInvalid)),
+            _ => return Ok(Some(Kind::Unusable("Error: Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL"))),
         }
     } else {
         url.copy(budget)?
     };
-    // Any other URL is logged as `Invalid MCP URL` and skipped.
-    Ok((starts_with(&client, "https://") || starts_with(&client, "http://"))
-        .then(|| Kind::Remote { url: String::from_utf16_lossy(&client.units().collect::<Vec<_>>()) }))
+    let http = starts_with(&client, "https://") || starts_with(&client, "http://");
+    Ok(Some(if http { Kind::Remote { url: String::from_utf16_lossy(&client.units().collect::<Vec<_>>()) } } else { Kind::Unusable(NOT_HTTP) }))
 }
 
 /// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name; returns
@@ -166,34 +168,34 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
     if preview && bedrock_only {
         selection.entries.clear();
     } else {
-        admit_entries(&selection.entries, cfg!(mobile), page, registered.is_some(),
+        admit_entries(&selection.entries, page, registered.is_some(),
             super::memory::graphmem_supported(&snapshot.root, page))?;
     }
     if !bedrock_only {
-        // The body a preview shows holds the listed tools.
-        if preview && !selection.entries.is_empty() { return Err(unsupported("tools.loop")); }
-        // The other transports list the tools and answer no call.
-        let answers_calls = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
-            Profile::OpenAiCompatible | Profile::Gemini => !selection.entries.is_empty(),
-            // Claude can request an unadvertised name even when no module selected a client.
-            Profile::Anthropic => !target.streaming && !target.is_bedrock_claude(),
+        // Bedrock skips the offer. Every target that can receive the selected tools must support their loop.
+        let can_offer = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
+            Profile::OpenAiCompatible | Profile::Gemini => true,
+            Profile::Anthropic => !target.streaming,
             _ => false,
         };
-        if !preview && page && !selection.call_only.is_empty() && targets.iter().any(answers_calls) {
+        // An entry that offers no tool needs no loop.
+        if selection.entries.iter().any(|entry| !matches!(entry.kind, Kind::Unusable(_))) && (preview || !targets.iter().filter(|target| !target.blocked_plugin).all(can_offer)) {
+            return Err(unsupported("tools.loop"));
+        }
+        // Claude can request an unadvertised name even when no module selected a client.
+        if !preview && page && !selection.call_only.is_empty() && (!selection.entries.is_empty()
+            || targets.iter().any(|target| !target.streaming && !target.is_bedrock_claude()
+                && target.profile.transport(&snapshot.root) == Profile::Anthropic)) {
             selection.entries.push(Entry { key: RISU_ACCESS.to_owned(), kind: Kind::Internal(Internal::RisuAi) });
         }
     }
     Ok(selection)
 }
 
-fn admit_entries(entries: &[Entry], mobile: bool, page: bool, reported: bool, graphmem_supported: bool)
-    -> Result<(), PreparationError> {
+fn admit_entries(entries: &[Entry], page: bool, reported: bool, graphmem_supported: bool) -> Result<(), PreparationError> {
     for entry in entries {
         let refusal = match entry.kind {
-            Kind::Remote { .. } | Kind::Internal(Internal::Dice) => None,
-            // `mcpDesktopOnly` fails the TypeScript send on Android and iOS, which keeps this refusal there.
-            Kind::StdioCommand | Kind::StdioInvalid if mobile => Some(unsupported("tools.stdio")),
-            Kind::StdioCommand | Kind::StdioInvalid => None,
+            Kind::Remote { .. } | Kind::StdioCommand | Kind::Unusable(_) | Kind::Internal(Internal::Dice) => None,
             Kind::Plugin if page && reported => None,
             Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) if page => None,
             Kind::Plugin => Some(unsupported("tools.plugin")),
@@ -203,10 +205,23 @@ fn admit_entries(entries: &[Entry], mobile: bool, page: bool, reported: bool, gr
             Kind::Internal(Internal::GoogleSearch) => None,
             Kind::Internal(Internal::GraphMem) if graphmem_supported => None,
             Kind::Internal(Internal::GraphMem) => Some(unsupported("tools.graphmem")),
-            Kind::UnknownInternal => Some(unsupported("tools.internal")),
         };
         if let Some(refusal) = refusal { return Err(refusal); }
     }
+    Ok(())
+}
+
+/// Only Responses requests use the `search` setting from `modelTools`.
+pub(super) fn admit_model_tools(db: &serde_json::Value) -> Result<(), PreparationError> {
+    // `db.modelTools.includes('search')` after `newPres.modelTools ?? []`: text matches a substring, and a value without
+    // `includes` throws.
+    let search = match &db["modelTools"] {
+        serde_json::Value::Null => false,
+        serde_json::Value::Array(tools) => tools.iter().any(|tool| tool == "search"),
+        serde_json::Value::String(tools) => tools.contains("search"),
+        _ => true,
+    };
+    if search { return Err(unsupported("tools")); }
     Ok(())
 }
 
@@ -234,17 +249,16 @@ mod tests {
         urls.iter().enumerate().map(|(index, url)| json!({"id": format!("m{index}"), "mcp": {"url": url}})).collect()
     }
 
-    fn refusal(urls: &[serde_json::Value], registered: Option<&[String]>, mobile: bool) -> Option<String> {
+    fn refusal(urls: &[serde_json::Value], registered: Option<&[String]>) -> Option<String> {
         let budget = budget();
         let entries = entries(&selection(modules(urls), &budget), registered, &budget).unwrap();
-        admit_entries(&entries, mobile, true, registered.is_some(), true).err().map(|error| match error {
+        admit_entries(&entries, true, registered.is_some(), true).err().map(|error| match error {
             PreparationError::Unsupported(name) => name,
             error => panic!("{error:?}"),
         })
     }
 
-    // Every form of `mcp.url`, with the name the send refuses under for what `initializeMCPs` does with it, on desktop
-    // and on Android or iOS.
+    // What `connectMCPs` does with every form of `mcp.url`.
     #[test]
     fn each_entry_form_checks_the_kind_typescript_starts_for_it() {
         // The report as the page sends it, so the field name is pinned on both sides.
@@ -252,53 +266,57 @@ mod tests {
             "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0,
             "mcpIds": ["plugin:registered"]})).unwrap();
         let registered = Some(report.mcp_ids.as_slice());
-        let cases: &[(&str, Option<&str>, Option<&str>)] = &[
-            ("https://mcp.example.invalid/mcp", None, None),
-            ("http://127.0.0.1:9/mcp", None, None),
-            // An empty URL is filtered out; any other prefix fails `Invalid MCP URL`, which is logged and skipped.
-            ("", None, None),
-            ("ftp://mcp.example.invalid", None, None),
-            ("HTTPS://mcp.example.invalid", None, None),
-            (" https://mcp.example.invalid", None, None),
-            ("https:/mcp.example.invalid", None, None),
-            ("stdio:{\"url\":\"https://mcp.example.invalid\"}", None, None),
-            // A truthy `url` wins over a command; one that is no HTTP URL is skipped.
-            ("stdio:{\"url\":\"http://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", None, None),
-            ("stdio:{\"url\":\"ws://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", None, None),
-            ("stdio:{\"url\":5,\"command\":\"node\",\"args\":[]}", None, None),
-            ("stdio:{\"url\":{}}", None, None),
-            ("stdio:{\"url\":\"\",\"command\":\"node\",\"args\":[\"server.js\"]}", None, Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":[]}", None, Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":\"server.js\",\"env\":{\"A\":\"1\"}}", None, Some("tools.stdio")),
-            // `MCP JSON does not contain a valid URL`, a parse error and `null.url` fail the send.
-            ("stdio:{\"command\":\"node\"}", None, Some("tools.stdio")),
-            ("stdio:{\"command\":\"node\",\"args\":\"\"}", None, Some("tools.stdio")),
-            ("stdio:{}", None, Some("tools.stdio")),
-            ("stdio:[]", None, Some("tools.stdio")),
-            ("stdio:5", None, Some("tools.stdio")),
-            ("stdio:null", None, Some("tools.stdio")),
-            ("stdio:not json", None, Some("tools.stdio")),
-            ("internal:fs", None, None),
-            ("internal:risuai", None, None),
-            ("internal:aiaccess", None, None),
-            ("internal:googlesearch", None, None),
-            ("internal:graphmem", None, None),
-            ("internal:dice", None, None),
-            ("internal:Dice", Some("tools.internal"), Some("tools.internal")),
-            ("internal:", Some("tools.internal"), Some("tools.internal")),
-            ("plugin:registered", None, None),
-            ("plugin:other", None, None),
-        ];
-        for (url, desktop, mobile) in cases {
-            for (platform, expected) in [(false, desktop), (true, mobile)] {
-                assert_eq!(refusal(&[json!(url)], registered, platform).as_deref(), *expected, "{url} mobile={platform}");
-            }
+        let remote = |url: &str| Some(Kind::Remote { url: url.into() });
+        let internal = |internal| Some(Kind::Internal(internal));
+        let not_http = || Some(Kind::Unusable("Error: Invalid MCP URL"));
+        let not_text = || Some(Kind::Unusable("TypeError: url.startsWith is not a function"));
+        let not_json = || Some(Kind::Unusable("Error: Failed to initialize stdio MCP: Error: Invalid MCP JSON"));
+        let no_url = || Some(Kind::Unusable("Error: Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL"));
+        for (url, kind) in [
+            ("https://mcp.example.invalid/mcp", remote("https://mcp.example.invalid/mcp")),
+            ("http://127.0.0.1:9/mcp", remote("http://127.0.0.1:9/mcp")),
+            ("", None),
+            ("ftp://mcp.example.invalid", not_http()),
+            ("HTTPS://mcp.example.invalid", not_http()),
+            (" https://mcp.example.invalid", not_http()),
+            ("https:/mcp.example.invalid", not_http()),
+            ("stdio:{\"url\":\"https://mcp.example.invalid\"}", remote("https://mcp.example.invalid")),
+            // A truthy `url` wins over a command.
+            ("stdio:{\"url\":\"http://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", remote("http://mcp.example.invalid")),
+            ("stdio:{\"url\":\"ws://mcp.example.invalid\",\"command\":\"node\",\"args\":[]}", not_http()),
+            ("stdio:{\"url\":5,\"command\":\"node\",\"args\":[]}", not_text()),
+            ("stdio:{\"url\":{}}", not_text()),
+            ("stdio:{\"url\":\"\",\"command\":\"node\",\"args\":[\"server.js\"]}", Some(Kind::StdioCommand)),
+            ("stdio:{\"command\":\"node\",\"args\":[]}", Some(Kind::StdioCommand)),
+            ("stdio:{\"command\":\"node\",\"args\":\"server.js\",\"env\":{\"A\":\"1\"}}", Some(Kind::StdioCommand)),
+            ("stdio:{\"command\":\"node\"}", no_url()),
+            ("stdio:{\"command\":\"node\",\"args\":\"\"}", no_url()),
+            ("stdio:{}", no_url()),
+            ("stdio:[]", no_url()),
+            ("stdio:5", not_json()),
+            ("stdio:null", not_json()),
+            ("stdio:not json", not_json()),
+            ("internal:fs", internal(Internal::Fs)),
+            ("internal:risuai", internal(Internal::RisuAi)),
+            ("internal:aiaccess", internal(Internal::AiAccess)),
+            ("internal:googlesearch", internal(Internal::GoogleSearch)),
+            ("internal:graphmem", internal(Internal::GraphMem)),
+            ("internal:dice", internal(Internal::Dice)),
+            ("internal:Dice", None),
+            ("internal:", None),
+            ("plugin:registered", Some(Kind::Plugin)),
+            ("plugin:other", None),
+        ] {
+            let budget = budget();
+            let found = entries(&selection(modules(&[json!(url)]), &budget), registered, &budget).unwrap();
+            assert_eq!(found, kind.map(|kind| Entry { key: url.into(), kind }).into_iter().collect::<Vec<_>>(), "{url}");
+            assert_eq!(refusal(&[json!(url)], registered), None, "{url}");
         }
         // Without a report a `plugin:` entry may be registered.
-        assert_eq!(refusal(&[json!("plugin:other")], None, false).as_deref(), Some("tools.plugin"));
+        assert_eq!(refusal(&[json!("plugin:other")], None).as_deref(), Some("tools.plugin"));
         // Falsy URLs are filtered out.
         for url in [json!(null), json!(0), json!(false)] {
-            assert_eq!(refusal(&[url.clone()], registered, false), None, "{url}");
+            assert_eq!(refusal(&[url.clone()], registered), None, "{url}");
         }
     }
 
@@ -306,7 +324,7 @@ mod tests {
     #[test]
     fn entries_follow_the_selection_and_leave_out_what_typescript_skips() {
         let budget = budget();
-        let urls = ["plugin:other", "ftp://skipped", "internal:dice", "https://mcp.example.invalid", "internal:dice",
+        let urls = ["plugin:other", "internal:skipped", "internal:dice", "https://mcp.example.invalid", "internal:dice",
             "stdio:{\"url\":\"https://stdio.example.invalid\"}"];
         let selected = selection(modules(&urls.map(serde_json::Value::from)), &budget);
         let found = entries(&selected, Some(&[]), &budget).unwrap();
@@ -315,8 +333,7 @@ mod tests {
             Entry { key: "https://mcp.example.invalid".into(), kind: Kind::Remote { url: "https://mcp.example.invalid".into() } },
             Entry { key: urls[5].into(), kind: Kind::Remote { url: "https://stdio.example.invalid".into() } },
         ]);
-        assert_eq!(admit_entries(&found, false, true, true, true), Ok(()));
-        assert_eq!(refusal(&[json!("plugin:other"), json!("ftp://skipped"), json!("")], Some(&[]), false), None);
+        assert_eq!(admit_entries(&found, true, true, true), Ok(()));
         // `v.mcp?.url` of an `mcp` that is no object is undefined.
         let text_mcp = selection(json!([{"id": "s", "mcp": "internal:dice"}]), &budget);
         assert!(entries(&text_mcp, Some(&[]), &budget).unwrap().is_empty());

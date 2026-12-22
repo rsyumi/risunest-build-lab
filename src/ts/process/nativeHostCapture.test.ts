@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { invoke } from '@tauri-apps/api/core'
 import '../stores.svelte'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import {
@@ -11,14 +10,11 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
-import { LLMModels } from '../model/modellist'
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
 import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
 import { caseUnicode } from './caseUnicode'
 import { captureNativeHost, localTimeZone } from './nativeHostCapture'
-
-vi.mock('@tauri-apps/api/core', async () => (await import('../globalApi.testSupport')).tauriCoreModule())
 
 // Wait until Vite has initialized the cyclic Svelte store and plugin graph.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -69,35 +65,6 @@ describe('native host capture', () => {
             expect(captureNativeHost().cbs?.language).toBe('7')
         } finally {
             db.language = previous
-        }
-    })
-
-    it('reports the selected models only the running list decides', () => {
-        const db = getDatabase()
-        const previous = structuredClone({ aiModel: db.aiModel, subModel: db.subModel, seperateModels: db.seperateModels, fallbackModels: db.fallbackModels })
-        const listed = LLMModels.length
-        const record = { name: 'Synthetic', shortName: 'Synthetic', internalID: 'synthetic-9', provider: LLMProvider.Anthropic, format: LLMFormat.Anthropic,
-            flags: [LLMFlags.hasStreaming], parameters: ['temperature' as const], tokenizer: LLMTokenizer.Claude }
-        vi.mocked(invoke).mockResolvedValue({ state: 'closed' })
-        try {
-            db.aiModel = 'gpt4o'
-            captureNativeHost()
-            expect(invoke).not.toHaveBeenCalled()
-            LLMModels.push({ ...record, id: 'dynamic_anthropic_synthetic-9', fullName: 'Synthetic', recommended: true })
-            db.subModel = 'dynamic_anthropic_synthetic-9'
-            db.seperateModels = { memory: '', emotion: 'horde:::synthetic', translate: 'pluginmodel:::gone', otherAx: 'xcustom:::gone' }
-            db.fallbackModels = { model: ['gpt-0-removed', '', 'gpt4o'], memory: ['dynamic_anthropic_synthetic-9'], emotion: ['hf:::synthetic/model'], translate: [], otherAx: [] }
-            expect(captureNativeHost().models).toEqual([
-                { id: 'dynamic_anthropic_synthetic-9', live: record }, { id: 'pluginmodel:::gone' }, { id: 'gpt-0-removed' },
-            ])
-            // The app core asks the page that captured a Hugging Face model to run it.
-            expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(['native_mcp_page_next'])
-            LLMModels.length = listed
-            Object.assign(db, { subModel: 'gpt4o', seperateModels: null, fallbackModels: null })
-            expect(captureNativeHost()).not.toHaveProperty('models')
-        } finally {
-            LLMModels.length = listed
-            Object.assign(db, previous)
         }
     })
 
@@ -257,14 +224,11 @@ describe('native plugin participation capture', () => {
         try {
             db.currentPluginProvider = 'beta'
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
+            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
             db.aiModel = 'custom'
-            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom' })
+            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom', tokenizerFunction: false })
             db.aiModel = 'ollama-hosted'
             expect(capture()).toBeUndefined()
-            expect(captureNativeHost().plugins?.tokenizers).toEqual([
-                { name: 'alpha', registered: true, tokenizer: 'cl100k_base' }, { name: 'beta', registered: true, tokenizer: 'custom' },
-            ])
             db.subModel = 'custom'
             db.seperateModelsForAxModels = true
             const models = { ...seperateModels, memory: model.id, model: model.id }
@@ -276,7 +240,7 @@ describe('native plugin participation capture', () => {
             expect(send()?.requestProvider).toBeUndefined()
             Object.assign(db.seperateModels, { model: 'custom' })
             const split = send()
-            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
+            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
             expect(split?.requestProvider).toEqual({ name: 'beta', registered: true })
             db.seperateModelsForAxModels = false
             expect(send()?.requestProvider).toBeUndefined()
@@ -304,7 +268,7 @@ describe('native plugin participation capture', () => {
             expect(scripts()?.scriptProviders, 'script providers').toEqual([alpha, beta])
             db.fallbackModels = { ...fallbackModels, model: ['custom', 'pluginmodel:::missing'] }
             const selected = scripts()
-            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }, alpha])
+            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
             // An emotion or image request can use a plugin that neither the reply nor a summary selects.
@@ -316,7 +280,7 @@ describe('native plugin participation capture', () => {
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: false })
+            expect(capture()).toEqual({ name: 'alpha', registered: false, tokenizerFunction: false })
         } finally {
             db.aiModel = aiModel
             db.currentPluginProvider = currentPluginProvider

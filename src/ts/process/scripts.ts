@@ -15,6 +15,7 @@ import { getModuleAssets, getModuleRegexScripts, type RisuModule } from "./modul
 import { runLuaEditTrigger } from "./scriptings";
 import { pluginV2 } from "../plugins/plugins.svelte";
 import { runTrigger } from "./triggers";
+import { ByteBudgetLru } from "../util/byteBudgetLru";
 import { canExecuteRegexPlanInWorker, getRegexExecutionPlan, type RegexExecutionPlanEntry, type RegexExecutionResult } from "./regexExecutionPlan";
 import { projectDisplayCbsContext } from './displayCbsCompiler';
 import { isRegexWorkerAvailable } from "./regexWorkerClient";
@@ -23,7 +24,7 @@ import { generationRegexTimeoutScope, type RegexTimeoutScope } from './regexTime
 import { getGenerationRegexScope } from './generationState';
 import type { RegexOperationResults } from './regexOperations';
 import { tryExecuteNativeRegexBatch } from "./nativeRegexBatch";
-import { cacheScript, getScriptCache } from "./scriptResultCache";
+import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile";
 import { createConversationOperationContext, type ConversationOperationContext, type ConversationCommitObserver } from "./conversationOperationContext";
 import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
 import {
@@ -130,9 +131,32 @@ export async function processScript(
 
 export { exportRegex }
 export { importRegex } from './regexImport'
-export { resetScriptCache } from './scriptResultCache'
 
 let bestMatchCache = new Map<string, string>()
+let processScriptCache = createScriptCache()
+
+interface CachedScriptResult {
+    data: string
+    /** Chat variables the cached regex work read, replayed into the row that reuses it. */
+    reads: readonly string[]
+    untrackedReads: boolean
+}
+
+function createScriptCache() {
+    const budgets = getRuntimePerformanceBudgets()
+    return new ByteBudgetLru<string, CachedScriptResult>(
+        budgets.scriptResultCacheBytes,
+        (key, result) => 2 * (
+            key.length + result.data.length +
+            result.reads.reduce((total, read) => total + read.length, 0)
+        ),
+        budgets.scriptResultCacheEntries,
+    )
+}
+
+subscribeRuntimePerformanceProfile(() => {
+    processScriptCache = createScriptCache()
+})
 
 function generateScriptCacheKey(
     scripts: customscript[],
@@ -150,6 +174,18 @@ function generateScriptCacheKey(
         hash += `${script.flag?.includes('<cbs>') ? parseCbs(script.in) : script.in}|||${script.out}${chatID}|||${script.flag ?? ''}|||${script.ableFlag ? 1 : 0}`;
     }
     return hash;
+}
+
+function cacheScript(hash:string, data:string, reads:DisplayReadRecord){
+    processScriptCache.set(hash, { data, reads: [...reads.keys], untrackedReads: reads.untracked })
+}
+
+function getScriptCache(hash:string){
+    return processScriptCache.get(hash)
+}
+
+export function resetScriptCache(){
+    processScriptCache = createScriptCache()
 }
 
 const HISTORY_SENSITIVE_CBS_NAMES = new Set([
@@ -769,14 +805,6 @@ async function applyScriptRegex(
     let pendingEmotions: [string, string, number][] | undefined
     /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
     let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
-    // Right before the commit, since a native send can begin while the rules run.
-    const checkInjected = () => {
-        if (!injected) return
-        const { row, text, owner } = injected
-        const { chat, selectedCharacterId } = owner()
-        const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
-        if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
-    }
     const finish = <T>(result: T): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
@@ -788,21 +816,20 @@ async function applyScriptRegex(
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
-            const { characterId, conversationId } = conversationOperation
+            if (injected) {
+                const { row, text, owner } = injected
+                const { chat, selectedCharacterId } = owner()
+                const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
+                if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
+            }
             try {
-                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
-                conversationOperationCommitted = true
             } catch (error) {
-                if (mode === 'editdisplay') {
-                    // The row shows what its rules leave even when their writes fail, unless its chat was left.
-                    captureDisplayOwner(char, characterId, conversationId)
-                    console.error(error)
-                }
-                else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
+                if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
             }
+            conversationOperationCommitted = true
         }
         else if (conversationAccess === 'read-only' && conversationOwner) {
             try {
@@ -905,17 +932,13 @@ async function applyScriptRegex(
                         }
                     }
                     else if((outScript.startsWith('@@inject') || entry.actions.includes('inject')) && chatID !== -1){
-                        const text = data
-                        const replaced = await regex('replace', text, '')
-                        // A display hides the match even when the write fails. The other modes store or send
-                        // their result, so a text that reaches no message stays in it.
-                        if (mode === 'editdisplay') data = replaced
+                        const replaced = await regex('replace', data, '')
                         if (invocation) {
-                            invocation.inject(chatID, text)
+                            invocation.inject(chatID, data)
                         } else if (captureContext?.transientReply) {
                             const character = captureContext.parserContext.character
                             const row = character.chats[character.chatPage].message[options.projectedChatID ?? chatID]
-                            if (row) row.data = text
+                            if (row) row.data = data
                         } else if (!captureContext) {
                             const selchar = operationDatabase.characters.find(
                                 (candidate) => candidate.chaId === conversationOwner?.selectedCharacterId,
@@ -926,20 +949,21 @@ async function applyScriptRegex(
                                 ? null
                                 : findActiveHistoryWindow(selchar.chaId, chat.id)
                             if (windowCopy) {
-                                chat.message[toWindowIndex(chat, chatID)].data = text
-                            }
-                            else if (mode === 'editdisplay' && !conversationOperation) {
-                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
-                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, text)
+                                const index = toWindowIndex(chat, chatID)
+                                if (chat.message[index]) chat.message[index].data = data
                             }
                             else if (!historyWindow) {
                                 const row = chat.message[options.promptInjectIndex ?? chatID]
                                 if (mode === 'editdisplay') {
                                     injected ??= { row, text: row.data, owner: () => captureDisplayOwner(char, selchar.chaId, chat.id) }
                                 }
-                                row.data = text
+                                row.data = data
                             }
-                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data: text }))) {
+                            else if (mode === 'editdisplay') {
+                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
+                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, data)
+                            }
+                            else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }
                         }
@@ -1099,7 +1123,6 @@ async function applyScriptRegex(
                 ownsConversationOperation &&
                 conversationOperation?.hasPendingMutations()
             ) {
-                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })

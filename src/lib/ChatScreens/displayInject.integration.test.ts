@@ -162,14 +162,3 @@ it.each(modes)('keeps the @@inject writes of a %s display for the end of a nativ
     await screen.rest()
     expect((await screen.texts()).at(-1)).toBe('once DONE')
 }, 120_000)
-
-it.each(modes)('hides what the @@inject rules of a %s display match when the text cannot be written', async (_mode, native) => {
-    const screen = await openScreen(native, ['same TAG', 'once RAW'])
-    vi.spyOn(screen.runtime, 'getNativeGenerationGuards').mockImplementation(() => { throw new Error('No guards') })
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    await screen.mount()
-    await screen.rest()
-    expect(shown(8, 9)).toEqual(['same', 'once'])
-    expect((await screen.texts()).slice(-2)).toEqual(['same TAG', 'once RAW'])
-    expect(document.body.textContent).not.toContain('Error while parsing chat message')
-}, 120_000)

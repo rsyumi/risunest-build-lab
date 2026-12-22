@@ -7,7 +7,7 @@ use super::schema::simplify_schema;
 use crate::common::built::{url_text, wire_headers, wire_spec, BuiltRequest};
 use crate::common::params;
 use crate::common::settings::SamplingSettings;
-use crate::common::tools::{DecodedToolCall, ToolResponsePart};
+use crate::common::tools::{arguments_text, DecodedToolCall, ToolResponsePart};
 use crate::common::{wire, BuildError};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
@@ -104,7 +104,7 @@ fn decode_remembered(
         if let Some(call) = decode(&inner)? {
             items.push(object(vec![
                 ("type", s("function_call", budget)?), ("call_id", J::Str(call.id.copy(budget)?)), ("name", J::Str(call.name.copy(budget)?)),
-                ("arguments", js::from_value(&call.arg, budget)?), ("status", s("completed", budget)?),
+                ("arguments", arguments_text(&call.arg, budget)?), ("status", s("completed", budget)?),
             ], budget)?);
             let texts: Vec<&Text> = call.response.iter().filter_map(|part| match part { ToolResponsePart::Text(text) => Some(text), _ => None }).collect();
             items.push(object(vec![

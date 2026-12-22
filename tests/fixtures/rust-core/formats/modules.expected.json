@@ -3,15 +3,15 @@
   "generator": "benchmarks/rust-core-oracles/formats-modules.oracle.test.ts",
   "fixtureSha256": "0f142aa73ce48bf0b26c97ae0f997eb0f5427d254a437731edfeff81fb8fae6a",
   "tsSourceSha256": {
-    "src/ts/process/modules.ts": "051cf9c1240709d03d5d47779be0fc11f745bca335a361cb38cd41a8682171b3",
+    "src/ts/process/modules.ts": "d52c3b15ba4d871555469fc3f3088cf4ac5dc9b8dccd94fb808234315e5e24c3",
     "src/ts/interchangeability.ts": "244f393f0a3af37c2ecb7fac10fae4de86d38a20b3fdec226e421bacaa555405",
-    "src/ts/process/lorebook.svelte.ts": "800b341eb1828c82a7dde119fbb4ddb69bb4d8ffe7141478622d2a8e18440b00",
+    "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
     "src/ts/storage/nativeModuleContentActivation.ts": "16c16b5854f152d9ab455c4d1bd60ac48079baca8413b4c9a348d9ef1c97baac",
-    "src/ts/characters.ts": "0f38591fe8c483a69696fc27541ac468b3399fe5cff7197d22337fa0dc66b03b",
-    "src/ts/characterCards.ts": "d523caca9fa1fba3da453b9ab58f83d71ceb921ba89ebeb1abdb50d67bb05bd4",
-    "src/ts/process/moduleImportLocation.ts": "40ead22820871d73feb96dacca0448dd574dcdebc991c24d6afaab6ac8e5918c",
+    "src/ts/characters.ts": "e370654b81bd837c8033831fdd1a8b910acaa9c5a5b1ac9aeff06d0b3d39551f",
+    "src/ts/characterCards.ts": "1362a54e5d6451cc04bdcafec79635348156d116948d3b1ce848828f26ce3e88",
+    "src/ts/process/moduleImportLocation.ts": "d090a557db74080ee931b043bf8aa0b03dd04462eaca49a9f8dc98498131c9f0",
     "src/ts/contentUpdate/merge.ts": "11c5545f61bfa7f75ce5a26fb27eb7ea97ffac3aed419a3a321c41fd20121b4d",
-    "src/ts/contentUpdate/flow.svelte.ts": "09d06517107dac6e469531f205b8e5bf5639f450ebf1f08f29a91853bbd3eeea"
+    "src/ts/contentUpdate/flow.svelte.ts": "3ac72a02292325ffda5a050b55cfbdc1fb20757fb3beb6d60254d429c9251224"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -279,8 +279,8 @@
     {
       "id": "json-array",
       "result": {
-        "ok": "{\"name\":\"Imported Lorebook\",\"description\":\"Converted from external lorebook\",\"lorebook\":[],\"id\":\"00000000-0000-4000-8000-000000000001\"}",
-        "confirms": 0
+        "alert": "normal",
+        "value": "noData"
       }
     },
     {

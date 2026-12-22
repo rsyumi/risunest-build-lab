@@ -11,11 +11,10 @@ const app = {
     session: null as ActiveConversationSession | null,
     /** The revision whose records match the screen, or null while they are behind. */
     recordRevision: 4 as number | null,
-    /** Whether the save worked. Rejects while it must not run. */
-    save: async (): Promise<boolean> => true,
+    save: async () => {},
 }
 const store: DisplayHistoryStore = {
-    flushPendingDataLocallyForCheckpoint: () => app.save(),
+    flushPendingDataLocally: () => app.save(),
     getActiveConversationSession: () => app.session,
     captureSelectedConversationAuthority: () => app.authority?.() ?? null,
     peekDisplayRecordRevision: () => app.recordRevision,
@@ -53,7 +52,7 @@ beforeEach(() => {
     app.authority = null
     app.session = null
     app.recordRevision = 4
-    app.save = async () => true
+    app.save = async () => {}
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -83,73 +82,28 @@ it('waits for the save while the records are behind the screen', async () => {
     app.save = async () => {
         session.advanceStoreRevision(5)
         app.recordRevision = 5
-        return true
     }
     const source = openDisplayHistory(store, 'character', 'conversation')
     expect(source.capture()).toBeNull()
     expect((await source.settle())?.history).toEqual({ revision: 5, totalMessages: 6, edits: [] })
 })
 
-it.each([
-    ['fails', 0, async () => false], ['does not end', 5_000, () => new Promise<boolean>(() => {})],
-    ['cannot run', 5_000, async () => { throw new Error('Fenced') }],
-])('shows all rows as the store has them after one wait when a save %s, and asks for them again once it lands', async (_how, waited, save) => {
+it('shows what the store has when a save does not finish, and asks for the row again once it does', async () => {
     vi.useFakeTimers()
     const session = openComplete()
     session.edit(session.locate(1), message(1, 'edited'))
     app.recordRevision = null
-    app.save = save
-    const rendered: string[] = []
-    const display = (name: string, signal?: AbortSignal) => {
-        const shown = vi.fn()
-        void openDisplayHistory(store, 'character', 'conversation', { onStale: () => { rendered.push(name) } }).settle(signal).then(shown, shown)
-        return () => shown.mock.calls[0]?.[0]?.history
-    }
-    const left = new AbortController()
-    const rows = [display('first'), display('second'), display('left', left.signal)]
-    if (waited) {
-        await vi.advanceTimersByTimeAsync(waited - 100)
-        expect(rows.map(row => row())).toEqual([undefined, undefined, undefined])
-    }
-    // Rows wait for their turn, and this one comes at the end of the save's time.
-    rows.push(display('third'))
-    await vi.advanceTimersByTimeAsync(waited && 100)
-    rows.push(display('later'))
-    await vi.advanceTimersByTimeAsync(0)
-    const history = { revision: 4, totalMessages: 6, edits: [{ start: 1, deleteCount: 1, messages: [message(1, 'edited')] }] }
-    expect(rows.map(row => row())).toEqual(rows.map(() => history))
-    left.abort()
+    let saved!: () => void
+    const pending = new Promise<void>(resolve => { saved = resolve })
+    app.save = () => pending
+    const onStale = vi.fn()
+    const settled = openDisplayHistory(store, 'character', 'conversation', { onStale }).settle()
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(rendered).toEqual([])
-    app.recordRevision = 4
-    await vi.advanceTimersByTimeAsync(1_000)
-    expect(rendered).toEqual(['first', 'second', 'third', 'later'])
-    // The next change has a save of its own to wait for.
-    app.recordRevision = null
-    app.save = async () => { app.recordRevision = 4; return true }
-    const next = display('next')
+    expect((await settled)?.history).toEqual({ revision: 4, totalMessages: 6, edits: [{ start: 1, deleteCount: 1, messages: [message(1, 'edited')] }] })
+    expect(onStale).not.toHaveBeenCalled()
+    saved()
     await vi.advanceTimersByTimeAsync(0)
-    expect(next()).toEqual(history)
-    await vi.advanceTimersByTimeAsync(10_000)
-    expect(rendered).toHaveLength(4)
-})
-
-it('waits for the save of a change again once a save has worked after a failure', async () => {
-    vi.useFakeTimers()
-    const session = openComplete()
-    app.recordRevision = null
-    app.save = async () => false
-    const settle = async () => (await openDisplayHistory(store, 'character', 'conversation').settle())?.history
-    expect(await settle()).toEqual({ revision: 4, totalMessages: 6, edits: [] })
-    session.advanceStoreRevision(5)
-    app.save = async () => {
-        session.advanceStoreRevision(6)
-        app.recordRevision = 6
-        return true
-    }
-    expect(await settle()).toEqual({ revision: 6, totalMessages: 6, edits: [] })
-    // The late save counts as landed from here on.
-    await vi.advanceTimersByTimeAsync(1_000)
+    expect(onStale).toHaveBeenCalledOnce()
 })
 
 it('gives up without waiting for the save when another conversation opens or the row is cancelled', async () => {

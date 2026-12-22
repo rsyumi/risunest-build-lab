@@ -5,12 +5,12 @@ use super::{
     tool_records::ToolRecords,
     tools::Pending,
 };
-use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall, ToolSpec}, Budget, Text, Value};
+use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall, ToolSpec}, Budget, Charge, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
         project::Projected,
-        request::{build_request, requests_streaming, BuiltRequest},
+        request::{build_request, requests_streaming, requests_tools, BuiltRequest},
         response::{Buffered, ParseContext},
         stream::StreamSession,
         tool_loop::{ClaudeLoopOptions, ClaudeToolLoop},
@@ -79,11 +79,9 @@ impl AnthropicConfig {
         self
     }
 
-    /// The Bedrock body never names tools.
-    pub(super) fn offers_tools(&self) -> bool { !self.bedrock() }
-
-    // A streamed or batched reply shows its text and skips the calls.
-    fn answers_calls(&self) -> bool { self.offers_tools() && !self.is_streaming() }
+    pub(super) fn serves_tool_loop(&self) -> bool {
+        !self.is_streaming() && !self.bedrock()
+    }
 
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
 
@@ -177,6 +175,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+    if !config.offered.is_empty() && !config.serves_tool_loop() { return Err(BuildError::Unsupported("tools")); }
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: tool_driver::copy_tools(&config.offered, budget)?, schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
@@ -185,8 +184,9 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
     let mut inputs = projected.http_inputs();
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
-    if !config.bedrock() && !preview && !config.is_batch() && requests_streaming(&request) != config.streaming {
-        return Err(BuildError::Unsupported("useStreaming"));
+    if !config.bedrock() {
+        if !preview && !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
+        if config.offered.is_empty() && requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
     }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
@@ -199,8 +199,7 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
         let mut request = request;
         let url = url::Url::parse(&request.spec.url).unwrap();
         assert_eq!(url.scheme(), "https");
-        let region = config.key().next().and_then(|key| key.split(':').nth(2)).unwrap().trim();
-        assert_eq!(url.host_str(), Some(format!("bedrock-runtime.{region}.amazonaws.com").as_str()));
+        assert_eq!(url.host_str(), Some("bedrock-runtime.us-east-1.amazonaws.com"));
         request.spec.url = format!("{origin}{}", url.path());
         request
     } else { request };
@@ -263,7 +262,7 @@ impl FollowUpSend<ClaudeToolLoop> for ClaudeSender<'_> {
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
     context: &TransportContext, overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut built = build_inner(messages, config, budget, false).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
     {
         assert_test_origin(&built);
@@ -272,11 +271,13 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     config.keep_alive(&built, limits);
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
+    if !config.offered.is_empty() && tools.is_none() {
+        return Err(http::diagnostic("unsupported", Stage::Request, Some("tools"), None, None));
+    }
     // A charset retry keeps the original offers, but cannot run a tool again.
-    let mut tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
+    let mut tools = tools.filter(|session| config.serves_tool_loop() && !session.tools_ran());
     let risu_access = tools.as_mut().is_some_and(|session| session.tools_mut().has_risu_access());
-    // The reply alone starts a round. Claude can call a tool that the request does not declare.
-    if let Some(session) = tools {
+    if let Some(session) = tools.filter(|_| risu_access || !config.offered.is_empty()) {
         let stage = Stage::BufferedJson;
         let at = |error| transport::at(Stage::Request, error);
         let options = ClaudeLoopOptions {
@@ -286,7 +287,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
         };
         let mut machine = ClaudeToolLoop::new(built, options, budget).map_err(at)?;
         // With RisuAccess, resolve even unlisted calls against the registry, whether or not the module was selected.
-        if !risu_access && !config.offered.is_empty() { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
+        if !risu_access { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
         let reply_keys = Arc::new(reply_keys);
         machine.set_reply_filter(http::tool_reply_filter(&reply_keys));
         let mut sender = ClaudeSender { config, limits };
@@ -363,10 +364,39 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
     delivery.publish_snapshot(Value::Text(text), limits, false, terminal).await
 }
 
+/// Requests again a stream that reported an overload.
+struct OverloadRetry { request: Option<(HttpRequestSpec, Charge)>, rule: AttemptRule, sent: u32 }
+
+impl OverloadRetry {
+    fn new(request: &HttpRequestSpec, rule: AttemptRule, budget: &Budget) -> Result<Self, Failure> {
+        let request = if rule.retries_overloaded_stream(0) {
+            let charge = budget.reserve_owned(request.body.len()).map_err(|error| transport::at(Stage::Request, error))?;
+            Some((request.clone(), charge))
+        } else { None };
+        Ok(Self { request, rule, sent: 0 })
+    }
+
+    fn available(&self) -> bool { self.rule.retries_overloaded_stream(self.sent) }
+
+    async fn send(&mut self, limits: TransportLimits, context: &TransportContext) -> Result<http::OpenResponse, Failure> {
+        self.sent += 1;
+        tokio::select! { biased;
+            _ = context.cancel.cancelled() => return Err(Failure::Cancelled),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(1000)) => (),
+        }
+        let mut request = match (&self.request, self.available()) {
+            (Some((request, _)), true) => request.clone(),
+            _ => self.request.take().expect("an available retry keeps its request").0,
+        };
+        http::intercept(&mut request, "anthropic_streaming_retry", http::BodyForm::Text, context).await?;
+        http::exchange_streamed(request, limits, context, "native-generation-anthropic", None).await
+    }
+}
+
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build_inner(messages, config, budget, false).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
     assert_test_origin(&built);
     if config.is_batch() {
@@ -374,10 +404,11 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     }
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
+    let mut overload = OverloadRetry::new(&built.spec, config.attempt_rule(), budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     http::fetch_refusal(built.fetch_error)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
-    let status = opened.status;
+    let mut status = opened.status;
     if status != 200 {
         let body = http::read_body_text(opened, limits, context).await?;
         let message = config.secrets(budget)?.shown(&body, budget)?;
@@ -387,7 +418,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
 
     delivery.stream_opened();
     let mut body = opened.into_body(limits, context)?;
-    let mut session = StreamSession::new();
+    let mut session = StreamSession::new().retrying_overload(overload.available());
     let at = |error| transport::at(Stage::StreamJson, error);
     let mut pending = false;
     let result = loop {
@@ -417,6 +448,20 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
             });
         }
         delivery.stream_updated();
+        if session.overloaded() {
+            let notice = Text::from_str("Overload detected, retrying...", budget).map_err(at)?;
+            publish_streamed(notice, &reply_keys, delivery, limits, budget, false).await?;
+            drop(body);
+            let opened = overload.send(limits, context).await?;
+            delivery.stream_updated();
+            status = opened.status;
+            if status != 200 {
+                let text = http::read_body_text(opened, limits, context).await?;
+                return publish_streamed(text, &reply_keys, delivery, limits, budget, true).await;
+            }
+            body = opened.into_body(limits, context)?;
+            session = StreamSession::new().retrying_overload(overload.available());
+        }
         if delivery.stream_ready_at().is_some() { pending = true; }
         else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
     };
