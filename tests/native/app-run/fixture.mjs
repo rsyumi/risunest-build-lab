@@ -1,0 +1,90 @@
+const start = Date.UTC(2026, 0, 1)
+const filler = [
+    'The harbour lamps went out one after another while the tide kept pushing at the wall.',
+    'She folded the map twice, then once more, and left it under the blue cup.',
+    '"We can still take the long road," he said, *not quite believing it himself*.',
+    'Nothing on the shelf had moved since the last storm except the brass compass.',
+    'A list helps:\n\n- rope\n- two lanterns\n- the **second** key',
+]
+
+/** Messages that each begin with a token of their own, such as `A0012z`. */
+export function longChat(prefix, count, extra = () => '') {
+    return Array.from({ length: count }, (_, index) => ({
+        role: index % 2 ? 'char' : 'user', chatId: `${prefix.toLowerCase()}-${index}`, time: start + index * 60_000,
+        data: `${token(prefix, index)} ${filler[index % 5]} ${filler[(index * 3 + 1) % 5]}${extra(index)}`,
+    }))
+}
+export const token = (prefix, index) => `${prefix}${String(index).padStart(4, '0')}z`
+export const tokenPattern = prefix => new RegExp(`\\b(${prefix}\\d{4})z`, 'g')
+
+const chat = (id, name, message, extra = {}) => ({ id, name, note: '', fmIndex: -1, localLore: [], scriptstate: {}, message, ...extra })
+const character = (chaId, name, chats, extra = {}) => ({
+    type: 'character', chaId, name, chatPage: 0, desc: `${name} speaks plainly.`, firstMessage: `Greeting of ${name}.`, bias: [],
+    globalLore: [], customscript: [], triggerscript: [], chats, chatFolders: [], ...extra,
+})
+const lua = code => ({ comment: '', type: 'start', conditions: [], effect: [{ type: 'triggerlua', code }] })
+
+const scripted = () => character('scripted', 'Scripted', [
+    chat('scripted-long', 'Scripted long', longChat('D', 2000, index => index % 10 === 9
+        ? ' [[mood:calm]] {{lastmessageid}} of {{chatindex}} {{#if {{equal::{{getvar::mood}}::bright}}}}bright{{/if}}' : ''),
+        { scriptstate: { $mood: 'bright' } }),
+    chat('scripted-short', 'Scripted short', longChat('E', 6)),
+], {
+    customscript: [
+        { comment: 'mood', type: 'editdisplay', in: '\\[\\[mood:(\\w+)\\]\\]', out: '<b class="app-run-mood">mood is $1</b>', flag: 'g', ableFlag: true },
+        { comment: 'last', type: 'editdisplay', in: 'LASTROW', out: 'last is {{lastmessage}}', flag: 'g', ableFlag: true },
+    ],
+    triggerscript: [lua(`listenEdit("editDisplay", function(id, value, meta)
+    return value .. " <i>lua " .. tostring(getChatLength(id)) .. "</i>"
+end)`)],
+    backgroundHTML: '<div class="app-run-background">Background {{lastmessageid}} {{getvar::mood}}</div>',
+})
+
+const dialogs = () => character('dialogs', 'Dialogs', [chat('dialogs-chat', 'Dialogs chat', longChat('F', 6))], {
+    triggerscript: [lua(`onOutput = async(function(id)
+    local kept = alertConfirm(id, "Keep the synthetic reply?"):await()
+    local name = alertInput(id, "Name the synthetic reply"):await()
+    setChatVar(id, "kept", tostring(kept))
+    setChatVar(id, "named", name)
+    local index = getChatLength(id) - 1
+    setChat(id, index, getChatData(id, index) .. " (named " .. name .. ")")
+end)`)],
+})
+
+/** The whole synthetic library. `origin` is the synthetic provider, `route` picks the root fields one group needs. */
+export function library(origin, { root = {}, preset = {} } = {}) {
+    const persona = { id: 'persona-a', name: 'Tester', personaPrompt: 'A synthetic tester.', note: '', icon: '' }
+    const presetValue = {
+        id: 'preset-a', name: 'Synthetic preset', aiModel: 'reverse_proxy', subModel: 'reverse_proxy', customAPIFormat: 0,
+        forceReplaceUrl: `${origin}/v1/chat/completions`, proxyKey: 'sk-synthetic-app-run', customProxyRequestModel: 'app-run-model',
+        mainPrompt: 'Synthetic main prompt.', jailbreak: '', globalNote: '', maxContext: 4000, maxResponse: 200, promptTemplate: null,
+        promptPreprocess: false, formatingOrder: ['main', 'description', 'personaPrompt', 'chats', 'lastChat', 'jailbreak', 'lorebook', 'globalNote', 'authorNote'],
+        ...preset,
+    }
+    const { id: botPresetsId, name: _, ...mirrored } = presetValue
+    const characters = [
+        character('long', 'Long Talk', [
+            chat('long-a', 'Two thousand', longChat('A', 2000)),
+            chat('long-b', 'Forty', longChat('B', 40)),
+        ]),
+        character('second', 'Second', [chat('second-c', 'Thirty', longChat('C', 30))]),
+        scripted(),
+        dialogs(),
+        character('memory', 'Memory', [chat('memory-g', 'Sixty', longChat('G', 60))], { supaMemory: true }),
+    ]
+    return {
+        root: {
+            formatversion: 3, ...mirrored, botPresetsId, selectedPersona: persona.id, personas: [persona],
+            characterOrder: characters.map(({ chaId }) => chaId), language: 'en', theme: '', didFirstSetup: true, requestRetrys: 0,
+            useStreaming: true, usePlainFetch: false, streamingDisplayOptimizationMode: 'off', risunestChatEditPopup: false, showMenuChatList: true,
+            askRemoval: true, instantRemove: false, enableBookmark: true, sideMenuRerollButton: false, hideRealm: true,
+            translator: '', translatorType: 'llm', autoTranslate: false,
+            translatorPresets: [{ name: 'Synthetic', prompt: 'TRANSLATE-PROMPT into {{slot}}.', maxResponse: 400 }], translatorPresetId: 0,
+            translatorPrompt: 'TRANSLATE-PROMPT into {{slot}}.', translatorMaxResponse: 400,
+            ollamaURL: origin, ollamaModel: 'app-run-model', ollamaModelSource: 'local', ollamaThinkingMode: 'auto',
+            plugins: [], modules: [], enabledModules: [], loadouts: [], presetChain: '', ...root,
+        },
+        presets: [presetValue],
+        characters,
+    }
+}
