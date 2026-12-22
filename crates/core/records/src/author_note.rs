@@ -3,7 +3,7 @@
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
 
-/// The link and the selected preset text. A note assignment can detach or reattach this link.
+/// The link and the selected preset text. A script's note assignment removes the link.
 #[derive(Debug)]
 pub struct Binding { fingerprint: Text, text: Value }
 

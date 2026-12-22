@@ -17,8 +17,6 @@ use risunest_records::settings::Settings;
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
 pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
-    // `sendChat` prepares a group chat through its members.
-    if character.is_group(budget)? { return Err(unsupported("groupChat")); }
     let module_lua = match modules {
         Some(modules) => !admit_selected_modules(modules, budget)?.lua.as_slice().is_empty(),
         None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
@@ -34,66 +32,84 @@ fn modules_active(db: &Settings<'_>, character: Character<'_>, conversation: Con
 }
 
 pub struct SelectedModuleTriggers {
+    /// The scripts that lead a trigger, which join the edit batches, with their module's low-level access.
     pub lua: OwnedVec<(Text, bool)>,
+    /// The scripts beside other effects, which only their own trigger runs.
+    pub embedded_lua: OwnedVec<(Text, bool)>,
     pub declarative_start: bool,
     pub declarative_request: bool,
     pub declarative_output: bool,
+    /// Whether an output trigger calls another trigger by name.
+    pub output_calls: bool,
     pub manual_targets: OwnedVec<Text>,
+}
+
+fn effect_type<'a>(effect: Option<&'a Value>, budget: &Budget) -> Result<Option<&'a Value>, StageError> {
+    Ok(effect.map(|effect| effect.get(b"type", budget)).transpose()?.flatten())
+}
+
+/// `canRunTrigger`: a trigger led by a script runs in every mode, any other only in its own.
+fn runs_in(trigger: &Value, effects: &[Value], mode: &str, budget: &Budget) -> Result<bool, StageError> {
+    let first = effect_type(effects.first(), budget)?;
+    Ok(is_text(first, "triggerlua") || is_text(first, "triggercode") || is_text(trigger.get(b"type", budget)?, mode))
+}
+
+/// Whether a trigger that runs in `mode` calls another one by name, or has a command text that may.
+pub fn calls_trigger(triggers: &[Value], mode: &str, budget: &Budget) -> Result<bool, StageError> {
+    for trigger in triggers {
+        budget.work(1)?;
+        let effects = trigger.get(b"effect", budget)?.map_or(&[][..], Value::stored_list);
+        if !runs_in(trigger, effects, mode, budget)? { continue; }
+        for effect in effects {
+            let kind = effect_type(Some(effect), budget)?;
+            if is_text(kind, "runtrigger") || is_text(kind, "v2RunTrigger") { return Ok(true); }
+            if is_text(kind, "command") || is_text(kind, "v2Command") {
+                if is_text(kind, "v2Command") && !is_text(effect.get(b"valueType", budget)?, "value") { return Ok(true); }
+                let Some(text) = effect.get(b"value", budget)?.map(|value| value.stored_text(budget)).transpose()?.flatten() else { continue };
+                budget.work(text.len_units())?;
+                let units: Vec<u16> = text.units().collect();
+                let holds = |part: &[u8]| units.windows(part.len()).any(|window| window.iter().zip(part).all(|(&unit, &byte)| unit == u16::from(byte)));
+                if holds(b"trigger") || holds(b"{{") { return Ok(true); }
+            }
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget) -> Result<SelectedModuleTriggers, StageError> {
     let mut classified = SelectedModuleTriggers {
-        lua: OwnedVec::new(budget)?, declarative_start: false, declarative_request: false, declarative_output: false,
-        manual_targets: OwnedVec::new(budget)?,
+        lua: OwnedVec::new(budget)?, embedded_lua: OwnedVec::new(budget)?, declarative_start: false, declarative_request: false,
+        declarative_output: false, output_calls: false, manual_targets: OwnedVec::new(budget)?,
     };
     for module in modules.records() {
         budget.work(1)?;
-        // The app classifies a text `mcp.url` by tool kind; `mcp.startsWith` throws on a truthy URL that is not text.
-        if let Some(mcp) = module.get(b"mcp", budget)? {
-            if mcp.get(b"url", budget)?.is_some_and(|url| url.truthy() && !matches!(url, Value::Text(_))) {
-                return Err(unsupported("modules"));
-            }
-        }
         if let Some(triggers) = module.get(b"trigger", budget)?.and_then(Value::array) {
             let low_level = module.get(b"lowLevelAccess", budget)?.is_some_and(Value::truthy);
+            classified.output_calls |= calls_trigger(triggers, "output", budget)?;
             for trigger in triggers {
-                let Some(effects) = trigger.get(b"effect", budget)?.and_then(Value::array) else {
-                    return Err(unsupported("modules"));
-                };
-                if let [effect] = effects {
-                    if is_text(effect.get(b"type", budget)?, "triggerlua") {
+                let effects = trigger.get(b"effect", budget)?.map_or(&[][..], Value::stored_list);
+                let first = effect_type(effects.first(), budget)?;
+                let any_mode = is_text(first, "triggerlua") || is_text(first, "triggercode");
+                let mut declarative = false;
+                for (index, effect) in effects.iter().enumerate() {
+                    budget.work(1)?;
+                    let kind = effect.get(b"type", budget)?;
+                    if is_text(kind, "triggerlua") {
                         let code = effect.get(b"code", budget)?.unwrap_or(&Value::Undefined);
                         let code = match code.stored_text(budget)? {
                             Some(text) => text,
                             None => Text::from_str("", budget)?,
                         };
-                        classified.lua.push((code, low_level))?;
+                        let scripts = if index == 0 { &mut classified.lua } else { &mut classified.embedded_lua };
+                        scripts.push((code, low_level))?;
                         continue;
                     }
-                }
-                let phase = trigger.get(b"type", budget)?;
-                if is_text(phase, "start") {
-                    classified.declarative_start = true;
-                } else if is_text(phase, "request") {
-                    classified.declarative_request |= !effects.is_empty();
-                } else if is_text(phase, "output") {
-                    classified.declarative_output = true;
-                } else if !is_text(phase, "input") {
-                    return Err(unsupported("modules"));
-                }
-                // Input already ran at submission, but a named call can still reach its effects.
-                for effect in effects {
-                    budget.work(1)?;
-                    let Some(Value::Text(kind)) = effect.get(b"type", budget)? else {
-                        return Err(unsupported("modules"));
-                    };
-                    // Each phase's runner admits the declarative operations. Embedded script effects would bypass
-                    // the standalone Lua contribution's screens or run in phases the owner does not serve.
-                    if kind.equals_ascii(b"triggerlua") || kind.equals_ascii(b"triggercode") {
-                        return Err(unsupported("modules"));
-                    }
+                    // TS keeps the type and runs nothing for it.
+                    if is_text(kind, "triggercode") { continue; }
+                    declarative = true;
+                    let Some(Value::Text(kind)) = kind else { continue };
                     // Request mode skips both forms of manual invocation.
-                    if is_text(phase, "request") { continue; }
+                    if !any_mode && is_text(trigger.get(b"type", budget)?, "request") { continue; }
                     let target = if kind.equals_ascii(b"runtrigger") { b"value".as_slice() }
                         else if kind.equals_ascii(b"v2RunTrigger") { b"target".as_slice() }
                         else { continue };
@@ -101,6 +117,11 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
                         classified.manual_targets.push(name.copy(budget)?)?;
                     }
                 }
+                // Any other phase runs outside a send. A named call can still reach its effects.
+                let runs = |mode| Ok::<_, StageError>(declarative && runs_in(trigger, effects, mode, budget)?);
+                classified.declarative_start |= runs("start")?;
+                classified.declarative_request |= runs("request")?;
+                classified.declarative_output |= runs("output")?;
             }
         }
     }

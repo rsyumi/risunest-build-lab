@@ -7,7 +7,7 @@ use super::local_time::{self, time_clip};
 use super::parser;
 use super::processor::{CallArgs, Database, HistoryRead, LocalTime, MetadataScope, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
-use risunest_ir::clock::Clock;
+use risunest_ir::clock::{Clock, LocalDate};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget as StageBudget, Charge, Text, Value};
@@ -41,7 +41,6 @@ struct Character {
     first_message_index: f64,
     // `chat.note` as `authornote` reads it; see `note_text`.
     note: Units,
-    author_note_binding: Option<risunest_records::author_note::Binding>,
     // chaId + (chat.id ?? ''), the pickHashRand word.
     hash_word: Units,
     // chat.message.length.
@@ -177,6 +176,21 @@ impl Host {
     }
 }
 
+impl Clock for Host {
+    fn now_ms(&self) -> f64 { self.clock.now_ms() }
+}
+
+impl LocalDate for Host {
+    fn offset(&self, instant: f64) -> Option<f64> {
+        self.data.local_time.as_ref().and_then(|local| local_time::nearest_offset(&local.zone, instant))
+    }
+    fn instant(&self, local: f64) -> Option<f64> {
+        let zone = &self.data.local_time.as_ref()?.zone;
+        let instant = local_time::local_to_utc(zone, local).ok().or_else(|| Some(local - local_time::nearest_offset(zone, local)?))?;
+        Some(time_clip(instant))
+    }
+}
+
 // Own properties in stored order; JSON.stringify leaves out undefined members and writes undefined elements as null.
 fn json(value: &Value) -> Json {
     match value {
@@ -283,7 +297,6 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 alternate_greetings: c.alternate_greetings,
                 first_message_index: c.chat.first_message_index,
                 note: note_text(c.chat.note.as_ref()),
-                author_note_binding: c.chat.author_note_binding,
                 hash_word,
                 count: c.chat.messages.len(),
                 rows: c.chat.messages.iter().map(row).collect(),
@@ -601,10 +614,9 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     Ok(())
 }
 
+/// A written note is the chat's own, whatever preset the chat read before.
 pub(super) fn apply_note(host: &mut Host, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
-    let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
-    let value = risunest_records::author_note::resolve(character.author_note_binding.as_ref(), Some(value), budget)?
-        .unwrap_or(&Value::Undefined);
+    if host.data.character.is_none() { return Err(unsupported("character")); }
     let reserve = |len: usize| budget.reserve_owned(size_of::<Note>().saturating_add(2 * size_of::<usize>())
         .saturating_add(len.saturating_mul(size_of::<u16>())));
     let (text, held) = match value {

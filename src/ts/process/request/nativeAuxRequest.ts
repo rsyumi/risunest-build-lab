@@ -3,7 +3,6 @@ import { toStore } from 'svelte/store'
 import { language } from 'src/lang'
 import { isTauri } from '../../platform'
 import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/database.svelte'
-import { getNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { peekEffectivePresetId } from '../../storage/effectiveIdentityState'
 import { capturePluginParticipation } from '../../plugins/plugins.svelte'
 import { nativeGenerationHostInit } from '../../storage/nativeGeneration'
@@ -69,6 +68,7 @@ function unsentArgument(arg: Parameters<typeof requestChatData>[0], direct: bool
     if (arg.imageResponse) return 'imageResponse'
     if (arg.useEmotion) return 'useEmotion'
     if (arg.rememberToolUsage) return 'rememberToolUsage'
+    if (arg.tools?.length && !arg.risuAccess) return 'tools'
     if (arg.PresensePenalty != null || arg.frequencyPenalty != null) return 'penalty'
     if (!direct && arg.staticModel) return 'staticModel'
 }
@@ -123,7 +123,7 @@ export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
     caller?: 'plugin',
 ): Promise<requestDataResponse | undefined> {
-    if (!isTauri || !getNativeOllamaGeneration()) return
+    if (!isTauri) return
     const direct = caller === 'plugin'
     if (!direct && arg.nativeAux !== 'stream') return sendNativeAux(arg, mode, signal, direct) as Promise<Buffered | undefined>
     // Only a plugin provider streams to `runLLMModel`, which names the provider in its reply.
@@ -209,7 +209,7 @@ async function sendNativeAux(
                 }),
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
-                hasTools: !!arg.tools?.length && !arg.risuAccess, ...(arg.risuAccess && { risuAccess: true }),
+                ...(arg.risuAccess && { risuAccess: true }),
                 ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },

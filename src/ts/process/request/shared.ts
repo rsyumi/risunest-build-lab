@@ -1,11 +1,10 @@
 import { isTauri } from 'src/ts/platform'
-import { getNativeOllamaGeneration } from 'src/ts/storage/deviceSettings'
 import { getDatabase } from 'src/ts/storage/database.svelte'
 import { parseAdditionalParamJsonValue } from './additionalParams'
 
 // A native send can still fall back here before reservation. Keep its custom model credential policy.
 export function usesCustomModelKeyOnly(aiModel: string | undefined): boolean {
-    return !!aiModel?.startsWith('xcustom:::') && isTauri && getNativeOllamaGeneration()
+    return !!aiModel?.startsWith('xcustom:::') && isTauri
 }
 
 export type LLMParameter =
