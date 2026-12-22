@@ -28,8 +28,7 @@ pub struct EmbeddingTarget {
     identity_model: Text,
     identity_endpoint: Text,
     summary_chunks: bool,
-    /// The texts `HypaProcessorV2` puts into one request.
-    experimental: Option<usize>,
+    experimental: bool,
 }
 impl EmbeddingTarget {
     pub fn capture(model: &Text, configured: Option<&Text>, endpoint: &Text, custom_model: &Text, budget: &Budget) -> Result<Self, StageError> {
@@ -43,7 +42,7 @@ impl EmbeddingTarget {
             if custom_model.len_units() > 0 { name.append(&Text::from_str(":", budget)?)?; name.append(&custom_model)?; }
             (name, custom_endpoint.copy(budget)?)
         } else { (model.copy(budget)?, Text::from_str("", budget)?) };
-        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint, summary_chunks: false, experimental: None })
+        Ok(Self { model, custom_endpoint, custom_model, identity_model, identity_endpoint, summary_chunks: false, experimental: false })
     }
     fn copy(&self, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { model: self.model.copy(budget)?, custom_endpoint: self.custom_endpoint.copy(budget)?,
@@ -56,10 +55,10 @@ impl EmbeddingTarget {
         else { None }
     }
     pub fn for_summary_chunks(mut self) -> Self { self.summary_chunks = true; self }
-    pub fn for_experimental_summary(mut self, batch: usize) -> Self { self.experimental = Some(batch.max(1)); self.for_summary_chunks() }
-    fn text_producer(&self) -> &'static str { if self.experimental.is_some() { "hypa-v2" } else { "hypa-v1-text" } }
+    pub fn for_experimental_summary(mut self) -> Self { self.experimental = true; self.for_summary_chunks() }
+    fn text_producer(&self) -> &'static str { if self.experimental { "hypa-v2" } else { "hypa-v1-text" } }
     pub fn producer(&self) -> &'static str {
-        if self.is_contextual_summary() && self.experimental.is_none() { "hypa-v3-group" } else { self.text_producer() }
+        if self.is_contextual_summary() { "hypa-v3-group" } else { self.text_producer() }
     }
     pub fn is_contextual_summary(&self) -> bool { self.summary_chunks && self.voyage_limit().is_some() }
     pub fn cache_key(&self, document: &Text, budget: &Budget) -> Result<CacheKey, StageError> { Ok(key::key(document, self, budget)?.0) }
@@ -153,25 +152,21 @@ struct Preparation {
 impl Preparation {
     fn batch_end(&mut self, budget: &Budget) -> Result<usize, StageError> {
         // embedDocuments starts a fresh set of singleton groups every 50 pending texts.
-        batch_end(self.pending.as_slice(), self.next, &mut self.window_end, 50, self.voyage.as_ref(), budget)
+        if self.next == self.window_end {
+            self.window_end = self.next.saturating_add(50).min(self.pending.as_slice().len());
+        }
+        let Some((limit, sizes)) = &self.voyage else { return Ok(self.window_end); };
+        let mut end = self.next;
+        let mut bound = 0usize;
+        for &index in &self.pending.as_slice()[self.next..self.window_end] {
+            budget.work(1)?;
+            bound = bound.saturating_add(sizes.as_slice()[index]).saturating_add(64);
+            // Keep a single oversized document intact for the provider's own tokenizer.
+            if end > self.next && bound > *limit { break; }
+            end += 1;
+        }
+        Ok(end)
     }
-}
-/// The end of the request that starts at `next`, inside a window of `size` texts. `bounds` holds what the provider
-/// admits per request and the size of each text.
-fn batch_end(pending: &[usize], next: usize, window: &mut usize, size: usize, bounds: Option<&(usize, OwnedVec<usize>)>, budget: &Budget)
-    -> Result<usize, StageError> {
-    if next == *window { *window = next.saturating_add(size).min(pending.len()); }
-    let Some((limit, sizes)) = bounds else { return Ok(*window); };
-    let mut end = next;
-    let mut bound = 0usize;
-    for &index in &pending[next..*window] {
-        budget.work(1)?;
-        bound = bound.saturating_add(sizes.as_slice()[index]).saturating_add(64);
-        // Keep a single oversized text intact for the provider's own tokenizer.
-        if end > next && bound > *limit { break; }
-        end += 1;
-    }
-    Ok(end)
 }
 enum State {
     New, Preparing(Preparation), Grouping(grouped::Grouping), Ready(OwnedVec<Entry>), Querying(OwnedVec<Entry>),
@@ -383,12 +378,12 @@ impl<C: ImmediateCache, E: EmbeddingService> Retrieval for HypaV1Retrieval<C, E>
     }
     fn prepare_groups(&mut self, documents: Vec<Text>, group_lengths: &[usize], budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         if !matches!(std::mem::replace(&mut self.state, State::Failed), State::New)
-            || !self.is_contextual_summary() { return Err(invalid()); }
+            || !self.is_contextual_summary() || self.target.experimental { return Err(invalid()); }
         self.start_groups(documents, group_lengths, budget)
     }
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         if !matches!(std::mem::replace(&mut self.state, State::Failed), State::New) || self.is_contextual_summary() { return Err(invalid()); }
-        if self.target.experimental.is_some() { return self.start_experimental(documents, None, budget); }
+        if self.target.experimental { return self.start_experimental(documents, None, budget); }
         let state = self.initial(documents, budget)?;
         self.drive(state, budget)
     }

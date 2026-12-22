@@ -24,17 +24,7 @@ for (const [name, flag] of [['empty', ''], ['g', 'g'], ['i', 'i'], ['gi', 'gi'],
 for (const flag of ['i', 'y', '', 'gim']) one(`flags-unable-${flag || 'empty'}`, script('a', 'X', 'editoutput', flag, false), flagInput)
 one('flags-able-absent', script('a', 'X', 'editoutput', undefined, true), flagInput)
 one('flags-unable-absent', script('a', 'X'), flagInput)
-one('flags-v', flagged('a', 'X', 'gv'), flagInput)
-one('flags-v-empty-match', flagged('x*', '-', 'gv'), 'a😀x')
-one('flags-v-case-backref', flagged('(k)\\1', '_', 'giv'), 'kK Kk kk')
-one('flags-v-class-operations', flagged('[\\w--[aeiou]]+|[\\p{L}&&\\p{Script=Hangul}]', '<$&>', 'giv'), 'Alpha 한글 beta')
-one('flags-v-class-strings', flagged('[\\q{abc|a|}--\\q{a}]', '<$&>', 'gv'), 'abc a')
-one('flags-v-punctuation', flagged('[.,!?&\\-]', '_', 'gv'), 'a.b,c!d?e&f-g')
-one('flags-v-emoji', flagged('\\p{RGI_Emoji}\\s?', '', 'gv'), 'One 👍🏽 two 👨‍👩‍👧three 1️⃣ 1 🇰🇷')
-one('flags-v-emoji-kept', flagged('(?<face>[\\p{RGI_Emoji}--\\q{👍}])', '[$<face>]', 'gv'), '👍👍🏽')
-one('flags-v-syntax-error', flagged('[(]', 'X', 'gv'), 'a(b')
-one('flags-v-negated-strings', flagged('[^\\q{ab}]', 'X', 'gv'), 'abc')
-one('flags-v-dynamic-pattern', flagged('[[a-c]--b]', '_', 'gv<cbs>'), 'abc')
+one('flags-v-unsupported', flagged('a', 'X', 'gv'), flagInput, {}, { unsupported: 'unicode_sets' })
 one('flags-legacy-case-cased-input', flagged('a', 'X', 'gi'), 'aÄa')
 one('flags-unicode-case-cased-input', flagged('ä', 'X', 'giu'), 'aÄäa')
 one('flags-legacy-case-class', flagged('[a-c]+', '_', 'gi'), 'ABC abc 한글 xyz')
@@ -63,8 +53,7 @@ orderSets.forEach((orders, set) => {
 for (const [length, withNaN] of [[63, true], [64, false], [70, false], [64, true]]) {
     const scripts = Array.from({ length }, (_, index) => flagged('$', String.fromCharCode(0x4e00 + index), `g<order ${withNaN && index % 7 === 3 ? 'x' : (index * 37) % 11}>`))
     const id = `order-many-${length}${withNaN ? '-nan' : ''}`
-    // V8 merges sorted runs from 64 entries on, which no other engine places the same way around an order that is no number.
-    add(id, scripts, run('>', 'editoutput', length >= 64 && withNaN ? { anyOrder: true } : {}))
+    add(id, scripts, run('>', 'editoutput', length >= 64 && withNaN ? { unsupported: 'script-order-nan' } : {}))
 }
 add('order-mixed-modes', [marker(0, 2), script('$', 'Z', 'editinput'), marker(1, 1), marker(2)], [run('>'), run('>', 'editinput')])
 add('order-preset-first', [flagged('$', 'c', 'g'), flagged('$', 'd', 'g<order 1>')], run('>'), { preset: [flagged('$', 'a', 'g'), flagged('$', 'b', 'g')] })

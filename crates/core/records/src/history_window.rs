@@ -112,14 +112,6 @@ impl Selector {
     /// before the walk or after it stops.
     pub fn extend_to(&mut self, index: usize) { self.extend_to = Some(index); }
 
-    /// Ends the walk at the rows fed so far, for a caller that can hold no more. False while the extension still needs
-    /// older rows.
-    pub fn leave_older_rows(&mut self) -> bool {
-        if self.extending() { return false; }
-        self.reached_budget = true;
-        true
-    }
-
     fn walking(&self) -> bool { self.start > 0 && !self.reached_budget && !self.ended_at_all_before }
 
     fn extending(&self) -> bool { !self.ended_at_all_before && self.extend_to.is_some_and(|to| self.start > to) }

@@ -131,6 +131,7 @@ import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
+import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration } from './process/generationState'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -614,12 +615,12 @@ describe('native generation normal exit', () => {
                 return { revision: commit.expectedRevision + 1 }
             })),
             captureRoot: () => ({ ...root, username }), captureSelectedCharacter: () => null,
-            replaceDatabase: () => {}, nativeGenerationGuard: guard,
+            replaceDatabase: () => {}, nativeGenerationGuard: guard, isConversationOperationActive: isGenerationReserved,
         })
         save.initialize(1)
         const runtime = getPersistentDataRuntime()
         Object.assign(runtime, {
-            closeNativeGenerations: (bound: number) => guard.close(bound),
+            closeNativeGenerations: vi.fn((bound: number) => guard.close(bound)),
             flushPendingDataLocally: (reason: string) => save.flushPendingDataLocally(reason),
             capturePersistentMutationToken: save.capturePersistentMutationToken.bind(save),
             acquireDestructiveReplacementFence: async (token: Parameters<typeof save.acquireDestructiveReplacementFence>[0]) => {
@@ -638,7 +639,7 @@ describe('native generation normal exit', () => {
         const exit = real.createSyncExitCoordinator(dependencies)
         const ticket = { epoch: '1', sequence: '1' }
         return {
-            exit, save, guard, cancellations,
+            exit, save, guard, cancellations, runtime,
             get storedUsername() { return storedUsername },
             get closeBound() { return closeBound },
             holdEdit() {
@@ -665,6 +666,30 @@ describe('native generation normal exit', () => {
             expect(h.save.pendingWorkingSetRefreshRevision).toBeNull()
         } finally {
             await h.settle()
+        }
+    })
+
+    it.each(['this page', 'an earlier page'] as const)('exits without a question once a closed send of %s has ended', async (origin) => {
+        const h = await exitHarness()
+        const reservation = reserveGeneration()!
+        if (origin === 'this page') noteNativeSend({ characterId: 'synthetic-character', conversationId: 'synthetic-chat' })
+        else allowNativeGenerationNavigation(reservation)
+        const phases: string[] = []
+        h.exit.subscribe((state) => { phases.push(state.phase) })
+        h.holdEdit()
+        const exiting = h.exit.requestExit()
+        try {
+            await vi.waitFor(() => expect(h.cancellations).toEqual(['lifecycle']))
+            await h.settle()
+            // The save closes once, and the fence closes again right before it asks for the library.
+            await vi.waitFor(() => expect(h.runtime.closeNativeGenerations).toHaveBeenCalledTimes(2))
+            setTimeout(() => reservation.release())
+            await vi.waitFor(() => expect(['complete', 'edit-blocked']).toContain(phases.at(-1)))
+            expect(phases).not.toContain('edit-blocked')
+            await expect(exiting).resolves.toBe('exit')
+        } finally {
+            reservation.release()
+            h.exit.decide('cancel-exit')
         }
     })
 

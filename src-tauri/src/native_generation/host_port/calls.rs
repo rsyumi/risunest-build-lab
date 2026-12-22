@@ -55,8 +55,6 @@ pub(crate) enum HostCall {
     IgpPrimary { message_id: Text, output_hash: Text },
     Embed { model: Text, texts: Vec<Text>, phase: EmbeddingPhase },
     LocalSummary(Text),
-    /// One summary by a chat model of the page. `messages` holds `{ role, content }` objects.
-    LocalChat { model: Text, messages: Value },
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
@@ -66,14 +64,12 @@ pub(crate) enum HostCall {
     Dialog(PageCall),
     LuaAvatar { persona: bool, character_id: Text },
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
-    /// Stores the base64 `data` of an image a model answered with, as the inlay `key`.
-    StoreInlay { key: Text, data: Text },
 }
 
 impl HostCall {
     pub(super) fn bound(&self) -> bool {
         matches!(self, Self::Dialog(_) | Self::Image { .. } | Self::InlayImage(_) | Self::InlayCaption(_) |
-            Self::LuaAvatar { .. } | Self::LocalSummary(_) | Self::LocalChat { .. } |
+            Self::LuaAvatar { .. } | Self::LocalSummary(_) |
             Self::AssetImage(_) | Self::PreviewBody { .. } | Self::IgpPrimary { .. } | Self::InlayPublished { bound: true } |
             Self::Mcp { .. } | Self::Embed { phase: EmbeddingPhase::Tool, .. })
     }
@@ -104,7 +100,6 @@ pub(super) fn dialog_type(call: &PageCall) -> Option<&'static str> {
         PageCall::Input(_) => Some("input"),
         PageCall::Select { .. } => Some("select"),
         PageCall::Confirm(_) => Some("confirm"),
-        PageCall::Speak(_) => Some("speak"),
         _ => None,
     }
 }
@@ -119,7 +114,6 @@ impl fmt::Debug for HostCall {
             Self::PreviewBody { .. } => f.write_str("PreviewBody"),
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
             Self::LocalSummary(text) => f.debug_struct("LocalSummary").field("text_units", &text.len_units()).finish(),
-            Self::LocalChat { messages, .. } => f.debug_struct("LocalChat").field("messages", &messages.array().map(<[_]>::len)).finish(),
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Provider { name, .. } => f.debug_struct("Provider").field("name_units", &name.len_units()).finish(),
@@ -133,7 +127,6 @@ impl fmt::Debug for HostCall {
             Self::IgpPrimary { .. } => f.write_str("IgpPrimary"),
             Self::LuaAvatar { .. } => f.write_str("LuaAvatar"),
             Self::Image { .. } => f.write_str("Image"),
-            Self::StoreInlay { data, .. } => f.debug_struct("StoreInlay").field("data_units", &data.len_units()).finish(),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
     }
