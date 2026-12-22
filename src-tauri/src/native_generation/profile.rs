@@ -1144,7 +1144,7 @@ fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget
 }
 
 /// The send reads these settings after database loading applies the nullish defaults.
-fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
+pub(super) fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
     let remember = &raw_root["rememberToolUsage"];
     ToolLoopSettings { remember_tool_usage: remember.is_null() || truth(remember), simplified_tool_use: truth(&raw_root["simplifiedToolUse"]),
         request_retries: raw_root["requestRetrys"].as_f64().unwrap_or(2.0) }

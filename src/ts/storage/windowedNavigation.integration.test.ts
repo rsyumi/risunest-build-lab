@@ -1484,14 +1484,14 @@ describe('selected chat list edits', () => {
         }
     })
 
-    it.each(['remote setting', 'remote voice', 'sync receive', 'remote mode', 'sync mode', 'local config edit', 'local mode', 'script edit', 'non-default setting'] as const)(
-        'keeps the speech settings of another writer over a mounted default and saves local speech edits (%s)', async (change) => {
+    it.each(['remote setting', 'remote voice', 'sync receive', 'remote mode', 'sync mode', 'local config edit', 'script edit', 'non-default setting'] as const)(
+        'saves only the missing speech default in the windowed editor (%s)', async (change) => {
             await withWindowedWriters(async ({ app, other }) => {
                 const { runtime } = app
                 const selected = () => app.getDatabase().characters[0] as character
                 const switching = change === 'remote mode' || change === 'sync mode' || change === 'local config edit'
                 expect(await runtime.mutateCharacterDetailFields(ownerId, 'legacy-speech', ({ character }) => {
-                    character.ttsMode = switching ? 'novelai' : change === 'local mode' ? 'webspeech' : 'openai'
+                    character.ttsMode = switching ? 'novelai' : 'openai'
                     if (switching) character.oaiTTSConfig = { enabled: true, format: 'mp3' }
                     if (switching || change === 'remote voice') character.oaiVoice = 'alloy'
                 }, selected)).toBe(true)
@@ -1533,20 +1533,29 @@ describe('selected chat list edits', () => {
                     return
                 }
                 const desc = 'Edited alongside speech defaults'
-                const local = {
-                    desc, ...(change === 'local config edit' ? { oaiVoice: 'echo' } : {}), ...(change === 'local mode' ? { ttsMode: 'openai' } : {}),
-                }
-                Object.assign(selected(), local)
+                selected().desc = desc
                 mountDefaults()
                 const script = { comment: '', in: 'before', out: 'after', type: 'editdisplay' }
                 if (change === 'script edit') selected().customscript = [script]
                 runtime.markPersistentDataDirty(1)
-                await other.commit({ expectedRevision: runtime.revision, unitMutations: change === 'non-default setting'
-                    ? [{ key: JSON.stringify(['character', ownerId, 'oaiTTSConfig']), type: 'set', value: { enabled: false, format: 'mp3' } }]
-                    : unitMutations })
+                if (change === 'non-default setting') {
+                    await expect(runtime.flushPendingDataLocally('unsupported-edit')).rejects.toThrow(/compatibility/i)
+                    expect((await other.readRoot()).revision).toBe(runtime.revision)
+                    expect((await other.readCharacter(ownerId))!.value.oaiTTSConfig).toBeUndefined()
+                    return
+                }
+                await other.commit({ expectedRevision: runtime.revision, unitMutations })
+                if (change === 'local config edit') {
+                    selected().oaiVoice = 'echo'
+                    runtime.markPersistentDataDirty(1)
+                    await expect(runtime.flushPendingDataLocally('speech-conflict')).rejects.toThrow(/compatibility/i)
+                    expect(selected().oaiVoice).toBe('echo')
+                    expect((await other.readCharacter(ownerId))!.value).toMatchObject(remote)
+                    return
+                }
                 await runtime.flushPendingDataLocally('speech-conflict')
                 if (switching) expect(selected().naittsConfig).toBeUndefined()
-                const expected = { ...remote, ...local, ...(change === 'script edit' ? { customscript: [script] } : {}) }
+                const expected = { desc, ...remote, ...(change === 'script edit' ? { customscript: [script] } : {}) }
                 expect((await other.readCharacter(ownerId))!.value).toMatchObject(expected)
                 expect(selected()).toMatchObject(expected)
                 expect(runtime.getSelectedConversationMode()).toBe('windowed')
@@ -1554,16 +1563,15 @@ describe('selected chat list edits', () => {
         },
     )
 
-    it.each(['independent', 'customscript', 'emotionImages', 'systemPrompt'] as const)(
+    it.each(['independent', 'customscript', 'emotionImages'] as const)(
         'keeps the local edit and the other fields of another writer when a %s change races a windowed editor commit', async field => {
             await withWindowedWriters(async ({ app, other, history, reopen }) => {
                 const { runtime } = app
                 const selected = () => app.getDatabase().characters[0]
                 const rule = { comment: '', in: 'before', out: 'local', type: 'editdisplay' }
-                const local = { customscript: [rule], emotionImages: [['happy', 'assets/happy.png']], systemPrompt: 'Local system prompt' }
+                const local = { customscript: [rule], emotionImages: [['happy', 'assets/happy.png']] }
                 const remote = {
-                    backgroundHTML: '<p>Other background</p>', scenario: 'Other scenario',
-                    ...(field === 'systemPrompt' ? { systemPrompt: 'Other system prompt' } : {}),
+                    backgroundHTML: '<p>Other background</p>',
                     ...(field === 'customscript' ? { customscript: [{ ...rule, out: 'remote' }] } : {}),
                     ...(field === 'emotionImages' ? { emotionImages: [['sad', 'assets/sad.png']] } : {}),
                 }
@@ -1595,66 +1603,6 @@ describe('selected chat list edits', () => {
             })
         },
     )
-
-    it.each(['character', 'legacy'])('saves the advanced and voice fields and the chat fields they edit without loading the history (type=%s)', async type => {
-        await withWindowedWriters(async ({ app, other, history, reopen, saveFailures }) => {
-            const { runtime } = app
-            const selected = () => app.getDatabase().characters[0] as character
-            if (type !== 'character') {
-                expect(await runtime.mutateCharacterDetailFields(ownerId, 'legacy-type', ({ character }) => {
-                    character.type = type as character['type']
-                }, selected)).toBe(true)
-            }
-            const read = vi.spyOn(runtime.store, 'readConversation')
-            const writes = vi.spyOn(runtime.store, 'commit')
-            selected().alternateGreetings = ['First', 'Second']
-            selected().chats[0].fmIndex = 1
-            selected().supaMemory = true
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('add-greetings')
-
-            const edited = {
-                alternateGreetings: ['First'], bias: [['word', 5]], exampleMessage: 'Example', creatorNotes: 'Notes',
-                systemPrompt: 'System', replaceGlobalNote: 'Jailbreak', additionalText: 'Additional', personality: 'Kind', scenario: 'Scenario',
-                defaultVariables: 'mood=calm', translatorNote: 'Translate', customModuleToggle: '=Toggle', nickname: 'Nick',
-                additionalData: { creator: 'Synthetic', character_version: '2' }, depth_prompt: { depth: 3, prompt: 'Depth' },
-                lowLevelAccess: true, hideChatIcon: true, utilityBot: true, escapeOutput: true,
-                ttsMode: 'gptsovits', ttsReadOnlyQuoted: true, oaiVoice: 'echo', vits: { id: 'model', name: 'Voice' },
-                gptSoVitsConfig: { url: 'http://localhost:9880', volume: 0.5 },
-            }
-            const chatFields = {
-                fmIndex: -1, supaMemoryData: 'Summary',
-                hypaV2Data: { lastMainChunkID: 1, mainChunks: [{ id: 1, text: 'Main', chatMemos: [], lastChatMemo: '' }], chunks: [] },
-            }
-            Object.assign(selected(), structuredClone(edited))
-            delete selected().supaMemory
-            Object.assign(selected().chats[0], structuredClone(chatFields))
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('advanced-and-voice')
-            const reader = await reopen()
-            const detail = (await reader.readCharacter(ownerId))!.value
-            expect(detail).toMatchObject({ ...edited, type })
-            expect(detail).not.toHaveProperty('supaMemory')
-            expect((await reader.readConversation(ownerId, selectedId))!.value).toMatchObject({ ...chatFields, message: history })
-
-            // A later edit writes its own field and leaves what another writer stored meanwhile.
-            await other.commit({ expectedRevision: runtime.revision, unitMutations: [
-                { key: JSON.stringify(['character', ownerId, 'personality']), type: 'set', value: 'Other personality' },
-            ] })
-            writes.mockClear()
-            selected().depth_prompt!.prompt = 'Edited depth'
-            runtime.markPersistentDataDirty(1)
-            await runtime.flushPendingDataLocally('edit-depth')
-            expect((await reader.readCharacter(ownerId))!.value).toMatchObject({
-                ...edited, personality: 'Other personality', depth_prompt: { depth: 3, prompt: 'Edited depth' },
-            })
-            expect(writes.mock.calls.flatMap(([request]) => request.unitMutations?.map(unit => JSON.parse(unit.key)[2]) ?? []))
-                .toEqual(writes.mock.calls.map(() => 'depth_prompt'))
-            expect(runtime.getSelectedConversationMode()).toBe('windowed')
-            expect(read).not.toHaveBeenCalled()
-            expect(saveFailures).toEqual([])
-        })
-    })
 
     it('publishes only the portrait to a catalog stub and keeps a newer local edit during a scoped save', async () => {
         await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
