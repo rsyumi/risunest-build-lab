@@ -9,6 +9,7 @@ export const languageChineseTraditional = {
         dataHealth: {
             upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
         },
+        pluginStartup: { notReady: '部分外掛程式尚未準備就緒，本次將不使用這些外掛程式。' },
         serverSync: { localStorageFull: '裝置儲存空間不足。請釋出空間後再試一次。' },
         boot: {
             title: '無法啟動 RisuNest',
@@ -68,6 +69,7 @@ export const languageChineseTraditional = {
     },
     "errors": {
         "toomuchtoken": "錯誤：最低所需 Token 數已超過最大上下文長度",
+        chatTooLong: '聊天內容過長，無法傳送訊息。請刪除較早的訊息，或在新聊天中重試。',
         "unknownModel": "錯誤：無法識別所選的模型",
         "httpError": "錯誤：請求發生錯誤：",
         "noData": "檔案格式錯誤或資料已損毀",

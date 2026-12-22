@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/process/mcp/googlesearchclient.ts": "64468a92ae6313ed1536fb56088292d7989c807b04aea9c7dbdc63be904f683a",
     "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
   },
   "node": "v24.12.0",
