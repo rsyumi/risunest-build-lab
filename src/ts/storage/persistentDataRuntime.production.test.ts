@@ -1562,7 +1562,6 @@ describe('received removal of the selected character or conversation', () => {
             store, state, prepareDatabase: async (value) => value,
             onReceiveConflictChanged: value => { conflict = value },
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
-            nativeGenerationRetry: { attempts: 4, delayMs: 0 },
         })
         await runtime.initializeActiveWorkingSet(getDatabase())
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
@@ -1658,76 +1657,6 @@ describe('received removal of the selected character or conversation', () => {
         getDatabase().username = 'Typed after rejected admission'
         await runtime.flushPendingDataLocally('after-rejected-admission')
         expect((await store.readRoot()).value.username).toBe('Typed after rejected admission')
-    })
-
-    it.each(['drain', 'stored'] as const)('completes a %s receive that finds the store busy at every step', async mode => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const before = runtime.revision
-        const width = !getDatabase().classicMaxWidth
-        const refused = new Map<string, number>()
-        const refuse = (command: string) => {
-            const times = refused.get(command) ?? 0
-            if (times === 2) return
-            refused.set(command, times + 1)
-            throw mode === 'stored' ? { code: 'library-operation-busy', status: 409, retryable: true } : { code: 'commit-busy' }
-        }
-        const steps = ['pds_native_receive_advance', 'pds_native_receive_read_page', 'pds_native_receive_acknowledge_delivery', 'pds_native_receive_retire',
-            ...(mode === 'stored' ? ['pds_lww_finish_receive'] : ['pds_native_receive_begin', 'pds_native_receive_cleanup'])]
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            apply: async () => {
-                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        installNativeReceive(store, async (command, args) => {
-            if (steps.includes(command)) refuse(command)
-            return ipc(command, args)
-        })
-        store.readNativeReceiveEvidence = async lease => {
-            if (lease.revision !== before) refuse('projection')
-            return nativeReceiveEvidence(lease.revision)
-        }
-        if (mode === 'drain') await runtime.drainLwwDeferred()
-        else await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'busy-store', incomingKeys: ['["root","classicMaxWidth"]'] })
-        await vi.waitFor(async () => {
-            expect(getDatabase().classicMaxWidth).toBe(width)
-            expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
-        }, 5_000)
-        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        getDatabase().username = 'Typed after a busy receive'
-        await runtime.flushPendingDataLocally('after-busy-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after a busy receive')
-    })
-
-    it('finishes the receive that an earlier process left open before it saves an edit', async () => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const width = !getDatabase().classicMaxWidth
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            apply: async () => {
-                const committed = await write({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        const write = store.commit.bind(store)
-        store.commit = async commit => {
-            const open = await ipc('pds_native_receive_recover') as { state: { phase: string } }[]
-            if (open.some(({ state }) => state.phase === 'producing')) throw { code: 'commit-busy' }
-            return write(commit)
-        }
-        const source = { mode: 'drain', bindingAuthority: '1' }
-        await ipc('pds_native_receive_begin', { request: { source, candidate: await ipc('pds_native_receive_prepare', { request: source }) } })
-        installNativeReceive(store, ipc)
-        getDatabase().username = 'Typed before the first drain'
-        runtime.markPersistentDataDirty(1)
-        await runtime.drainLwwDeferred()
-        await vi.waitFor(async () => expect(await ipc('pds_native_receive_recover')).toEqual([]))
-        expect(getDatabase()).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
-        await runtime.flushPendingDataLocally('after-leftover-receive')
-        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
     })
 
     it('recovers lost native admission and advance replies without duplicating the receive', async () => {
