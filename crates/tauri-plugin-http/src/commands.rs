@@ -181,23 +181,6 @@ fn attach_proxy(
     Ok(builder)
 }
 
-// RisuNest: a service account bearer and any response echo must stay out of network captures.
-fn vertex_capture_origin(url: &url::Url, method: &Method, headers: &HeaderMap) -> Option<String> {
-    if *method != Method::POST || url.scheme() != "https" || url.port().is_some() {
-        return None;
-    }
-    let host = url.host_str()?;
-    let regional = host.strip_suffix("-aiplatform.googleapis.com").is_some_and(|region| {
-        !region.is_empty() && region.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    });
-    if !regional && host != "aiplatform.googleapis.com" {
-        return None;
-    }
-    headers.get_all(header::AUTHORIZATION).iter().any(|value| {
-        value.as_bytes().get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"Bearer "))
-    }).then(|| url.origin().ascii_serialization())
-}
-
 /// Builds the redirect policy for the request.
 ///
 /// When `scope` is [`Some`], **every** hop is checked against it. Validating only the URL the
@@ -321,23 +304,7 @@ pub async fn fetch<R: Runtime>(
             }
 
             let scope = state.config.scope_redirects.then_some(scope);
-            let vertex = vertex_capture_origin(&url, &method, &headers);
-            let redirects = redirect_policy(scope, max_redirections);
-            builder = builder.redirect(if vertex.is_some() {
-                Policy::custom(move |attempt| {
-                    let target = attempt.url();
-                    // reqwest retains Authorization across a scheme change at the same host and port.
-                    if target.scheme() == "http" && attempt.previous().iter().all(|previous| {
-                        previous.host_str() == target.host_str()
-                            && previous.port_or_known_default() == target.port_or_known_default()
-                    }) {
-                        return attempt.error("Refusing to forward authorization over plaintext");
-                    }
-                    redirects.redirect(attempt)
-                })
-            } else {
-                redirects
-            });
+            builder = builder.redirect(redirect_policy(scope, max_redirections));
 
             if let Some(proxy_config) = proxy {
                 builder = attach_proxy(proxy_config, builder)?;
@@ -356,21 +323,10 @@ pub async fn fetch<R: Runtime>(
 
             request = request.headers(headers);
 
-            let fut = async move {
-                if let Some(origin) = vertex {
-                    let (client, request) = request.build_split();
-                    risunest_network_log::reqwest::execute_metadata(
-                        &client, request.map_err(map_request_error)?, "http-plugin", &origin,
-                    ).await.map_err(map_request_error)
-                } else {
-                    #[cfg(feature = "tracing")]
-                    tracing::trace!("{:?}", request);
-                    let response = request.send_logged("http-plugin").await.map_err(map_request_error)?;
-                    #[cfg(feature = "tracing")]
-                    tracing::trace!("{:?}", response);
-                    Ok(response)
-                }
-            };
+            #[cfg(feature = "tracing")]
+            tracing::trace!("{:?}", request);
+
+            let fut = async move { request.send_logged("http-plugin").await.map_err(map_request_error) };
 
             let mut resources_table = webview.resources_table();
             let rid = resources_table.add_request(Box::pin(fut));
@@ -506,13 +462,16 @@ pub async fn fetch_send<R: Runtime>(
         }
     };
 
+    #[cfg(feature = "tracing")]
+    tracing::trace!("{:?}", res);
+
     let status = res.status();
     let url = res.url().to_string();
     let mut headers = Vec::new();
     for (key, val) in res.headers().iter() {
         headers.push((
             key.as_str().into(),
-            String::from_utf8(val.as_bytes().to_vec())?,
+            header_text(val),
         ));
     }
 
@@ -526,6 +485,15 @@ pub async fn fetch_send<R: Runtime>(
         url,
         rid,
     })
+}
+
+/// The page builds a `Headers` from these, which holds characters up to U+00FF only. Any other value is passed one
+/// character per byte, as a browser reads it, so it does not fail the response.
+fn header_text(value: &HeaderValue) -> String {
+    std::str::from_utf8(value.as_bytes())
+        .ok()
+        .filter(|text| text.chars().all(|character| character <= '\u{ff}'))
+        .map_or_else(|| value.as_bytes().iter().copied().map(char::from).collect(), str::to_owned)
 }
 
 #[command]
@@ -691,28 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn only_authenticated_vertex_calls_limit_capture_to_the_public_origin() {
-        let capture = |origin: &str, method: Method, auth: &str| {
-            let url = format!("{origin}/v1/projects/synthetic/models/example:generateContent").parse().unwrap();
-            let headers = request_headers(vec![("Authorization".into(), auth.into())], &method, true).unwrap();
-            vertex_capture_origin(&url, &method, &headers)
-        };
-        let bearer = "Bearer synthetic";
-        for origin in ["https://aiplatform.googleapis.com", "https://us-central1-aiplatform.googleapis.com"] {
-            assert_eq!(capture(origin, Method::POST, bearer).as_deref(), Some(origin));
-            assert_eq!(capture(origin, Method::GET, bearer), None);
-            assert_eq!(capture(origin, Method::POST, "Basic synthetic"), None);
-        }
-        for origin in [
-            "https://generativelanguage.googleapis.com", "https://aiplatform.googleapis.com.example",
-            "https://other.us-west1-aiplatform.googleapis.com", "https://-aiplatform.googleapis.com",
-            "https://aiplatform.googleapis.com:8443", "http://aiplatform.googleapis.com",
-        ] {
-            assert_eq!(capture(origin, Method::POST, bearer), None);
-        }
-    }
-
-    #[test]
     fn redirect_outside_of_scope_is_denied() {
         let port = spawn_server();
 
@@ -826,6 +772,23 @@ mod risunest_request_body_tests {
     fn a_request_with_both_bodies_is_rejected() {
         let error = request_body(Some(vec![1]), Some("a".into())).unwrap_err();
         assert!(matches!(error, Error::ConflictingBody));
+    }
+}
+
+#[cfg(test)]
+mod risunest_response_header_tests {
+    use super::*;
+
+    #[test]
+    fn every_response_header_value_reaches_the_page_as_characters_it_can_hold() {
+        for (bytes, expected) in [
+            (&b"text/plain; charset=utf-8"[..], "text/plain; charset=utf-8"),
+            ("caf\u{e9}".as_bytes(), "caf\u{e9}"),
+            (b"caf\xe9", "caf\u{e9}"),
+            ("\u{d55c}".as_bytes(), "\u{ed}\u{95}\u{9c}"),
+        ] {
+            assert_eq!(header_text(&HeaderValue::from_bytes(bytes).unwrap()), expected);
+        }
     }
 }
 
