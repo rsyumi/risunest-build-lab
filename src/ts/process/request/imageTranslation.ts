@@ -79,6 +79,8 @@ export function buildImageTranslationRequest(mode: 'auto' | 'manual', prompt: st
             }],
         }],
         bias: {},
-        schema: JSON.stringify(schema)
+        schema: JSON.stringify(schema),
+        // The stored extraction key belongs to the stored schema. The caller reads this reply as a whole.
+        extractJson: '',
     }
 }
