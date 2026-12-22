@@ -11,7 +11,7 @@ import { type NativePluginHost, startPump } from './nativePluginHostPump'
 
 export { runBodyIntercepters } from './nativePluginHostCalls'
 export { captureNativePreviewHooks, serveNativePreview } from './nativePluginHostPreview'
-export { endNativeInputHost, startNativeAuxHost, startNativeInputHost } from './nativePluginHostAux'
+export { endNativeInputHost, startNativeAuxHost, startNativeInputHost, startNativeInteractionHost } from './nativePluginHostAux'
 
 interface NativeInferenceHost extends NativePluginHost {
     release(): Promise<void>
@@ -105,16 +105,11 @@ export function startNativeInferenceHost(
     }
 }
 
-/**
- * An emotion or image view has its own port after the send's hosts have closed. It serves the plugins of the view's
- * request with `preparingProviders`, and a MiniLM search without.
- */
-export function startNativeEmotionHost(ticket: NativeGenerationTicket, assertCurrent: () => void,
-    preparingProviders?: NativePluginHostOptions['preparingProviders']): NativePluginHost {
-    const send: HostSend = request => nativeGenerationHostExchange({ ticket, ...request, emotion: true })
-    return startPump(JSON.stringify([ticket.epoch, ticket.sequence, 'emotion']), send, undefined,
-        preparingProviders ? undefined : { localEmbedding: true, localSummary: undefined, assertCurrent },
-        preparingProviders && { preparingProviders, async beforePlugin() { assertCurrent() } })
+/** An emotion search has its own port after the preparation host has closed. */
+export function startNativeEmotionHost(ticket: NativeGenerationTicket, assertCurrent: () => void): NativePluginHost {
+    return startPump(JSON.stringify([ticket.epoch, ticket.sequence, 'emotion']),
+        request => nativeGenerationHostExchange({ ticket, ...request, emotion: true }), undefined,
+        { localEmbedding: true, localSummary: undefined, assertCurrent })
 }
 
 function startHost(

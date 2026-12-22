@@ -323,6 +323,12 @@ fn a_text_whose_page_loads_again_while_it_runs_does_not_wait_for_an_answer() {
     });
 }
 
+/// The first step of a text display, as the command answers it.
+pub(crate) fn display_text(sessions: &RenderDisplaySessions, store: &StoreAccess, request: Json) -> Json {
+    let request: TextDisplayRequest = serde_json::from_value(request).unwrap();
+    serde_json::to_value(display::start(sessions, store, &request).map_err(TextFailure::from).unwrap()).unwrap()
+}
+
 fn run_lore(store: &mut PersistentStore, target: Json, counted: Json, draws: Vec<f64>) -> Result<TextLoreReply, TextFailure> {
     let request: TextLoreRequest = serde_json::from_value(json!({"target": target, "host": host(), "counted": counted})).unwrap();
     attempt(request.target.revision.is_some(), |budget| lore::run(store, &request, Tape::new(draws.clone()), budget))

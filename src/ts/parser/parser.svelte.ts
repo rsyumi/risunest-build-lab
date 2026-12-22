@@ -1012,7 +1012,7 @@ async function parseMarkdownForDisplay(
     let nativeHistory = !!renderContext.scriptContext?.parserContext.displayHistory
     const displayScripts: NativeDisplayHost['scripts'] = async (text, nativeDisplay) => {
         if (nativeHistory && !nativeDisplay) return text
-        if (!renderContext.scriptContext) renderContext.onLiveScripts?.()
+        if (!renderContext.scriptContext || nativeDisplay?.history.pass === 'ordered') renderContext.onLiveScripts?.()
         return (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
             captureContext: renderContext.scriptContext,
             cache: renderContext.scriptContext || native?.kind === 'declined' ? 'bypass' : 'normal',

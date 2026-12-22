@@ -98,7 +98,6 @@ const emptyParticipation: NativePluginParticipation = {
     settled: true,
     editProcess: 0,
     editOutput: 0,
-    editDisplay: 0,
     replacerBeforeRequest: 0,
     replacerAfterRequest: 0,
     chatOutput: 0,
@@ -175,12 +174,12 @@ describe('native plugin participation capture', () => {
 
         api.addRisuScriptHandler('display', hook)
         api.addRisuScriptHandler('input', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1 })
+        expect(report()).toEqual(emptyParticipation)
 
         api.addRisuScriptHandler('process', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1, editProcess: 1 })
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1 })
         api.addRisuScriptHandler('output', hook)
-        expect(report()).toEqual({ ...emptyParticipation, editDisplay: 1, editProcess: 1, editOutput: 1 })
+        expect(report()).toEqual({ ...emptyParticipation, editProcess: 1, editOutput: 1 })
         api.removeRisuScriptHandler('process', hook)
         api.removeRisuScriptHandler('output', hook)
         api.removeRisuScriptHandler('display', hook)
@@ -272,12 +271,6 @@ describe('native plugin participation capture', () => {
             expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
-            // An emotion or image request can use a plugin that neither the reply nor a summary selects.
-            db.seperateModels = { ...models, memory: 'ollama-hosted', emotion: model.id }
-            db.fallbackModels = { ...fallbackModels, model: ['ollama-hosted'], emotion: ['', 'pluginmodel:::missing'] }
-            expect(scripts()?.viewProviders, 'view providers').toEqual([alpha, { name: 'missing', registered: false }, beta])
-            expect(captureNativeHost(undefined, 'send').plugins?.viewProviders).toBeUndefined()
-            db.seperateModels = models
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id

@@ -29,6 +29,8 @@ mod emotion;
 
 #[path = "plugin_provider_tests.rs"]
 mod plugin_provider;
+#[path = "live_display_tests.rs"]
+mod live_display;
 
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
@@ -365,6 +367,7 @@ fn effect_keys() -> Vec<String> {
     vec![r#"["root","statics"]"#.into(), r#"["character","character","lastInteraction"]"#.into(),
         r#"["conversation","character","conversation","scriptstate"]"#.into(),
         r#"["conversation","character","conversation","note"]"#.into(),
+        r#"["conversation","character","conversation","authorNotePreset"]"#.into(),
         r#"["conversation","character","conversation","lastMemory"]"#.into()]
 }
 
@@ -2316,10 +2319,8 @@ async fn the_reservation_host_carries_the_plugin_report() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }] }), None);
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let mut request = harness.reserve_request();
-    request["host"] = host.clone();
-    let error = harness.reserve_request_value(request).await.unwrap_err();
-    assert!(error.to_string().contains("invalid:plugins"), "{error}");
+    let refusal = json!({ "unsupported": "plugins" });
+    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
     host["plugins"] = json!({ "settled": false, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
         "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 });
     assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), json!({ "unsupported": "plugins.starting" }));
@@ -2331,34 +2332,24 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_live_display_callbacks_decline_an_ordinary_stream() {
+async fn display_listeners_leave_an_ordinary_send_native() {
     let body = reply(json!("Synthetic stream reply.")) + "\n";
-    for (streaming, deferred, recovered, plugin, lua, refusal) in [
-        (true, false, false, 1, None, Some("plugins.editDisplay")),
-        (true, false, false, 0, Some("listenEdit('editDisplay', function(id, value) return value end)"), Some("lua-display")),
-        (true, false, false, 0, Some("editDisplayFuncs[1] = function(id, value) return value end"), Some("lua-display")),
-        (true, false, false, 0, Some("listenEdit('editInput', function(id, value) return value end)"), None),
-        (false, false, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
-        (true, false, true, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
-        (true, true, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+    for (streaming, deferred, code) in [
+        (true, false, "listenEdit('editDisplay', function(id, value) return value end)"),
+        (true, false, "editDisplayFuncs[1] = function(id, value) return value end"),
+        (true, false, "listenEdit('editInput', function(id, value) return value end)"),
+        (false, false, "listenEdit('editDisplay', function(id, value) return value end)"),
+        (true, true, "listenEdit('editDisplay', function(id, value) return value end)"),
     ] {
         let server = serve("200 OK", &body, true).await;
-        let character = lua.map_or_else(|| json!({}), |code| json!({"triggerscript":[
+        let character = json!({"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
-        ]}));
+        ]});
         let harness = setup_character(&server.origin, json!({"useStreaming":streaming,"streamingDeferDisplayProcessing":deferred}), None, character);
-        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"displayRecovery":recovered,
-            "plugins":{"settled":true,"editProcess":0,"editOutput":0,"editDisplay":plugin,"replacerBeforeRequest":0,
-                "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
         let revision = harness.revision();
-        let reserved = harness.reservation_with_host(host).await;
+        let reserved = harness.reservation_with_host(page_host(false)).await;
         assert_eq!(harness.revision(), revision);
         assert_eq!(server.requests(), 0);
-        if let Some(unsupported) = refusal {
-            assert_eq!(reserved, Reservation::Unsupported { unsupported: unsupported.into() });
-            assert!(harness.active().await.is_empty());
-            continue;
-        }
         let Reservation::Ticket { ticket, .. } = reserved else { panic!("expected reservation: {reserved:?}"); };
         if !deferred {
             commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
@@ -2391,7 +2382,7 @@ async fn only_live_display_callbacks_decline_an_ordinary_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_module_display_runs_only_on_stored_rows() {
+async fn selected_module_display_leaves_the_stored_reply() {
     use crate::render_display_regex::tests::{on_stack, stored_module_display};
     use Delivery::*;
     #[derive(Clone, Copy, Debug)]
@@ -2415,15 +2406,8 @@ async fn selected_module_display_runs_only_on_stored_rows() {
         let harness = setup(&server.origin, root, continuing.then(|| capture["messages"].clone()));
         let mut request = harness.reserve_request();
         request["host"] = page_host(false);
-        request["host"]["displayRecovery"] = json!(recovery);
         if continuing { request["intent"] = json!({"kind":"continue"}); }
         let reservation = harness.reserve_request_value(request).await.unwrap();
-        if matches!(delivery, Live) {
-            assert_eq!(reservation, Reservation::Unsupported { unsupported: "lua-display".into() });
-            assert!(harness.active().await.is_empty());
-            assert_eq!(server.requests(), 0);
-            continue;
-        }
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{delivery:?}: {reservation:?}"); };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
@@ -3336,6 +3320,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     for (settings, host, reason) in [
         (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
         (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
+        (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
         let harness = setup_character(&server.origin, settings, None, card.clone());
         let revision = harness.revision();
@@ -3343,8 +3328,6 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert!(harness.active().await.is_empty());
         assert_eq!(harness.revision(), revision);
     }
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
-    assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
@@ -5617,7 +5600,8 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use risunest_ir::{stage::Effect, Budget, Limits, Text, Value as Ir};
     // A variable receipt names the variables and session metadata units it may have written.
     let variable_keys = [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#];
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
+        r#"["conversation","character","conversation","lastMemory"]"#];
     for written in [false, true] {
         for (disposition, memory) in [("issued", Some("Synthetic proof memory.")), ("issued", None),
             ("failed", None), ("cancelled", Some("Synthetic proof memory."))] {

@@ -461,6 +461,13 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     }
 }
 
+/// The model request of a script the user started. The send's Stop does not reach it.
+pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
+    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost) -> Result<HostReply, OwnerError> {
+    let port = port.filter(|_| config.plan.needs_plugin_port());
+    aux_call(request, config, None, transport, operation, None, None, port, Some(host), None).await
+}
+
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
 
 pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,

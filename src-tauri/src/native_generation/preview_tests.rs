@@ -749,7 +749,7 @@ async fn streaming_previews_skip_display_listeners() {
         "type": "triggerlua", "code": "listenEdit('editDisplay', function(id, value) return 'display only' end)"
     }] }]);
     let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
-        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "editDisplay": 1, "replacerBeforeRequest": 0,
+        "plugins": { "settled": true, "editProcess": 0, "editOutput": 0, "replacerBeforeRequest": 0,
             "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 } });
     let harness = setup(&root, &preset, &character);
     let before = harness.stored().await;
@@ -950,8 +950,8 @@ async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation
     let harness = setup(&root, &preset, &character);
     let before = harness.stored().await;
     for kind in ["prompt", "body"] {
-        let error = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.unwrap_err();
-        assert!(error.to_string().contains("invalid:plugins"), "{kind}: {error}");
+        let refused = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.unwrap();
+        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins" }), "{kind}");
     }
     assert_eq!(harness.stored().await, before);
 }
