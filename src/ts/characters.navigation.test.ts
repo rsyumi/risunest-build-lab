@@ -1224,6 +1224,7 @@ describe('chat list operations', () => {
                 }
                 return { revision: ++revision }
             }),
+            queryConversations: async () => ({ revision, items: [...stored.keys()].map((id) => ({ id })) }),
             readConversation: vi.fn(async (_characterId: string, id: string) => {
                 const chat = stored.get(id)
                 return chat ? { revision, value: cloneConversationByMessage(chat as any) } : null
