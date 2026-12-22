@@ -50,7 +50,8 @@ async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
         let library = store.library_identity()?;
         let status = store.generation_status(&ticket)?;
         if status.phase.terminal() || status.preparation_ready { return Ok(HostExchange::Closed); }
-        let compiled = bans.map(|names| { let patterns = aux_request::BannedScripts::from_names(&names); (names, patterns) });
+        let compiled = bans.map(|names| aux_request::BannedScripts::from_names(&names).map(|patterns| (names, patterns)))
+            .transpose().map_err(|_| invalid("banCharacterset"))?;
         #[cfg(test)]
         super::commands_tests::ban_edit_pause(&ticket);
         let mut registry = registry();

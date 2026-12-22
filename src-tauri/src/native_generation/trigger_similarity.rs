@@ -12,7 +12,7 @@ use super::{
     rng::{Dependency, DependencyCut},
 };
 use crate::{native_script::lua_thread::HostAnswer, persistent_store::commands::hypa::native_cache::NativeCache};
-use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step, TriggerRequest}, Budget, Charge, OwnedVec, Text, Value as Ir};
+use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step}, Budget, Charge, OwnedVec, Text, Value as Ir};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput};
 use risunest_triggers::{input::TriggerInput, runner::SimilaritySearch};
 use serde_json::{json, Value};
@@ -26,9 +26,9 @@ fn decline() -> StageError { StageError::Unsupported(Cow::Borrowed("memory-local
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
 /// A local search requires the page's embedding host.
-pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, request: &TriggerRequest, budget: &Budget)
+pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, budget: &Budget)
     -> Result<Option<Model>, StageError> {
-    if !risunest_triggers::runner::reaches_similarity(trigger, request, budget).map_err(super::triggers::route_error)? { return Ok(None); }
+    if !super::triggers::reaches_similarity(trigger, budget)? { return Ok(None); }
     model(snapshot, db).map(Some)
 }
 
@@ -67,7 +67,7 @@ pub(super) fn may_search(snapshot: &PreparationSnapshot, embedded: Option<&Value
 /// The search the start trigger stage holds, or `None` when the stored triggers reach none.
 pub(super) fn stage(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, cut: DependencyCut,
     cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<Option<Box<dyn SimilaritySearch + Send>>, StageError> {
-    let Some(model) = admit(snapshot, db, trigger, &super::triggers::start(), budget)? else { return Ok(None); };
+    let Some(model) = admit(snapshot, db, trigger, budget)? else { return Ok(None); };
     Ok(Some(Box::new(Search::capture(db, model, cut, cache, budget)?)))
 }
 

@@ -1,7 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri, isTauriDesktop } from 'src/ts/platform'
 import { getNativeOllamaGeneration } from 'src/ts/storage/deviceSettings'
-import type { TextGenerationConfig } from '@huggingface/transformers'
 import type { MCPClient, MCPTool, RPCToolCallContent } from './mcplib'
 
 type ServerInfo = MCPClient['serverInfo']
@@ -25,8 +24,6 @@ type PageRequest =
     | { kind: 'loadRefresh', id: number, entry: string }
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
     | { kind: 'unhandled', id: number, error: string }
-    | { kind: 'tokenizeLocal', id: number, model: string, text: string }
-    | { kind: 'generateLocal', id: number, model: string, prompt: string, config: TextGenerationConfig }
 
 type PageBatch = { state: 'requests', requests: PageRequest[], through: number } | { state: 'idle' } | { state: 'closed' }
 
@@ -96,16 +93,6 @@ async function pageIpc<T>(page: PageSession, command: 'native_mcp_page_next' | '
         try { return await invoke<T>(command, { consumer, ...args }) } catch {
             await new Promise(resolve => setTimeout(resolve, PAGE_RETRY_MS))
         }
-    }
-}
-
-/** What a Hugging Face model that runs in this page returned or threw. */
-async function runLocalModel(run: (models: typeof import('../transformers')) => Promise<unknown>): Promise<string> {
-    try {
-        return JSON.stringify({ value: await run(await import('../transformers')) })
-    } catch (error) {
-        console.error('Local model failed', error)
-        return JSON.stringify({ error: error instanceof Error ? error.message : String(error) })
     }
 }
 
@@ -183,11 +170,6 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
         case 'unhandled':
             void Promise.reject(thrown(request.error))
             return
-        case 'tokenizeLocal':
-            return answer(await runLocalModel(models => models.tokenizeTransformers(request.text, request.model)))
-        case 'generateLocal':
-            return answer(await runLocalModel(async models =>
-                (await models.runTransformers(request.prompt, request.model, request.config)).generated_text ?? ''))
     }
 }
 
@@ -209,10 +191,7 @@ async function pumpPage(): Promise<void> {
     }
 }
 
-/**
- * Serves the browser, input prompts, Google Search settings and refresh records the native MCP clients ask this page for, and the
- * Hugging Face models that run in it.
- */
+/** Serves the browser, input prompts, Google Search settings and refresh records the native MCP clients ask this page for. */
 export function serveNativeMcpPage(): void {
     serving ??= pumpPage()
         .catch(error => console.error('MCP: page requests stopped', error))
