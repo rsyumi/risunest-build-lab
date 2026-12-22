@@ -4,8 +4,7 @@ import { attachHistoryWindow } from './historyWindowIndex'
 import { replaceArrayRange } from '../arrayRange'
 import { safeStructuredClone } from '../safeStructuredClone'
 import {
-    captureConversationMetadata,
-    conversationMetadataEqual,
+    cloneConversationMetadata,
     type ActiveConversationSession,
 } from '../storage/activeConversationSession'
 import type {
@@ -14,7 +13,7 @@ import type {
 } from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
 import { followRanges, resolveFollowEdits } from '../storage/messageFollowEdits'
-import { captureVariables, draftVariables, variableEdits, variableMap, writeVariables } from '../storage/selectedConversationLifecycle'
+import { cloneConversationMetadata as cloneMetadataFields } from '../storage/selectedConversationLifecycle'
 
 type ConversationFields = Omit<Chat, 'message'>
 
@@ -53,7 +52,7 @@ export interface HistoryWindowController extends WindowedConversationMutationCon
 export function conversationFieldsOf(conversation: Chat | ConversationFields): ConversationFields {
     const fields: Record<string, unknown> = {}
     for (const key of Object.keys(conversation)) {
-        if (key !== 'message') fields[key] = key === 'scriptstate' ? captureVariables(conversation) : (conversation as unknown as Record<string, unknown>)[key]
+        if (key !== 'message') fields[key] = (conversation as unknown as Record<string, unknown>)[key]
     }
     return fields as ConversationFields
 }
@@ -152,9 +151,9 @@ export function captureSessionHistoryWindowController(
                 expectedVersion,
                 expectedMetadata,
                 // Unchanged metadata is passed as the baseline itself, so it is not copied.
-                metadata: conversationMetadataEqual(expectedMetadata, conversationFieldsOf(chat))
+                metadata: isEqual(conversationFieldsOf(chat), expectedMetadata)
                     ? expectedMetadata
-                    : captureConversationMetadata(chat),
+                    : cloneConversationMetadata(chat),
                 ...(deleteCount === 0 && detached.length === 0
                     ? {}
                     : {
@@ -180,9 +179,9 @@ export function captureSessionHistoryWindowController(
             session.applyOperation({
                 expectedVersion: session.version,
                 expectedMetadata,
-                metadata: conversationMetadataEqual(expectedMetadata, conversationFieldsOf(chat))
+                metadata: isEqual(conversationFieldsOf(chat), expectedMetadata)
                     ? expectedMetadata
-                    : captureConversationMetadata(chat),
+                    : cloneConversationMetadata(chat),
                 ranges: followRanges(
                     live,
                     resolveFollowEdits(started, live, edits, startIndex),
@@ -247,17 +246,6 @@ function mergeLiveMetadata(chat: Chat, baseline: ConversationFields, live: Conve
     const changed: string[] = []
     for (const key of new Set([...Object.keys(fields), ...Object.keys(base), ...Object.keys(current)])) {
         if (key === 'message') continue
-        if (key === 'scriptstate' && variableMap(fields[key]) && variableMap(current[key])) {
-            const previous = variableMap(base[key]) ? base[key] : {}
-            const own = variableEdits(previous, fields[key])
-            const concurrent = variableEdits(previous, current[key])
-            if (!concurrent.set.length && !concurrent.delete.length && !own.set.length && !own.delete.length && variableMap(base[key])) continue
-            const merged = draftVariables(current[key])
-            writeVariables(merged, own)
-            fields[key] = merged
-            changed.push(key)
-            continue
-        }
         const windowChanged = !isEqual(fields[key], base[key])
         if (!windowChanged && isEqual(current[key], base[key])) continue
         changed.push(key)
@@ -273,7 +261,7 @@ function updateBaseline(baseline: ConversationFields, chat: Chat, keys: readonly
     const base = baseline as Record<string, unknown>
     const fields = chat as unknown as Record<string, unknown>
     for (const key of keys) {
-        if (Object.hasOwn(fields, key)) base[key] = key === 'scriptstate' ? captureVariables(chat) : safeStructuredClone(fields[key])
+        if (Object.hasOwn(fields, key)) base[key] = safeStructuredClone(fields[key])
         else delete base[key]
     }
 }
@@ -293,7 +281,7 @@ export function createHistoryWindowController(
     let released = false
     let lost = false
     let mutationVersion = 0
-    const baseline = captureConversationMetadata(chat) as ConversationFields
+    const baseline = cloneMetadataFields(chat)
     const resolve = (): WindowedConversationMutationController | null => {
         if (released) return null
         if (backend?.isCurrent()) return backend

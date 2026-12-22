@@ -4564,7 +4564,7 @@ dependencies = [
 
 [[package]]
 name = "risunest"
-version = "1.6.0"
+version = "1.5.0"
 dependencies = [
  "aes",
  "async-compression",
@@ -4610,7 +4610,6 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "risunest-cbs-experimental",
- "risunest-data-location",
  "risunest-external-storage-format",
  "risunest-formats",
  "risunest-ir",
@@ -4688,13 +4687,6 @@ dependencies = [
  "risunest-records",
  "ryu-js",
  "serde",
-]
-
-[[package]]
-name = "risunest-data-location"
-version = "0.1.0"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -456,9 +456,12 @@ pub(super) fn reconstruct_record_with_owner_objects(
     let locator = decode_logical_record_key(record_key).map_err(codec_error)?;
     let envelope = match locator {
         LogicalRecordLocator::Root => {
-            let raw = super::query::root_text(connection, pds_generation)?.ok_or_else(|| StoreError::Validation {
-                message: "root record source is missing".to_owned(),
-            })?;
+            let raw = required_text(
+                connection,
+                "SELECT value FROM root WHERE generation = ?1",
+                params![pds_generation],
+                "root record source is missing",
+            )?;
             let mut value: Value = serde_json::from_str(&raw)?;
             if let Some(root) = value.as_object_mut() { root.shift_remove("account"); }
             let mut owner_heads = resolve_owner_heads_with_sizes(
@@ -481,16 +484,15 @@ pub(super) fn reconstruct_record_with_owner_objects(
             }
         }
         LogicalRecordLocator::Preset { preset_id } => {
-            let configured_index: i64 = connection
+            let (configured_index, raw): (i64, String) = connection
                 .query_row(
-                    "SELECT configured_index FROM bot_presets
+                    "SELECT configured_index, value FROM bot_presets
                      WHERE generation = ?1 AND preset_id = ?2",
                     params![pds_generation, preset_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
                 .ok_or_else(|| missing_source("preset"))?;
-            let raw = super::query::record_body(connection, pds_generation, super::query::preset_owner(&preset_id))?;
             LogicalRecordEnvelope::Preset {
                 configured_index: nonnegative_u64(configured_index, "preset configured index")?,
                 value: serde_json::from_str(&raw)?,
@@ -522,11 +524,12 @@ pub(super) fn reconstruct_record_with_owner_objects(
                 String,
                 Option<String>,
                 Option<i64>,
+                String,
                 Option<String>,
             ) = connection
                 .query_row(
                     "SELECT configured_index, recent_at, trashed, name, image, type,
-                            creator_notes, trash_time, archived_object
+                            creator_notes, trash_time, detail, archived_object
                      FROM characters
                      WHERE generation = ?1 AND character_id = ?2",
                     params![pds_generation, character_id],
@@ -541,6 +544,7 @@ pub(super) fn reconstruct_record_with_owner_objects(
                             row.get(6)?,
                             row.get(7)?,
                             row.get(8)?,
+                            row.get(9)?,
                         ))
                     },
                 )
@@ -555,6 +559,7 @@ pub(super) fn reconstruct_record_with_owner_objects(
                 character_type,
                 creator_notes,
                 trash_time,
+                raw,
                 archived_object,
             ) = row;
             if let Some(archived_object) = archived_object {
@@ -594,7 +599,6 @@ pub(super) fn reconstruct_record_with_owner_objects(
                 .map_err(codec_error)?
                 .bytes);
             }
-            let raw = super::query::record_body(connection, pds_generation, super::query::character_owner(&character_id))?;
             let mut detail: Value = serde_json::from_str(&raw)?;
             let mut owner_heads = resolve_owner_heads_with_sizes(
                 connection,
@@ -620,20 +624,15 @@ pub(super) fn reconstruct_record_with_owner_objects(
             character_id,
             conversation_id,
         } => {
-            let (configured_index, recent_at): (i64, i64) = connection
+            let (configured_index, recent_at, raw): (i64, i64, String) = connection
                 .query_row(
-                    "SELECT configured_index, recent_at FROM conversations
+                    "SELECT configured_index, recent_at, detail FROM conversations
                      WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3",
                     params![pds_generation, character_id, conversation_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?
                 .ok_or_else(|| missing_source("conversation"))?;
-            let raw = super::query::record_body(
-                connection,
-                pds_generation,
-                super::query::conversation_owner(&character_id, &conversation_id),
-            )?;
             LogicalRecordEnvelope::Conversation {
                 configured_index: nonnegative_u64(
                     configured_index,
@@ -718,6 +717,20 @@ pub(super) fn reconstruct_asset_alias(
             metadata,
         }
     })
+}
+
+pub(super) fn required_text(
+    connection: &Connection,
+    sql: &str,
+    parameters: impl rusqlite::Params,
+    message: &str,
+) -> StoreResult<String> {
+    connection
+        .query_row(sql, parameters, |row| row.get(0))
+        .optional()?
+        .ok_or_else(|| StoreError::Validation {
+            message: message.to_owned(),
+        })
 }
 
 pub(super) fn verify_object_bytes(bytes: &[u8], hash: &str, size: u64) -> StoreResult<()> {

@@ -1,11 +1,9 @@
 import { get } from 'svelte/store'
 import type { character } from '../storage/database.svelte'
-import { activeCharacterIds, characterSlot, placeCharacter, repairCharacterOrder, trashCharacterFromOrder, type OrderPlacement, type OrderSlot } from '../storage/characterOrderMutation'
+import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from '../storage/characterOrderMutation'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
-import { orderPlacement } from './risunestOrderArguments'
 import { validatePluginCompleteCharacter } from './pluginDatabaseAccess'
 import {
-    checkKnownKeys,
     isPlainJsonObject,
     normalizeTarget,
     runDatabaseWrite,
@@ -15,27 +13,32 @@ import {
 
 // Characters by ID: create, move to trash, restore.
 
-type ChangeFailure = Exclude<RisunestWriteResult, { status: 'applied' } | { status: 'denied' }>
-type TrashResult = { status: 'applied'; from: OrderSlot } | ChangeFailure
-type RestoreResult = { status: 'applied'; at: OrderSlot } | ChangeFailure
+/** What a trash or restore did. `archived` and `busy` changed nothing. */
+export type RisunestCharacterChange = 'applied' | 'not-found' | 'archived' | 'busy'
 
 export interface RisunestCharacterStore {
     /** The blank character the app creates from scratch, with a new ID. */
     createBlankCharacter(): Promise<character>
     /** Throws the message of the complete-character check `setDatabase` applies. */
     validateCharacter(value: unknown): Promise<void>
-    addCharacter(value: character, to: OrderPlacement): Promise<OrderSlot>
-    trashCharacter(id: string): Promise<TrashResult>
-    restoreCharacter(id: string, to: OrderPlacement): Promise<RestoreResult>
+    /** Stores a new character at the end of the sidebar order without opening it. */
+    addCharacter(value: character): Promise<void>
+    trashCharacter(id: string): Promise<RisunestCharacterChange>
+    restoreCharacter(id: string): Promise<RisunestCharacterChange>
 }
 
 export type RisunestCreateCharacterResult =
-    | { status: 'applied'; id: string; at: OrderSlot }
+    | { status: 'applied'; id: string }
     | { status: 'denied' }
     | { status: 'rejected'; reason: string }
 
 // The host assigns the ID, and a plugin creates neither a group nor a trashed character.
 const hostOwnedFields = new Set(['chaId', 'type', 'trashTime', '__proto__', 'prototype', 'constructor'])
+
+function changeResult(change: RisunestCharacterChange): RisunestWriteResult {
+    if (change === 'applied' || change === 'not-found') return { status: change }
+    return { status: 'rejected', reason: change }
+}
 
 export function createRisunestCharacterAccessCore(
     context: Pick<RisunestHostContext, 'hasDatabaseWritePermission' | 'lifetimeSignal'>,
@@ -43,8 +46,10 @@ export function createRisunestCharacterAccessCore(
 ) {
     return {
         async createCharacter(input?: unknown): Promise<RisunestCreateCharacterResult> {
-            checkKnownKeys(input, ['fields', 'to'])
-            const to = 'to' in input ? orderPlacement(input.to) : {}
+            if (!isPlainJsonObject(input)) throw new TypeError('input must be an object')
+            for (const key of Object.keys(input)) {
+                if (key !== 'fields') throw new TypeError(`Unknown input key: ${key}`)
+            }
             if (input.fields !== undefined && !isPlainJsonObject(input.fields)) {
                 throw new TypeError('fields must be an object')
             }
@@ -61,19 +66,17 @@ export function createRisunestCharacterAccessCore(
                 return { status: 'rejected', reason: error instanceof Error ? error.message : String(error) }
             }
             return runDatabaseWrite(context, async () => {
-                const at = await store.addCharacter(candidate, to)
-                return { status: 'applied' as const, id: candidate.chaId, at }
+                await store.addCharacter(candidate)
+                return { status: 'applied' as const, id: candidate.chaId }
             })
         },
-        async trashCharacter(target?: unknown) {
+        async trashCharacter(target?: unknown): Promise<RisunestWriteResult> {
             const { id } = normalizeTarget(target)
-            return runDatabaseWrite(context, () => store.trashCharacter(id))
+            return runDatabaseWrite(context, async () => changeResult(await store.trashCharacter(id)))
         },
-        async restoreCharacter(target?: unknown, options: unknown = {}) {
+        async restoreCharacter(target?: unknown): Promise<RisunestWriteResult> {
             const { id } = normalizeTarget(target)
-            checkKnownKeys(options, ['to'])
-            const to = 'to' in options ? orderPlacement(options.to) : {}
-            return runDatabaseWrite(context, () => store.restoreCharacter(id, to))
+            return runDatabaseWrite(context, async () => changeResult(await store.restoreCharacter(id)))
         },
     }
 }
@@ -86,7 +89,7 @@ async function appModules() {
     const characters = await import('../characters')
     const resident = (id: string) => stores.DBState.db.characters.find((value) => value.chaId === id)
     const isOpen = (id: string) => stores.DBState.db.characters[get(stores.selectedCharID)]?.chaId === id
-    return { runtime, catalog, characters, resident, isOpen, database: () => stores.DBState.db }
+    return { runtime, catalog, characters, resident, isOpen }
 }
 
 // Trash and restore decide from the working copy before their commit is queued, so they run one
@@ -105,50 +108,36 @@ const productionCharacterStore: RisunestCharacterStore = {
     async validateCharacter(value) {
         validatePluginCompleteCharacter(value)
     },
-    async addCharacter(value, to) {
-        const { runtime, characters } = await appModules()
-        await runtime.flushPendingDataLocally('plugin-character-create')
-        return characters.commitDetachedCharacterAt(value, 'create-character', to)
+    async addCharacter(value) {
+        await (await appModules()).characters.commitDetachedCharacter(value, 'create-character')
     },
-    trashCharacter: (id) => inOrder(async (): Promise<TrashResult> => {
-        const { runtime, catalog, characters, resident, isOpen, database } = await appModules()
+    trashCharacter: (id) => inOrder(async () => {
+        const { runtime, catalog, characters, resident, isOpen } = await appModules()
         const current = resident(id)
-        if (current && catalog.isArchivedCharacter(current)) return { status: 'rejected', reason: 'archived' }
-        if (id === '§playground' || current?.trashTime !== undefined) return { status: 'not-found' }
-        let from: OrderSlot | undefined
-        if (isOpen(id)) {
-            const outcome = await characters.removeConfirmedCharacter(id, 'normal', slot => { from = slot })
-            if (outcome === 'blocked') return { status: 'rejected', reason: 'busy' }
-        } else {
-            await runtime.mutatePersistentCharacterDetail(id, 'character-removal', ({ root, character }) => {
-                // A retried write runs this again.
-                from = undefined
-                if (character.trashTime !== undefined) return
-                from = trashCharacterFromOrder(root, id, database().characters)
-                if (from) character.trashTime = Date.now()
-            }, { characterOrder: true })
+        // The app deletes an archived character for good instead of moving it to the trash.
+        if (current && catalog.isArchivedCharacter(current)) return 'archived'
+        if (current && current.trashTime === undefined && isOpen(id)) {
+            const outcome = await characters.removeConfirmedCharacter(id, 'normal')
+            return outcome === 'removed' ? 'applied' : outcome === 'missing' ? 'not-found' : 'busy'
         }
-        return from ? { status: 'applied', from } : { status: 'not-found' }
+        const changed = await runtime.mutatePersistentCharacterDetail(id, 'character-removal', ({ root, character }) => {
+            if (character.trashTime !== undefined) return
+            removeCharacterIdFromOrder(root, id)
+            character.trashTime = Date.now()
+        })
+        return changed ? 'applied' : 'not-found'
     }),
-    restoreCharacter: (id, to) => inOrder(async (): Promise<RestoreResult> => {
-        const { runtime, catalog, resident, database } = await appModules()
-        if (id === '§playground') return { status: 'not-found' }
+    restoreCharacter: (id) => inOrder(async () => {
+        const { runtime, catalog, resident } = await appModules()
         const current = resident(id)
-        let at: OrderSlot | undefined
-        if (current && catalog.isArchivedCharacter(current)) {
-            await runtime.flushPendingDataLocally('plugin-character-restore')
-            at = characterSlot(repairCharacterOrder(database().characterOrder, activeCharacterIds(database().characters)), id)
-        } else {
-            await runtime.mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
-                at = undefined
-                if (character.trashTime === undefined) return
-                const active = activeCharacterIds(database().characters).filter(activeId => activeId !== id)
-                root.characterOrder = repairCharacterOrder(root.characterOrder ?? [], active)
-                at = placeCharacter(root.characterOrder, id, to)
-                delete character.trashTime
-            }, { characterOrder: true })
-        }
-        return at ? { status: 'applied', at } : { status: 'not-found' }
+        // An archived character is never in the trash.
+        if (current && catalog.isArchivedCharacter(current)) return 'applied'
+        const changed = await runtime.mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
+            if (character.trashTime === undefined) return
+            delete character.trashTime
+            appendCharacterIdToOrder(root, id)
+        })
+        return changed ? 'applied' : 'not-found'
     }),
 }
 

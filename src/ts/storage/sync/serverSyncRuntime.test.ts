@@ -167,19 +167,14 @@ it('pulls when the bound library opens, and not again for local saves that renew
     expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: false, error: '' })
 })
 
-it.each([
-    [{ code: 'validation', message: 'lww page changes a unit outside the library' }, 'local-validation'],
-    [{ code: 'store-error', kind: 'localStorageFull', message: 'storage failure' }, 'local-storage-full'],
-] as const)('stops on %j and ignores polling and remote hints until retry', async (failure, error) => {
-    useSchedulerClock()
-    h.applyError = failure
-    await production.installServerSyncProduction(); await settle()
+it('stops on a local validation failure from the native store and ignores remote hints until retry', async () => {
+    h.applyError = { code: 'validation', message: 'lww page changes a unit outside the library', receiveNotApplied: true }
+    await production.installServerSyncProduction()
+    await vi.waitFor(() => expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, error: 'local-validation' }))
     const stopped = pulls()
     h.events.get('risu-server-sync-remote-hint')!()
     await edit('edit after the failure'); await settle()
-    await vi.advanceTimersByTimeAsync(120_000)
     expect(pulls()).toBe(stopped)
-    expect(production.getServerSyncController().snapshot()).toMatchObject({ status: { bound: true }, paused: true, error })
 })
 
 it('retries the exact delivered page after an interrupted transport ACK without applying the change twice', async () => {

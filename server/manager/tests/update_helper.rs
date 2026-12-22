@@ -108,12 +108,7 @@ fn run_in_thread(
             .enable_all()
             .build()
             .unwrap();
-        let _ = send.send(runtime.block_on(run_helper(
-            &risunest_sync_manager::data_dir::DataDir::plain(&root),
-            &server,
-            parent,
-            &install,
-        )));
+        let _ = send.send(runtime.block_on(run_helper(&root, &server, parent, &install)));
     });
     receive
 }
@@ -336,11 +331,7 @@ fn isolated_network(root: &Path) {
 
 #[cfg(windows)]
 fn spawn_initial_server(root: &Path, server: &Path) -> Result<Child, String> {
-    platform::initialize(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-    )
-    .map_err(|error| format!("initial-server-init:{error}"))?;
+    platform::initialize(root, server).map_err(|error| format!("initial-server-init:{error}"))?;
     platform::process(server)
         .args(["serve", "--data-dir"])
         .arg(root)
@@ -387,19 +378,15 @@ fn scheduled_server_diagnostic(root: &Path, server: &Path) -> serde_json::Value 
         .filter(|output| output.status.success())
         .and_then(|output| serde_json::from_slice(&output.stdout).ok())
         .unwrap_or_else(|| serde_json::json!({"error":"task-snapshot-unavailable"}));
-    let startup = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        "status",
-    )
-    .map(|status| {
-        serde_json::json!({
-            "registered": status.registered,
-            "enabled": status.enabled,
-            "actionMatches": status.action_matches,
+    let startup = platform::startup(root, server, "status")
+        .map(|status| {
+            serde_json::json!({
+                "registered": status.registered,
+                "enabled": status.enabled,
+                "actionMatches": status.action_matches,
+            })
         })
-    })
-    .unwrap_or_else(|error| serde_json::json!({"error":error}));
+        .unwrap_or_else(|error| serde_json::json!({"error":error}));
     let discovery = match Discovery::load(root) {
         Ok(_) => "valid",
         Err(error) => error.code,
@@ -827,12 +814,8 @@ async fn live_helper_replacement(
     let client = Client::new(root.to_owned()).map_err(|error| format!("client-create:{error}"))?;
     let mut initial_server = None;
     if was_running {
-        platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root),
-            server,
-            "install",
-        )
-        .map_err(|error| format!("startup-install:{error}"))?;
+        platform::startup(root, server, "install")
+            .map_err(|error| format!("startup-install:{error}"))?;
         initial_server = Some(spawn_initial_server(root, server)?);
         let before = match wait_for_authenticated_status(&client).await {
             Ok(status) => status,
@@ -911,12 +894,8 @@ async fn live_helper_replacement(
             return Err("synthetic-live-server-restart-mismatch".into());
         }
     } else {
-        let startup = platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root),
-            server,
-            "status",
-        )
-        .map_err(|error| format!("stopped-startup-status:{error}"))?;
+        let startup = platform::startup(root, server, "status")
+            .map_err(|error| format!("stopped-startup-status:{error}"))?;
         if startup.registered
             || startup.enabled
             || lifecycle::locator_exists(root)?
@@ -1000,11 +979,7 @@ async fn run_live_replacement_case(was_running: bool) {
     .await;
     let client = Client::new(root.clone()).unwrap();
     let stop = lifecycle::stop(&root, &client).await;
-    let unregister = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &installed_server,
-        "remove",
-    );
+    let unregister = platform::startup(&root, &installed_server, "remove");
     let transient_cleanup = remove_transient_helper_tasks(&root);
 
     result.unwrap_or_else(|error| {
@@ -1038,11 +1013,7 @@ async fn live_installer_guard_restart_failure(
     server: &Path,
     manager: &Path,
 ) -> Result<(), String> {
-    platform::initialize(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-    )
-    .map_err(|error| format!("source-init:{error}"))?;
+    platform::initialize(root, server).map_err(|error| format!("source-init:{error}"))?;
     let mut source_process = platform::process(server)
         .args(["serve", "--data-dir"])
         .arg(root)
@@ -1143,12 +1114,8 @@ async fn live_installer_guard_restart_failure(
             "installer-guard-restart-failure-state-mismatch:{error_value}"
         ));
     }
-    let startup = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        "status",
-    )
-    .map_err(|error| format!("startup-status:{error}"))?;
+    let startup = platform::startup(root, server, "status")
+        .map_err(|error| format!("startup-status:{error}"))?;
     if startup.registered
         || startup.enabled
         || !startup.action_matches
@@ -1214,11 +1181,7 @@ async fn installer_guard_records_restart_failure_after_accepted_corrupt_server_s
     let client = Client::new(root.clone()).unwrap();
     let stop = lifecycle::stop(&root, &client).await;
     let restore = fs::write(&installed_server, &expected_server);
-    let unregister = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &installed_server,
-        "remove",
-    );
+    let unregister = platform::startup(&root, &installed_server, "remove");
 
     result.unwrap_or_else(|error| {
         panic!(
@@ -1243,17 +1206,9 @@ async fn live_corrupt_replacement_rollback(
     expected_server: &[u8],
     expected_manager: &[u8],
 ) -> Result<(), String> {
-    platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        "install",
-    )
-    .map_err(|error| format!("startup-install:{error}"))?;
-    platform::start(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-    )
-    .map_err(|error| format!("startup-start:{error}"))?;
+    platform::startup(root, server, "install")
+        .map_err(|error| format!("startup-install:{error}"))?;
+    platform::start(root, server).map_err(|error| format!("startup-start:{error}"))?;
     let client = Client::new(root.to_owned()).map_err(|error| format!("client-create:{error}"))?;
     wait_for_authenticated_status(&client)
         .await
@@ -1278,14 +1233,7 @@ async fn live_corrupt_replacement_rollback(
         .await
         .map_err(|error| format!("lifecycle-stop:{error}"))?;
 
-    match run_helper(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        4_000_000,
-        install,
-    )
-    .await
-    {
+    match run_helper(root, server, 4_000_000, install).await {
         Err(error) if error == "updated-server-health-failed" => {}
         Err(error) => return Err(format!("corrupt-target-error:{error}")),
         Ok(outcome) => return Err(format!("corrupt-target-accepted:{outcome:?}")),
@@ -1364,11 +1312,7 @@ async fn helper_rolls_back_a_corrupt_live_replacement_and_restarts_the_old_serve
     .await;
     let client = Client::new(root.clone()).unwrap();
     let stop = lifecycle::stop(&root, &client).await;
-    let unregister = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &installed_server,
-        "remove",
-    );
+    let unregister = platform::startup(&root, &installed_server, "remove");
 
     result.unwrap_or_else(|error| {
         panic!(
@@ -1450,11 +1394,7 @@ fn run_update_helper_subprocess(config: &serde_json::Value) {
         .args(["update", "helper", &std::process::id().to_string()])
         .arg(&install);
     assert_ne!(
-        platform::spawn_update_helper(
-            &risunest_sync_manager::data_dir::DataDir::plain(&root),
-            &mut command
-        )
-        .unwrap(),
+        platform::spawn_update_helper(&root, &mut command).unwrap(),
         0
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -1511,10 +1451,7 @@ fn no_claim_helper_task_is_removed_without_consuming_recovery_state() {
             "-Command",
             "exit 0",
         ]);
-        let pid = platform::spawn_update_helper(
-            &risunest_sync_manager::data_dir::DataDir::plain(&fixture.root),
-            &mut command,
-        )?;
+        let pid = platform::spawn_update_helper(&fixture.root, &mut command)?;
         platform::wait_for_parent_exit(pid, Duration::from_secs(5))?;
         if helper_lock_active(&fixture.root)? {
             return Err("short-lived helper unexpectedly claimed helper.lock".into());
@@ -1534,17 +1471,13 @@ fn no_claim_helper_task_is_removed_without_consuming_recovery_state() {
         if owned_transient_helper_task_count(&fixture.root)? != 2 {
             return Err("stale helper fixture was not registered".into());
         }
-        platform::sweep_stale_update_helpers(&risunest_sync_manager::data_dir::DataDir::plain(
-            &fixture.root,
-        ))?;
+        platform::sweep_stale_update_helpers(&fixture.root)?;
         if scheduled_task_exists(&stale_task)?
             || owned_transient_helper_task_count(&fixture.root)? != 1
         {
             return Err("stale sweep did not remove only the old helper".into());
         }
-        platform::cleanup_update_helpers(&risunest_sync_manager::data_dir::DataDir::plain(
-            &fixture.root,
-        ))?;
+        platform::cleanup_update_helpers(&fixture.root)?;
         if owned_transient_helper_task_count(&fixture.root)? != 0 {
             return Err("owned no-claim helper task remains after cleanup".into());
         }
@@ -1574,9 +1507,7 @@ fn no_claim_helper_task_is_removed_without_consuming_recovery_state() {
         scheduled_harness_action(&invalid_suffix_task, "remove", "", &fixture.root);
     let other_cleanup =
         scheduled_harness_action(&other_instance_task, "remove", "", other_instance.path());
-    let owned_cleanup = platform::cleanup_update_helpers(
-        &risunest_sync_manager::data_dir::DataDir::plain(&fixture.root),
-    );
+    let owned_cleanup = platform::cleanup_update_helpers(&fixture.root);
     result.unwrap_or_else(|error| {
         panic!(
             "no-claim helper cleanup failed at {error}; foreign cleanup={foreign_cleanup:?}; invalid cleanup={invalid_cleanup:?}; other cleanup={other_cleanup:?}; owned cleanup={owned_cleanup:?}"
@@ -1598,17 +1529,9 @@ async fn live_recovery_from_installed_manager(
     manager: &Path,
 ) -> Result<(), String> {
     isolated_network(root);
-    platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        "install",
-    )
-    .map_err(|error| format!("startup-install:{error}"))?;
-    platform::start(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-    )
-    .map_err(|error| format!("startup-start:{error}"))?;
+    platform::startup(root, server, "install")
+        .map_err(|error| format!("startup-install:{error}"))?;
+    platform::start(root, server).map_err(|error| format!("startup-start:{error}"))?;
     let client = Client::new(root.to_owned()).map_err(|error| format!("client-create:{error}"))?;
     if let Err(error) = wait_for_authenticated_status(&client).await {
         return Err(format!(
@@ -1753,11 +1676,7 @@ async fn interrupted_files_recovery_outlives_the_active_installed_manager() {
     .await;
     let client = Client::new(root.clone()).unwrap();
     let stop = lifecycle::stop(&root, &client).await;
-    let unregister = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &installed_server,
-        "remove",
-    );
+    let unregister = platform::startup(&root, &installed_server, "remove");
     let transient_cleanup = remove_transient_helper_tasks(&root);
 
     result.unwrap_or_else(|error| {
@@ -1780,17 +1699,9 @@ async fn live_parent_timeout_recovery(
     files: Vec<PathBuf>,
 ) -> Result<(), String> {
     isolated_network(root);
-    platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-        "install",
-    )
-    .map_err(|error| format!("startup-install:{error}"))?;
-    platform::start(
-        &risunest_sync_manager::data_dir::DataDir::plain(root),
-        server,
-    )
-    .map_err(|error| format!("startup-start:{error}"))?;
+    platform::startup(root, server, "install")
+        .map_err(|error| format!("startup-install:{error}"))?;
+    platform::start(root, server).map_err(|error| format!("startup-start:{error}"))?;
     let client = Client::new(root.to_owned()).map_err(|error| format!("client-create:{error}"))?;
     wait_for_authenticated_status(&client)
         .await
@@ -1901,11 +1812,7 @@ async fn helper_recovers_the_live_server_when_its_parent_does_not_exit() {
             .await;
     let client = Client::new(root.clone()).unwrap();
     let stop = lifecycle::stop(&root, &client).await;
-    let unregister = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &installed_server,
-        "remove",
-    );
+    let unregister = platform::startup(&root, &installed_server, "remove");
 
     result.unwrap_or_else(|error| {
         panic!(

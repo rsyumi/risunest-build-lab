@@ -71,7 +71,7 @@ describe('native character card export route', () => {
             })
 
             const action = exportNativeCharacterCardFromPicker({
-                characterId: 'json-character', suggestedName: 'Leased/JSON.json', format: 'json-card', projectCharacter,
+                characterId: 'json-character', suggestedName: 'Leased JSON.json', format: 'json-card', projectCharacter,
             }, { signal: controller.signal }, {
                 isDesktop: () => true,
                 isAndroid: () => false,
@@ -91,7 +91,7 @@ describe('native character card export route', () => {
                 expectedRevision: 42,
                 format: 'json-card',
             }
-            expect(chooseDestination.mock.calls).toEqual([['Leased_JSON.json', 'json-card']])
+            expect(chooseDestination.mock.calls).toEqual([['Leased JSON.json', 'json-card']])
             expect(runExport.mock.calls.map(([input]) => input)).toEqual(
                 outcome === 'declined' ? [source, { ...source, metadata }] : [source],
             )
