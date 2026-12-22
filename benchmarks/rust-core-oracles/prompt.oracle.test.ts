@@ -64,7 +64,6 @@ import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 import { language } from '../../src/lang'
-import { pinDefaultLocale } from './pinnedLocale'
 import * as files from '../../src/ts/process/files/inlays'
 import * as images from '../../src/ts/process/files/inlayProviderImage'
 import * as nativeImages from '../../src/ts/process/files/inlayProviderImageNative'
@@ -249,8 +248,7 @@ function compactRoots(results: { database: { root?: RecordValue; rootChanges?: u
 
 // The clock and random CBS (`{{unixtime}}`, `{{random}}`, ...) read Date.now and Math.random; a case that pins them hands the
 // native route the same values. The tape throws once spent, so a draw outside the parse shows up as a failed send. A case
-// with a time zone also pins `new Date()`, which the local time CBS reads, the zone of `Date` and `Intl`, and the default
-// locale.
+// with a time zone also pins `new Date()`, which the local time CBS reads, and the zone of `Date` and `Intl`.
 function pinEnvironment(entry: { id: string; now?: number; random?: number[]; timeZone?: string }) {
     const spies: { mockRestore(): void }[] = []
     if (entry.timeZone !== undefined) {
@@ -258,7 +256,7 @@ function pinEnvironment(entry: { id: string; now?: number; random?: number[]; ti
         process.env.TZ = entry.timeZone
         expect(new Intl.DateTimeFormat().resolvedOptions().timeZone, entry.id).toBe(entry.timeZone)
         vi.useFakeTimers({ toFake: ['Date'], now: entry.now })
-        spies.push(...pinDefaultLocale(), { mockRestore: () => {
+        spies.push({ mockRestore: () => {
             vi.useRealTimers()
             if (zone === undefined) delete process.env.TZ
             else process.env.TZ = zone
@@ -542,6 +540,7 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
     ids.next = 0
     vi.stubGlobal('innerWidth', 390)
     vi.stubGlobal('innerHeight', 844)
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('fr-FR')
     const ollama: unknown[] = []
     for (const entry of ollamaFixtures.cases) {
         const database = prepared(databaseFor(ollamaFixtures, entry))
@@ -562,8 +561,6 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         const restore = pinEnvironment(entry)
         updateStartupExclusions(entry.startupExclusions ?? [])
         const host = entry.timeZone === undefined ? undefined : captureNativeHost()
-        // Only these macros read the default locale's formats.
-        if (host && !/message_?(time|date)\b/.test(JSON.stringify(entry))) delete host.cbs!.localeFormats
         const sent = await sendChat({ historyLimit: false })
         updateStartupExclusions([])
         restore()
