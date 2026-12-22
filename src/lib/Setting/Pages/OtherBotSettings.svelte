@@ -5,7 +5,7 @@
     import { selectSingleFile } from "src/ts/util";
     import { selectedCharID } from 'src/ts/stores.svelte';
     import { presetEditorDBState as DBState } from 'src/ts/storage/presetEditor.svelte';
-    import { saveAsset, downloadFile } from "src/ts/globalApi.svelte";
+    import { saveAsset, downloadFile, globalFetch } from "src/ts/globalApi.svelte";
     import { isTauri } from "src/ts/platform"
     import NumberInput from "src/lib/UI/GUI/NumberInput.svelte";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
@@ -16,62 +16,16 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
-    import { getAbortSignal, onDestroy, untrack } from "svelte";
-    import type { WavespeedModel } from "src/ts/process/wavespeedModels";
+    import { untrack } from "svelte";
     import { tokenizePreset } from "src/ts/process/prompt";
-    import { countTogether, getCharToken } from "src/ts/tokenizer";
+    import { getCharToken } from "src/ts/tokenizer";
     import { PlusIcon, PencilIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon } from "@lucide/svelte";
     import { alertError, alertInput, alertConfirm, alertNormal } from "src/ts/alert";
-    import { createHypaV3Preset, type HypaV3Preset } from "src/ts/process/memory/hypav3";
-    import type { PreparedNativeHypaV3PresetJsonContent } from "src/ts/storage/nativeFileJobs";
+    import { createHypaV3Preset } from "src/ts/process/memory/hypav3";
 
-    let { active = true }: { active?: boolean } = $props();
     let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0);
 
     // HypaV3
-    const presetImportKeys = new WeakMap<typeof DBState.db, string>()
-    let mounted = true
-    onDestroy(() => { mounted = false })
-
-    function parseHypaV3Preset(bytes: Uint8Array): HypaV3Preset[] {
-        const imported = JSON.parse(Buffer.from(bytes).toString('utf-8'))
-        if (imported.type !== 'risu' || !imported.data) return []
-        return [createHypaV3Preset(imported.data.name || "Imported Preset", imported.data.settings || {})]
-    }
-
-    async function importHypaV3Preset() {
-        const db = DBState.db
-        const append = async ([preset]: HypaV3Preset[]) => {
-            if (!mounted || db !== DBState.db) return
-            if (!preset) return
-            db.hypaV3Presets.push(preset)
-            db.hypaV3PresetId = db.hypaV3Presets.length - 1
-            alertNormal(language.successImport)
-        }
-        try {
-            if (isTauri) {
-                const { importNativeEditorJsonFromPicker } = await import("src/ts/storage/nativeEditorJsonImportRoute")
-                const operationKey = presetImportKeys.get(db) ?? `hypa-v3-preset-import:${crypto.randomUUID()}`
-                presetImportKeys.set(db, operationKey)
-                await importNativeEditorJsonFromPicker({
-                    destination: 'hypaV3PresetJson', label: 'HypaV3 preset', extensions: ['json'],
-                    operationKey,
-                    isCurrent: () => mounted && db === DBState.db,
-                    limitCode: 'native-hypa-preset-import-limit',
-                    parseCompatibility: parseHypaV3Preset,
-                    map: content => [(content as PreparedNativeHypaV3PresetJsonContent).nativeMapping.preset],
-                }, append)
-            } else {
-                const bytes = (await selectSingleFile(['json']))?.data
-                if (bytes) await append(parseHypaV3Preset(bytes))
-            }
-        } catch (error) {
-            if (!mounted || db !== DBState.db || (error instanceof DOMException && error.name === 'AbortError')) return
-            if (error && typeof error === 'object' && 'code' in error && error.code === 'invalid-hypa-preset-file') return
-            alertError(`${error}`)
-        }
-    }
-
     $effect(() => {
         const settings = DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]?.settings;
         const currentValue = settings?.similarMemoryRatio;
@@ -107,13 +61,9 @@
     });
 
     async function getMaxMemoryRatio(): Promise<number> {
-        const db = DBState.db;
-        const char = db.characters[$selectedCharID];
-        const [promptTemplateToken, charToken] = await countTogether(
-            db,
-            () => tokenizePreset(db.promptTemplate, false, db),
-            () => getCharToken(char, db),
-        );
+        const promptTemplateToken = await tokenizePreset(DBState.db.promptTemplate, false, DBState.db);
+        const char = DBState.db.characters[$selectedCharID];
+        const charToken = await getCharToken(char, DBState.db);
         const maxLoreToken = char.loreSettings?.tokenBudget ?? DBState.db.loreBookToken;
         const maxResponse = DBState.db.maxResponse;
         const requiredToken = promptTemplateToken + charToken.persistant + Math.min(charToken.dynamic, maxLoreToken) + maxResponse * 3;
@@ -130,102 +80,110 @@
     // End HypaV3
 
     // wavespeed
+    interface WavespeedModel {
+        model_id: string;
+        name: string;
+        base_price: number;
+        supportsImageInput: boolean;
+        supportsLoras: boolean;
+    }
     interface LoraItem {
         path: string;
         scale: number;
     }
     let wavespeedModels = $state<WavespeedModel[]>([]);
     let isWavespeedLoading = $state(false);
-    let wavespeedRefresh: { key: string; signal: AbortSignal } | undefined;
-
-    // The button also unmounts when the legacy image accordion closes.
-    function trackWavespeedRefresh(_button: HTMLButtonElement) {
-        $effect(() => {
-            if (!active) return;
-            const storedKey = DBState.db.wavespeedImage.key;
-            const key = typeof storedKey === 'object' ? '' : String(storedKey ?? '');
-            wavespeedRefresh = { key, signal: getAbortSignal() };
-            return () => {
-                wavespeedRefresh = undefined;
-                isWavespeedLoading = false;
-                wavespeedModels = [];
-            };
-        });
-    }
-
     let wavespeedSearchQuery = $state("");
-    let loraDraft = $state.raw<{ saved: LoraItem[], rows: LoraItem[] }>();
-    let wavespeedLoras = $derived.by(() => {
-        const saved = DBState.db.wavespeedImage?.loras;
-        if (loraDraft && loraDraft.saved === saved) return loraDraft.rows;
-        const rows = Array.isArray(saved) ? [...saved] : [];
-        while (rows.length < 3) rows.push({ path: "", scale: 1 });
-        return rows;
-    });
-
-    function updateLora(index: number, change: Partial<LoraItem>) {
-        const rows = [...wavespeedLoras];
-        rows[index] = { ...rows[index], ...change };
-        const config = DBState.db.wavespeedImage;
-        config.loras = rows.filter(item => item.path?.trim());
-        // Keep empty input slots in place while editing.
-        loraDraft = { saved: config.loras, rows };
-    }
+    let wavespeedLoras = $state<LoraItem[]>([
+        { path: "", scale: 1.0 },
+        { path: "", scale: 1.0 },
+        { path: "", scale: 1.0 }
+    ]);
 
     /**
      * Fetch models from WaveSpeed API dynamically
      * https://wavespeed.ai/docs/docs-common-api/models
      */
     async function fetchWavespeedModels() {
-        if (!wavespeedRefresh || isWavespeedLoading) return;
-        const { key, signal } = wavespeedRefresh;
-        if (!key.trim()) {
+        if (!DBState.db.wavespeedImage.key || DBState.db.wavespeedImage.key.trim() === '') {
             alertError('WaveSpeed API Key not set');
-            return;
+            return [];
         }
 
         isWavespeedLoading = true;
         try {
-            const { loadWavespeedModels } = await import("src/ts/process/wavespeedModels");
-            const result = await loadWavespeedModels(key, signal);
-            if (signal.aborted) return;
-            if ('error' in result) {
-                alertError({
-                    fetch: 'Failed to fetch WaveSpeed models',
-                    parse: 'Failed to parse WaveSpeed response',
-                    invalid: 'Invalid WaveSpeed API response',
-                }[result.error]);
+            const result = await globalFetch('https://api.wavespeed.ai/api/v3/models', {
+                method: 'GET',
+                headers: {
+                    'Authorization': `Bearer ${DBState.db.wavespeedImage.key}`
+                },
+            });
+
+            if (!result.ok || !result.data) {
+                alertError('Failed to fetch WaveSpeed models');
                 return;
             }
-            wavespeedModels = result.models;
-            alertNormal(`Successfully loaded ${result.models.length} models`);
-        } catch {
-            if (!signal.aborted) alertError('Failed to fetch WaveSpeed models');
+
+            let responseData;
+            try {
+                responseData = typeof result.data === 'string' ? JSON.parse(result.data) : result.data;
+            } catch (e) {
+                alertError('Failed to parse WaveSpeed response');
+                return;
+            }
+
+            if (responseData.code !== 200 || !Array.isArray(responseData.data)) {
+                alertError('Invalid WaveSpeed API response');
+                return;
+            }
+
+            // Filter, transform, and sort models by name
+            const filteredModels: WavespeedModel[] = responseData.data
+              .filter((model: any) =>
+                model.type === 'text-to-image' || model.type === 'image-to-image'
+              )
+              .map((model: any) => {
+                  // Check if model supports LoRAs
+                  const supportsLoras = model.api_schema?.api_schemas?.some((schema: any) =>
+                    schema.request_schema?.properties?.loras !== undefined
+                  ) ?? false;
+
+                  return {
+                      model_id: model.model_id,
+                      name: model.name,
+                      base_price: model.base_price,
+                      type: model.type,
+                      supportsImageInput: model.type === 'image-to-image',
+                      supportsLoras: supportsLoras,
+                  };
+              })
+              .sort((a, b) => a.name.localeCompare(b.model_id));
+
+            wavespeedModels = filteredModels;
+            alertNormal(`Successfully loaded ${filteredModels.length} models`);
+        } catch (error) {
+            alertError(`Failed to fetch models: ${error}`);
         } finally {
-            if (!signal.aborted) isWavespeedLoading = false;
+            isWavespeedLoading = false;
         }
     }
 
     /**
      * Handle model selection change
      */
-    function handleModelChange(value: string | number) {
-        const config = DBState.db.wavespeedImage;
-        const modelId = String(value);
-        if (config.model === modelId) return;
-        config.model = modelId;
-        const selectedModel = wavespeedModels.find(m => m.model_id === modelId);
-        if (!selectedModel) return;
+    function handleModelChange() {
+        const selectedModel = wavespeedModels.find(m => m.model_id === DBState.db.wavespeedImage.model);
 
-        if (!selectedModel.supportsImageInput) {
-            config.reference_mode = '';
-            config.reference_image = undefined;
-            config.reference_base64image = undefined;
+        // Reset reference_mode for text-to-image models
+        if (selectedModel?.supportsImageInput) {
+            DBState.db.wavespeedImage.reference_mode = '';
+            DBState.db.wavespeedImage.reference_image = undefined;
+            DBState.db.wavespeedImage.reference_base64image = undefined;
         }
 
-        if (!selectedModel.supportsLoras) {
-            config.loras = undefined;
-            loraDraft = undefined;
+        // Reset loras if model doesn't support them
+        if (!selectedModel?.supportsLoras) {
+            DBState.db.wavespeedImage.loras = undefined;
         }
     }
 
@@ -236,8 +194,7 @@
     function getModelDisplayName(model: WavespeedModel): string {
         const imageInputIcon = model.supportsImageInput ? '✓' : '✗';
         const loraIcon = model.supportsLoras ? '✓' : '✗';
-        const price = model.base_price == null || model.base_price === '' ? '' : ` (price: ${model.base_price})`;
-        return `${model.name}${price} [${imageInputIcon} Image] [${loraIcon} LoRA]`;
+        return `${model.name} (price: ${model.base_price}) [${imageInputIcon} Image] [${loraIcon} LoRA]`;
     }
 
     /**
@@ -253,6 +210,17 @@
         });
     }
 
+    $effect(() => {
+        // Sync loras to DB, filtering out empty URLs
+        if (DBState.db.wavespeedImage) {
+            DBState.db.wavespeedImage.loras = wavespeedLoras
+              .filter(item => item.path && item.path.trim() !== "")
+              .map(item => ({
+                  path: item.path,
+                  scale: item.scale
+              }));
+        }
+    });
     // End wavespeed
 </script>
 <h2 class="mb-2 text-2xl font-bold mt-2">{language.otherBots}</h2>
@@ -855,7 +823,6 @@
             <button
               class="px-3 py-2 bg-darkbutton rounded-md hover:bg-textcolor2 transition-colors disabled:opacity-50"
               disabled={isWavespeedLoading}
-              use:trackWavespeedRefresh
               onclick={fetchWavespeedModels}
             >
                 {isWavespeedLoading ? 'Loading...' : 'Refresh Models'}
@@ -866,7 +833,7 @@
               size="sm"
               marginBottom
             />
-            <SelectInput className="mb-4" bind:value={() => DBState.db.wavespeedImage.model, handleModelChange}>
+            <SelectInput className="mb-4" bind:value={DBState.db.wavespeedImage.model} onchange={handleModelChange}>
                 <OptionInput value="" >Select a model...</OptionInput>
                 {#if wavespeedModels.length > 0}
                     {#each getFilteredModels() as model}
@@ -887,7 +854,7 @@
                       marginBottom
                       marginTop
                       placeholder={`LoRA ${index + 1} URL (optional)`}
-                      bind:value={() => lora.path, (path) => updateLora(index, { path })}
+                      bind:value={lora.path}
                     />
                     <SliderInput
                       marginBottom
@@ -895,7 +862,7 @@
                       max={4}
                       step={0.1}
                       fixed={1}
-                      bind:value={() => lora.scale, (scale) => updateLora(index, { scale })}
+                      bind:value={lora.scale}
                     />
                 {/each}
                 <span class="text-textcolor2 text-xs mb-2 block">
@@ -1179,7 +1146,31 @@
                     <DownloadIcon size={24}/>
                 </button>
 
-                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={importHypaV3Preset}>
+                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={async() => {
+                    try {
+                        const bytesImport = (await selectSingleFile(['json'])).data
+
+                        if(!bytesImport) return
+
+                        const objImport = JSON.parse(Buffer.from(bytesImport).toString('utf-8'))
+
+                        if(objImport.type !== 'risu' || !objImport.data) return
+
+                        const newPreset = createHypaV3Preset(
+                            objImport.data.name || "Imported Preset",
+                            objImport.data.settings || {}
+                        );
+                        const presets = DBState.db.hypaV3Presets
+                        
+                        presets.push(newPreset)
+                        DBState.db.hypaV3Presets = presets
+                        DBState.db.hypaV3PresetId = DBState.db.hypaV3Presets.length - 1
+
+                        alertNormal(language.successImport)
+                    } catch (error) {
+                        alertError(`${error}`)
+                    }
+                }}>
                     <HardDriveUploadIcon size={24}/>
                 </button>
             </div>

@@ -1,5 +1,6 @@
 <script lang="ts">
-    import { editorAssetExtensions, selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
+    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
+    import { mapSelectedFiles } from "src/ts/util"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -7,8 +8,9 @@
     import ListPager from "src/lib/UI/GUI/ListPager.svelte"
     import { language } from "src/lang";
     import TextInput from "src/lib/UI/GUI/TextInput.svelte";
+    import type { loreBook } from "src/ts/storage/database.svelte";
     import LoreBookList from "src/lib/SideBars/LoreBook/LoreBookList.svelte";
-    import { exportLorebookEntries, importModuleLorebook } from "src/ts/process/lorebook.svelte";
+    import { type CCLorebook, convertExternalLorebook } from "src/ts/process/lorebook.svelte";
     import type { RisuModule } from "src/ts/process/modules";
     import { DownloadIcon, FolderPlusIcon, HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import RegexList from "src/lib/SideBars/Scripts/RegexList.svelte";
@@ -17,9 +19,10 @@
     import Help from "src/lib/Others/Help.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import ToggleDefinitionEditor from "src/lib/UI/ToggleDefinitionEditor.svelte";
-    import { getFileSrc } from "src/ts/globalApi.svelte";
-    import { alertError } from "src/ts/alert";
+    import { getFileSrc, saveAsset, downloadFile } from "src/ts/globalApi.svelte";
+    import { alertNormal, alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
+    import { selectMultipleFile } from "src/ts/util";
     
     import { DBState } from 'src/ts/stores.svelte';
   import { v4 } from "uuid";
@@ -83,6 +86,52 @@
             })
 
             currentModule.lorebook = currentModule.lorebook
+        }
+    }
+
+    async function exportLoreBook(){
+        try {
+            const lore = currentModule.lorebook        
+            const stringl = Buffer.from(JSON.stringify({
+                type: 'risu',
+                ver: 1,
+                data: lore
+            }), 'utf-8')
+
+            await downloadFile(`lorebook_export.json`, stringl)
+
+            alertNormal(language.successExport)
+        } catch (error) {
+            alertError(`${error}`)
+        }
+    }
+
+    async function importLoreBook(){
+        const moduleId = currentModule.id
+        const lorebook = (await selectMultipleFile(['json', 'lorebook']))
+        if(!lorebook){
+            return
+        }
+        try {
+            const module = DBState.db.modules.find(module => module.id === moduleId)
+            if (!module) return
+            module.lorebook ??= []
+            const lore = module.lorebook
+            for(const f of lorebook){
+                const importedlore = JSON.parse(Buffer.from(f.data).toString('utf-8'))
+                if(importedlore.type === 'risu' && importedlore.data){
+                    const datas:loreBook[] = importedlore.data
+                    for(const data of datas){
+                        lore.push(data)
+                    }
+                }
+                else if(importedlore.entries){
+                    const entries:{[key:string]:CCLorebook} = importedlore.entries
+                    lore.push(...convertExternalLorebook(entries))
+                }
+            }
+        } catch (error) {
+            alertError(`${error}`)
         }
     }
 
@@ -179,7 +228,7 @@
         <button onclick={() => {addLorebook()}} class="hover:text-textcolor cursor-pointer ml-1">
             <PlusIcon />
         </button>
-        <button onclick={() => {exportLorebookEntries(currentModule.lorebook)}} class="hover:text-textcolor cursor-pointer ml-2">
+        <button onclick={() => {exportLoreBook()}} class="hover:text-textcolor cursor-pointer ml-2">
             <DownloadIcon />
         </button>
         <button onclick={() => {
@@ -187,7 +236,7 @@
         }} class="hover:text-textcolor ml-2  cursor-pointer">
             <FolderPlusIcon />
         </button>
-        <button onclick={() => {importModuleLorebook(currentModule.id)}} class="hover:text-textcolor cursor-pointer ml-2">
+        <button onclick={() => {importLoreBook()}} class="hover:text-textcolor cursor-pointer ml-2">
             <HardDriveUploadIcon />
         </button>
     </div>
@@ -209,7 +258,7 @@
             const module = DBState.db.modules.find(module => module.id === moduleId)
             if (module && scripts.length) {
                 module.regex ??= []
-                for (const script of scripts) module.regex.push(script)
+                module.regex.push(...scripts)
             }
         }}><HardDriveUploadIcon /></button>
     </div>
@@ -226,16 +275,21 @@
                 <th class="font-medium cursor-pointer w-10">
                     <button class="hover:text-green-500" onclick={async () => {
                         const moduleId = currentModule.id
-                        try {
-                            const assets = await selectStoredAssets(editorAssetExtensions)
-                            if (!assets.length) return
+                        const failures: string[] = []
+                        const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3', 'ttf', 'otf', 'css', 'webm', 'woff', 'woff2', 'svg'], { failures })
+                        if(!da){
+                            return
+                        }
+                        await mapSelectedFiles(da, async f => {
+                            const img = f.data
+                            const name = f.name
+                            const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
+                            const imgp = await saveAsset(img,'', extension)
                             const module = DBState.db.modules.find(module => module.id === moduleId)
                             if (!module) return
                             module.assets ??= []
-                            for (const { name, key, ext } of assets) module.assets.push([name, key, ext])
-                        } catch (error) {
-                            alertError(error instanceof Error ? error : String(error))
-                        }
+                            module.assets.push([name, imgp, extension])
+                        }, failures)
                     }}>
                         <PlusIcon />
                     </button>

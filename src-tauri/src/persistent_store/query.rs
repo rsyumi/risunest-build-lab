@@ -1393,14 +1393,8 @@ pub(super) fn read_conversation_message_metadata_window(
         "COALESCE(json_type(value, '$.data') = 'text'
                 AND instr(json_extract(value, '$.data'), '{{') = 0
                 AND instr(json_extract(value, '$.data'), '}}') = 0
-                AND instr(json_extract(value, '$.data'), '{#') = 0
-                AND CASE WHEN instr(json_extract(value, '$.data'), '<') = 0 THEN 1
-                    ELSE instr(json_extract(value, '$.data'), '<Thoughts>') = 0
-                     AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0
-                     AND instr(lower(json_extract(value, '$.data')), '<user>') = 0
-                     AND instr(lower(json_extract(value, '$.data')), '<char>') = 0
-                     AND instr(lower(json_extract(value, '$.data')), '<bot>') = 0
-                END, 0)"
+                AND instr(json_extract(value, '$.data'), '<Thoughts>') = 0
+                AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0, 0)"
     };
     let mut statement = connection.prepare(&format!(
         "SELECT message_id, json_extract(value, '$.role'), value -> '$.disabled', {parser_inert}
@@ -1658,29 +1652,6 @@ fn order_sql(order: QueryOrder) -> &'static str {
         QueryOrder::Configured => "configured_index ASC",
         QueryOrder::Recent => "recent_at DESC, configured_index ASC",
     }
-}
-
-/// Visits a page newest first, decoding each body only if the caller still needs it.
-pub(super) fn visit_message_rows_reverse<E: From<StoreError>>(
-    connection: &Connection,
-    generation: &str,
-    character_id: &str,
-    conversation_id: &str,
-    range: std::ops::Range<i64>,
-    mut visit: impl FnMut(i64, Value) -> Result<bool, E>,
-) -> Result<(), E> {
-    let mut statement = connection.prepare_cached(
-        "SELECT message_index, value FROM messages WHERE generation = ?1 AND character_id = ?2 AND conversation_id = ?3
-         AND message_index >= ?4 AND message_index < ?5 ORDER BY message_index DESC",
-    ).map_err(StoreError::from)?;
-    let mut rows = statement.query(params![generation, character_id, conversation_id, range.start, range.end])
-        .map_err(StoreError::from)?;
-    while let Some(row) = rows.next().map_err(StoreError::from)? {
-        let index = row.get(0).map_err(StoreError::from)?;
-        let value = parsed_message(row.get(1).map_err(StoreError::from)?)?;
-        if !visit(index, value)? { break; }
-    }
-    Ok(())
 }
 
 fn parsed_message(row: String) -> StoreResult<Value> {

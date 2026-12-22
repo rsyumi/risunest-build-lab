@@ -7,7 +7,6 @@
     import { DBState } from "src/ts/stores.svelte";
     import { getModelInfo, LLMFlags } from "src/ts/model/modellist";
     import { requestChatData } from "src/ts/process/request/request";
-    import { readSingleReply } from "src/ts/process/request/singleReply";
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
     import { risuChatParser } from "src/ts/parser/parser.svelte";
@@ -86,17 +85,30 @@
                 multimodals: [media]
             }],
             bias: {},
-            nativeAux: 'stream',
-            useStreaming: true,
-            noMultiGen: true
+            useStreaming: true
         }, 'model')
 
-        const reply = await readSingleReply(v, text => { outputText = text })
-        if(reply.type === 'fail'){
-            alertError(reply.result)
+        if(v.type === 'multiline'){
+            alertError(v.result[0][1])
             return
         }
-        outputText = reply.result
+
+        if(v.type !== 'streaming'){
+            alertError(v.result)
+            return
+        }
+
+        const reader = v.result.getReader()
+
+        while(true){
+            const { done, value } = await reader.read()
+            if(done){
+                break
+            }
+            const firstKey = Object.keys(value)[0]
+
+            outputText = value[firstKey]
+        }
 
         const extracted = outputText.matchAll(/```(web)?(vtt)?\n(.*?)\n```/gs)
 
@@ -293,18 +305,33 @@
                 content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
-            nativeAux: 'stream',
-            useStreaming: true,
-            noMultiGen: true
+            useStreaming: true
         }, 'model')
 
-        const reply = await readSingleReply(v, text => { outputText = text })
-        if(reply.type === 'fail'){
-            alertError(reply.result)
+
+        if(v.type === 'multiline'){
+            alertError(v.result[0][1])
             return
         }
-        outputText = reply.result
 
+        if(v.type !== 'streaming'){
+            alertError(v.result)
+            return
+        }
+
+        console.log("Reading...")
+
+        const reader = v.result.getReader()
+
+        while(true){
+            const { done, value } = await reader.read()
+            if(done){
+                break
+            }
+            const firstKey = Object.keys(value)[0]
+
+            outputText = value[firstKey]
+        }
         if(!outputText.trim().endsWith('```')){
             outputText = outputText.trim() + '\n```'
         }
