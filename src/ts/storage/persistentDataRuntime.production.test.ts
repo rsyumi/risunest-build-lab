@@ -1562,7 +1562,6 @@ describe('received removal of the selected character or conversation', () => {
             store, state, prepareDatabase: async (value) => value,
             onReceiveConflictChanged: value => { conflict = value },
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
-            nativeGenerationRetry: { attempts: 4, delayMs: 0 },
         })
         await runtime.initializeActiveWorkingSet(getDatabase())
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
@@ -1591,6 +1590,25 @@ describe('received removal of the selected character or conversation', () => {
         }
         return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
     }
+
+    it.each(['receive', 'write'] as const)('keeps a saved streaming flag off the open conversation after a %s', async route => {
+        const saved = route === 'receive'
+        const { store, runtime, receive, saveFailures } = await receiveRuntime(true, 0, 0, undefined, undefined, { isStreaming: saved })
+        expect(await runtime.activateCharacter('char-b')).toBe(true)
+        const unit = (field: string, value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(['conversation', 'char-b', 'b-chat-1', field]), type: 'set', value })
+        if (saved) await receive([unit('note', 'New note')])
+        else await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [unit('note', 'New note'), unit('isStreaming', true)])
+        expect((await store.readConversationMetadata('char-b', 'b-chat-1'))!.value.conversation.isStreaming).toBe(true)
+        const { note, isStreaming } = getDatabase().characters[1].chats[0]
+        expect({ note, isStreaming }).toEqual({ note: 'New note', isStreaming: false })
+        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
+        expect(await runtime.activateCharacter('char-a')).toBe(true)
+        expect(isCatalogCharacterStub(getDatabase().characters[1])).toBe(true)
+        await runtime.flushPendingDataLocally('left-flagged-conversation')
+        expect(saveFailures).toEqual([])
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['b-chat-1 message'])
+    })
 
     it.each([false, true])('publishes a native startup drain and saves edits made during it (windowed=%s)', async windowed => {
         const deliveries: number[] = []
@@ -1658,47 +1676,6 @@ describe('received removal of the selected character or conversation', () => {
         getDatabase().username = 'Typed after rejected admission'
         await runtime.flushPendingDataLocally('after-rejected-admission')
         expect((await store.readRoot()).value.username).toBe('Typed after rejected admission')
-    })
-
-    it.each(['drain', 'stored'] as const)('completes a %s receive that finds the store busy at every step', async mode => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const before = runtime.revision
-        const width = !getDatabase().classicMaxWidth
-        const refused = new Map<string, number>()
-        const refuse = (command: string) => {
-            const times = refused.get(command) ?? 0
-            if (times === 2) return
-            refused.set(command, times + 1)
-            throw mode === 'stored' ? { code: 'library-operation-busy', status: 409, retryable: true } : { code: 'commit-busy' }
-        }
-        const steps = ['pds_native_receive_advance', 'pds_native_receive_read_page', 'pds_native_receive_acknowledge_delivery', 'pds_native_receive_retire',
-            ...(mode === 'stored' ? ['pds_lww_finish_receive'] : ['pds_native_receive_begin', 'pds_native_receive_cleanup'])]
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            apply: async () => {
-                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        installNativeReceive(store, async (command, args) => {
-            if (steps.includes(command)) refuse(command)
-            return ipc(command, args)
-        })
-        store.readNativeReceiveEvidence = async lease => {
-            if (lease.revision !== before) refuse('projection')
-            return nativeReceiveEvidence(lease.revision)
-        }
-        if (mode === 'drain') await runtime.drainLwwDeferred()
-        else await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'busy-store', incomingKeys: ['["root","classicMaxWidth"]'] })
-        await vi.waitFor(async () => {
-            expect(getDatabase().classicMaxWidth).toBe(width)
-            expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
-        }, 5_000)
-        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        getDatabase().username = 'Typed after a busy receive'
-        await runtime.flushPendingDataLocally('after-busy-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after a busy receive')
     })
 
     it('recovers lost native admission and advance replies without duplicating the receive', async () => {
