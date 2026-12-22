@@ -14,9 +14,6 @@ use tokio::task::AbortHandle;
 
 /// Messages waiting for the client. A request whose body arrives faster than the client reads it waits for room.
 pub(super) const INBOX: usize = 64;
-const STOPPED: &str = "MCP client stopped: ";
-/// The code of a client that ended because its server wants a sign-in.
-const LOGIN_REQUIRED: &str = "mcp-login-required";
 /// `setTimeout`'s largest delay.
 const MAX_TIMER_MS: f64 = 2_147_483_647.0;
 
@@ -39,16 +36,8 @@ pub(crate) enum Reply {
     Failed { message: String },
 }
 
-impl Reply {
-    /// Whether the client ended because its server wants a sign-in the call may not start.
-    pub(crate) fn login_required(&self) -> bool {
-        matches!(self, Self::Failed { message } if message.strip_prefix(STOPPED) == Some(LOGIN_REQUIRED))
-    }
-}
-
 pub(super) enum Msg {
-    /// Without `login`, a server that wants a sign-in ends the client instead of reaching the page.
-    Start { call: StartCall, login: bool, reply: oneshot::Sender<Reply> },
+    Start { call: StartCall, reply: oneshot::Sender<Reply> },
     Http { request: u64, transfer: Transfer },
     #[cfg(desktop)]
     Stdout(Vec<u8>),
@@ -83,8 +72,6 @@ pub(super) struct Actor {
     process: Option<super::stdio::Process>,
     ops: HashMap<u64, oneshot::Sender<Reply>>,
     last_op: u64,
-    /// Whether a call that may sign in is pending, or was the last one.
-    login: bool,
     tasks: HashMap<Task, AbortHandle>,
     detached: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
@@ -113,7 +100,7 @@ impl Actor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(client: Client, budget: Budget, entry: String, inbox: mpsc::Receiver<Msg>, out: mpsc::WeakSender<Msg>,
         http: Arc<Result<Http, String>>, page: Arc<PageQueue>, on_exit: Box<dyn FnOnce() + Send>) -> Self {
-        Self { client, budget, entry, inbox, out, http, page, ops: HashMap::new(), last_op: 0, login: true, tasks: HashMap::new(), detached: false,
+        Self { client, budget, entry, inbox, out, http, page, ops: HashMap::new(), last_op: 0, tasks: HashMap::new(), detached: false,
             #[cfg(desktop)]
             process: None,
             on_exit: Some(on_exit) }
@@ -166,7 +153,7 @@ impl Actor {
     fn event(&mut self, message: Msg) -> Result<Option<Event>, ServiceError> {
         let budget = &self.budget;
         Ok(Some(match message {
-            Msg::Start { call, login, reply } => {
+            Msg::Start { call, reply } => {
                 let call = match call {
                     StartCall::Connect => Call::Connect,
                     StartCall::ListTools => Call::ListTools,
@@ -180,7 +167,6 @@ impl Actor {
                     },
                 };
                 self.last_op += 1;
-                self.login = login || self.login && !self.ops.is_empty();
                 self.ops.insert(self.last_op, reply);
                 Event::Start { op: self.last_op, call }
             }
@@ -262,10 +248,6 @@ impl Actor {
                 process.write(write, bytes, &self.budget)?;
             }
             Action::Kill => return Err(ServiceError::Protocol("mcp-stdio-closed")),
-            // The stored refresh token rarely avoids the browser, and using it up here would cost the next send its own.
-            Action::LoadRefresh { .. } | Action::OpenUrl { .. } | Action::Prompt { .. } if !self.login => {
-                return Err(ServiceError::Protocol(LOGIN_REQUIRED));
-            }
             Action::OpenUrl { url } => self.page.post(PageRequest::OpenUrl { url }),
             Action::Prompt { prompt, message } => {
                 let answer = self.page.ask(PageRequest::Prompt { message });
@@ -328,7 +310,7 @@ impl Actor {
 
     fn stop(&mut self, error: ServiceError, actions: Vec<Action>) -> bool {
         for action in actions { self.settle_only(action); }
-        let message = format!("{STOPPED}{}", code(&error));
+        let message = format!("MCP client stopped: {}", code(&error));
         for (_, reply) in self.ops.drain() { let _ = reply.send(Reply::Failed { message: message.clone() }); }
         false
     }

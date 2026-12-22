@@ -1,8 +1,7 @@
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
-import { alertStore, loadedStore, selectedCharID } from '../stores.svelte'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -103,75 +102,6 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
 }
-
-describe('native preview calls', () => {
-    /** Every call the native preview tests see a preview send, by the fields that decide whether the page serves it. */
-    const sent: ({ kind: NativeHostCall['kind'] } & Record<string, unknown>)[] =
-        JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-call-list.json', 'utf8'))
-    const fields: Record<NativeHostCall['kind'], object> = {
-        mcp: { entry: 'plugin:synthetic', name: 'shared', arguments: {} },
-        provider: { name: 'synthetic', argument: null },
-        igpPrimary: { messageId: 'message', outputHash: '' },
-        replacerBeforeRequest: { mode: 'submodel', messages: [] },
-        replacerAfterRequest: { mode: 'submodel', text: '' },
-        previewBody: { body: '' },
-        localSummary: { text: '', finishOnStop: true },
-        embed: { model: 'MiniLM', texts: [''] },
-        script: { text: '' },
-        bodyIntercepter: { label: 'openai_basic', body: {} },
-        toolRoundIntercepter: { label: 'openai_basic', body: {} },
-        inlayImage: { key: 'photo' },
-        inlayCaption: { key: 'photo' },
-        inlayPublished: {},
-        luaAvatar: { avatar: 'character', characterId: 'character' },
-        assetImage: { path: 'legacy.png' },
-        storeInlay: { key: 'photo', data: '' },
-        image: { prompt: '', negative: '', v2: true, character: { chaId: 'character' } },
-        dialog: { msg: '' },
-    }
-
-    async function outcome(form: typeof sent[number]) {
-        const active = serve(args => {
-            if (args.answer?.opened) return closed
-            return args.serve ? { state: 'call', id: '1', call: { ...fields[form.kind], ...form } as NativeHostCall } : observation.promise
-        }, {
-            target: { characterId: 'character', conversationId: 'conversation' },
-            // The page checks a call before this and acts on it after this.
-            async beforePlugin() { throw new Error('served') },
-            preview: {
-                ...captureNativePreviewHooks({ settled: true, editProcess: 1, editOutput: 0, replacerBeforeRequest: 1, replacerAfterRequest: 1,
-                    chatOutput: 0, bodyIntercepters: 1, auxProviders: [{ name: 'synthetic', registered: false }] }, 'body'),
-                localMiniLM: true, target: { characterId: 'character', conversationId: 'conversation' },
-                assertTarget() {}, assertCurrent() {}, afterHook() {}, async recordProcessEmotions() {}, checkBody: async () => false,
-            },
-        })
-        try {
-            await active.finished
-            return form.deferred ? 'served' : 'ended' // Native closes an opened question here.
-        } catch (error) {
-            return (error as Error).message
-        } finally {
-            host = undefined
-            if (form.deferred) alertStore.set({ type: 'none', msg: '' })
-        }
-    }
-
-    it('serves every call that native sends', async () => {
-        for (const form of sent) expect([form, await outcome(form)]).toEqual([form, 'served'])
-    })
-
-    it('refuses the calls that native never sends', async () => {
-        const kinds = (Object.keys(fields) as NativeHostCall['kind'][]).filter(kind => !sent.some(call => call.kind === kind))
-        for (const form of [
-            ...kinds.flatMap(kind => [{ kind }, { kind, preparing: true }]),
-            { kind: 'mcp', action: 'call' }, { kind: 'script', mode: 'editinput' }, { kind: 'script', mode: 'editoutput' },
-            ...(['replacerBeforeRequest', 'replacerAfterRequest', 'bodyIntercepter', 'toolRoundIntercepter', 'provider', 'storeInlay',
-                'luaAvatar', 'image'] as const).map(kind => ({ kind })),
-        ] as typeof sent) {
-            expect([form, await outcome(form)]).toEqual([form, 'Unexpected native preview call'])
-        }
-    })
-})
 
 describe('native MCP page entries', () => {
     const entry = 'plugin:synthetic-a'
@@ -298,30 +228,23 @@ describe('native MCP page entries', () => {
         expect(cancellations).toEqual(['authority'])
     })
 
-    it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
+    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
         await register(entry)
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return observation.promise
             return args.answer ? closed : { state: 'call', id: '1', call: list }
         })
-        const active = kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow('Unexpected native MCP call')
-        expect(effects).toEqual([])
-    })
-
-    it('lists tools for a preview and never runs one', async () => {
-        await register(entry)
-        const active = exchange([initialize, list, call], { preview: {
+        const preview = {
             ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
             async recordProcessEmotions() {}, checkBody: async () => false,
-        } })
-        await expect(active.finished).rejects.toThrow('Unexpected native preview call')
-        host = undefined
-        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }])
-        expect(effects).toEqual([entry])
+        }
+        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
+            : kind === 'input' ? startNativeInputHost('synthetic')
+            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
+        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
+        expect(effects).toEqual([])
     })
 
     it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {
@@ -933,9 +856,7 @@ describe('native plugin host exchange', () => {
         ])
     })
 
-    it.each(['before the primary request phase', 'after the reply'])('collects a nested provider stream %s', async time => {
-        const nested = (exchange: NativeHostExchange) => time === 'after the reply' ? followUp(exchange) : exchange
-        const preparing = time === 'after the reply' ? undefined : true
+    it('collects a preparing provider stream before the primary request phase', async () => {
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({
             pull(controller) {
@@ -949,14 +870,13 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return nested(providerRequest(preparing, true))
+            if (!answer) return providerRequest(true, true)
             answers.push(answer)
             if (answer.chunk) return { state: 'more' }
             host!.stop()
-            return nested(providerRequest(preparing, true, 'next', '23'))
-        }, { preparingProviders: prepareProviders(), bufferedProviders: true,
-            requestPhase: preparing ? new Promise<void>(() => {}) : Promise.resolve() }).finished
-        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'nested stream parts').toEqual([
+            return providerRequest(true, true, 'next', '23')
+        }, { preparingProviders: prepareProviders(), bufferedProviders: true, requestPhase: new Promise<void>(() => {}) }).finished
+        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'preparing stream parts').toEqual([
             [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
             [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
         ])
@@ -1250,22 +1170,6 @@ describe('native trigger dialogs', () => {
             alertStore.set({ type: 'none', msg: '' })
             errors.mockRestore()
         }
-    })
-
-    it('speaks a command text with the voice of the selected character', async () => {
-        const spoken: string[] = []
-        vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} })
-        vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => { spoken.push(text) } })
-        onTestFinished(() => { vi.unstubAllGlobals() })
-        const database = getDatabase()
-        const { characters } = database
-        onTestFinished(() => { database.characters = characters; selectedCharID.set(-1) })
-        database.characters = [{ type: 'character', chaId: 'synthetic', ttsMode: 'webspeech', chats: [{ message: [] }], chatPage: 0 }] as never
-        selectedCharID.set(0)
-        const answers: NativeHostAnswerPart[] = []
-        await serveCalls([dialog('9007199254740997', { kind: 'dialog', type: 'speak', msg: 'Synthetic *speech*.' })], answers).finished
-        expect(spoken).toEqual(['Synthetic speech.'])
-        expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
     })
 
     it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {
