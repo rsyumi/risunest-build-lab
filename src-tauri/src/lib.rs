@@ -88,6 +88,7 @@ mod screen_capture;
 mod async_worker;
 mod slow_log;
 mod sqlite_open;
+mod text_service;
 mod trust_boundary;
 #[cfg(test)]
 mod command_future_size;
@@ -964,6 +965,10 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         render_display::render_display_resume,
         render_display::render_display_styles,
         render_display::render_display_cancel,
+        text_service::text_cbs,
+        text_service::text_scripts,
+        text_service::text_lore,
+        text_service::text_markdown,
         native_services::translation::translation_start,
         native_services::translation::translation_resume,
         native_services::translation::translation_cancel,

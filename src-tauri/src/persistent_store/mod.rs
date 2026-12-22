@@ -51,6 +51,7 @@ pub(crate) mod portable_validation;
 mod preservation;
 mod query;
 mod record_apply;
+pub(crate) mod record_fields;
 mod record_projection;
 mod replacement_scan;
 mod stored_json;
