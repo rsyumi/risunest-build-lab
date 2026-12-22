@@ -8,6 +8,7 @@
 //! `Math.ceil(length / 4)` tokens, as the oracle's `tokenizerFunc` does. `Math.random()` is the case's tape.
 
 use risunest_ir::budget::{Budget, Limits};
+use risunest_ir::chat::Role;
 use risunest_ir::json::parse_json;
 use risunest_ir::num::number_to_text;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
@@ -300,7 +301,7 @@ fn actives(output: &LoreOutput, budget: &Budget) -> Vec<Active> {
         depth: number(fragment.depth, budget),
         pos: string(&fragment.position),
         prompt: string(&fragment.prompt),
-        role: fragment.role.name().into(),
+        role: match fragment.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }.into(),
         order: number(fragment.order, budget),
         tokens: fragment.tokens,
         priority: number(fragment.priority, budget),

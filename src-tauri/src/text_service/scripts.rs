@@ -4,7 +4,6 @@
 use super::cbs::{message_time, CbsOptions, Draws, TextCbs, TriggerText};
 use super::records::{TextRecords, TextTarget};
 use super::{optional, MessageTime, TextHost};
-use crate::native_generation::Patterns;
 use crate::render_display::WireText;
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::DisplayReadError;
@@ -17,6 +16,7 @@ use risunest_records::modules::SelectedModules;
 use risunest_records::root::{copy, is_text};
 use risunest_records::{character::Character, conversation::Conversation};
 use risunest_regex::cache::ResultLimits;
+use risunest_regex::engine::JsPatternEngine;
 use risunest_regex::runner::{Runner, ScriptRunnerConfig};
 use risunest_triggers::{input::RandomIds, runner::TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -118,7 +118,7 @@ fn display_triggers<R: Rng + Send>(text: &mut TextCbs<R>, records: &TextRecords,
         trigger_id: None, temp_vars: None, cbs_variables: TriggerCbsVariables::Conversation,
     };
     let draws = text.draws();
-    let step = TriggerRun::new(input, TriggerText(text), NoTokens, Patterns::new(None), draws, RandomIds(OsEntropy)).run(request, budget);
+    let step = TriggerRun::new(input, TriggerText(text), NoTokens, JsPatternEngine::default(), draws, RandomIds(OsEntropy)).run(request, budget);
     match step {
         Ok(Step::Done(output)) if output.effects.is_empty() => Ok(output.display),
         Ok(_) => Err(StageError::Invalid("display-trigger".into())),
