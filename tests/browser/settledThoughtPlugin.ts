@@ -9,18 +9,16 @@ const boundaries = new Set([
     'chatVar.svelte', 'scripts', 'infunctions', 'util', 'inlays',
     'inlayRenderSource', 'modules', 'lang', 'modellist', 'cbs', 'alert', 'translator',
 ])
-const owners = new Set([
-    'src/ts/parser/parser.svelte.ts', 'src/ts/parser/displaySink.ts', 'src/ts/parser/displayAssets.svelte.ts',
-    'src/ts/parser/displayMarkdown.svelte.ts', 'src/lib/ChatScreens/ChatBody.svelte',
-].map(file => `${root}/${file}`))
 
 export function settledThoughtBoundaries(): Plugin {
     return {
         name: 'synthetic-settled-thought-boundaries', enforce: 'pre',
         async resolveId(source, importer, options) {
-            if (!importer || !owners.has(importer.replaceAll('\\', '/'))) return null
+            const owner = importer?.replaceAll('\\', '/')
+            if (owner !== `${root}/src/ts/parser/parser.svelte.ts`
+                && owner !== `${root}/src/lib/ChatScreens/ChatBody.svelte`) return null
             const file = source.replaceAll('\\', '/').split('/').at(-1)!
-            return boundaries.has(file) ? stubbed(this, adapter, source, importer, options) : null
+            return boundaries.has(file) ? stubbed(this, adapter, source, importer!, options) : null
         },
     }
 }
