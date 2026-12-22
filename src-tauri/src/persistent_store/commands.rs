@@ -4,7 +4,11 @@ pub(crate) mod gallery;
 pub(crate) mod image_geometry;
 pub(crate) mod hypa;
 
+#[cfg(test)]
+pub(crate) use hypa::native_cache_tests::{active_cache_segments, allocation_observer, composition_cache};
+
 use super::archive::ArchivePreview;
+use super::conflict_copy::{self, ConflictCopyRequest, ConflictCopyResult, CopyConflict, CopySource};
 use super::asset_alias_orphans::{OrphanAliasScope, OWNED_ASSET_KEY_PREFIX};
 use super::device_store::plugin_values::{
     PluginDeviceHydration, PluginDeviceListItem, PluginDeviceMutation, PluginDeviceRead, PluginDeviceRange,
@@ -14,6 +18,8 @@ use super::export::ExportedRisuSave;
 #[cfg(feature = "native-kei-upload-pilot")]
 use super::kei::KeiUploadResult;
 use super::content_change_index::{ContentChangeWindow, ContentKey};
+use super::lww::{AdmissionWait, IntentAdmissionGuard};
+use super::receive_batches as receive;
 use super::{
     AssetAlias, AssetAliasListQuery, AssetAliasPage, AssetOwnerHead, AssetOwnerLocator,
     AssignedPluginStorage, CharacterPage, CharacterQuery,
@@ -48,8 +54,18 @@ pub(crate) struct PersistentStoreState {
     opened_once: AtomicBool,
     upgrade_listener: Mutex<Option<std::sync::Weak<UpgradeListener>>>,
     retired_purge_started: AtomicBool,
+    // How long a renderer command waits for another connection's commit to release device admission.
+    admission_wait: AdmissionWait,
     renderer_documents: Mutex<RendererDocuments>,
+    // Set by the first store open of the process, before any native generation of the process can run.
+    opened_in_process: &'static AtomicBool,
 }
+
+#[cfg(not(test))]
+static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(false);
+// Tests open many stores in one process; only a test that supplies its own flag sees a first open.
+#[cfg(test)]
+static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(true);
 
 /// Page documents name themselves when they open sessions that outlive a
 /// command. A document that a later one replaced in `pds_open` gets no new
@@ -165,21 +181,32 @@ impl RendererGate {
 #[derive(Default)]
 struct RendererGateState {
     maintenance_active: bool,
+    /// Device maintenance, which refuses native jobs instead of letting them wait.
+    device_maintenance_active: bool,
     /// The maintenance is a page reset, which operations wait out instead of failing.
     resetting: bool,
     /// A page started during other maintenance. When that maintenance ends,
     /// admission passes to the page's reset instead of reopening.
     reset_after_maintenance: bool,
     operations: usize,
+    #[cfg(test)]
+    native_reset_waiters: usize,
     /// Advances whenever renderer maintenance starts.
     epoch: u64,
     /// Long operations that stop when maintenance starts instead of delaying it.
     cancellations: Vec<std::sync::Weak<AtomicBool>>,
+    device_cancellations: Vec<std::sync::Weak<AtomicBool>>,
 }
 
 impl RendererGateState {
-    fn begin_maintenance(&mut self) {
+    fn begin_maintenance(&mut self, device: bool) {
         self.maintenance_active = true;
+        self.device_maintenance_active = device;
+        if device {
+            for cancel in self.device_cancellations.drain(..) {
+                if let Some(cancel) = cancel.upgrade() { cancel.store(true, Ordering::Release); }
+            }
+        }
         for cancel in self.cancellations.drain(..) {
             if let Some(cancel) = cancel.upgrade() { cancel.store(true, Ordering::Release); }
         }
@@ -221,13 +248,19 @@ impl Drop for DeviceMaintenanceGuard {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Device maintenance ends either way; a page reset that takes over keeps
+        // admission closed only as a reset, which native jobs wait out.
+        state.device_maintenance_active = false;
         if std::mem::take(&mut state.reset_after_maintenance) {
             state.resetting = true;
         } else {
             state.maintenance_active = false;
             state.resetting = false;
         }
+        drop(state);
         self.gate.reopened.notify_all();
+        // Native jobs wait out a reset on the drain signal.
+        self.gate.drained.notify_all();
     }
 }
 
@@ -356,6 +389,39 @@ impl PersistentStoreState {
             .ok_or_else(renderer_gate_error)
     }
 
+    /// A renderer reset only releases its leases. Native segments wait for that reset
+    /// without holding an operation permit; device maintenance still refuses them.
+    pub(crate) fn admit_native_job_operation(&self) -> StoreResult<RendererOperationGuard> {
+        let mut state = self.renderer_gate.state.lock().map_err(|_| renderer_gate_error())?;
+        while state.maintenance_active && !state.device_maintenance_active {
+            #[cfg(test)]
+            { state.native_reset_waiters += 1; }
+            state = self.renderer_gate.drained.wait(state).map_err(|_| renderer_gate_error())?;
+            #[cfg(test)]
+            { state.native_reset_waiters -= 1; }
+        }
+        if state.device_maintenance_active { return Err(renderer_gate_error()); }
+        state.operations += 1;
+        Ok(RendererOperationGuard { gate: Arc::clone(&self.renderer_gate) })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_job_waiting_for_reset(&self) -> bool {
+        self.renderer_gate.state.lock().unwrap().native_reset_waiters > 0
+    }
+
+    /// Native owners survive renderer resets, but stop for device maintenance.
+    pub(crate) fn cancel_on_device_maintenance(&self, cancel: &Arc<AtomicBool>) -> StoreResult<()> {
+        let mut state = self.renderer_gate.state.lock().map_err(|_| renderer_gate_error())?;
+        if state.device_maintenance_active {
+            cancel.store(true, Ordering::Release);
+            return Ok(());
+        }
+        state.device_cancellations.retain(|registered| registered.strong_count() > 0);
+        state.device_cancellations.push(Arc::downgrade(cancel));
+        Ok(())
+    }
+
     /// Sets `cancel` when renderer maintenance starts, so an admitted operation
     /// that may run for minutes does not hold maintenance until it finishes.
     pub(crate) fn cancel_on_renderer_maintenance(&self, cancel: &Arc<AtomicBool>) -> StoreResult<()> {
@@ -429,6 +495,13 @@ impl PersistentStoreState {
         with_store_mutex_admitted(self, operation, PersistentStore::open_native_job_store)
     }
 
+    pub(crate) fn open_admitted_receive_job_store(
+        &self,
+        operation: &RendererOperationGuard,
+    ) -> StoreResult<PersistentStore> {
+        with_store_admission(self, operation, admit_binding_read, |store| store.open_native_job_store())
+    }
+
     #[track_caller]
     pub(crate) fn with_status_job_store<T>(&self, operation: impl FnOnce(&PersistentStore) -> T) -> StoreResult<T> {
         let permit = self.admit_renderer_operation()?;
@@ -448,7 +521,7 @@ impl PersistentStoreState {
         let mut state = self.renderer_gate.wait_out_reset(state, deadline)?;
         if state.maintenance_active { return Err(renderer_gate_error()); }
         state.epoch += 1;
-        state.begin_maintenance();
+        state.begin_maintenance(true);
         let maintenance = DeviceMaintenanceGuard { gate: Arc::clone(&self.renderer_gate) };
         while state.operations != 0 {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -506,7 +579,7 @@ impl PersistentStoreState {
         if state.maintenance_active {
             return Ok(None);
         }
-        state.begin_maintenance();
+        state.begin_maintenance(true);
         let maintenance = DeviceMaintenanceGuard {
             gate: Arc::clone(&self.renderer_gate),
         };
@@ -537,7 +610,25 @@ impl PersistentStoreState {
         let mut store = lock_store(&self.store).map_err(|error| StoreError::Store {
             message: format!("persistent store mutex poisoned: {error}"),
         })?;
-        open_persistent_store(self, app_data_dir, &mut store).map(|_| ())
+        let opening = store.is_none();
+        open_persistent_store(self, app_data_dir, &mut store)?;
+        if opening { self.opened_store(&mut store, false); }
+        Ok(())
+    }
+
+    /// The first store open of the process resets a native generation journal that does not decode,
+    /// when the renderer opens it: no run of this process can exist yet. It then drops the attempts
+    /// of earlier processes that can no longer resolve.
+    fn opened_store(&self, store: &mut Option<PersistentStore>, renderer: bool) {
+        if self.opened_in_process.swap(true, Ordering::AcqRel) || !renderer { return; }
+        if let Some(store) = store.as_mut() {
+            if let Err(error) = store.generation_reset_undecodable_journal() {
+                crate::nlog!("warn", "The native generation journal was not checked at the first store open: {error}");
+            }
+            if let Err(error) = store.generation_drop_unresolvable_attempts() {
+                crate::nlog!("warn", "Unresolvable native generation attempts were not checked at the first store open: {error}");
+            }
+        }
     }
 
     /// Starts the reset for a new main document without waiting, since a page
@@ -568,7 +659,7 @@ impl PersistentStoreState {
                 gate: Some(Arc::clone(&self.renderer_gate)),
             }));
         }
-        state.begin_maintenance();
+        state.begin_maintenance(false);
         state.resetting = true;
         Ok(RendererReset::Started(DeviceMaintenanceGuard {
             gate: Arc::clone(&self.renderer_gate),
@@ -682,7 +773,9 @@ impl Default for PersistentStoreState {
             opened_once: AtomicBool::new(false),
             upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
+            admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
+            opened_in_process: &STORE_OPENED_IN_PROCESS,
         }
     }
 }
@@ -777,6 +870,11 @@ impl PersistentStoreState {
     /// A store the renderer has not opened yet, whose opening starts no purge.
     pub(crate) fn unopened_without_purge() -> Self {
         Self { retired_purge_started: AtomicBool::new(true), ..Self::default() }
+    }
+
+    /// An unopened store whose process has not opened a store before, per `flag`.
+    pub(crate) fn unopened_in_fresh_process(flag: &'static AtomicBool) -> Self {
+        Self { retired_purge_started: AtomicBool::new(true), opened_in_process: flag, ..Self::default() }
     }
 }
 
@@ -933,24 +1031,91 @@ fn with_store_mutex_mut_admitted<T>(
     operation_guard: &RendererOperationGuard,
     operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
 ) -> StoreResult<T> {
+    with_store_admission(state, operation_guard, PersistentStore::lww_try_recover_intents, operation)
+}
+
+fn admit_store_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, |_, _| Ok(()))
+}
+
+fn admit_binding_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, PersistentStore::recover_receive_switch_holding)
+}
+
+/// A retained producer excludes generic intent replay. Only binding operations
+/// may resume the switch that interrupted that producer.
+fn admit_for_read(
+    store: &mut PersistentStore,
+    retained: impl FnOnce(&mut PersistentStore, &IntentAdmissionGuard) -> StoreResult<()>,
+) -> StoreResult<bool> {
+    let device = store.device_store()?.connection();
+    let Some(admission) = IntentAdmissionGuard::try_acquire(device, &store.connection)? else {
+        return Ok(false);
+    };
+    if let Some(active) = receive::read_coordinator(device)?.and_then(|state| state.active_producer) {
+        if active.mode == receive::Mode::Stored {
+            retained(store, &admission)?;
+        }
+        return Ok(true);
+    }
+    store.recover_intents_holding(false, &admission)
+}
+
+/// Runs a read, which a receive in progress does not refuse.
+#[track_caller]
+pub(crate) fn with_store_for_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_store_read, operation)
+}
+
+#[track_caller]
+pub(super) fn with_binding_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_binding_read, operation)
+}
+
+#[track_caller]
+fn with_store_admission<T>(
+    state: &PersistentStoreState,
+    operation_guard: &RendererOperationGuard,
+    admit: impl Fn(&mut PersistentStore) -> StoreResult<bool>,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
     if !operation_guard.belongs_to(state) {
         return Err(StoreError::Validation {
             message: "renderer operation permit belongs to another persistent store".to_owned(),
         });
     }
-    let mut store = lock_store(&state.store).map_err(|error| StoreError::Store {
-        message: format!("persistent store mutex poisoned: {error}"),
-    })?;
-    let store = store.as_mut().ok_or_else(|| StoreError::Validation {
-        message: "persistent store has not been opened".to_owned(),
-    })?;
-    let changes = store.connection.total_changes();
-    store.lww_recover_intents()?;
-    let result = operation(store);
-    if store.connection.total_changes() != changes {
-        crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
+    let mut backoff = state.admission_wait.start();
+    loop {
+        let mut guard = lock_store(&state.store).map_err(|error| StoreError::Store {
+            message: format!("persistent store mutex poisoned: {error}"),
+        })?;
+        let store = guard.as_mut().ok_or_else(|| StoreError::Validation {
+            message: "persistent store has not been opened".to_owned(),
+        })?;
+        let changes = store.connection.total_changes();
+        let observe = |store: &PersistentStore| if store.connection.total_changes() != changes {
+            crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
+        };
+        if admit(store)? {
+            let result = operation(store);
+            observe(store);
+            return result;
+        }
+        observe(store);
+        // Other commands can use the store while this one waits for the commit to end.
+        drop(guard);
+        if !backoff.pause() {
+            return Err(StoreError::CommitBusy);
+        }
     }
-    result
 }
 
 #[track_caller]
@@ -1022,7 +1187,7 @@ fn release_replaced_document_sessions<R: tauri::Runtime>(
     operation_guard: &RendererOperationGuard,
 ) {
     let replaced = |document: &str| state.is_replaced_document(document);
-    if let Err(error) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
+    if let Err(error) = with_store_admission(state, operation_guard, admit_store_read, |store| {
         store.release_revision_leases_of(&replaced)
     }) {
         crate::nlog!("warn", "Revision leases of a replaced page await the next page start: {error}");
@@ -1062,8 +1227,11 @@ fn open_renderer_persistent_store_admitted(
     let mut store = lock_store(&state.store).map_err(|error| StoreError::Store {
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
-    let first_open = store.is_none() && !state.opened_once.load(Ordering::Acquire);
-    open_persistent_store(state, app_data_dir, &mut store).map(|opened| (opened, first_open))
+    let opening = store.is_none();
+    let first_open = opening && !state.opened_once.load(Ordering::Acquire);
+    let opened = open_persistent_store(state, app_data_dir, &mut store)?;
+    if opening { state.opened_store(&mut store, true); }
+    Ok((opened, first_open))
 }
 
 /// Compacts the store files before the renderer opens the store when the
@@ -1566,6 +1734,14 @@ pub(crate) fn pds_read_conversation_metadata(
 }
 
 #[tauri::command(async)]
+pub(crate) fn pds_rebase_conversation_history(
+    state: State<'_, PersistentStoreState>,
+    request: super::conversation_rebase::Request,
+) -> Result<super::conversation_rebase::Mapping, StoreError> {
+    logged("pds_rebase_conversation_history", with_store(state, |store| store.rebase_conversation_history(&request)))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_read_conversation_window(
     state: State<'_, PersistentStoreState>,
     query: ConversationWindowQuery,
@@ -1712,6 +1888,24 @@ pub(crate) fn pds_commit(
 }
 
 #[tauri::command(async)]
+pub(crate) async fn pds_duplicate_chat(
+    app: AppHandle, character_id: String, conversation_id: String, expected_revision: i64,
+    expected_library_identity: String, request_id: String,
+) -> StoreResult<super::duplicate_chat::DuplicateChatResult> {
+    let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let mut store = state.open_admitted_native_job_store(&permit)?;
+        store.waiting_for_admission(|store| store.duplicate_chat(
+            &character_id, &conversation_id, expected_revision, &expected_library_identity, &request_id,
+        ))
+    }).await;
+    logged("pds_duplicate_chat", joined.unwrap_or_else(|_| Err(StoreError::Store {
+        message: "chat duplication worker stopped".to_owned(),
+    })))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_archive_preview(
     state: State<'_, PersistentStoreState>,
     character_id: String,
@@ -1795,6 +1989,392 @@ pub(super) async fn restore_character<R: tauri::Runtime>(
         })
     })
     .await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_read_native_receive_evidence(
+    state: State<'_, PersistentStoreState>, lease: String,
+) -> Result<super::receive_evidence::NativeReceiveEvidence, StoreError> {
+    logged("pds_read_native_receive_evidence", with_store(state, |store| store.read_native_receive_evidence(&lease)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_recover(
+    state: State<'_, PersistentStoreState>,
+) -> Result<Vec<receive::Recovery>, StoreError> {
+    logged("pds_native_receive_recover", with_store(state, PersistentStore::recover_native_receive))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_prepare(
+    state: State<'_, PersistentStoreState>, request: receive::Source,
+) -> Result<receive::Capability, StoreError> {
+    logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive(&request)))
+}
+
+// Preserve the store's validation messages and the transport's retry policy.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReceiveError {
+    Store(StoreError),
+    Transport(crate::server_sync::SyncError),
+}
+
+impl crate::native_log::CommandFailure for ReceiveError {
+    fn code(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Store(error) => error.code(),
+            Self::Transport(error) => error.code.as_str().into(),
+        }
+    }
+    fn expected(&self) -> bool {
+        match self {
+            Self::Store(error) => error.expected(),
+            Self::Transport(error) => error.retryable || error.code == "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReceiveRenderer<'a> {
+    pub state: &'a PersistentStoreState,
+    pub permit: &'a RendererOperationGuard,
+}
+
+impl ReceiveRenderer<'_> {
+    /// Device plugin sequences are TEMP rows. The data and its sequence must
+    /// commit together on the connection that accepts renderer plugin writes.
+    pub(crate) fn with_receive_step<T, E: From<StoreError>>(
+        &self, store: &PersistentStore, request: &receive::AdvanceRequest,
+        check: impl Fn() -> Result<(), E>, apply: impl Fn(&PersistentStore) -> StoreResult<T>,
+    ) -> Result<T, E> {
+        if !store.native_receive_device_step(request)? {
+            check()?;
+            return Ok(apply(store)?);
+        }
+        // The probe released both SQLite guards. Advance checks the same
+        // progress token again before touching the selected partition.
+        with_store_between_commits(self.state, self.permit, check, apply)
+    }
+}
+
+/// Runs one receive step on the renderer store once no other connection holds device admission.
+/// Other commands can use the store while the step waits.
+fn with_store_between_commits<T, E: From<StoreError>>(
+    state: &PersistentStoreState, permit: &RendererOperationGuard,
+    check: impl Fn() -> Result<(), E>, step: impl Fn(&PersistentStore) -> StoreResult<T>,
+) -> Result<T, E> {
+    let mut backoff = state.admission_wait.start();
+    loop {
+        check()?;
+        match with_store_mutex_admitted(state, permit, &step) {
+            Err(StoreError::CommitBusy) if backoff.pause() => {}
+            result => return Ok(result?),
+        }
+    }
+}
+
+fn receive_log(store: &PersistentStore, mode: receive::Mode) -> StoreResult<Option<crate::server_sync::lww_client::OperationLog>> {
+    if mode != receive::Mode::Stored { return Ok(None); }
+    crate::server_sync::lww_client::OperationLog::open(store.repository_root()).map(Some)
+        .map_err(|error| StoreError::Store { message: error.code })
+}
+
+/// A log that cannot be opened stops only the sync, so ending and retiring a receive go on without it.
+fn readable_receive_log(store: &PersistentStore, mode: receive::Mode) -> Option<crate::server_sync::lww_client::OperationLog> {
+    receive_log(store, mode).unwrap_or_else(|error| {
+        crate::nlog!("warn", "the transport log of a receive cannot be opened: {}", error);
+        None
+    })
+}
+pub(super) fn release_receive(store: &PersistentStore, request: &receive::ReleaseRequest) -> StoreResult<receive::ReleaseResult> {
+    let log = readable_receive_log(store, request.capability.mode);
+    store.release_native_receive(log.as_ref().map(|log| &log.0), request)
+}
+pub(super) fn retire_receive(store: &PersistentStore, request: &receive::RetireRequest) -> StoreResult<receive::RetireResult> {
+    let log = readable_receive_log(store, request.capability.mode);
+    store.retire_native_receive(log.as_ref().map(|log| &log.0), request)
+}
+
+fn with_receive_settlement<T>(
+    state: &PersistentStoreState, step: impl Fn(&PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let permit = state.admit_renderer_operation()?;
+    with_store_between_commits(state, &permit, || Ok(()), step)
+}
+
+/// Archive and transport work may block. Keep the renderer permit but release its
+/// store mutex before starting either, including when resuming a retained producer.
+async fn receive_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str,
+    operation: impl FnOnce(&AppHandle<R>, &mut PersistentStore, u64, ReceiveRenderer<'_>) -> Result<T, ReceiveError> + Send + 'static,
+) -> Result<T, ReceiveError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch().map_err(ReceiveError::Store)?;
+    let transport_epoch = app.try_state::<crate::server_sync::commands::ServerSyncCommandState>()
+        .map_or(0, |state| state.receive_epoch());
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let permit = state.admit_renderer_operation_dispatched_at(epoch).map_err(ReceiveError::Store)?;
+        let mut store = state.open_admitted_native_job_store(&permit).map_err(ReceiveError::Store)?;
+        store.waiting_for_admission(|store|
+            operation(&app, store, transport_epoch, ReceiveRenderer { state: &state, permit: &permit }))
+    }).await;
+    logged(command, joined.unwrap_or_else(|_| Err(ReceiveError::Store(StoreError::Store {
+        message: "native-receive-worker-unavailable".into(),
+    }))))
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_begin(
+    app: AppHandle, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    native_receive_begin(app, request).await
+}
+
+pub(super) async fn native_receive_begin<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_begin", move |app, store, epoch, _| {
+        if request.candidate.mode == receive::Mode::Stored {
+            crate::server_sync::commands::begin_stored_receive(app, store, &request, epoch).map_err(ReceiveError::Transport)
+        } else {
+            store.begin_local_native_receive(&request).map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_advance(
+    app: AppHandle, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    native_receive_advance(app, request).await
+}
+
+pub(super) async fn native_receive_advance<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_advance", move |app, store, epoch, renderer| {
+        if request.capability.mode == receive::Mode::Stored {
+            crate::server_sync::commands::advance_stored_receive(app, store, &request, epoch, renderer).map_err(ReceiveError::Transport)
+        } else {
+            renderer.with_receive_step(store, &request, || Ok(()), |current| current.advance_local_native_receive(&request))
+                .map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_read_page(
+    state: State<'_, PersistentStoreState>, request: receive::ReadPage,
+) -> Result<receive::HistoryPage, StoreError> {
+    logged("pds_native_receive_read_page", with_store(state, |store| store.read_native_receive_page(&request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_acknowledge_delivery(
+    state: State<'_, PersistentStoreState>, request: receive::DeliveryRequest,
+) -> Result<receive::OperationState, StoreError> {
+    logged("pds_native_receive_acknowledge_delivery", with_receive_settlement(&state, |store| store.acknowledge_native_receive_delivery(&request)))
+}
+
+/// Ends a receive that cannot go on, so that ordinary commits are admitted again.
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_release(
+    state: State<'_, PersistentStoreState>, request: receive::ReleaseRequest,
+) -> Result<receive::ReleaseResult, StoreError> {
+    logged("pds_native_receive_release", with_receive_settlement(&state, |store| release_receive(store, &request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_retire(
+    state: State<'_, PersistentStoreState>, request: receive::RetireRequest,
+) -> Result<receive::RetireResult, StoreError> {
+    logged("pds_native_receive_retire", with_receive_settlement(&state, |store| retire_receive(store, &request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_cleanup(
+    state: State<'_, PersistentStoreState>, request: receive::Capability,
+) -> Result<bool, StoreError> {
+    logged("pds_native_receive_cleanup", with_receive_settlement(&state, |store| store.cleanup_native_receive(&request)))
+}
+
+pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<String>> {
+    let documents = state.renderer_documents.lock().map_err(|error| StoreError::Store {
+        message: format!("renderer document mutex poisoned: {error}"),
+    })?;
+    Ok(documents.current.clone())
+}
+
+fn owns_copy_lease(store: &PersistentStore, document: Option<&str>, lease: &str) -> bool {
+    document.is_some() && store.revision_leases.get(lease).and_then(|reader| reader.owner.as_deref()) == document
+}
+
+fn require_copy_leases(store: &PersistentStore, document: Option<&str>, request: &ConflictCopyRequest) -> StoreResult<()> {
+    if !owns_copy_lease(store, document, &request.source.lease) {
+        return Err(conflict_copy::conflict(CopyConflict::SourceHistory));
+    }
+    let witnesses = request.introduced_asset_bindings.iter().map(|proof| &proof.witness_lease)
+        .chain(request.introduced_owner_head.iter().map(|head| &head.witness_lease));
+    for lease in witnesses {
+        if !owns_copy_lease(store, document, lease) {
+            return Err(conflict_copy::conflict(CopyConflict::AssetBinding));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn pds_read_conflict_copy_source(
+    app: AppHandle, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    read_conflict_copy_source(app, lease, character_id, conversation_id).await
+}
+
+pub(super) async fn read_conflict_copy_source<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    conflict_copy_read(app, "pds_read_conflict_copy_source", lease, move |store, _, lease| {
+        store.read_conflict_copy_source(lease, &character_id, &conversation_id)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_verify_conflict_copy_target(
+    app: AppHandle, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    verify_conflict_copy_target(app, lease, request).await
+}
+
+pub(super) async fn verify_conflict_copy_target<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    conflict_copy_read(app, "pds_verify_conflict_copy_target", lease, move |store, document, lease| {
+        require_copy_leases(store, document, &request)?;
+        store.verify_conflict_copy_target(lease, &request)
+    }).await
+}
+
+async fn conflict_copy_read<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, lease: String,
+    read: impl FnOnce(&PersistentStore, Option<&str>, &str) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch()?;
+    archive_operation(app, command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        with_store_mutex_admitted(state, &permit, |store| {
+            let document = copy_document(state)?;
+            if !owns_copy_lease(store, document.as_deref(), &lease) {
+                return Err(StoreError::SnapshotReleased);
+            }
+            read(store, document.as_deref(), &lease)
+        })
+    }).await
+}
+
+async fn conflict_copy_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, operation_id: String,
+    run: impl FnOnce(&mut PersistentStore, Option<&str>, &dyn Fn() -> bool, &Arc<AtomicBool>) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let state = app.state::<PersistentStoreState>();
+    let epoch = state.renderer_dispatch_epoch()?;
+    // Register before queuing the worker so cancellation also covers the wait.
+    let operation = state.begin_archive_operation(operation_id)?;
+    let cancelled = Arc::clone(&operation.cancelled);
+    archive_operation(app.clone(), command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        state.cancel_on_renderer_maintenance(&cancelled)?;
+        // Keep the renderer's readers. Only the copy itself may recover intents, after receipt lookup.
+        with_store_admission(state, &permit, |_| Ok(true), |store| {
+            let document = copy_document(state)?;
+            let check = || cancelled.load(Ordering::Acquire)
+                || document.as_deref().is_some_and(|owner| state.is_replaced_document(owner));
+            run(store, document.as_deref(), &check, &cancelled)
+        })
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_hydrate_conflict_copy(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    hydrate_conflict_copy(app, request, operation_id).await
+}
+
+pub(super) async fn hydrate_conflict_copy<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    conflict_copy_operation(app, "pds_hydrate_conflict_copy", operation_id, move |store, document, check, cancelled| {
+        require_copy_leases(store, document, &request)?;
+        store.validate_conflict_copy_hydration(&request, check)?;
+        store.hydrate_conflict_copy(&request, check, Some(Arc::clone(cancelled)))
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_copy_conflicted_conversation(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    copy_conflicted_conversation(app, request, operation_id).await
+}
+
+pub(super) async fn copy_conflicted_conversation<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    conflict_copy_operation(app, "pds_copy_conflicted_conversation", operation_id, move |store, document, check, _| {
+        store.copy_conflicted_conversation_checked(&request, check, |store| require_copy_leases(store, document, &request))
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_archive_reconcile_histories(
+    state: State<'_, PersistentStoreState>, lease: String, character_id: String, conversation_ids: Vec<String>,
+) -> Result<Vec<super::archive_reconcile::HistoryWitness>, StoreError> {
+    logged("pds_archive_reconcile_histories", with_store(state, |store| {
+        store.archive_reconcile_histories(&lease, &character_id, &conversation_ids)
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) async fn pds_hydrate_archive_reconcile(
+    app: AppHandle, character_id: String, operation_id: String,
+) -> Result<(), StoreError> {
+    hydrate_archive_reconcile(app, character_id, operation_id).await
+}
+
+pub(super) async fn hydrate_archive_reconcile<R: tauri::Runtime>(
+    app: AppHandle<R>, character_id: String, operation_id: String,
+) -> Result<(), StoreError> {
+    archive_operation(app, "pds_hydrate_archive_reconcile", move |state| {
+        let operation = state.begin_archive_operation(operation_id)?;
+        with_store_mutex(state, |store| store.hydrate_archive_reconcile(
+            &character_id, &|| operation.is_cancelled(), Some(operation.cancelled.clone()),
+        ))
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) async fn pds_reconcile_archived_character(
+    app: AppHandle, request: super::archive_reconcile::ArchiveReconcileRequest, operation_id: String,
+) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> {
+    reconcile_archived_character(app, request, operation_id).await
+}
+
+pub(super) async fn reconcile_archived_character<R: tauri::Runtime>(
+    app: AppHandle<R>, request: super::archive_reconcile::ArchiveReconcileRequest, operation_id: String,
+) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> {
+    archive_operation(app, "pds_reconcile_archived_character", move |state| {
+        let operation = state.begin_archive_operation(operation_id)?;
+        let _admission = state.admit_renderer_operation()?;
+        let mut active = lock_store(&state.store).map_err(|error| StoreError::Store {
+            message: format!("persistent store mutex poisoned: {error}"),
+        })?;
+        let store = active.as_mut().ok_or_else(|| StoreError::Validation {
+            message: "persistent store has not been opened".to_owned(),
+        })?;
+        // Receipt lookup inside the operation must precede intent recovery.
+        store.reconcile_archived_character(&request, &|| operation.is_cancelled())
+    }).await
 }
 
 #[tauri::command(async)]
@@ -2116,7 +2696,7 @@ pub(crate) fn pds_acquire_revision(
     revision: i64,
     document: Option<String>,
 ) -> Result<LeaseResult, StoreError> {
-    logged("pds_acquire_revision", with_store_mutex_mut(&state, |store| {
+    logged("pds_acquire_revision", with_store_for_read(&state, |store| {
         // Under the store lock, which the release of a replaced page's leases also takes.
         state.refuse_replaced_document(document.as_deref())?;
         let acquired = store.acquire_revision(revision)?;
@@ -2130,7 +2710,7 @@ pub(crate) fn pds_release_revision(
     state: State<'_, PersistentStoreState>,
     lease: String,
 ) -> Result<(), StoreError> {
-    logged("pds_release_revision", with_store_mut(state, |store| store.release_revision(&lease)))
+    logged("pds_release_revision", with_store_for_read(&state, |store| store.release_revision(&lease)))
 }
 
 #[tauri::command(async)]
@@ -3368,6 +3948,76 @@ mod tests {
         committed.unwrap();
     }
 
+    /// While another connection's commit holds device admission, a renderer command waits for it
+    /// up to its bound without holding the store, and a refusal no wait can clear returns at once.
+    #[test]
+    fn renderer_commands_wait_within_their_bound_for_another_connections_commit() {
+        use std::time::{Duration, Instant};
+        type Handle = AppHandle<tauri::test::MockRuntime>;
+        fn while_held<T: Send + 'static>(
+            holder: &PersistentStore, app: &Handle, during: impl FnOnce(),
+            command: impl FnOnce(Handle) -> T + Send + 'static,
+        ) -> (T, Duration) {
+            let admission = holder.acquire_intent_admission().unwrap();
+            let (calling, called) = std::sync::mpsc::channel();
+            let handle = app.clone();
+            let worker = std::thread::spawn(move || {
+                calling.send(()).unwrap();
+                let started = Instant::now();
+                let result = command(handle);
+                (result, started.elapsed())
+            });
+            called.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            during();
+            drop(admission);
+            worker.join().unwrap()
+        }
+        let wait = |deadline| AdmissionWait { deadline, first_pause: Duration::from_millis(5), max_pause: Duration::from_millis(20) };
+        let directory = tempdir().unwrap();
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState {
+            admission_wait: wait(Duration::from_secs(10)),
+            ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
+        });
+        let holder = PersistentStore::open(directory.path()).unwrap();
+
+        let (leased, waited) = while_held(&holder, app.handle(), || {}, |app| pds_acquire_revision(app.state(), 0, None));
+        assert!(waited >= Duration::from_millis(50));
+        pds_release_revision(app.state(), leased.unwrap().lease).unwrap();
+        let (committed, waited) = while_held(&holder, app.handle(), || {
+            // On its own thread, so a waiting command that kept the store fails this read instead of hanging the test.
+            let (read, revision) = std::sync::mpsc::channel();
+            let reader = app.handle().clone();
+            std::thread::spawn(move || { let _ = read.send(pds_read_revision(reader.state())); });
+            let revision = revision.recv_timeout(Duration::from_secs(1)).expect("a waiting command leaves the store to other commands");
+            assert_eq!(revision.unwrap(), 0);
+        }, |app| pds_commit(app.state(), WorkingSetCommit {
+            expected_revision: 0, root: Some(json!({"username": "synthetic"})), ..Default::default()
+        }, Vec::new()));
+        assert!(waited >= Duration::from_millis(50));
+        assert_eq!(committed.unwrap().revision, 1);
+
+        let bounded = PersistentStoreState {
+            admission_wait: wait(Duration::from_millis(150)),
+            ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
+        };
+        let admission = holder.acquire_intent_admission().unwrap();
+        let started = Instant::now();
+        assert!(matches!(with_store_mutex_mut(&bounded, |store| store.revision()), Err(StoreError::CommitBusy)));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        drop(admission);
+        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 1);
+
+        let state = app.state::<PersistentStoreState>();
+        state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("BEGIN").unwrap();
+        let started = Instant::now();
+        assert!(matches!(pds_acquire_revision(app.state(), 1, None), Err(StoreError::CommitBusy)));
+        assert!(started.elapsed() < Duration::from_secs(1), "an open transaction on this connection is not waited for");
+        state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("ROLLBACK").unwrap();
+        pds_acquire_revision(app.state(), 1, None).unwrap();
+    }
+
     #[test]
     fn cleanup_maintenance_timeout_preserves_admission_for_retry() {
         let state = PersistentStoreState::default();
@@ -4263,6 +4913,59 @@ mod tests {
         state.cancel_on_renderer_maintenance(&late).unwrap();
         assert!(late.load(Ordering::Acquire));
         drop(maintenance);
+    }
+
+    #[test]
+    fn native_owner_cancellation_distinguishes_device_maintenance_from_renderer_reset() {
+        let state = PersistentStoreState::default();
+        let renderer = Arc::new(AtomicBool::new(false));
+        let native = Arc::new(AtomicBool::new(false));
+        state.cancel_on_renderer_maintenance(&renderer).unwrap();
+        state.cancel_on_device_maintenance(&native).unwrap();
+        // Hold the reset gate explicitly: duration cannot change its cancellation scope.
+        let reset = reset_started(state.begin_renderer_reset());
+        assert!(renderer.load(Ordering::Acquire));
+        assert!(!native.load(Ordering::Acquire));
+        let during_reset = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&during_reset).unwrap();
+        assert!(!during_reset.load(Ordering::Acquire));
+        drop(reset);
+        let maintenance = state.acquire_raw_capture().unwrap();
+        assert!(state.admit_native_job_operation().is_err());
+        assert!(native.load(Ordering::Acquire));
+        assert!(during_reset.load(Ordering::Acquire));
+        let late = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&late).unwrap();
+        assert!(late.load(Ordering::Acquire));
+        drop(maintenance);
+        drop(state.admit_native_job_operation().unwrap());
+        let next = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&next).unwrap();
+        assert!(!next.load(Ordering::Acquire));
+        drop(state.acquire_cleanup_maintenance(std::time::Duration::from_secs(1)).unwrap());
+        assert!(next.load(Ordering::Acquire));
+
+        // A page that starts during device maintenance resets once it ends, and
+        // native jobs wait that reset out like any other.
+        let state = Arc::new(PersistentStoreState::default());
+        let capture = state.acquire_raw_capture().unwrap();
+        let reset = reset_after_maintenance(state.begin_renderer_reset());
+        drop(capture);
+        let handed = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&handed).unwrap();
+        let (admitted, admission) = std::sync::mpsc::channel();
+        let native = Arc::clone(&state);
+        std::thread::spawn(move || admitted.send(native.admit_native_job_operation().map(drop)).unwrap());
+        while !state.native_job_waiting_for_reset() {
+            assert!(admission.try_recv().is_err(), "a native job did not wait for the reset that followed the capture");
+            std::thread::yield_now();
+        }
+        state.finish_renderer_reset(reset.wait_for_gate(), || {}).unwrap();
+        admission
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the end of the reset wakes a waiting native job")
+            .unwrap();
+        assert!(!handed.load(Ordering::Acquire));
     }
 
     #[test]
@@ -5231,7 +5934,9 @@ mod tests {
             opened_once: AtomicBool::new(false),
             upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
+            admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
+            opened_in_process: &STORE_OPENED_IN_PROCESS,
         });
         let barrier = Arc::new(Barrier::new(3));
         let active = Arc::new(AtomicUsize::new(0));

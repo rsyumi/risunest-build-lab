@@ -1,7 +1,10 @@
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { EditableViewportFixture as PersistentConversationViewportSource } from './conversationViewportSource.testSupport'
 import type { ConversationViewportRow } from './conversationViewportSource'
 import type { ProcessScriptCaptureContext } from './process/scripts'
+import { nativeDisplayContext } from './parser/nativeDisplayRender'
+import type { prepareNativeDisplaySource } from './parser/parser.svelte'
+import { DisplayReadRecord } from './process/scriptVariableReads'
 import {
     bindCompleteLiveParserContextAuthority,
     collectLiveChatParserUnsafeDependencies,
@@ -9,8 +12,31 @@ import {
     type SelectedConversationLiveParserProjectionDependencies,
 } from './selectedConversationLiveParserProjection'
 import type { Chat, character, Database, Message } from './storage/database.svelte'
-import { createConversationSessionToken } from './storage/activeConversationSession'
+import { ActiveConversationSession, createConversationSessionToken } from './storage/activeConversationSession'
+import { createLocalDeviceMarkers } from './storage/deviceMarkers'
+import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
+import { loadDeviceSettings, updateNativeDisplayRender } from './storage/deviceSettings'
 
+const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
+vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
+vi.mock(import('./parser/parser.svelte'), () => ({
+    // The app core's answer.
+    prepareNativeDisplaySource: (async (projection, source, markup) => ({
+        source, text: `${markup ? 'markup' : 'text'} of ${projection.chatID}`, reads: new DisplayReadRecord(),
+    })) satisfies typeof prepareNativeDisplaySource,
+} as unknown as typeof import('./parser/parser.svelte')))
+const markers = new Map<string, string>()
+loadDeviceSettings(createLocalDeviceMarkers({
+    getItem: (key: string) => markers.get(key) ?? null,
+    setItem: (key: string, value: string) => { markers.set(key, value) },
+    removeItem: (key: string) => { markers.delete(key) },
+} as Storage))
+afterEach(() => {
+    app.runtime = 'web'
+    updateNativeDisplayRender(true)
+})
+
+const openHistory = () => ({ pass: 'live' as const, capture: () => null, settle: async () => null })
 const CHARACTER_ID = 'character-id'
 const CONVERSATION_ID = 'conversation-id'
 
@@ -127,6 +153,7 @@ function harness(options: {
                 },
             } as any,
             captureSelectedConversationTarget: () => ({ ...target }),
+            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocallyForCheckpoint: async () => true,
             captureSelectedConversationAuthority: () => windowed
                 ? {
                     kind: 'windowed',
@@ -242,6 +269,29 @@ describe('selected conversation live parser projection', () => {
             characterId: CHARACTER_ID, conversationId: CONVERSATION_ID, startIndex: 0, limit: 1,
         })
         expect(testHarness.pinReleases).toHaveBeenCalledOnce()
+    })
+
+    test('names a row to the app core by its place without reading the shell history', async () => {
+        app.runtime = 'tauri'
+        const testHarness = await cachedHarness({ metadataOnly: true })
+        testHarness.dependencies.parserSource = () => '{{previouscharchat}}'
+        const projection = await testHarness.resolver.resolve({
+            row: testHarness.source.snapshot().rowAt(7)!, totalMessages: 8,
+        })
+        if (projection.kind !== 'bounded') throw new Error('Expected bounded projection')
+        const selected = owner(testHarness.dependencies.captureCurrent()!.conversation)
+        const context = { parserProjection: projection, scriptContext: projection.context }
+        const target = nativeDisplayContext(selected, 7, context, {}, selected, () => 'preset', openHistory)
+        expect(target).toMatchObject({
+            characterId: CHARACTER_ID, conversationId: CONVERSATION_ID, chatId: 'message-7', index: 7, message: message(7),
+        })
+        expect(target?.history).toBe(projection.context.parserContext.displayHistory)
+        expect(nativeDisplayContext(selected, 7, { scriptContext: projection.context }, {}, selected, () => 'preset', openHistory)).toBeUndefined()
+        expect(testHarness.forbiddenHistoryReads()).toBe(0)
+        const unloaded = owner(createMetadataOnlySelectedConversation(conversation([])))
+        const byIndex = nativeDisplayContext(unloaded, 7, {}, { chatRole: 'user' }, unloaded, () => 'preset', openHistory)
+        expect(byIndex).toMatchObject({ characterId: CHARACTER_ID, conversationId: CONVERSATION_ID, index: 7 })
+        expect(byIndex?.message).toBeUndefined()
     })
 
     test('reads resident optimistic edits before persistence without hydrating the conversation', async () => {
@@ -452,6 +502,34 @@ describe('selected conversation live parser projection', () => {
         })
     })
 
+    test.each([false, true])('shows a streamed text that reads a revision the page has not adopted yet (later pass %s)', async (later) => {
+        const h = await cachedHarness({}, 7, 1)
+        const listeners = new Set<(source: typeof h.source) => void>()
+        h.dependencies.runtime.subscribeActiveConversationViewportSource = (listener) => {
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+        }
+        const far = '{{previouschatlog::0}}'
+        const onStale = vi.fn()
+        const request = { message: message(8, later ? 'plain' : far), storedTotalMessages: 8, signal: new AbortController().signal, onStale }
+        const retained = later ? await h.resolver.resolveTransientTail!(request) : null
+        h.reads.mockImplementation(async (query) => ({ ...(await h.readWindow(query))!, revision: 5 }))
+        const pending = retained ? retained.context.parserContext.prepareHistory!(far, 8, false) : h.resolver.resolveTransientTail!(request)
+        const failed = vi.fn()
+        const read = pending.catch(failed)
+        await vi.waitFor(() => expect(listeners.size).toBe(1))
+        expect(onStale).not.toHaveBeenCalled()
+        h.target.storeRevision = 5
+        h.source.advanceUnchangedRevision(5)
+        for (const listener of [...listeners]) listener(h.source)
+        const shown = await read
+        // The text itself is prepared again here. A pass that already runs asks its owner.
+        await vi.waitFor(() => expect(onStale).toHaveBeenCalledTimes(later ? 1 : 0))
+        expect(failed).toHaveBeenCalledTimes(later ? 1 : 0)
+        if (!later) expect(shown).toMatchObject({ kind: 'bounded', revision: 5, chatID: 8 })
+        expect(listeners.size).toBe(0)
+    })
+
     test('notifies a revision advance during an in-flight row resolve before rejecting it', async () => {
         const h = await cachedHarness({}, 7, 1)
         h.dependencies.parserSource = () => '{{previouschatlog::0}}'
@@ -648,6 +726,26 @@ describe('selected conversation live parser projection', () => {
         expect(onStale).toHaveBeenCalledOnce()
     })
 
+    test('uses the resident greeting history while a same-ID message edit is pending', async () => {
+        const { dependencies, resolver, target } = harness()
+        const chat = conversation([message(0)])
+        const character = owner(chat)
+        const session = new ActiveConversationSession({
+            characterId: CHARACTER_ID, conversationId: CONVERSATION_ID, conversation: chat, storeRevision: target.storeRevision,
+        })
+        dependencies.captureCurrent = () => ({ character, conversation: chat })
+        dependencies.runtime.captureSelectedConversationAuthority = () => null
+        const lastMessage = async () => {
+            const lease = await resolver.acquireConversationStart!({ greeting: '{{lastmessage}}', totalMessages: 1 })
+            const text = lease!.projection!.context.parserContext.historyAccess!.row(0)?.data
+            lease!.release()
+            return text
+        }
+        expect(await lastMessage()).toBe('message-0')
+        session.edit(session.locate(0), message(0, 'pending'))
+        expect(await lastMessage()).toBe('pending')
+    })
+
     test('holds complete authority for a Lua greeting even when there are no message rows', async () => {
         const testHarness = harness({
             messages: [],
@@ -817,6 +915,128 @@ describe('selected conversation live parser projection', () => {
         ).toEqual(['message-7'])
         expect(testHarness.acquire).not.toHaveBeenCalled()
         expect(testHarness.boundedContextMessageCounts).toEqual([0])
+    })
+
+    test('projects the transient tail into CBS history without adding it to the store or viewport', async () => {
+        const testHarness = await cachedHarness({ metadataOnly: true })
+        const live = { role: 'char', data: '{{lastmessage}} {{previouscharchat}}', chatId: 'stream-message', time: 42 } satisfies Message
+        const projection = await testHarness.resolver.resolveTransientTail!({
+            message: live, storedTotalMessages: 8, signal: new AbortController().signal, onStale: () => {},
+        })
+        const parser = projection.context.parserContext
+        expect(projection.chatID).toBe(8)
+        expect(projection.projectedChatID).toBe(0)
+        expect(parser.historyAccess?.length).toBe(9)
+        expect(parser.historyAccess?.row(8)).toEqual(live)
+        const selected = owner(testHarness.dependencies.captureCurrent()!.conversation)
+        expect(nativeDisplayContext(selected, 8, { parserProjection: projection, scriptContext: { ...projection.context, parserContext: { ...parser, displayHistory: openHistory() } } },
+            {}, selected, () => 'preset', openHistory)).toMatchObject({ index: 8, transient: live })
+        const extended = await parser.prepareHistory!('{{chat::0}}', 8, true)
+        expect(extended.all()).toEqual([...testHarness.messages, live])
+        expect(testHarness.source.snapshot().totalMessages).toBe(8)
+        expect(testHarness.source.snapshot().rowAt(8)).toBeUndefined()
+        expect(testHarness.forbiddenHistoryReads()).toBe(0)
+    })
+
+    test('overlays Continue on the exact stored tail throughout bounded and complete CBS history', async () => {
+        const messages = Array.from({ length: 8 }, (_, index) => message(index))
+        messages[7] = { ...messages[7], saying: 'speaker', time: 42, generationInfo: { model: 'original' } }
+        const original = structuredClone(messages)
+        const h = await cachedHarness({ messages, metadataOnly: true })
+        const data = 'message-7 {{lastmessage}} {{previouscharchat}}'
+        const expected = { ...original[7], data }
+        const request = {
+            message: { ...message(7, data), role: 'char' as const }, storedTotalMessages: 8, replaceTail: true,
+            signal: new AbortController().signal, onStale: () => {},
+        }
+        const liveDelivery = { ticket: { epoch: '48', sequence: '31' }, sequence: '9007199254740993', replaceTail: true as const }
+        const selected = owner(h.dependencies.captureCurrent()!.conversation)
+        const project = async () => ({ ...await h.resolver.resolveTransientTail!(request), liveDelivery })
+        const projection = await project()
+        const parser = projection.context.parserContext
+        expect(projection.messages).toEqual([expected])
+        expect(parser.historyAccess?.length).toBe(8)
+        expect(parser.historyAccess?.row(7)).toEqual(expected)
+        const scriptContext = { ...projection.context, parserContext: { ...parser, displayHistory: openHistory() } }
+        expect(nativeDisplayContext(selected, 7, { parserProjection: projection, scriptContext }, { chatRole: 'user' }, selected, () => 'preset', openHistory)).toMatchObject({
+            index: 7, chatId: 'message-7', transient: expected, live: liveDelivery, messageTimestamp: 42,
+        })
+        const extended = await parser.prepareHistory!('{{chat::0}}', 7, true)
+        expect(extended.all()).toEqual([...original.slice(0, 7), expected])
+        expect(h.messages).toEqual(original)
+        expect(h.source.snapshot().rowAt(7)?.message).toEqual(original[7])
+        expect(h.forbiddenHistoryReads()).toBe(0)
+
+        const capture = h.dependencies.runtime.captureSelectedConversationAuthority
+        h.dependencies.runtime.captureSelectedConversationAuthority = () => ({ ...capture()!, sessionVersion: 1 })
+        h.source.applyOptimisticRange(6, 1, [message(6, 'pending edit')])
+        const dirty = await project()
+        expect(dirty.context.parserContext.historyAccess?.row(6)?.data).toBe('pending edit')
+    })
+
+    describe('while the app core reads the messages', () => {
+        const passes = [
+            ['plain text', 'plain', undefined, 'live'],
+            ['CBS over every message', '{{history}}', undefined, 'live'],
+            ['CBS of the row itself', 'Hello {{char}}', undefined, 'live'],
+            ['a Lua listener', 'plain', 'lua', 'ordered'],
+            ['a plugin hook', 'plain', 'plugin-v2', 'ordered'],
+            ['a display trigger', 'plain', 'display-trigger', 'ordered'],
+            ['@@inject', 'plain', 'inject', 'ordered'],
+        ] as const
+
+        test.each(passes)('shows %s without loading the conversation', async (_name, data, dependency, pass) => {
+            app.runtime = 'tauri'
+            const messages = Array.from({ length: 8 }, (_, index) => message(index, index === 7 ? data : undefined))
+            const h = await cachedHarness({ messages, metadataOnly: true, unsafeDependencies: () => dependency ? [dependency] : [] }, 7, 1)
+            const signal = new AbortController().signal
+            const live = message(8, data)
+            const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
+            const greeting = (await h.resolver.acquireConversationStart!({ greeting: data, totalMessages: 8 }))?.projection
+            const tail = await h.resolver.resolveTransientTail!({ message: live, storedTotalMessages: 8, signal, onStale() {} })
+            if (row.kind !== 'bounded') throw new Error('Expected a bounded projection')
+
+            expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, dependency === 'lua' || dependency === 'plugin-v2' ? 'ordered' : 'detached'])
+            // The page holds the row itself, and asks the app core for a text with CBS.
+            expect([row, greeting, tail].map(projection => projection?.messages.length)).toEqual([1, 0, 1])
+            expect([row, greeting].map(projection => projection?.preparedText?.text)).toEqual(data.includes('{{') ? ['text of 7', 'text of -1'] : [undefined, undefined])
+            expect(h.reads).not.toHaveBeenCalled()
+            expect(h.acquire).not.toHaveBeenCalled()
+            expect(h.forbiddenHistoryReads()).toBe(0)
+        })
+
+        test('asks for custom HTML once per row', async () => {
+            app.runtime = 'tauri'
+            const h = await cachedHarness({ metadataOnly: true }, 7, 1)
+            h.dependencies.parserSource = () => ({ guiHTML: '<b>{{char}}</b>' })
+            const createSeed = h.dependencies.createBoundedContextSeed
+            h.dependencies.createBoundedContextSeed = (current) => {
+                const seed = createSeed(current)
+                Object.assign(seed.parserContext.database, { theme: 'customHTML', guiHTML: '<b>{{char}}</b>' })
+                return seed
+            }
+            const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
+            expect(row).toMatchObject({ kind: 'bounded', preparedLayout: { source: '<b>{{char}}</b>', text: 'markup of 7' } })
+            expect(row).not.toHaveProperty('preparedText.text')
+            expect(h.acquire).not.toHaveBeenCalled()
+        })
+
+        test('loads the conversation for scripts that run in the page while the setting is off', async () => {
+            app.runtime = 'tauri'
+            expect(updateNativeDisplayRender(false)).toBe(true)
+            const h = await cachedHarness({ unsafeDependencies: () => ['lua'] })
+            const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
+            expect(row.kind).toBe('complete')
+            if (row.kind === 'complete') row.release()
+        })
+    })
+
+    test('rejects Continue when the delivered ID still exists but is no longer last', async () => {
+        const h = await cachedHarness({ metadataOnly: true })
+        await expect(h.resolver.resolveTransientTail!({
+            message: message(6, 'continued'), storedTotalMessages: 8, replaceTail: true,
+            signal: new AbortController().signal, onStale: () => {},
+        })).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
     })
 
     test('promotes unsafe display parsing and exposes an idempotent complete lease', async () => {
