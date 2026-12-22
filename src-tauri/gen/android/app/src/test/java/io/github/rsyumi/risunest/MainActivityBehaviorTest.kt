@@ -45,6 +45,22 @@ class MainActivityBehaviorTest {
     }
     assertEquals(false, isNativeContentSource("database.risudat"))
     assertEquals(false, isNativeContentSource("program.exe"))
+    for (name in listOf("preset.json", "preset.PRESET", "preset.risupreset", "preset.RISUP")) {
+      assertTrue(name, isNativeContentSource(name, SafContentImportDestination.PRESET))
+    }
+    for (name in listOf("card.png", "module.risum", "card.charx", "preset.risup.txt")) {
+      assertFalse(name, isNativeContentSource(name, SafContentImportDestination.PRESET))
+    }
+    val translator = requireNotNull(SafContentImportDestination.fromWireName("translatorPreset"))
+    assertTrue(isNativeContentSource("translation.RISUTL", translator))
+    for (name in listOf("preset.risup", "preset.json", "translation.risutl.txt")) {
+      assertFalse(name, isNativeContentSource(name, translator))
+    }
+    assertFalse(isNativeContentSource("translation.risutl", SafContentImportDestination.PRESET))
+    assertFalse(isNativeContentSource("translation.risutl"))
+    assertFalse(shouldUseNativeFileJobSpool("translation.risutl"))
+    assertFalse(isNativeContentSource("preset.risup", SafContentImportDestination.CHARACTER))
+    assertFalse(isNativeContentSource("preset.risupreset", SafContentImportDestination.MODULE))
   }
 
   @Test
@@ -62,6 +78,26 @@ class MainActivityBehaviorTest {
       listOf(SafSpoolFailure("notes.txt", "unsupported-source"), SafSpoolFailure("backup.bin", "unsupported-source")),
       contentRefused,
     )
+
+    val presets = listOf(source("preset.risup"), source("preset.PRESET"), source("card.png"))
+    val (preset, presetRefused) = partitionDocumentSources(
+      presets, content = true, destination = SafContentImportDestination.PRESET,
+    )
+    assertEquals(listOf("preset.risup", "preset.PRESET"), preset.map { it.displayName })
+    assertEquals(listOf(SafSpoolFailure("card.png", "unsupported-source")), presetRefused)
+
+    val anyTranslator = requireNotNull(SafContentImportDestination.fromWireName("translatorPresetAny"))
+    for (name in listOf("renamed.json", "renamed.risudat", "renamed.png", "renamed")) {
+      val file = listOf(source(name))
+      val (strict, refused) = partitionDocumentSources(
+        file, content = true, destination = SafContentImportDestination.TRANSLATOR_PRESET,
+      )
+      assertTrue(strict.isEmpty())
+      assertEquals(listOf(SafSpoolFailure(name, "unsupported-source")), refused)
+      val (allowed, failures) = partitionDocumentSources(file, content = true, destination = anyTranslator)
+      assertEquals(listOf(name), allowed.map { it.displayName })
+      assertTrue(failures.isEmpty())
+    }
 
     val (backup, backupRefused) = partitionDocumentSources(picked, content = false)
     assertEquals(listOf("backup.bin"), backup.map { it.displayName })
@@ -97,6 +133,15 @@ class MainActivityBehaviorTest {
 
   @Test
   fun `long native SAF candidate names preserve their persisted extension for dispatch`() {
+    for (suffix in listOf(".preset", ".risupreset", ".RISUP")) {
+      val preset = safeSafDisplayName("a".repeat(181) + suffix)
+      assertEquals(180, preset.length)
+      assertTrue(preset.endsWith(suffix))
+      assertTrue(isNativeContentSource(preset, SafContentImportDestination.PRESET))
+    }
+    val translator = safeSafDisplayName("a".repeat(181) + ".RISUTL")
+    assertEquals(180, translator.length)
+    assertTrue(translator.endsWith(".RISUTL"))
     val character = safeSafDisplayName("a".repeat(181) + ".charx")
     val risuSave = safeSafDisplayName("b".repeat(181) + ".risudat")
     val png = safeSafDisplayName("p".repeat(181) + ".PNG")

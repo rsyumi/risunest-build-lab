@@ -1,0 +1,335 @@
+//! Model records, memory models and tokenizers of a send.
+use super::*;
+use super::super::{
+    aux_request::{self, AuxContext, Overrides},
+    cbs::HostCapture,
+    inputs::{effective_settings, PreparationError as Refusal},
+    ollama_decode::Cancellation,
+    owner::CompatibleProvider,
+    prepare::PREPARATION_LIMITS,
+    profile::{self, Profile},
+};
+use risunest_ir::{stage::{HostReply, SubRequest}, Text};
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
+
+const REQUESTS: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/requests.cases.json");
+const REQUESTS_EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/requests.expected.json");
+const CUSTOMS: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/customs.cases.json");
+const CUSTOMS_EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/customs.expected.json");
+const RECORDS_EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/providers/models/records.expected.json");
+// 2026-01-02T03:04:05Z, the clock of the recording.
+const RECORDED_AT: i64 = 1_767_323_045_000;
+
+// The page's reports for the selected models, as `captureSelectedModels` recorded them.
+fn reporting(models: &str) -> HostCapture {
+    let mut host = serde_json::to_value(output_host(false)).unwrap();
+    host["models"] = serde_json::from_str(models).unwrap();
+    serde_json::from_value(host).unwrap()
+}
+
+/// The request TypeScript sent, or the one its preview shows for a provider the recording did not call.
+struct Recorded { url: url::Url, headers: BTreeMap<String, String>, body: Value }
+
+impl Recorded {
+    fn of(result: &Value) -> Option<Self> {
+        let preview: Value = serde_json::from_str(result["preview"].as_str().unwrap()).unwrap();
+        let (url, headers, body): (_, BTreeMap<_, _>, _) = if let Some(call) = result.get("sent") {
+            let headers = call["headers"].as_array().unwrap().iter()
+                .map(|header| (header[0].as_str().unwrap().to_ascii_lowercase(), header[1].as_str().unwrap().to_owned())).collect();
+            (call["url"].as_str(), headers, serde_json::from_str(call["body"].as_str().unwrap()).unwrap())
+        } else {
+            let headers = preview["headers"].as_object().into_iter().flatten()
+                .map(|(name, value)| (name.to_ascii_lowercase(), value.as_str().unwrap().to_owned())).collect();
+            (preview["url"].as_str(), headers, preview["body"].clone())
+        };
+        Some(Self { url: url::Url::parse(url?).unwrap(), headers, body })
+    }
+
+    // A stream has its own replies.
+    fn streams(&self) -> bool {
+        self.url.scheme() == "wss" || self.body["stream"] == true || self.url.path().ends_with(":streamGenerateContent")
+    }
+
+    // Compares everything but the prompt, which is the fixture's own.
+    fn assert_sent(&self, request: &loopback::Request, id: &str) {
+        let path = self.url.path();
+        assert_eq!(request.path, self.url.query().map_or(path.to_owned(), |query| format!("{path}?{query}")), "{id}");
+        // The signature covers the body.
+        let shown = |value: &str| value.split(", Signature=").next().unwrap().trim().to_owned();
+        for name in ["authorization", "x-api-key", "x-synthetic", "x-amz-date"] {
+            assert_eq!(request.header(name).map(shown), self.headers.get(name).map(|value| shown(value)), "{id}: {name}");
+        }
+        let prompt = ["messages", "contents", "system", "systemInstruction", "prompt", "input", "text"];
+        let fields = |body: &Value| body.as_object().unwrap().iter().filter(|(name, _)| !prompt.contains(&name.as_str()))
+            .map(|(name, value)| (name.clone(), value.clone())).collect::<serde_json::Map<_, _>>();
+        assert_eq!(fields(&serde_json::from_slice(&request.body).unwrap()), fields(&self.body), "{id}");
+    }
+}
+
+/// The settings of a recorded case with the servers it names on the loopback one.
+fn recorded_settings(definitions: &Value, case: &Value, origin: &str) -> Value {
+    let mut settings = definitions["baseDb"].clone();
+    settings.as_object_mut().unwrap().extend(case["db"].as_object().cloned().unwrap_or_default());
+    if case["customModels"].is_array() { settings["customModels"] = case["customModels"].clone(); }
+    settings["useStreaming"] = json!(case["stream"] == true);
+    let text = ["https://custom.example.test", "http://kobold.example.test:5001", "https://ooba.example.test"].iter()
+        .fold(settings.to_string(), |text, address| text.replace(address, origin));
+    serde_json::from_str(&text).unwrap()
+}
+
+fn buffered_reply(path: &str) -> Reply {
+    let body = match path {
+        path if path.ends_with("/v1/messages") => json!({"content":[{"type":"text","text":"Reply."}]}),
+        path if path.ends_with("/v1/responses") => json!({"output":[{"type":"message","content":[{"type":"output_text","text":"Reply."}]}]}),
+        path if path.contains(":generateContent") => json!({"candidates":[{"content":{"parts":[{"text":"Reply."}]}}]}),
+        _ => json!({"choices":[{"message":{"content":"Reply."}}]}),
+    };
+    Reply::Respond { status: "200 OK", body: body.to_string().into_bytes() }
+}
+
+#[tokio::test]
+async fn a_send_reaches_the_provider_of_a_model_only_the_page_can_place() {
+    let (definitions, expected) = buffered_oracle(REQUESTS, REQUESTS_EXPECTED);
+    let mut sent = 0;
+    for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
+        let id = case["id"].as_str().unwrap();
+        // The custom model has its own cases, and the core replay covers the stream flag.
+        if id == "stored-custom" || case["stream"] == true { continue; }
+        let result = &row["result"];
+        let recorded = Recorded::of(result).unwrap();
+        let server = serve(vec![Reply::Route(Arc::new(|request: &loopback::Request| Some(buffered_reply(&request.path))))]).await;
+        let settings = recorded_settings(&definitions, case, &server.origin);
+        let mut preset = settings.clone();
+        preset["aiModel"] = case.get("mainModel").unwrap_or(&case["model"]).clone();
+        if case["mainModel"] != Value::Null {
+            preset["seperateModelsForAxModels"] = json!(true);
+            preset["seperateModels"] = json!({"model": case["model"]});
+        }
+        let mut harness = output_harness(&server.origin, &json!({"root": settings, "preset": preset}));
+        harness.intent.host = Some(reporting(result["host"].as_str().unwrap()));
+        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        let mut ready = match harness.prepare(&ticket).await {
+            Ok(ReadyPreparation::Ready(ready)) => ready,
+            other => panic!("{id}: {other:?}"),
+        };
+        let path = recorded.url.path();
+        if path.ends_with("/v1/messages") { ready.set_anthropic_test_url(format!("{}{path}", server.origin)); }
+        else if path.starts_with("/v1beta/") { ready.set_gemini_test_origin(&server.origin); }
+        else { ready.set_openai_direct_test_url(format!("{}{path}", server.origin)); }
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        recorded.assert_sent(&requests[0], id);
+        let reply = harness.messages().pop().unwrap();
+        assert_eq!(reply["data"], "Reply.", "{id}");
+        if case["mainModel"] == Value::Null { assert_eq!(reply["generationInfo"]["model"], result["label"], "{id}"); }
+        sent += 1;
+    }
+    assert_eq!(sent, 19);
+}
+
+// The answer of every custom format in one body; each reader takes its own part.
+fn custom_reply() -> Reply {
+    Reply::Respond { status: "200 OK", body: json!({
+        "choices": [{"text":"Reply."}], "results": [{"text":"Reply."}], "data": ["Reply."], "output": "Reply.",
+        "content": [{"type":"text","text":"Reply."}], "candidates": [{"content":{"parts":[{"text":"Reply."}]}}],
+    }).to_string().into_bytes() }
+}
+
+#[tokio::test]
+async fn a_send_reaches_the_server_of_a_custom_model_in_every_offered_format() {
+    let (definitions, expected) = buffered_oracle(CUSTOMS, CUSTOMS_EXPECTED);
+    let mut sent = Vec::new();
+    for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
+        let id = case["id"].as_str().unwrap();
+        let Some(recorded) = Recorded::of(&row["result"]).filter(|recorded| !recorded.streams()) else { continue };
+        let server = serve(vec![Reply::Route(Arc::new(|_: &loopback::Request| Some(custom_reply())))]).await;
+        let settings = recorded_settings(&definitions, case, &server.origin);
+        let mut preset = settings.clone();
+        preset["aiModel"] = case["model"].clone();
+        let mut harness = output_harness(&server.origin, &json!({"root": settings, "preset": preset}));
+        let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap_or_else(|error| panic!("{id}: {error:?}"));
+        let mut ready = match harness.prepare(&ticket).await {
+            Ok(ReadyPreparation::Ready(ready)) => ready,
+            other => panic!("{id}: {other:?}"),
+        };
+        match recorded.url.host_str().unwrap() {
+            host if host.ends_with(".example.test") => {}
+            host if host.ends_with(".amazonaws.com") => ready.set_bedrock_test_origin(&server.origin, RECORDED_AT),
+            host if host.ends_with(".googleapis.com") => ready.set_gemini_test_origin(&server.origin),
+            "api.openai.com" => ready.set_legacy_instruct_test_origin(&server.origin),
+            "api.tringpt.com" => ready.set_novellist_test_origin(&server.origin),
+            "api.novelai.net" => ready.set_novelai_test_origin(&server.origin),
+            other => panic!("{id}: {other}"),
+        }
+        let execution = finish(harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}: {execution:?}");
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 1, "{id}");
+        recorded.assert_sent(&requests[0], id);
+        let reply = harness.messages().pop().unwrap();
+        assert_eq!((&reply["data"], &reply["generationInfo"]["model"]), (&json!("Reply."), &row["result"]["label"]), "{id}");
+        sent.push(id.to_owned());
+    }
+    assert_eq!(sent.len(), 42, "{sent:?}");
+}
+
+/// Sends the one attempt of an auxiliary plan to the loopback server.
+fn point(provider: &mut CompatibleProvider, recorded: &Recorded, origin: &str) {
+    let path = recorded.url.path();
+    match provider {
+        CompatibleProvider::OpenAiCompatible(config) => config.set_direct_test_url(format!("{origin}{path}")),
+        CompatibleProvider::Anthropic(config) if recorded.url.host_str().unwrap().ends_with(".amazonaws.com") =>
+            config.set_bedrock_test_origin(origin, RECORDED_AT),
+        CompatibleProvider::Anthropic(config) => config.set_direct_test_url(format!("{origin}{path}")),
+        CompatibleProvider::Gemini(config) => config.set_test_origin(origin),
+        CompatibleProvider::NovelAi(config) => config.set_test_origin(origin),
+        CompatibleProvider::NovelList(config) => config.set_test_origin(origin),
+        CompatibleProvider::LegacyInstruct(config) => config.set_test_origin(origin),
+        _ => panic!("{}", recorded.url),
+    }
+}
+
+#[tokio::test]
+async fn an_auxiliary_request_uses_the_server_and_the_credential_of_its_own_model() {
+    let (mut sent, mut refused) = (0, 0);
+    for (definitions, expected) in [buffered_oracle(REQUESTS, REQUESTS_EXPECTED), buffered_oracle(CUSTOMS, CUSTOMS_EXPECTED)] {
+        for (case, row) in definitions["cases"].as_array().unwrap().iter().zip(expected["cases"].as_array().unwrap()) {
+            let id = case["id"].as_str().unwrap();
+            // A separate main model and several choices belong to a send.
+            if id == "stored-custom" || case["mainModel"] != Value::Null || case["db"]["genTime"] != Value::Null { continue; }
+            let Some(recorded) = Recorded::of(&row["result"]).filter(|recorded| !recorded.streams()) else { continue };
+            let provider_path = !recorded.url.host_str().unwrap().ends_with(".example.test");
+            let custom = case["customModels"].is_array();
+            let server = serve(vec![Reply::Route(Arc::new(move |request: &loopback::Request|
+                Some(if custom { custom_reply() } else { buffered_reply(&request.path) })))]).await;
+            let settings = recorded_settings(&definitions, case, &server.origin);
+            let mut preset = settings.clone();
+            preset["aiModel"] = json!("ollama-hosted");
+            preset["subModel"] = case["model"].clone();
+            let mut harness = output_harness(&server.origin, &json!({"root": settings, "preset": preset}));
+            harness.intent.host = Some(reporting(row["result"]["host"].as_str().unwrap_or("[]")));
+            let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+            let db = effective_settings(&snapshot).unwrap();
+            let plan = aux_request::resolve("submodel", Overrides::default(), &snapshot, &db, snapshot.host.as_ref(), USER_AGENT);
+            if ["google-image-output", "listed-google-image-flag"].contains(&id) {
+                assert_eq!(plan.err(), Some(Refusal::Unsupported("outputImageModal".into())), "{id}");
+                refused += 1;
+                continue;
+            }
+            let mut plan = plan.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+            if provider_path { point(plan.provider_mut().unwrap(), &recorded, &server.origin); }
+            let limits = OwnerLimits::production();
+            let budget = Budget::new(limits.compat, Arc::new(AtomicBool::new(false))).unwrap();
+            let text = |value: &str| Text::from_str(value, &budget).unwrap();
+            let request = SubRequest { mode: text("submodel"), options: risunest_ir::Value::Undefined, collect_plugin_stream: false,
+                messages: vec![risunest_ir::chat::PromptMessage::new(risunest_ir::chat::Role::User, text("Walk in."))] };
+            let user_name = text("Mina");
+            let context = AuxContext { limits: limits.transport, budget: &budget, user_name: &user_name, character_name: None,
+                plugin_port: None, hypa_v3: false };
+            let reply = aux_request::run(&mut plan, &request, context, &Cancellation::new()).await.unwrap_or_else(|error| panic!("{id}: {error:?}"));
+            let HostReply::Llm(Ok(output)) = reply else { panic!("{id}: {reply:?}") };
+            assert_eq!(output.texts.iter().map(Text::as_unicode).collect::<Vec<_>>(), [Some("Reply.")], "{id}");
+            let requests = server.requests();
+            assert_eq!(requests.len(), 1, "{id}");
+            recorded.assert_sent(&requests[0], id);
+            sent += 1;
+        }
+    }
+    assert_eq!((sent, refused), (56, 2));
+}
+
+#[tokio::test]
+async fn a_page_request_goes_to_the_model_the_page_selected_after_its_last_save() {
+    let server = serve(vec![custom_reply(), custom_reply()]).await;
+    let models = json!([
+        {"id":"xcustom:::stored","internalId":"stored","format":1,"url":"http://127.0.0.1:9/stored","key":"synthetic-stored","flags":[]},
+        {"id":"xcustom:::selected","internalId":"selected","format":1,"url":format!("{}/selected", server.origin),"key":"synthetic-selected","flags":[]},
+        {"id":"xcustom:::lines","internalId":"lines","format":7,"url":format!("{}/lines", server.origin),"key":"synthetic-lines","flags":[]},
+    ]);
+    let mut harness = output_harness(&server.origin, &json!({
+        "preset":{"aiModel":"xcustom:::stored","subModel":"xcustom:::lines"}, "root":{"customModels":models,"requestRetrys":0}}));
+    // A NovelList reply keeps its speakers in every mode.
+    for (mode, options, path, key, reply) in [
+        ("model", json!({"direct":true,"expectedModel":"xcustom:::selected"}), "/selected", "Bearer synthetic-selected",
+            json!({"type":"success","result":"Reply.","model":"xcustom:::selected"})),
+        ("submodel", json!({}), "/lines", "Bearer synthetic-lines",
+            json!({"type":"multiline","result":[["char","Reply."]],"model":"xcustom:::lines"})),
+    ] {
+        let request: aux_request::Request = serde_json::from_value(json!({"requestId":path,"mode":mode,"options":options,
+            "expectedRevision":harness.store.revision().unwrap(),"messages":[{"role":"user","content":"Walk in."}],
+            "characterId":"character","conversationId":"conversation","host":output_host(false)})).unwrap();
+        let prepared = request.capture(&mut harness.store, USER_AGENT).unwrap()
+            .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+        assert_eq!(serde_json::to_value(prepared.execute(&Cancellation::new(), None).await).unwrap(), reply, "{mode}");
+        let sent = server.requests().pop().unwrap();
+        assert_eq!((sent.path.as_str(), sent.header("authorization")), (path, Some(key)), "{mode}");
+    }
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn every_model_of_the_starting_list_has_a_provider() {
+    let recorded: Value = serde_json::from_slice(RECORDS_EXPECTED).unwrap();
+    let starting = recorded["cases"].as_array().unwrap().iter().find(|case| case["id"] == "starting-list").unwrap();
+    let unserved: Vec<String> = starting["result"]["models"].as_array().unwrap().iter().filter_map(|model| {
+        let model: Value = serde_json::from_str(model.as_str().unwrap()).unwrap();
+        let id = model["record"]["id"].as_str().unwrap();
+        matches!(Profile::select_model(id, &Value::Null, &Value::Null, None), Ok(Profile::Echo)).then(|| id.to_owned())
+    }).collect();
+    assert_eq!(unserved, ["echo_model"]);
+}
+
+#[tokio::test]
+async fn a_model_no_provider_takes_fails_after_its_retries_unless_a_fallback_answers() {
+    let server = serve(vec![custom_reply()]).await;
+    let models = json!([
+        {"id":"xcustom:::unknown","internalId":"unknown","format":10,"url":server.origin,"key":"synthetic-key","flags":[]},
+        {"id":"xcustom:::known","internalId":"known","format":1,"url":format!("{}/generate", server.origin),"key":"synthetic-key","flags":[]},
+    ]);
+    for (settings, fallback) in [
+        (json!({"aiModel":"xcustom:::unknown"}), false),
+        (json!({"aiModel":"reverse_proxy","customAPIFormat":3,"forceReplaceUrl":server.origin}), false),
+        (json!({"aiModel":"xcustom:::unknown","fallbackModels":{"model":["xcustom:::known"]}}), true),
+    ] {
+        let mut harness = output_harness(&server.origin, &json!({"preset":settings,
+            "root":{"customModels":models,"requestRetrys":1,"useStreaming":false}}));
+        let before = harness.messages();
+        let ready = harness.ready().await;
+        let execution = finish(harness.execute(ready)).await;
+        if fallback {
+            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+            assert_eq!(harness.messages().last().unwrap()["generationInfo"]["model"], "xcustom:::known");
+        } else {
+            assert_eq!(phase(&execution), Phase::Failed, "{settings}");
+            let failure = &execution.diagnostic.as_ref().unwrap().failure;
+            assert_eq!((failure.category.as_str(), failure.detail.as_deref(), failure.http_status), ("decode", Some("unknown-model"), None));
+            assert_eq!(harness.messages(), before);
+        }
+        assert_eq!(server.requests().len(), usize::from(fallback));
+    }
+}
+
+#[test]
+fn malformed_model_ids_and_count_keys_read_as_text() {
+    let ids = |preset: Value| {
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({"root":{"aiModel":"reverse_proxy"},"preset":preset}));
+        let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+        profile::send_targets(&snapshot).unwrap().iter().map(|target| target.id.to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(json!({"aiModel":null})), ["gemini-3-flash-preview"]);
+    assert_eq!(ids(json!({"aiModel":["gpt4o"]})), [""]);
+    assert_eq!(ids(json!({"aiModel":"gpt4o","fallbackModels":{"model":[7,"echo_model"]}})), ["gpt4o", "echo_model"]);
+
+    let budget = Budget::new(PREPARATION_LIMITS, Default::default()).unwrap();
+    for (key, printed) in [(json!(7), "7"), (json!(null), "null"), (json!({"key":"synthetic"}), "")] {
+        let mut harness = output_harness("http://127.0.0.1:9", &json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":key}},
+            "preset":{"aiModel":"gemini-flash-latest"}}));
+        let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
+        let count = profile::google_count(&snapshot, &snapshot.root, &budget).unwrap().unwrap();
+        assert_eq!(count.access_token.unwrap().as_unicode(), Some(printed));
+    }
+}

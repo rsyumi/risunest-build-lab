@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "cases": [
+    { "id": "sdk", "reply": "chat" },
+    { "id": "sdk-stream", "reply": "stream", "streaming": true }
+  ]
+}
