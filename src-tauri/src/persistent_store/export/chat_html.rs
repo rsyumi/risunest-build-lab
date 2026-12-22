@@ -60,31 +60,24 @@ pub(crate) fn write_chat_html(
     let total = usize::try_from(metadata.total_messages).map_err(|_| StoreError::Validation {
         message: "invalid conversation size".to_owned(),
     })?;
-    let greeting = match conversation.get("fmIndex") {
-        None | Some(Value::Null) => Some(("alternateGreetings", Some(0))),
-        Some(index) if index.as_f64() == Some(-1.0) => Some(("firstMessage", None)),
+    let greeting_path = match conversation.get("fmIndex") {
+        None | Some(Value::Null) => Some("$.alternateGreetings[0]".to_owned()),
+        Some(index) if index.as_f64() == Some(-1.0) => Some("$.firstMessage".to_owned()),
         Some(index) => index.as_f64()
             .filter(|i| *i >= 0.0 && *i <= u32::MAX as f64 && i.fract() == 0.0)
-            .map(|i| ("alternateGreetings", Some(i as usize))),
+            .map(|i| format!("$.alternateGreetings[{}]", i as u32)),
     };
-    let character: Option<(String, Option<String>)> = connection.query_row(
-        "SELECT name, archived_object FROM characters
+    let character: Option<(String, Option<String>, Option<String>)> = connection.query_row(
+        "SELECT name, detail -> ?3, archived_object FROM characters
          WHERE generation = ?1 AND character_id = ?2",
-        params![generation, character_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        params![generation, character_id, greeting_path],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?;
-    let Some((name, archive)) = character else {
+    let Some((name, greeting, archive)) = character else {
         return Err(StoreError::Validation { message: "pinned character does not exist".to_owned() });
     };
     if archive.is_some() { return Err(super::super::archive::archived_error(character_id)); }
-    let greeting = match greeting {
-        Some((field, index)) => super::character_field(connection, generation, character_id, field)?
-            .and_then(|mut value| match index {
-                Some(index) => value.get_mut(index).map(Value::take),
-                None => Some(value),
-            }),
-        None => None,
-    };
+    let greeting: Option<Value> = greeting.as_deref().map(serde_json::from_str).transpose()?;
     let greeting = greeting.as_ref().filter(|value| !value.is_null())
         .map(|value| template_text(Some(value)).into_owned()).unwrap_or_default();
 

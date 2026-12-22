@@ -1,5 +1,3 @@
-import { isTauri } from '../platform'
-
 export interface ChatScreenOwner {
     characterId: string
     conversationId: string
@@ -15,7 +13,6 @@ export interface ChatScreenAnchor {
 export class ChatComposerState {
     text = $state('')
     translation = $state('')
-    readonly attachments = $state<string[]>([])
 }
 
 interface ChatScreenEntry {
@@ -37,10 +34,8 @@ function ownerKey(owner: ChatScreenOwner): string {
 
 export class ChatScreenStateStore {
     private entries = new Map<string, ChatScreenEntry>()
-    private sendingFiles = new Map<string, number>()
-    private removedWhileSending = new Set<string>()
 
-    constructor(private readonly capacity = 32, private readonly discardFiles: (files: string[]) => void = () => {}) {}
+    constructor(private readonly capacity = 32) {}
 
     private entry(owner: ChatScreenOwner): ChatScreenEntry {
         const key = ownerKey(owner)
@@ -51,63 +46,9 @@ export class ChatScreenStateStore {
         this.entries.delete(key)
         this.entries.set(key, entry)
         while (this.entries.size > Math.max(1, this.capacity)) {
-            this.drop(this.entries.keys().next().value!)
+            this.entries.delete(this.entries.keys().next().value!)
         }
         return entry
-    }
-
-    private drop(key: string): void {
-        const entry = this.entries.get(key)
-        this.entries.delete(key)
-        if (entry) this.discard(entry.composer.attachments)
-    }
-
-    // A file a send is still using waits for that send to finish.
-    private discard(files: readonly string[]): void {
-        const discarded: string[] = []
-        for (const file of files) {
-            if (this.sendingFiles.has(file)) this.removedWhileSending.add(file)
-            else discarded.push(file)
-        }
-        if (discarded.length) this.discardFiles(discarded)
-    }
-
-    /** Takes an attachment out of its draft and deletes its file when nothing else uses it. */
-    removeAttachment(composer: ChatComposerState, index: number): void {
-        this.discard(composer.attachments.splice(index, 1))
-    }
-
-    /**
-     * Adds an uploaded file to its draft, or deletes the file when the draft was dropped during the upload.
-     * `shownWithoutOwner` keeps a draft that is on screen without a conversation, which this store does not hold.
-     */
-    attachUploaded(composer: ChatComposerState, file: string, shownWithoutOwner = false): void {
-        if (shownWithoutOwner || [...this.entries.values()].some((entry) => entry.composer === composer)) {
-            composer.attachments.push(file)
-        } else {
-            this.discard([file])
-        }
-    }
-
-    /** Keeps the files of a send from deletion until the returned release runs. */
-    holdSending(files: readonly string[]): () => void {
-        for (const file of files) this.sendingFiles.set(file, (this.sendingFiles.get(file) ?? 0) + 1)
-        let released = false
-        return () => {
-            if (released) return
-            released = true
-            const discarded: string[] = []
-            for (const file of files) {
-                const count = (this.sendingFiles.get(file) ?? 1) - 1
-                if (count > 0) {
-                    this.sendingFiles.set(file, count)
-                    continue
-                }
-                this.sendingFiles.delete(file)
-                if (this.removedWhileSending.delete(file)) discarded.push(file)
-            }
-            if (discarded.length) this.discardFiles(discarded)
-        }
     }
 
     getComposer(owner: ChatScreenOwner): ChatComposerState {
@@ -125,13 +66,7 @@ export class ChatScreenStateStore {
             snapshot.composer.translation === snapshot.translation
     }
 
-    clearSubmittedComposer(snapshot: SubmittedChatComposer, submittedFiles: readonly string[] = []): boolean {
-        // A new draft may already be typed while the previous files finish sending.
-        const { attachments } = snapshot.composer
-        for (const file of submittedFiles) {
-            const index = attachments.indexOf(file)
-            if (index >= 0) attachments.splice(index, 1)
-        }
+    clearSubmittedComposer(snapshot: SubmittedChatComposer): boolean {
         if (!this.matchesComposer(snapshot)) return false
         snapshot.composer.text = ''
         snapshot.composer.translation = ''
@@ -148,19 +83,19 @@ export class ChatScreenStateStore {
     }
 
     remove(owner: ChatScreenOwner): void {
-        this.drop(ownerKey(owner))
+        this.entries.delete(ownerKey(owner))
     }
 
     pruneCharacters(ids: ReadonlySet<string>): void {
         for (const [key, entry] of this.entries) {
-            if (!ids.has(entry.owner.characterId)) this.drop(key)
+            if (!ids.has(entry.owner.characterId)) this.entries.delete(key)
         }
     }
 
     pruneConversations(characterId: string, ids: ReadonlySet<string>): void {
         for (const [key, entry] of this.entries) {
             if (entry.owner.characterId === characterId && !ids.has(entry.owner.conversationId)) {
-                this.drop(key)
+                this.entries.delete(key)
             }
         }
     }
@@ -170,12 +105,8 @@ export class ChatScreenStateStore {
     }
 
     clear(): void {
-        for (const key of [...this.entries.keys()]) this.drop(key)
+        this.entries.clear()
     }
 }
 
-export const chatScreenState = new ChatScreenStateStore(32, (files) => {
-    if (!isTauri) return
-    import('../gallery/inlayGallery').then((gallery) => gallery.deleteRemovedAttachments(files))
-        .catch((error) => console.error('Failed to delete removed attachments:', error))
-})
+export const chatScreenState = new ChatScreenStateStore()

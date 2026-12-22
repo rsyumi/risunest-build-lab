@@ -345,16 +345,12 @@ pub(crate) struct NestedCall {
     pub handler: std::sync::Weak<()>,
 }
 
-/// The job's queue of calls the owner has not taken yet. A full queue holds the script until there is room.
-pub(crate) const CALL_QUEUE: usize = 256;
-/// A script that keeps starting calls without awaiting them must end. No handler has this many results to use.
-const MAX_PROMISES: usize = 1 << 16;
+/// Bound both the job's queue of detached calls across listeners and the handler's outstanding promises.
+pub(crate) const MAX_PENDING: usize = 32;
 pub(crate) type HostCalls = mpsc::SyncSender<NestedCall>;
 
 /// How often a wait for the owner looks for a hard stop of the send or a shutdown.
 const WAIT_POLL: Duration = Duration::from_millis(20);
-/// The owner empties its queue quickly, so a script waits for room in short steps.
-const ROOM_POLL: Duration = Duration::from_millis(1);
 
 /// What a run's waits for the owner need: the channel, the shutdown and the send's budget, whose hard stop ends them.
 struct Bridge {
@@ -399,8 +395,21 @@ fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<Hos
 }
 
 fn send_and_wait(current: &Bridge, call: HostCall) -> Option<HostAnswer> {
-    let answered = current.send(call)?;
-    let Bridge { shutdown, budget, .. } = current;
+    let Bridge { calls, handler, shutdown, budget, .. } = current;
+    let (answer, answered) = mpsc::channel();
+    // Detached notices can fill the queue even when no promise is pending. Preserve shutdown while waiting for room.
+    let mut request = NestedCall { call, answer, handler: Arc::downgrade(handler) };
+    loop {
+        if shutdown.is_cancelled() || budget.check().is_err() { return None; }
+        match calls.try_send(request) {
+            Ok(()) => break,
+            Err(mpsc::TrySendError::Disconnected(_)) => return None,
+            Err(mpsc::TrySendError::Full(unsent)) => {
+                request = unsent;
+                std::thread::park_timeout(WAIT_POLL);
+            }
+        }
+    }
     loop {
         match answered.recv_timeout(WAIT_POLL) {
             Ok(answer) => return Some(answer),
@@ -421,23 +430,6 @@ fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
 }
 
 impl Bridge {
-    /// Queues `call` once the owner has room. `None` when the send ended first.
-    fn send(&self, call: HostCall) -> Option<mpsc::Receiver<HostAnswer>> {
-        let (answer, answered) = mpsc::channel();
-        let mut request = NestedCall { call, answer, handler: Arc::downgrade(&self.handler) };
-        loop {
-            if self.shutdown.is_cancelled() || self.budget.check().is_err() { return None; }
-            match self.calls.try_send(request) {
-                Ok(()) => return Some(answered),
-                Err(mpsc::TrySendError::Disconnected(_)) => return None,
-                Err(mpsc::TrySendError::Full(unsent)) => {
-                    request = unsent;
-                    std::thread::park_timeout(ROOM_POLL);
-                }
-            }
-        }
-    }
-
     fn output_effects(&mut self, timer: bool) -> Result<Vec<Effect>, IrError> {
         let Some(output) = &mut self.output else { return Ok(Vec::new()); };
         // The normal Lua reply still carries these edits for subsequent trigger reads.
@@ -483,7 +475,7 @@ impl Bridge {
         if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
         self.budget.check()?;
         let notice = matches!(name, "alertNormal" | "alertError");
-        if self.pending.len() >= MAX_PROMISES { return Ok(Interaction::Limit); }
+        if !notice && self.pending.len() >= MAX_PENDING { return Ok(Interaction::Limit); }
         let text = |arg: &GateArgument| host_text(arg, &self.budget);
         let message = || text(&args[1]).map(Value::Text);
         let call = match name {
@@ -515,8 +507,13 @@ impl Bridge {
                 | PageCall::Confirm(_) | PageCall::GetMainImage { .. }) => self.output_wait(call)?,
             other => other,
         };
-        let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };
-        if notice { return Ok(Interaction::Done); }
+        let (answer, answered) = mpsc::channel();
+        match self.calls.try_send(NestedCall { call, answer, handler: Arc::downgrade(&self.handler) }) {
+            Err(mpsc::TrySendError::Full(_)) => return Ok(Interaction::Limit),
+            Err(mpsc::TrySendError::Disconnected(_)) => return Ok(Interaction::Cancelled),
+            Ok(()) if notice => return Ok(Interaction::Done),
+            Ok(()) => {}
+        }
         let id = sequence.get().wrapping_add(1);
         sequence.set(id);
         self.pending.push((id, answered));
@@ -1367,6 +1364,7 @@ impl Engine {
                 let bridge = lore_bridge.borrow();
                 let Some(owner) = bridge.as_ref().filter(|owner| owner.interactions) else { return AsyncText::Declined; };
                 if owner.shutdown.is_cancelled() { return AsyncText::Cancelled; }
+                if owner.pending.len() >= MAX_PENDING { return AsyncText::Declined; }
             }
             match load_lore(current, &arguments[1], &lore_bridge, &lore_journal, &lore_edits) {
                 Ok(text) => AsyncText::Resolved(units(&text)),
@@ -1553,7 +1551,7 @@ fn units(text: &Text) -> Vec<u16> { text.units().collect() }
 fn utf16(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
 /// `console.error({ code, mode })` as `runScripted` logs a caught failure, without the card's message.
-fn note(code: &str, mode: &str) {
+pub(super) fn note(code: &str, mode: &str) {
     const MODES: [&str; 10] = ["input", "output", "start", "onButtonClick", "onFormSubmit", "editRequest", "editDisplay", "editInput",
         "editOutput", "manual"];
     let mode = if MODES.contains(&mode) { mode } else { "custom" };
@@ -1607,12 +1605,15 @@ pub(super) type EngineKey = (String, String, String, LuaDeadline);
 /// The intermediate value and writes travel with the batch, while globals stay in each listener's VM.
 #[derive(Default)]
 pub(super) struct Listeners {
+    /// The result so far, kept past a listener that declined or failed. None is the batch's original content.
     data: Option<Value>,
     edits: Vec<Edit>,
     saved: SavedEdits,
 }
 
 impl Listeners {
+    pub(super) fn data<'a>(&'a self, original: &'a Value) -> &'a Value { self.data.as_ref().unwrap_or(original) }
+
     pub(super) fn finish(self, original: Value, status: Result<Option<Status>, String>) -> Result<EditOutcome, EditFailure> {
         match status {
             Ok(status) => Ok(EditOutcome { value: self.data.unwrap_or(original), edits: self.edits,
@@ -1621,6 +1622,8 @@ impl Listeners {
         }
     }
 }
+
+const INIT_TIMEOUT: &str = "Lua initialization timed out";
 
 enum Init { Ready, Failed(String), Declined(String), Cancelled, Panicked, Unexpected }
 
@@ -1673,7 +1676,7 @@ impl LuaHost {
             }
             // TS discards the engine and throws.
             Run::Failed(message) => Init::Failed(message),
-            Run::Terminal(Terminal::Deadline) => Init::Failed("Lua initialization timed out".into()),
+            Run::Terminal(Terminal::Deadline) => Init::Failed(INIT_TIMEOUT.into()),
             Run::Declined(label) => Init::Declined(label),
             Run::Terminal(Terminal::Cancelled) => Init::Cancelled,
             Run::Panicked => Init::Panicked,
@@ -1706,14 +1709,14 @@ impl LuaHost {
         let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
         journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);
-        let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output | EditMode::Input));
         let report = |kind| { if let Some(notice) = notice { notice(kind); } };
+        let mut data = listeners.data.take();
         let result = (|| {
             let ir = |error: IrError| format!("ir: {error:?}");
             let budget = batch.budget;
-            let mut data = match listeners.data.take() {
+            let data = match &mut data {
                 Some(data) => data,
-                None => copy_value(&batch.content, budget).map_err(ir)?,
+                None => data.insert(copy_value(&batch.content, budget).map_err(ir)?),
             };
             let display = batch.mode == EditMode::Display;
             let mut meta = OwnedVec::new(budget).map_err(ir)?;
@@ -1728,16 +1731,19 @@ impl LuaHost {
                 match self.initialize(&key, batch.source, batch.cancellation, edits, &journal)? {
                     Init::Ready => {}
                     // TS discards the engine and the batch returns its original content.
-                    Init::Failed(_) => return Ok(Some(Status::Completed)),
+                    Init::Failed(message) => {
+                        if display && message == INIT_TIMEOUT { report(RequestListenerNotice::Timeout); }
+                        return Ok(Some(Status::Completed));
+                    }
                     Init::Declined(label) => return Ok(Some(Status::Declined(label))),
                     Init::Cancelled => return Ok(Some(Status::Cancelled)),
                     Init::Panicked => return Err(PANICKED.into()),
                     Init::Unexpected => return Err(UNEXPECTED.into()),
                 }
-                let value = match (&data, display) {
+                let value = match (&*data, display) {
                     (Value::Text(text), true) => units(text),
                     (_, true) => return Ok(Some(Status::Declined("lua-edit-display-data".into()))),
-                    (_, false) => match json::stringify(&data, budget).map_err(ir)? {
+                    (_, false) => match json::stringify(data, budget).map_err(ir)? {
                         Some(text) => units(&text),
                         None => return Ok(Some(Status::Declined("lua-edit-undefined-data".into()))),
                     },
@@ -1757,14 +1763,14 @@ impl LuaHost {
                 let status = match run? {
                     Run::Listener(None) => continue,
                     Run::Failed(_) => { note("lua-listener-error", name); report(RequestListenerNotice::Error); continue }
-                    Run::Listener(Some(result)) if display => { data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
+                    Run::Listener(Some(result)) if display => { *data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
                     Run::Listener(Some(result)) => {
                         let text = Text::from_units(&result, budget).map_err(ir)?;
                         match json::parse_json_text(&text, budget) {
                             Ok(Value::Null | Value::Undefined) => continue,
-                            Ok(value) => { data = value; continue }
+                            Ok(value) => { *data = value; continue }
                             // `JSON.parse` threw after `res` held the string, and the batch keeps it.
-                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); data = Value::Text(text); continue }
+                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); *data = Value::Text(text); continue }
                             Err(_) => Status::Declined("lua-edit-limit".into()),
                         }
                     }
@@ -1786,9 +1792,10 @@ impl LuaHost {
                 return Ok(Some(status));
             }
             self.evict_idle();
-            listeners.data = Some(data);
             Ok(None)
         })();
+        // A failed initializer returns the original content whatever ran before it.
+        listeners.data = data.filter(|_| !matches!(result, Ok(Some(Status::Completed))));
         listeners.saved = journal.borrow_mut().take();
         result
     }

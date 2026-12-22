@@ -23,9 +23,7 @@ vi.mock('../persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: () => f.runtime,
     withPausedPersistentWrites: async (_reason: string, operation: (token: unknown) => Promise<unknown>) => operation({ id: 'paused' }),
     beginActivatedLibraryGuard: () => ({ complete() {}, async abortUnchanged() {} }),
-    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }),
-    applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'),
-    flushPendingDataLocally: async () => {},
+    refreshActivatedLibraryUnderPause: async () => ({ projection: 'applied' }), applyPersistentStoredLwwReceive: async () => nativeReceiveCompletion('stored'), flushPendingDataLocally: async () => {},
 }))
 vi.mock('../../mobileBackgroundTask', async () => (await import('../../mobileBackgroundTask.testSupport')).mobileBackgroundTaskModule())
 vi.mock('../committedWorkingSetContinuation', () => ({ registerCommittedWorkingSetContinuation: vi.fn() }))

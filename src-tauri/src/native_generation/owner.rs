@@ -2896,9 +2896,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                 let overload_wait = attempts.overload_wait_ms(overloaded);
                 let (advance, wait_ms) = match attempts.after_failure(failure, overloaded, false) {
                     Next::Retry { wait_ms } => (false, wait_ms),
-                    // Only a model that is left to try is worth this wait. The last failure is reported at once.
-                    Next::Stop if !tools_ran && config.allows_fallback(failure) =>
-                        (true, if fallbacks.has_next() { attempts.fallback_wait_ms(overloaded) } else { 0 }),
+                    Next::Stop if !tools_ran && config.allows_fallback(failure) => (true, attempts.fallback_wait_ms(overloaded)),
                     Next::Stop => break outcome,
                 };
                 let delay = overload_wait.saturating_add(wait_ms);

@@ -56,12 +56,7 @@ const observed = {
         prepareDatabaseForBootstrap: 'prepare-bootstrap',
         prepareDetachedDatabase: 'normalize',
     },
-    '/src/ts/storage/saveCoordinatorHelpers.ts': {
-        canonicalJson: 'canonical',
-        canonicalClone: 'canonical-clone',
-        canonicalValuesEqual: 'canonical-equal',
-    },
-    '/src/ts/storage/entryBaselines.ts': { captureEntryValue: 'capture-entry' },
+    '/src/ts/storage/saveCoordinatorHelpers.ts': { canonicalJson: 'canonical' },
     '/src/ts/storage/saveCoordinator.ts': {
         initialize: 'baseline',
         capture: 'capture',

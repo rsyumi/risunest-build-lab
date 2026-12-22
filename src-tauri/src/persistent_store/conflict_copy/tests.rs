@@ -45,7 +45,7 @@ fn copy_uses_captured_history_and_only_selected_scope_without_restoring_original
     let unrelated = store.read_character("unrelated", None).unwrap();
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
         character_id:"source".into(), conversation_id:"selected".into(), start:0, delete_count:0,
-        messages:vec![json!({"data":"received insertion"})], conversation:None, configured_index:None, patch: None,
+        messages:vec![json!({"data":"received insertion"})], conversation:None, configured_index:None,
     }]), ..Default::default() }).unwrap();
     store.archive_character("source", store.revision().unwrap(), 123).unwrap();
     let archived = archive::read_archived_object(&store.connection, &super::super::active_generation(&store.connection).unwrap(), "source").unwrap();
@@ -96,7 +96,7 @@ fn copy_target_proof_requires_current_lease_exact_receipt_and_ordered_history() 
     store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), conversations:Some(vec![ConversationMutation::ReplaceRange {
         character_id:"copy".into(), conversation_id:"copied-chat".into(), start:0, delete_count:2,
         messages:vec![json!({"chatId":"duplicate","data":"edited"}), json!({"chatId":"duplicate","data":"first"})],
-        conversation:None, configured_index:None, patch: None,
+        conversation:None, configured_index:None,
     }]), ..Default::default() }).unwrap();
     let revision = store.revision().unwrap();
     let changed = store.acquire_revision(revision).unwrap().lease;

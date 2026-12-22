@@ -3,7 +3,6 @@ import { DBState, selectedCharID } from 'src/ts/stores.svelte';
 import { get } from 'svelte/store';
 import { sendChat } from '../index.svelte';
 import { reserveGeneration } from '../generationState';
-import { reserveUserGeneration } from '../userGeneration';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
 import { InlayInputTooLargeError, postInlayAsset } from './inlays';
@@ -34,8 +33,7 @@ type sendFileArg = {
 
 async function sendPofile(arg:sendFileArg){
     const controller = new AbortController()
-    const attempt = reserveUserGeneration(() => reserveGeneration(() => controller.abort()))
-    const reservation = attempt instanceof Promise ? await attempt : attempt
+    const reservation = reserveGeneration(() => controller.abort())
     if (!reservation) return
     let completeLease: CompleteConversationLease | null = null
     let replacementPin: ActiveConversationPin | undefined

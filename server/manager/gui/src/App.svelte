@@ -2,7 +2,6 @@
   import { onMount } from "svelte";
   import {
     LayoutDashboard,
-    DatabaseBackup,
     MonitorSmartphone,
     Link,
     SlidersHorizontal,
@@ -14,7 +13,6 @@
   import {
     native,
     message,
-    isCompletedUpdateReason,
     updatePhase,
     updateReason,
     type PlatformStatus,
@@ -25,7 +23,6 @@
   } from "./api";
   import Overview from "./Overview.svelte";
   import Connections from "./Connections.svelte";
-  import Backups from "./Backups.svelte";
   import Network from "./Network.svelte";
   import Titlebar from "./Titlebar.svelte";
   import type { NetworkSettings } from "./api";
@@ -44,11 +41,6 @@
   let noticeSequence = 0;
   let dialog = $state<"register" | "issued" | "revoke" | "forget" | "stop" | "leave" | "uninstall" | null>(null);
   let deleteServerData = $state(false);
-  let deleteBackups = $state(false);
-  let hasBackups = $state(false);
-  let backupDirty = $state(false);
-  let backupRunning = $state(false);
-  let backups: Backups | undefined = $state();
   let name = $state("");
   let selected = $state<Device | null>(null);
   let local = $state(false);
@@ -56,7 +48,7 @@
   let svg = $state("");
   let connectionDraftDirty = $state(false);
   let networkDirty = $state(false);
-  let connectionDirty = $derived(connectionDraftDirty || networkDirty || backupDirty);
+  let connectionDirty = $derived(connectionDraftDirty || networkDirty);
   let pendingPage = "";
   let updating = $state(false);
   let dialogElement: HTMLDialogElement;
@@ -80,12 +72,6 @@
       label: "연결",
       icon: Link,
       description: "고정 주소와 임시 주소, 주소 레지스트리를 설정합니다.",
-    },
-    {
-      id: "backup",
-      label: "백업",
-      icon: DatabaseBackup,
-      description: "서버 데이터를 백업하고 복원합니다.",
     },
     {
       id: "settings",
@@ -160,7 +146,6 @@
     close();
     connectionDraftDirty = false;
     networkDirty = false;
-    backupDirty = false;
     navigate(next);
   }
   async function saveNetwork(settings: NetworkSettings): Promise<boolean> {
@@ -177,7 +162,7 @@
     } finally { busy = false; }
   }
   async function refreshAll() {
-    await Promise.all([refresh(), loadEnvironment(), loadPlatform(), backups?.reload()]);
+    await Promise.all([refresh(), loadEnvironment(), loadPlatform()]);
   }
   onMount(() => {
     let stopped = false;
@@ -267,12 +252,7 @@
   }
   function open(kind: typeof dialog, device: Device | null = null) {
     dialog = kind;
-    if (kind === "uninstall") {
-      deleteServerData = false;
-      deleteBackups = false;
-      hasBackups = false;
-      void backend.hasBackups().then((value) => { hasBackups = value; }).catch(() => {});
-    }
+    if (kind === "uninstall") deleteServerData = false;
     selected = device;
     local = false;
     name = "";
@@ -464,10 +444,7 @@
             disabled={!connected || busy}
             onclick={() => open("register")}
             ><Plus size={17} /> 기기 등록</button
-          >{:else if page === "backup"}
-          <button class="primary" disabled={!connected || busy || backupRunning} onclick={() => backups?.run()}>
-            <DatabaseBackup size={17} /> 지금 백업</button>
-          {/if}
+          >{/if}
       </div>
     </header>
     {#if notice}<div role="status" class="notice-banner">{notice}</div>{/if}
@@ -482,11 +459,6 @@
           >서버 시작</button
         >
       </section>{/if}
-    {#if page === "backup"}
-      <Backups bind:this={backups} {backend} {connected} summary={status?.backup}
-        bind:busy bind:dirty={backupDirty} bind:running={backupRunning}
-        notice={showCompletionNotice} {refresh} />
-    {/if}
     {#if page === "connection" && environment}
       <Network settings={environment.network} listener={connected ? status?.listener ?? null : null} {busy} save={saveNetwork} activity={(dirty) => (networkDirty = dirty)} />
     {/if}
@@ -496,7 +468,6 @@
           {connected}
           {copy}
           showDevices={() => (page = "devices")}
-          showBackups={() => navigate("backup")}
         />
       {:else if page === "devices"}
         <div class="card device-list">
@@ -559,14 +530,10 @@
           {#if environment?.updateStatus.targetVersion}<p>
               대상 버전: {environment.updateStatus.targetVersion}
             </p>{/if}
-          {#if environment?.updateStatus.reason}
-            {@const reason = environment.updateStatus.reason}
-            {@const completed = environment.updateStatus.phase === "completed" && isCompletedUpdateReason(reason)}
-            <p class:warning={!completed}>
-              마지막 결과: {updateReason(reason)}
-              {#if !completed}<code>{reason}</code>{/if}
-            </p>
-          {/if}
+          {#if environment?.updateStatus.reason}<p class:warning={environment.updateStatus.reason !== "already-current"}>
+              마지막 결과: {updateReason(environment.updateStatus.reason)}
+              {#if environment.updateStatus.reason !== "already-current"}<code>{environment.updateStatus.reason}</code>{/if}
+            </p>{/if}
           {#if environment?.updateScheduleError}<p class="warning">
               예약 업데이트 상태를 확인하지 못했습니다.
             </p>{/if}
@@ -665,15 +632,13 @@
     <h2>RisuNest Sync를 제거하시겠습니까?</h2>
     <p>서버와 자동 실행을 중지하며, 연결된 기기의 동기화가 멈춥니다. 관리 앱이 종료됩니다.</p>
     <label class="check"><input type="checkbox" bind:checked={deleteServerData} disabled={busy} /> 서버 데이터 삭제</label>
-    {#if hasBackups}
-      <label class="check"><input type="checkbox" bind:checked={deleteBackups} disabled={busy} /> 백업 삭제</label>
-    {/if}
+    <p>다른 기기의 데이터와 별도로 내보낸 백업은 유지됩니다.</p>
     <div class="dialog-actions">
       <button onclick={close} disabled={busy}>취소</button>
       <button class="primary" disabled={busy} onclick={async () => {
         busy = true;
         showNotice("");
-        try { await backend.uninstall(deleteServerData, hasBackups && deleteBackups); }
+        try { await backend.uninstall(deleteServerData); }
         catch (error) { showNotice(message(error)); busy = false; }
       }}>제거</button>
     </div>

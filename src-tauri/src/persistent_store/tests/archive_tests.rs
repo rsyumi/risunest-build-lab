@@ -41,7 +41,6 @@ fn archive_store() -> (tempfile::TempDir, PersistentStore, PayloadCas) {
                     "name": "Middle Archived",
                     "image": "middle-asset-key",
                     "lastInteraction": 42,
-                    "desc": "d".repeat(crate::persistent_store::record_fields::EXTRACTION_BYTES),
                     "chats": [
                         {
                             "id": "middle-chat",
@@ -186,13 +185,14 @@ fn reading_an_archived_character_fails_instead_of_returning_the_marker() {
     assert!(matches!(error, StoreError::Validation { .. }));
 
     let generation = active_generation(&store.connection).expect("read active generation");
-    let stored = super::super::query::record_text(
-        &store.connection,
-        &generation,
-        super::super::query::character_owner("middle-archived"),
-    )
-    .expect("read stored detail")
-    .expect("the archived character keeps its marker");
+    let stored: String = store
+        .connection
+        .query_row(
+            "SELECT detail FROM characters WHERE generation = ?1 AND character_id = ?2",
+            params![generation, "middle-archived"],
+            |row| row.get(0),
+        )
+        .expect("read stored detail");
     let stored: Value = serde_json::from_str(&stored).expect("parse stored detail");
     assert!(archive::is_marker_detail(&stored));
     assert!(store
@@ -783,7 +783,7 @@ fn reconcile_request(store: &mut PersistentStore, request_id: &str) -> super::su
         unit_mutations: vec![reconcile_unit(&["character", owner, "name"], json!("Locally edited"))],
         conversations: vec![ConversationMutation::ReplaceRange { character_id: owner.into(), conversation_id: "middle-chat".into(),
             start: 1, delete_count: 1, messages: vec![json!({"chatId":"m3","role":"char","data":"local result","futureMessage":{"nested":true}})],
-            conversation: None, configured_index: None, patch: None }],
+            conversation: None, configured_index: None }],
         asset_owner_heads: vec![],
     }
 }
@@ -829,8 +829,7 @@ fn archive_reconciliation_receipt_survives_reopen_and_later_restore() {
     store.reconcile_archived_character(&request, &|| false).unwrap();
     let committed_revision = store.revision().unwrap();
     drop(store);
-    // A reopen in the running process keeps ordinary receipts; the first open of a process does not.
-    let mut store = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
     assert!(matches!(store.reconcile_archived_character(&request, &|| false).unwrap(),
         ArchiveReconcileResult::Replayed { committed_revision: prior } if prior == committed_revision));
     assert_eq!(store.revision().unwrap(), committed_revision);
@@ -887,7 +886,7 @@ fn archive_reconciliation_refuses_changed_history_without_losing_the_archive() {
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![
             ConversationMutation::ReplaceRange { character_id: "middle-archived".into(), conversation_id: "middle-chat".into(),
                 start: 0, delete_count: if insert { 0 } else { 1 }, messages: vec![json!({"chatId":"remote-message","role":"user","data":"remote change"})],
-                conversation: None, configured_index: None, patch: None }
+                conversation: None, configured_index: None }
         ]), ..Default::default() }).unwrap();
         store.archive_character("middle-archived", store.revision().unwrap(), 456).unwrap();
         request.expected_revision = store.revision().unwrap();

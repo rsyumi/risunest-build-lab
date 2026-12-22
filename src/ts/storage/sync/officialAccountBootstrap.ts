@@ -19,7 +19,6 @@ interface AccountMarkers {
 
 export interface OfficialAccountBootstrapDependencies {
     isTauri: boolean
-    /** The working set startup already installed. */
     local: {
         database: Database
         revision: DataRevision
@@ -168,7 +167,7 @@ export async function initializeOfficialAccountBootstrap(
     if (resolved.revision !== revision) {
         throw new RevisionConflictError(revision, resolved.revision)
     }
-    if (resolved !== dependencies.local) dependencies.installDatabase(resolved.database)
+    dependencies.installDatabase(resolved.database)
     await dependencies.initializeWorkingSet(resolved.database)
     // After initialization, so the change is saved like any other edit.
     if (syncCancelled) dependencies.disableAccountSync()

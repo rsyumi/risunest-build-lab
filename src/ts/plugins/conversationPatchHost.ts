@@ -16,8 +16,7 @@ import {
 import type { Chat, Message } from '../storage/database.svelte'
 import type { SelectedConversationTarget } from '../storage/activeWorkingSet.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
-import { captureConversationMetadata } from '../storage/activeConversationSession'
-import { draftVariables, variableMap } from '../storage/selectedConversationLifecycle'
+import { cloneConversationMetadata } from '../storage/selectedConversationLifecycle'
 import { assertPinnedRevision } from '../storage/persistentRecordIterator'
 import { valuesEqual } from '../process/conversationOperationContext'
 import { safeStructuredClone } from '../safeStructuredClone'
@@ -40,8 +39,7 @@ function captureStreamingPublication(
     const session = runtime.getActiveConversationSession()
     const overlay = runtime.captureSelectedConversationAuthority()?.overlay
     const authorityEpoch = runtime.getStorageAuthorityEpoch()
-    const variables = planned.scriptstate
-    const previousVariables = new Map(variables ? [...variables.delete, ...variables.set.map(([key]) => key)].map(key => [key, shell.scriptstate?.[key]]) : [])
+    const previousVariables = { ...shell.scriptstate }
     const rows = planned.runs.flatMap(run => run.messages.map((after, offset) => {
         const index = run.start + offset
         const before = safeStructuredClone(message(index))
@@ -99,13 +97,9 @@ function captureStreamingPublication(
                 const patched = publishFields(row.before, row.after, body)
                 return valuesEqual(body, patched) ? [] : [{ start: index, before: [body], messages: [patched] }]
             }).sort((a, b) => a.start - b.start)
-            const updated = captureConversationMetadata(current)
-            if (variables) {
-                const state = draftVariables(variableMap(updated.scriptstate) ? updated.scriptstate : {})
-                for (const key of variables.delete) if (state[key] === previousVariables.get(key)) delete state[key]
-                for (const [key, value] of variables.set) if (state[key] === previousVariables.get(key)) state[key] = value
-                updated.scriptstate = state
-            }
+            const metadata = cloneConversationMetadata(current)
+            const updated = planned.scriptstate ? { ...metadata, scriptstate:
+                publishFields<Record<string, unknown>>(previousVariables, planned.scriptstate, current.scriptstate ?? {}) } : metadata
             const generation = getGenerationOutputPhase(currentTarget) ?? phase
             if (!applyGenerationConversationRanges(currentTarget, current, generation, ranges, updated, runtime)) {
                 throw new Error('Committed conversation patch could not be published to its owner')
@@ -149,7 +143,7 @@ async function commitStreamingPatch(request: ConversationPatchRequest, signal?: 
             const session = runtime.getActiveConversationSession()
             const source = runtime.getActiveConversationViewportSource()
             const snapshot = source?.snapshot()
-            const metadata = await reader.readConversationSelection(request.characterId, request.conversationId, [], [])
+            const metadata = await reader.readConversationMetadata(request.characterId, request.conversationId)
             if (!metadata) {
                 const current = getGenerationOutputPhase(request)
                 if (admitted()) {
@@ -158,7 +152,7 @@ async function commitStreamingPatch(request: ConversationPatchRequest, signal?: 
                 return null
             }
             assertPinnedRevision(reader.revision, metadata.revision, 'Streaming patch conversation')
-            const stored = await loadPatchMessages(reader, request, metadata.totalMessages)
+            const stored = await loadPatchMessages(reader, request, metadata.value.totalMessages)
             throwIfAborted(signal)
             if (!admitted()) {
                 outcome = getGenerationOutputPhase(request)?.phase === 'processing' ? busy : null
@@ -194,7 +188,6 @@ async function commitStreamingPatch(request: ConversationPatchRequest, signal?: 
                 outcome = { status: 'conflict', conflict: planned.conflict, revision: reader.revision }
                 return null
             }
-            if (metadata.scriptstatePresent && !metadata.scriptstateIsMap) planned.replaceVariables = true
             publication = captureStreamingPublication(runtime, target, phase, shell, planned, message)
             return prepareConversationPatchCommit(request, planned)
         }, async () => {

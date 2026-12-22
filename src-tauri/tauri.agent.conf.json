@@ -5,12 +5,7 @@
     "beforeBuildCommand": "pnpm tauribuild:agent"
   },
   "bundle": {
-    "createUpdaterArtifacts": false,
-    "windows": {
-      "nsis": {
-        "installerHooks": "windows-agent.nsh"
-      }
-    }
+    "createUpdaterArtifacts": false
   },
   "plugins": {
     "risunest": {
