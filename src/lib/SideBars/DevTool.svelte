@@ -27,7 +27,7 @@
     } from "src/ts/storage/persistentDataRuntime.svelte";
     import { DevToolConversationLease } from "./devToolLease";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
-    import { applyChatTemplate, chatTemplates } from "src/ts/process/templates/chatTemplate";
+    import { chatTemplateNames, renderChatTemplate } from "src/ts/text/chatTemplate";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
   import { loadLoreBookV3PromptFromCompatibilitySnapshot } from "src/ts/process/lorebook.svelte";
   import { getModules } from "src/ts/process/modules";
@@ -39,13 +39,13 @@
 
     const preview = () => showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
 
-    function formatPrompt(formated: OpenAIChat[]) {
+    async function formatPrompt(formated: OpenAIChat[]) {
         let md = ''
         const styledRole = {
-            "function": "📐 Function",
-            "user": "😐 User",
-            "system": "⚙️ System",
-            "assistant": "✨ Assistant",
+            "function": "📐 " + language.editorText.functionRole,
+            "user": "😐 " + language.user,
+            "system": "⚙️ " + language.editorText.systemRole,
+            "assistant": "✨ " + language.editorText.assistantRole,
         }
 
         if(previewJoin === 'yes'){
@@ -65,31 +65,31 @@
         }
 
         if(previewMode === 'instruct'){
-            const instructed = applyChatTemplate(formated, {
+            const instructed = await renderChatTemplate(formated, {
                 type: instructType,
                 custom: instructCustom
             })
 
-            md += '### Instruction\n'
+            md += '### ' + language.editorText.instruction + '\n'
             md += '```\n' + instructed.replaceAll('```', '\\`\\`\\`') + '\n```\n'
             return md
         }
 
         for(let i=0;i<formated.length;i++){
             
-            md += '### ' + (styledRole[formated[i].role] ?? '🤔 Unknown role') + '\n'
+            md += '### ' + (styledRole[formated[i].role] ?? '🤔 ' + language.editorText.unknown) + '\n'
             const modals = formated[i].multimodals
 
             if(modals && modals.length > 0){
-                md += `> ${modals.length} non-text content(s) included\n` 
+                md += `> ${language.editorText.media.replace('{count}', String(modals.length))}\n`
             }
 
             if(formated[i].thoughts && formated[i].thoughts.length > 0){
-                md += `> ${formated[i].thoughts.length} thought(s) included\n`
+                md += `> ${language.editorText.thoughts.replace('{count}', String(formated[i].thoughts.length))}\n`
             }
 
             if(formated[i].cachePoint){
-                md += `> Cache point\n`
+                md += `> ${language.cachePoint}\n`
             }
 
             md += '```\n' + formated[i].content.replaceAll('```', '\\`\\`\\`') + '\n```\n'
@@ -130,13 +130,13 @@
 </script>
 
 {#if devToolReady}
-<Accordion styled name={"Variables"}>
+<Accordion styled name={language.editorText.variables}>
     <div class="rounded-md border border-darkborderc grid grid-cols-2 gap-2 p-2">
         {#if DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate &&  Object.keys(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate).length > 0}
             {#each Object.keys(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate) as key}
                 <span>{key}</span>
                 {#if typeof DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate[key] === "object"}
-                    <div class="p-2 text-center">Object</div>
+                    <div class="p-2 text-center">{language.editorText.object}</div>
                 {:else if typeof DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate[key] === "string"}
                     <TextInput value={DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate[key] as string} oninput={(event) => setSelectedChatVariable(key.slice(1), event.currentTarget.value)} />
                 {:else if typeof DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].scriptstate[key] === "number"}
@@ -144,45 +144,45 @@
                 {/if}
             {/each}
         {:else}
-            <div class="p-2 text-center">No variables</div>
+            <div class="p-2 text-center">{language.editorText.noVars}</div>
         {/if}
     </div>
 </Accordion>
 
-<Accordion styled name={"Tokens"}>
+<Accordion styled name={language.tokens}>
     <div class="rounded-md border border-darkborderc grid grid-cols-2 gap-2 p-2">
         {#await getCharToken(DBState.db.characters[$selectedCharID])}
-            <span>Character Persistant</span>
-            <div class="p-2 text-center">Loading...</div>
-            <span>Character Dynamic</span>
-            <div class="p-2 text-center">Loading...</div>
+            <span>{language.editorText.persistent}</span>
+            <div class="p-2 text-center">{language.loading}</div>
+            <span>{language.editorText.dynamic}</span>
+            <div class="p-2 text-center">{language.loading}</div>
         {:then token}
-            <span>Character Persistant</span>
-            <div class="p-2 text-center">{token.persistant} Tokens</div>
-            <span>Character Dynamic</span>
-            <div class="p-2 text-center">{token.dynamic} Tokens</div>
+            <span>{language.editorText.persistent}</span>
+            <div class="p-2 text-center">{token.persistant} {language.tokens}</div>
+            <span>{language.editorText.dynamic}</span>
+            <div class="p-2 text-center">{token.dynamic} {language.tokens}</div>
         {/await}
         {#await getChatToken(DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage])}
-            <span>Current Chat</span>
-            <div class="p-2 text-center">Loading...</div>
+            <span>{language.editorText.current}</span>
+            <div class="p-2 text-center">{language.loading}</div>
         {:then token}
-            <span>Current Chat</span>
-            <div class="p-2 text-center">{token} Tokens</div>
+            <span>{language.editorText.current}</span>
+            <div class="p-2 text-center">{token} {language.tokens}</div>
         {/await}
         {#if DBState.db.promptTemplate}
             {#await tokenizePreset(DBState.db.promptTemplate)}
-                <span>Prompt Template</span>
-                <div class="p-2 text-center">Loading...</div>
+                <span>{language.promptTemplate}</span>
+                <div class="p-2 text-center">{language.loading}</div>
             {:then token}
-                <span>Prompt Template</span>
-                <div class="p-2 text-center">{token} Tokens</div>
+                <span>{language.promptTemplate}</span>
+                <div class="p-2 text-center">{token} {language.tokens}</div>
             {/await}
         {/if}
     </div>
-    <span class="text-sm text-textcolor2">This is a estimate. The actual token count may be different.</span>
+    <span class="text-sm text-textcolor2">{language.editorText.estimate}</span>
 </Accordion>
 
-<Accordion styled name={"Autopilot"}>
+<Accordion styled name={language.editorText.autopilot}>
     <div class="flex flex-col p-2 border border-darkborderc rounded-md">
         {#each autopilot as text, i}
             <TextAreaInput bind:value={autopilot[i]} />
@@ -262,39 +262,39 @@
             currentChat = currentChar.chats[currentChar.chatPage]
         }
         doingChat.set(false)
-    }}>Run</Button>
+    }}>{language.run}</Button>
 </Accordion>
 
 
-<Accordion styled name={"Preview Prompt"}>
-    <span>Type</span>
+<Accordion styled name={language.editorText.preview}>
+    <span>{language.type}</span>
     <SelectInput bind:value={previewMode}>
-        <OptionInput value="chat">Chat</OptionInput>
+        <OptionInput value="chat">{language.Chat}</OptionInput>
         <OptionInput value="instruct">Instruct</OptionInput>
     </SelectInput>
     {#if previewMode === 'instruct'}
-        <span>Instruction Type</span>
+        <span>{language.editorText.instructType}</span>
         <SelectInput bind:value={instructType}>
-            {#each Object.keys(chatTemplates) as template}
+            {#each chatTemplateNames as template}
                 <OptionInput value={template}>{template}</OptionInput>
             {/each}
-            <OptionInput value="jinja">Custom Jinja</OptionInput>
+            <OptionInput value="jinja">{language.editorText.jinja}</OptionInput>
         </SelectInput>
         {#if instructType === 'jinja'}
-            <span>Custom Jinja</span>
+            <span>{language.editorText.jinja}</span>
             <TextAreaInput bind:value={instructCustom} />
         {/if}
     {/if}
-    <span>Join</span>
+    <span>{language.editorText.join}</span>
     <SelectInput bind:value={previewJoin}>
-        <OptionInput value="yes">With Join</OptionInput>
-        <OptionInput value="no">Without Join</OptionInput>
-        <OptionInput value="prompt">As Request</OptionInput>
+        <OptionInput value="yes">{language.editorText.yes}</OptionInput>
+        <OptionInput value="no">{language.editorText.no}</OptionInput>
+        <OptionInput value="prompt">{language.editorText.request}</OptionInput>
     </SelectInput>
-    <Button className="mt-2" onclick={() => {preview()}}>Run</Button>
+    <Button className="mt-2" onclick={() => {preview()}}>{language.run}</Button>
 </Accordion>
 
-<Accordion styled name={"Preview Lorebook"}>
+<Accordion styled name={language.editorText.previewLore}>
     <Button className="mt-2" onclick={async () => {
         const lorebookResult = await loadLoreBookV3PromptFromCompatibilitySnapshot()
         const html = `
@@ -303,15 +303,15 @@
         }).join('\n')}
         `.trim()
         alertMd(html)
-    }}>Test Lore</Button>
+    }}>{language.editorText.testLore}</Button>
     <Button className="mt-2" onclick={async () => {
         const lorebookResult = await loadLoreBookV3PromptFromCompatibilitySnapshot()
         const html = `
         <table>
             <thead>
                 <tr>
-                    <th>Key</th>
-                    <th>Source</th>
+                    <th>${language.editorText.key}</th>
+                    <th>${language.editorText.source}</th>
                 </tr>
             </thead>
             <tbody>
@@ -325,7 +325,7 @@
         </table>
         `.trim()
         alertMd(html)
-    }}>Match Sources</Button>
+    }}>{language.editorText.sources}</Button>
 </Accordion>
 
 <Button className="mt-2" onclick={() => {
@@ -336,11 +336,11 @@
     }).join('\n')}
     `.trim()
     alertMd(html)
-}}>Preview Module</Button>
+}}>{language.editorText.module}</Button>
 
 <Button className="mt-2" onclick={() => {
     alertMd(getRequestLog())
-}}>Request Log</Button>
+}}>{language.editorText.log}</Button>
 {:else}
 <span class="text-textcolor2 p-2">
     {devToolPending ? language.loading : language.devToolUnavailable}

@@ -54,7 +54,6 @@ pub(crate) mod native_log;
 mod diagnostics;
 mod generation_diagnostics;
 mod native_generation;
-mod asset_lists;
 mod cbs_records;
 mod native_script;
 mod native_services;
@@ -1024,6 +1023,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         text_service::text_display,
         text_service::text_display_resume,
         text_service::text_lore,
+        text_service::text_chat_template,
         text_service::text_markdown,
         native_services::translation::translation_start,
         native_services::translation::translation_resume,
