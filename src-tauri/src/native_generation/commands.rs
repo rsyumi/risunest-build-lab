@@ -900,8 +900,6 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
     blocking(&app, move |store| {
         let document = copy_document(&renderer.state::<PersistentStoreState>())?.filter(|id| !id.is_empty());
         if request.document.is_some() && request.document != document { return Err(invalid("renderer-document")); }
-        // The page takes turns with a running receive, so this one lost its connection and can outlast any wait.
-        if store.generation_blocking_receive()?.is_some() { return Err(invalid("receive-pending")); }
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
@@ -910,20 +908,10 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
                 Ok(reservation) => reservation,
                 Err(error) => return reservation_error(error),
             };
-        let bound = document.map_or(Ok(()), |document| store.generation_bind_reroll(&ticket, &document))
-            .and_then(|()| Ok((owner::scope(store)?, store.generation_record_units(&ticket)?)));
+        if let Some(document) = document { store.generation_bind_reroll(&ticket, &document)?; }
+        let scope = owner::scope(store)?;
         let mut registry = registry();
-        let inserted = match bound {
-            Ok((scope, record_keys)) => registry.insert(&scope, &ticket, Some(target), Run::Reserved).map(|operation| (operation, record_keys)),
-            Err(error) => Err(error),
-        };
-        let (operation, record_keys) = match inserted {
-            Ok(inserted) => inserted,
-            Err(error) => {
-                let _ = store.generation_withdraw_reservation(&ticket, parent_ticket.as_ref());
-                return Err(error);
-            }
-        };
+        let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
         operation.renderer_reset = renderer_reset.clone();
         // Keep the receiver even if the reserving page leaves before the owner subscribes.
         let (updates, receiver) = watch::channel(None);
@@ -940,6 +928,7 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
         if local_embedding.is_some() || local_summary {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::new(HostPort::for_page(renderer_reset.clone())), renderer_reset });
         }
+        let record_keys = store.generation_record_units(&ticket)?;
         Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(), local_summary,
             finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls, remote_mcp,
             preparation_only_bans, ban_characterset, record_keys })
@@ -1557,8 +1546,7 @@ async fn cancel_for_maintenance<R: Runtime>(app: &AppHandle<R>, scope: &str, tic
 
 async fn settle_later<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, lifecycle: bool) {
     let mut delay = Duration::from_millis(100);
-    let mut attempts = 0;
-    while attempts < SETTLE_ATTEMPTS {
+    for _ in 0..SETTLE_ATTEMPTS {
         let ticket = ticket.clone();
         let result = blocking(app, move |store| if lifecycle {
             service::cancel_generation_for(store, &ticket, CancelReason::Lifecycle)
@@ -1569,9 +1557,7 @@ async fn settle_later<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket, lifecycle
         match result {
             Ok(status) if status.phase.terminal() => return,
             Err(error) if ticket_gone(&error) => return,
-            // A receive without its connection lasts until the next one, and the reply waits for it here.
-            Err(StoreError::CommitBusy) => {}
-            _ => attempts += 1,
+            _ => {}
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(5));

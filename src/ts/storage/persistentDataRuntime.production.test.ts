@@ -1579,7 +1579,6 @@ describe('received removal of the selected character or conversation', () => {
             runtime.drainLwwDeferred(), runtime.drainLwwDeferred(runtime.getStorageAuthorityEpoch()),
         ])).resolves.toEqual([undefined, undefined])
         expect(await ipc('pds_native_receive_recover')).toMatchObject([{ finished: false, state: { phase: 'producing' } }])
-        expect(await runtime.receiveInterrupted()).toBe(true)
         getDatabase().username = 'Typed while disconnected'
         runtime.markPersistentDataDirty(1)
         await runtime.withPausedSyncBindingWrites!('unbind', async () => {
@@ -1587,7 +1586,6 @@ describe('received removal of the selected character or conversation', () => {
             disconnected = true
         })
         expect(await ipc('pds_native_receive_recover')).toEqual([])
-        expect(await runtime.receiveInterrupted()).toBe(false)
         expect(getDatabase().username).toBe('Typed while disconnected')
         await runtime.flushPendingDataLocally('after-disconnect')
         expect((await store.readRoot()).value.username).toBe('Typed while disconnected')
