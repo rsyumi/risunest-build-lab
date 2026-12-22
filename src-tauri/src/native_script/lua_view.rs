@@ -1033,7 +1033,7 @@ impl OverlayRecords<'_> {
 
 /// Keep only searchable rows. Include every possible fallback decorator, even when a preceding one
 /// may suppress it in the actual selection.
-pub(crate) fn lore_start(input: &LoreInput, total: usize, budget: &Budget) -> Result<usize, String> {
+fn lore_start(input: &LoreInput, total: usize, budget: &Budget) -> Result<usize, String> {
     if input.entries.as_slice().is_empty() { return Ok(total); }
     let mut start = slice_start(total, input.settings.scan_depth);
     for entry in input.entries.as_slice() {

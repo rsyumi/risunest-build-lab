@@ -17,25 +17,25 @@ import type { DeferredInlayMarkerRegistry, InlayRenderSource } from '../process/
 import { graphemeSegmenterUnicode } from './streamingThoughtPreview'
 
 /** A string as the native render takes and returns it: UTF-16 units when it holds an isolated surrogate. */
-export type WireText = string | { u: number[] }
+type WireText = string | { u: number[] }
 
 const isolatedSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
-export function wire(value: string): WireText {
+function wire(value: string): WireText {
     if (!isolatedSurrogate.test(value)) return value
     const u = new Array<number>(value.length)
     for (let index = 0; index < value.length; index++) u[index] = value.charCodeAt(index)
     return { u }
 }
 
-export function read(value: WireText): string {
+function read(value: WireText): string {
     if (typeof value === 'string') return value
     let text = ''
     for (let index = 0; index < value.u.length; index += 8192) text += String.fromCharCode(...value.u.slice(index, index + 8192))
     return text
 }
 
-export function wireOrNull(value: string | null | undefined): WireText | null {
+function wireOrNull(value: string | null | undefined): WireText | null {
     return value === null || value === undefined ? null : wire(value)
 }
 
@@ -311,7 +311,7 @@ function pluginModelInfo(model?: LLMModel) {
     return { id, name, shortName, internalID, format, provider, tokenizer, flags }
 }
 
-export function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
+function displayHost(currentTime = Date.now(), timestamp?: number, pluginModel?: LLMModel) {
     const messageDate = timestamp && Number.isFinite(timestamp) ? new Date(timestamp) : undefined
     const year = new Date(currentTime).getUTCFullYear()
     const name = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -324,7 +324,7 @@ export function displayHost(currentTime = Date.now(), timestamp?: number, plugin
     }
 }
 
-export const js = { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
+const js = { caseUnicode: caseUnicode(), segmenter: graphemeSegmenterUnicode() }
 
 // The languages renderHighlightableMarkdown loads, under the names it registers them by.
 const highlightLanguages: Record<string, () => Promise<{ default: LanguageFn }>> = {
@@ -347,17 +347,7 @@ const highlightLanguages: Record<string, () => Promise<{ default: LanguageFn }>>
     yaml: () => import('highlight.js/lib/languages/yaml'),
 }
 
-/** The KaTeX result of a formula, or null when it does not parse. */
-export function renderMath(tex: string): string | null {
-    try {
-        return katex.renderToString(tex, { displayMode: false, throwOnError: true, output: 'mathml' })
-    } catch (error) {
-        console.error('KaTeX render error:', error)
-        return null
-    }
-}
-
-export async function highlight(language: string, code: string): Promise<string | null> {
+async function highlight(language: string, code: string): Promise<string | null> {
     try {
         if (!hljs.getLanguage(language)) {
             const load = highlightLanguages[language]
@@ -547,7 +537,17 @@ export async function renderDisplayNatively(
                 return { kind: step.kind, inlays }
             }
             case 'math':
-                return { kind: step.kind, values: step.tex.map((tex) => wireOrNull(renderMath(read(tex)))) }
+                return {
+                    kind: step.kind,
+                    values: step.tex.map((tex) => {
+                        try {
+                            return wire(katex.renderToString(read(tex), { displayMode: false, throwOnError: true, output: 'mathml' }))
+                        } catch (error) {
+                            console.error('KaTeX render error:', error)
+                            return null
+                        }
+                    }),
+                }
             case 'highlights': {
                 const values = []
                 for (const { language, code } of step.blocks) values.push(wireOrNull(await highlight(language, read(code))))

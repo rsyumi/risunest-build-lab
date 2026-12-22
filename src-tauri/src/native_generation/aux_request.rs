@@ -1,6 +1,6 @@
 use super::{
     anthropic_transport,
-    cbs::{HostCapture, PluginProvider},
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::HostPort,
@@ -36,6 +36,7 @@ use risunest_providers::{
     mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
 };
+use risunest_prompt::templates::json_schema::{convert_interface_to_schema, is_interface};
 use risunest_records::modules::{select_conversation_modules, ModuleSources};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -216,6 +217,21 @@ struct Target {
     deferred_schema: bool,
     first_system: bool,
     attempt: Attempt,
+}
+
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
+
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
 }
 
 impl Target {
@@ -429,9 +445,9 @@ fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &Prepara
     let mut targets = Vec::new();
     for explicit in profile::ordered_targets(fallback, single) {
         let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).ok_or_else(|| model_refusal(mode))?;
-        let mut deferred = false;
-        let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut deferred))?;
-        target.deferred_schema = deferred;
+        let mut defer = SchemaDeferral::new(snapshot);
+        let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut defer))?;
+        target.deferred_schema = defer.used;
         // Only runLLMModel returns the provider's buffered choices directly to the caller.
         if target.attempt.openai().and_then(|config| config.multi_gen_count()).is_some() { return Err(unsupported("multiGen")); }
         target.explicit = explicit.map(str::to_owned);
@@ -446,7 +462,7 @@ fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &Prepara
 }
 
 fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
-    providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut bool>) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
     if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
@@ -512,11 +528,15 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
     Ok(())
 }
 
-fn request_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget, defer_schema: Option<&mut bool>)
-    -> Result<(Option<Ir>, Option<Text>), BuildError> {
+fn request_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget,
+    defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<(Option<Ir>, Option<Text>), BuildError> {
     match (static_schema(source, explicit, send_schema, budget), defer_schema) {
-        (Err(BuildError::Unsupported("jsonSchema")), Some(defer)) => {
-            *defer = true;
+        (Err(BuildError::Unsupported("jsonSchema")), Some(defer)) if explicit.is_none() => {
+            let text = |name: &str| source.get(name).unwrap_or(&Ir::Undefined).stored_text(budget);
+            if send_schema {
+                if let Some(schema) = text("jsonSchema")?.filter(is_interface) { defer.render(&schema)?; }
+            }
+            if let Some(extract) = text("extractJson")? { defer.render(&extract)?; }
             // Validate all other provider settings now. The live schema replaces this value before dispatch.
             Ok((send_schema.then_some(Ir::Null), None))
         }
@@ -524,7 +544,7 @@ fn request_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_sch
     }
 }
 
-// Literal JSON bypasses rendering, even inside descriptions.
+// Literal JSON bypasses rendering, even inside descriptions. A caller that names its schema reads the whole reply.
 fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget)
     -> Result<(Option<Ir>, Option<Text>), BuildError> {
     if explicit.is_none() && !source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) { return Ok((None, None)); }
@@ -535,7 +555,7 @@ fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_sche
             Some(input) => Text::from_str(input, budget)?,
             None => text("jsonSchema")?.map_or_else(|| Text::from_str("", budget), Ok)?,
         };
-        match risunest_prompt::templates::json_schema::convert_interface_to_schema(&input, budget, |input| {
+        match convert_interface_to_schema(&input, budget, |input| {
             if dynamic(input) { return Err(StageError::Unsupported("jsonSchema".into())); }
             Ok(input.copy(budget)?)
         }) {
@@ -545,20 +565,21 @@ fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_sche
             Err(_) => return Err(BuildError::Unsupported("requestBudget")),
         }
     } else { None };
+    if explicit.is_some() { return Ok((schema, None)); }
     let extract = text("extractJson")?.filter(|key| key.len_units() != 0);
     if extract.as_ref().is_some_and(dynamic) { return Err(BuildError::Unsupported("jsonSchema")); }
     Ok((schema, extract))
 }
 
 fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot,
-    providers: &[PluginProvider], streaming: bool, defer_schema: Option<&mut bool>) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], streaming: bool, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
     let instruct = profile::uses_instruct(Some(id), &snapshot.preset);
     let mut provider_fields;
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies. Bedrock always buffers.
-            if streaming && !catalog::is_bedrock_claude(id) { fields } else {
+            // Claude extracts only buffered replies, by the stored schema. Bedrock always buffers.
+            if overrides.schema.is_some() || (streaming && !catalog::is_bedrock_claude(id)) { fields } else {
                 provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                 &provider_fields
             }
@@ -1292,9 +1313,9 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     // The page owns the provider permission check and can transfer a live stream back to the caller.
     if id == "custom" || id.starts_with("pluginmodel:::") { return Err(model_refusal(mode).into()); }
-    let mut deferred = false;
-    let mut target = resolve_attempt(mode, id, options, snapshot, db, &[], user_agent, Some(&mut deferred))?;
-    target.deferred_schema = deferred;
+    let mut defer = SchemaDeferral::new(snapshot);
+    let mut target = resolve_attempt(mode, id, options, snapshot, db, &[], user_agent, Some(&mut defer))?;
+    target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
         // A pending settings save must not change how many choices the caller pays for.
         let gpt_chat = id.starts_with("gpt") && catalog::is_direct_openai_chat(id);
@@ -1397,7 +1418,7 @@ impl Request {
             }
         }
         if schema {
-            prepared.schema = match aux_context::schema(&snapshot, self.options.schema.as_deref(), &prepared.budget) {
+            prepared.schema = match aux_context::schema(&snapshot, &prepared.budget) {
                 Ok(schema) => Some(schema),
                 Err(error) => return Ok(Err(error.into())),
             };

@@ -2111,6 +2111,10 @@ export const languageKorean = {
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
         },
+        imageTranslation: {
+            selectImage: '이미지를 먼저 선택하세요.',
+            selectArea: '번역할 영역을 선택하세요.',
+        },
         syncStatus: {
             menuLabel: '동기화',
             saving: '저장 중',
@@ -2120,7 +2124,6 @@ export const languageKorean = {
 
         backgroundDataFailed: '일부 데이터 변경을 완료하지 못했습니다.',
         scriptTimeout: 'Lua 스크립트 실행 시간이 초과되어 중단되었습니다.',
-        textServiceFailed: '텍스트를 처리하지 못했습니다.',
         luaRequestError: 'Lua editRequest 리스너 실행 중 오류가 발생했습니다.',
         luaInputTriggerError: 'Lua onInput 트리거 실행 중 오류가 발생했습니다.',
         luaInputError: 'Lua editInput 리스너 실행 중 오류가 발생했습니다.',
