@@ -226,7 +226,6 @@ export const languageEnglish = {
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
-        unexpectedToolUse: 'The model requested a tool that was not provided.',
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",
@@ -2372,10 +2371,6 @@ export const languageEnglish = {
             requestRefused: 'Try again after plugins load.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
-        imageTranslation: {
-            selectImage: 'Select an image first.',
-            selectArea: 'Select the area to translate.',
-        },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',
@@ -2388,28 +2383,9 @@ export const languageEnglish = {
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
-        luaRequestError: 'An error occurred while running the Lua editRequest listener.',
-        luaInputTriggerError: 'An error occurred while running the Lua onInput trigger.',
-        luaInputError: 'An error occurred while running the Lua editInput listener.',
-        luaOutputError: 'An error occurred while running the Lua editOutput listener.',
-        luaOutputTriggerError: 'An error occurred while running the Lua onOutput trigger.',
-        nativeGeneration: {
-            unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
-            requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
-        },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
             turnBackOn: 'Turn back on',
-        },
-        receiveConflict: {
-            title: 'Unsaved chat changes',
-            unsaved: 'Changes to this chat have not been saved. Choose how to handle them before closing the app.',
-            archived: 'This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.',
-            copyHelp: 'Save the unsaved chat as a new character and chat.',
-            saveCopy: 'Save as new character',
-            discard: 'Discard unsaved changes',
-            discardConfirm: 'Discard these unsaved chat changes and load the current data?',
-            failed: 'The action could not finish. Choose an action to try again.',
         },
         localSaveFailure: {
             failed: 'Changes could not be saved. Retry saving before closing the app.',
@@ -2448,8 +2424,8 @@ export const languageEnglish = {
             confirmApplicationHelp: 'The operation may still be running or may have applied only part of the data, so editing is paused. Checking again checks or resumes the same operation.',
             confirmApplication: 'Check the same operation again',
             confirmApplicationFailed: 'The result is still unconfirmed. Check your connection and available storage, then retry.',
-            refreshTitle: 'Editing is paused',
-            refreshHelp: 'Editing is paused. Reload the stored data to continue.',
+            refreshTitle: 'Saved changes need a screen refresh',
+            refreshHelp: 'Your changes are saved. Editing is paused until the saved data can be read back into the screen.',
             refresh: 'Refresh screen',
             refreshFailed: 'The saved data could not be displayed. You can retry refreshing or restart the app.',
         },
@@ -2590,10 +2566,6 @@ export const languageEnglish = {
             "hypaClearFailed": 'Could not delete the Hypa embedding cache.',
         },
         plugins: {
-            generationPromptResult: 'The prompt returned by a plugin could not be used.',
-            generationTextResult: 'The text returned by a plugin could not be used.',
-            generationTooLarge: 'The plugin data exceeds the size limit.',
-            generationFailure: 'The message could not be sent because of a plugin error.',
             unsupportedApiVersionInstall:
                 'Plugin API {version} is not supported. Install a version updated to API 3.0.',
             unsupportedApiVersionLoad:
@@ -2930,9 +2902,6 @@ export const languageEnglish = {
             pluginOutputCurrentChatOnly: 'Send only the current chat to plugins',
             pluginOutputCurrentChatOnlyHelp:
                 "When a response is generated, plugins receive only the current chat without this character's other chats, which reduces memory use. Plugins that read other chats may not work correctly.",
-            nativeOllamaGeneration: 'Generate replies in the app',
-            nativeOllamaGenerationHelp:
-                'Applies to supported settings for Ollama, direct Claude, and Custom API in OpenAI-compatible or Anthropic Messages format.',
         },
         ui: {
             title: 'UI',
@@ -3798,7 +3767,6 @@ export const languageEnglish = {
         downloadThenConnect: "Download, then connect",
         downloadFailedNotConnected: "The files could not be downloaded, so the connection was not made. Try again, or connect without downloading.",
         previousStorageUnavailable: "Files kept only on the server or external storage used before could not be fetched, so sync stopped. Try again when it can be reached.",
-        disconnectServerFirst: "In Settings, select Disconnect under Personal sync server, then try connecting again.",
         registrationRevoked: "This device's registration was removed on the server, so it cannot sync. Register this device again on the server, then enter the new registration code.",
         registrationUsed: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",
         registrationUsedOnboarding: "This registration code was already used, so this device cannot connect with it. Register a new device on the sync server, then enter the new registration code.",

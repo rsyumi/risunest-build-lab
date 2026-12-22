@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { ActiveConversationSession, ConversationSessionStaleError } from '../storage/activeConversationSession'
-import type { Chat, character, Database } from '../storage/database.svelte'
+import type { Chat, character } from '../storage/database.svelte'
 import { CurrentTriggerIdStore, DBState, selectedCharID } from '../stores.svelte'
 import { processMultiCommand } from './command'
 import { createConversationOperationContext } from './conversationOperationContext'
@@ -27,7 +27,7 @@ vi.mock('./modules', async (importOriginal) => ({
     ...await importOriginal<typeof import('./modules')>(),
     getModuleTriggers: () => [],
 }))
-vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule({ tokenize: vi.fn(async () => 0) }))
+vi.mock('../tokenizer', () => ({ tokenize: vi.fn(async () => 0) }))
 vi.mock('../parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./command', () => ({ processMultiCommand: vi.fn() }))
 vi.mock('./request/request', () => ({ requestChatData: vi.fn() }))
@@ -36,8 +36,6 @@ vi.mock('./files/inlays', () => ({ writeInlayImage: vi.fn() }))
 vi.mock('./memory/hypamemory', async () => (await import('./tests/scriptingsTestHarness')).hypamemoryModule())
 
 const { runTrigger } = await import('./triggers')
-const { processScriptFull } = await import('./scripts')
-const { encodeCounts } = await import('../tokenizer')
 const { requestChatData } = await import('./request/request')
 const { generateAIImage } = await import('./stableDiff')
 const { HypaProcesser } = await import('./memory/hypamemory')
@@ -85,38 +83,6 @@ function fixture(ids: readonly (string | undefined)[] = ['message-0', 'message-1
 beforeEach(() => {
     runtime.session = null
     selectedCharID.set(0)
-})
-
-test('runs a display trigger against the detached reply and keeps its variables out of storage', async () => {
-    const { chat, char, session } = fixture()
-    runtime.session = session
-    DBState.db = { characters: [char], templateDefaultVariables: '' } as Database
-    const preview = { ...chat, message: [...chat.message, { role: 'char' as const, data: 'preview' }] }
-    const previewCharacter = { ...char, chats: [preview], customscript: [{
-        in: 'visible preview', out: 'formatted preview', comment: '', type: 'editdisplay' as const,
-    }], triggerscript: [{
-        comment: 'render preview', type: 'display' as const,
-        conditions: [{ type: 'exists' as const, type2: 'strict' as const, depth: 1, value: 'preview' }],
-        effect: [
-            { type: 'v2SetVar' as const, var: 'rendered', value: 'visible preview', operator: '=' as const, valueType: 'value' as const, indent: 0 },
-            { type: 'v2SetDisplayState' as const, value: 'rendered', valueType: 'var' as const, indent: 0 },
-        ],
-    }] } satisfies character
-    const result = await processScriptFull(previewCharacter, 'unmodified', 'editdisplay', 2, { chatRole: 'char' }, {
-        captureContext: {
-            transientReply: true, presetRegex: [], moduleRegexScripts: [], moduleAssets: [],
-            dynamicAssets: false, dynamicAssetsEditDisplay: false,
-            parserContext: {
-                character: previewCharacter, database: { ...DBState.db, characters: [previewCharacter] },
-                selectedCharID: 0, currentTime: 0, userName: 'User', personaPrompt: '',
-                modules: [], moduleLorebooks: [], chatVariables: {}, globalChatVariables: {},
-            },
-        },
-    })
-    expect(result.data).toBe('formatted preview')
-    expect(session.totalMessages).toBe(2)
-    expect(chat.scriptstate).toEqual({})
-    expect(preview.scriptstate).toEqual({})
 })
 
 test('skips a stalled regex condition and replacement and continues the trigger', async () => {
@@ -1080,32 +1046,4 @@ test('pins display history for the full awaited trigger lifetime', async () => {
     expect(session.pinCount('compatibility')).toBe(1)
     await pending
     expect(session.pinCount('compatibility')).toBe(0)
-})
-
-test('counts the system prompts together', async () => {
-    const { chat, char, session } = fixture()
-    char.triggerscript[0].type = 'display'
-    char.triggerscript[0].effect = [
-        { type: 'v2Comment', value: '' },
-    ] as never
-    runtime.session = session
-    DBState.db = {
-        characters: [char],
-        templateDefaultVariables: '',
-    } as never
-    vi.mocked(encodeCounts).mockClear().mockImplementationOnce(async (texts) => texts.map((text) => text.length))
-
-    const result = await runTrigger(char, 'display', {
-        chat,
-        displayMode: true,
-        displayData: 'display',
-        additonalSysPrompt: {
-            start: 'opening',
-            historyend: '',
-            promptend: 'closing note',
-        },
-    })
-
-    expect(vi.mocked(encodeCounts).mock.calls).toEqual([[['opening', 'closing note']]])
-    expect(result?.tokens).toBe(19)
 })
