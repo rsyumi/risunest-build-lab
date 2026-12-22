@@ -135,8 +135,7 @@ async function readLatest(reader: ReplyReader, scope: { mounts: number }, visibi
             : await reader.read(reader.reply.ticket, reader.have, NATIVE_GENERATION_STATUS_WAIT_MS)
         if (!isCurrent()) return
         if (reader.onEmotions && update.streamEmotions && update.streamEmotions.count > reader.seenEmotions) {
-            // A failure must not hide the reply text, and a repeated read must not record the same names again.
-            await reader.onEmotions(update.streamEmotions, isCurrent).catch(error => console.error(error))
+            await reader.onEmotions(update.streamEmotions, isCurrent)
             if (!isCurrent()) return
             reader.seenEmotions = update.streamEmotions.count
         }

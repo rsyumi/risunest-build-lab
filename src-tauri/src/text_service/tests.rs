@@ -1,0 +1,387 @@
+use super::cbs::{evaluate, EvaluatedText, TextCbsReply, TextCbsRequest};
+use super::display::TextDisplayRequest;
+use super::lore::{TextLoreReply, TextLoreRequest};
+use super::markdown::TextMarkdownRequest;
+use super::records::Stored;
+use super::scripts::{TextScriptsReply, TextScriptsRequest};
+use super::*;
+use crate::persistent_store::{generation::preparation_tests::stored, tests::damage_field};
+use crate::persistent_store::PersistentStore;
+use crate::render_display_cbs::history::shared;
+use risunest_ir::rng::Tape;
+use serde_json::{json, Value as Json};
+
+impl Stored for PersistentStore {
+    fn read<T>(&mut self, read: impl FnOnce(&mut PersistentStore) -> Result<T, DisplayReadError>) -> Result<T, DisplayReadError> {
+        read(self)
+    }
+}
+
+// The CBS engine recurses deeply in debug builds.
+pub(super) fn on_stack(test: impl FnOnce() + Send + 'static) {
+    let handle = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(test).unwrap();
+    if let Err(panic) = handle.join() { std::panic::resume_unwind(panic) }
+}
+
+fn database() -> Json {
+    json!({
+        "username": "Root name",
+        "personas": [{"id": "persona", "name": "Mina", "icon": "", "personaPrompt": "Prompt of {{user}}", "note": ""},
+            {"id": "bound", "name": "Bound", "icon": "", "personaPrompt": "Bound prompt", "note": ""}],
+        "selectedPersona": "persona",
+        "botPresets": [{"id": "preset", "name": "Preset", "mainPrompt": "Main {{char}}", "maxContext": 1234, "aiModel": "gpt-4o"}],
+        "botPresetsId": "preset",
+        "globalChatVariables": {"toggle_a": "on"},
+        "modules": [],
+        "characters": [{
+            "type": "character", "chaId": "character", "name": "Aster", "firstMessage": "Hello {{user}}", "desc": "Calm",
+            "defaultVariables": "mood=quiet", "chatPage": 0,
+            "chats": [{
+                "id": "conversation", "name": "Chat", "note": "", "localLore": [], "scriptstate": {"$level": "3"},
+                "message": [
+                    {"role": "user", "data": "first", "chatId": "m0", "time": 1000},
+                    {"role": "char", "data": "second", "chatId": "m1", "time": 2000},
+                    {"role": "user", "data": "third", "chatId": "m2", "time": 3000},
+                ],
+            }],
+        }],
+    })
+}
+
+fn host() -> Json {
+    json!({"viewportWidth": 800, "viewportHeight": 600, "browserLanguage": "en-US", "appVersion": "1.0.0", "currentTime": 10000.0,
+        "timeZone": {"transitions": [[-1000, 0]], "end": 100000}})
+}
+
+fn request(target: Json, texts: Json) -> TextCbsRequest {
+    serde_json::from_value(json!({"target": target, "texts": texts, "host": host()})).unwrap()
+}
+
+fn target() -> Json { json!({"characterId": "character", "conversationId": "conversation", "presetId": "preset"}) }
+
+fn unsaved(values: Json) -> Json {
+    let mut target = target();
+    target["unsaved"] = json!(values.to_string());
+    target
+}
+
+fn run(store: &mut PersistentStore, request: &TextCbsRequest, draws: Vec<f64>) -> Result<TextCbsReply, TextFailure> {
+    attempt(request.target.revision.is_some(), |budget| evaluate(store, request, Tape::new(draws.clone()), budget))
+}
+
+fn texts(reply: Result<TextCbsReply, TextFailure>) -> Vec<EvaluatedText> {
+    match reply { Ok(TextCbsReply::Texts { texts, .. }) => texts, other => panic!("{other:?}") }
+}
+
+fn strings(reply: Result<TextCbsReply, TextFailure>) -> Vec<String> {
+    texts(reply).into_iter().map(|text| match text.text { WireText::Text(text) => text, units => panic!("{units:?}") }).collect()
+}
+
+#[test]
+fn a_text_reads_stored_records_and_unsaved_values_replace_them() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let text = json!([{"text": "{{user}}|{{char}}|{{mainprompt}}|{{maxcontext}}|{{persona}}|{{getvar::level}}|{{getvar::mood}}|{{getglobalvar::toggle_a}}"}]);
+        assert_eq!(strings(run(&mut store, &request(target(), text.clone()), vec![])),
+            ["Mina|Aster|Main Aster|1234|Prompt of Mina|3|quiet|on"]);
+        let edited = unsaved(json!({
+            "settings": {"username": "Typed", "mainPrompt": "Edited", "maxContext": 9, "globalChatVariables": {"toggle_a": "off"}},
+            "character": {"nickname": "Nick"}, "conversation": {"scriptstate": {"$level": 4, "$mood": "loud"}},
+        }));
+        assert_eq!(strings(run(&mut store, &request(edited, text.clone()), vec![])), ["Typed|Nick|Edited|9|Prompt of Typed|4|loud|off"]);
+        // A bound persona wins over the unsaved root name, and a persona the page chose wins over both.
+        let bound = json!({"settings": {"username": "Typed"}, "conversation": {"bindedPersona": "bound"}});
+        assert_eq!(strings(run(&mut store, &request(unsaved(bound.clone()), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Bound Bound prompt"]);
+        let mut chosen = bound;
+        chosen["userName"] = json!("Chosen");
+        assert_eq!(strings(run(&mut store, &request(unsaved(chosen), json!([{"text": "{{user}} {{persona}}"}])), vec![])), ["Chosen Bound prompt"]);
+    });
+}
+
+#[test]
+fn an_evaluation_reads_no_field_that_its_engine_does_not_use() {
+    on_stack(|| {
+        let mut library = database();
+        let large = json!("x".repeat(32 * 1024));
+        for record in ["", "/botPresets/0", "/characters/0"] { library.pointer_mut(record).unwrap()["unnamed"] = large.clone(); }
+        library["characters"][0]["chats"][0]["hypaV3Data"] = json!({"summaries": [{"text": "Kept."}]});
+        library["characters"][0]["globalLore"] = json!([{"key": "third", "comment": "", "content": "Lore {{getvar::level}}", "mode": "normal",
+            "insertorder": 1, "alwaysActive": true, "secondkey": "", "selective": false}]);
+        let (_directory, mut store, _) = stored(&library);
+        assert_eq!((damage_field(&store, "unnamed"), damage_field(&store, "hypaV3Data")), (3, 1), "each has a row of its own");
+        assert_eq!(strings(run(&mut store, &request(target(), json!([{"text": "{{getvar::level}} {{lastmessage}}"}])), vec![])), ["3 third"]);
+        let scripted = run_scripts(&mut store, json!([script("dog", "{{getvar::level}}")]), "a dog", 1);
+        assert!(matches!(&scripted, Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) if text == "a 3"), "{scripted:?}");
+        let lore = run_lore(&mut store, target(), json!(null), vec![]);
+        assert!(matches!(&lore, Ok(TextLoreReply::Count { count, .. }) if count.len() == 1), "{lore:?}");
+    });
+}
+
+#[test]
+fn a_text_without_a_character_reads_settings_only() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let texts = json!([{"text": "{{user}} {{char}}", "charaName": "Named"}]);
+        assert_eq!(strings(run(&mut store, &request(json!({}), texts), vec![])), ["Mina Named"]);
+    });
+}
+
+#[test]
+fn history_beyond_the_read_rows_is_loaded_and_repeats_the_same_draws() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let texts = json!([{"text": "{{random::a::b}}{{lastmessage}}"}, {"text": "{{random::a::b}} {{previoususerchat}}", "index": 1}, {"text": "{{random::a::b}}"}]);
+        assert_eq!(strings(run(&mut store, &request(target(), texts), vec![0.0, 0.9, 0.1])), ["athird", "b first", "a"]);
+    });
+}
+
+#[test]
+fn writes_come_back_in_order_and_reach_later_texts_but_not_the_store() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let texts_in = json!([{"text": "{{setvar::a::1}}{{addvar::level::2}}", "runVar": true}, {"text": "{{getvar::a}}{{getvar::level}}"}]);
+        let evaluated = texts(run(&mut store, &request(target(), texts_in), vec![]));
+        let wire = |text: &str| WireText::Text(text.to_owned());
+        assert_eq!(evaluated[0].writes, [(wire("a"), Some(wire("1"))), (wire("level"), Some(wire("5")))]);
+        assert_eq!((&evaluated[1].text, &evaluated[1].writes[..], &evaluated[1].reads[..], evaluated[1].untracked),
+            (&wire("15"), &[][..], &[wire("a"), wire("level")][..], false));
+        assert_eq!(strings(run(&mut store, &request(target(), json!([{"text": "{{getvar::a}}"}])), vec![])), ["null"]);
+    });
+}
+
+#[test]
+fn a_locale_time_asks_the_page_for_its_strings() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let asked = run(&mut store, &request(target(), json!([{"text": "x"}, {"text": "{{messagetime}}", "index": 1}])), vec![]);
+        assert_eq!(asked, Ok(TextCbsReply::MessageTimes { message_times: vec![(1, 2000.0)] }));
+        let texts = json!([{"text": "{{messagetime}} {{messagedate}}", "index": 1, "messageTime": {"timestamp": 2000.0, "date": "D", "time": "T"}}]);
+        assert_eq!(strings(run(&mut store, &request(target(), texts), vec![])), ["T D"]);
+    });
+}
+
+#[test]
+fn a_pinned_revision_the_store_has_left_is_stale() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let mut pinned = target();
+        pinned["revision"] = json!(store.revision().unwrap() - 1);
+        let failure = |target: Json, store: &mut PersistentStore| run(store, &request(target, json!([{"text": "{{user}}"}])), vec![]).unwrap_err();
+        assert_eq!(failure(pinned, &mut store).code, "stale");
+        assert_eq!(failure(json!({"characterId": "absent"}), &mut store), TextFailure { code: "missing", name: Some("character".into()) });
+    });
+}
+
+#[test]
+fn unsaved_message_edits_apply_in_order_over_the_stored_messages() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let texts = json!([{"text": "{{lastmessage}} {{lastmessageid}}"}, {"text": "{{previoususerchat}}", "index": 1}]);
+        let row = |role: &str, data: &str| json!({"role": role, "data": data});
+        let mut edited = |messages: Json| strings(run(&mut store, &request(unsaved(json!({"messages": messages})), texts.clone()), vec![]));
+        assert_eq!(edited(json!([
+            {"start": 0, "deleteCount": 1, "messages": [row("user", "changed")]}, {"start": 3, "deleteCount": 0, "messages": [row("char", "new")]},
+        ])), ["new 3", "changed"]);
+        // The second edit counts from the messages the first one left.
+        assert_eq!(edited(json!([
+            {"start": 1, "deleteCount": 2, "messages": []}, {"start": 1, "deleteCount": 0, "messages": [row("char", "added")]},
+        ])), ["added 1", "first"]);
+        assert_eq!(edited(json!([{"start": 0, "deleteCount": null, "messages": [row("user", "a"), row("char", "b")]}])), ["b 1", "a"]);
+    });
+}
+
+fn script(find: &str, replacement: &str) -> Json { json!({"comment": "", "in": find, "out": replacement, "type": "editprocess"}) }
+
+fn run_scripts(store: &mut PersistentStore, scripts: Json, text: &str, index: i64) -> Result<TextScriptsReply, TextFailure> {
+    let request: TextScriptsRequest = serde_json::from_value(json!({
+        "target": unsaved(json!({"character": {"customscript": scripts, "emotionImages": [["happy", "image"]]}})),
+        "host": host(), "text": text, "index": index,
+    })).unwrap();
+    attempt(false, |budget| scripts::run(store, &request, Tape::new(vec![]), budget))
+}
+
+#[test]
+fn process_scripts_return_the_text_with_the_edits_and_emotions_of_their_actions() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let wire = |text: &str| WireText::Text(text.to_owned());
+        let rules = json!([script("cat", "{{char}}"), script("smile", "@@emo happy"), script("!", "@@inject"), script("ir", "@@repeat_back end")]);
+        let reply = run_scripts(&mut store, rules, "cat smile!", 2);
+        let Ok(TextScriptsReply::Text { text, edits, emotions, skipped, .. }) = reply else { panic!("{reply:?}") };
+        assert_eq!((text, edits, emotions, skipped),
+            (wire("Aster smileir"), vec![(2, wire("Aster smile!"))], vec![(wire("happy"), wire("image"))], false));
+        // The first user message has none before it, so the greeting is searched.
+        let reply = run_scripts(&mut store, json!([script("H\\w+", "@@repeat_back start")]), "x", 0);
+        assert!(matches!(&reply, Ok(TextScriptsReply::Text { text, .. }) if *text == wire("Hellox")), "{reply:?}");
+    });
+}
+
+#[test]
+fn the_page_can_run_the_triggers_and_the_scripts_of_a_text_without_a_message_apart() {
+    on_stack(|| {
+        let mut data = database();
+        data["botPresets"][0]["regex"] = json!([{"comment": "", "in": "shown|hook", "out": "{{getvar::mood}}", "type": "editdisplay"}]);
+        data["characters"][0]["customscript"] = json!([{"comment": "", "in": "a", "out": "never", "type": "editdisplay"}]);
+        data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "display", "conditions": [],
+            "effect": [{"type": "v2SetDisplayState", "value": "a shown {{lastmessage}} {{trigger_id}}", "valueType": "value", "indent": 0}]}]);
+        let (_directory, mut store, _) = stored(&data);
+        let mut host = host();
+        host["triggerId"] = json!("before");
+        let mut part = |target: Json, text: &str, display: &str| {
+            let request: TextScriptsRequest = serde_json::from_value(json!({"target": target, "host": host, "text": text, "display": display})).unwrap();
+            let reply = attempt(false, |budget| scripts::run(&mut store, &request, Tape::new(vec![]), budget));
+            let Ok(TextScriptsReply::Text { text: WireText::Text(text), .. }) = &reply else { panic!("{reply:?}") };
+            text.clone()
+        };
+        assert_eq!(part(target(), "x", "triggers"), "a shown third before");
+        assert_eq!(part(target(), "a hook", "scripts"), "a quiet");
+        assert_eq!(part(target(), "x", "all"), "a quiet third before");
+        // No character is selected, so no trigger runs and no variable is set.
+        assert_eq!(part(json!({"presetId": "preset"}), "a hook", "all"), "a null");
+    });
+}
+
+#[test]
+fn display_scripts_wait_for_the_plugin_listeners_of_the_page() {
+    on_stack(|| {
+        let mut data = database();
+        data["characters"][0]["customscript"] = json!([{"comment": "", "in": "cat", "out": "{{getvar::level}} {{getvar::mood}} {{role}} {{trigger_id}}", "type": "editdisplay"}]);
+        let (_directory, store, _) = stored(&data);
+        let (sessions, store) = (RenderDisplaySessions::default(), shared(store).1);
+        let mut host = host();
+        host["tauri"] = json!(true);
+        let request: TextDisplayRequest = serde_json::from_value(json!({
+            "context": {"characterId": "character", "conversationId": "conversation", "presetId": "preset", "totalMessages": 3, "index": 1},
+            "host": host, "text": "a dog", "live": true, "scriptstate": {"$level": "9"}, "previousId": "before",
+            "scripts": {"regexExcluded": false, "displayRecovery": false, "pluginEditDisplay": 1},
+        })).unwrap();
+        let first = display::start(&sessions, &store, &request).unwrap();
+        assert_eq!(serde_json::to_value(&first.step).unwrap(), json!({"kind": "plugin", "text": "a dog"}));
+        let answer = || serde_json::from_value(json!({"kind": "plugin", "text": "a cat", "variables": [["mood", "bright"]]})).unwrap();
+        let done = display::resume(&sessions, first.session.unwrap(), answer()).unwrap();
+        let step = serde_json::to_value(&done.step).unwrap();
+        assert_eq!((done.session, &step["kind"], &step["text"]), (None, &json!("done"), &json!("a 9 bright char before")));
+        assert!(matches!(display::resume(&sessions, first.session.unwrap(), answer()), Err(DisplayReadError::Missing("session"))));
+    });
+}
+
+#[test]
+fn a_text_of_a_row_whose_history_rust_reads_runs_the_lua_listeners_here() {
+    on_stack(|| {
+        let mut data = database();
+        data["characters"][0]["customscript"] = json!([{"comment": "", "in": "cat", "out": "{{getvar::mood}} {{lastmessage}}", "type": "editdisplay"}]);
+        data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "start", "conditions": [], "lowLevelAccess": false, "effect": [{"type": "triggerlua",
+            "code": "listenEdit('editDisplay', function(id, value, meta) setChatVar(id, 'mood', 'heard') return value .. ' ' .. meta.index end)"}]}]);
+        let (_directory, store, _) = stored(&data);
+        let revision = store.revision().unwrap();
+        let (sessions, store) = (RenderDisplaySessions::default(), shared(store).1);
+        let mut host = host();
+        host["tauri"] = json!(true);
+        let start = |revision: i64| {
+            let request: TextDisplayRequest = serde_json::from_value(json!({
+                "context": {"characterId": "character", "conversationId": "conversation", "presetId": "preset", "revision": revision, "totalMessages": 3, "index": 1,
+                    "chatId": "m1", "nativeHistory": {"edits": [{"start": 2, "deleteCount": 1, "messages": [{"role": "user", "data": "not saved", "chatId": "m2", "time": 3000}]}]}},
+                "host": host, "text": "a dog", "live": true, "scriptstate": {"$mood": "calm"},
+                "scripts": {"regexExcluded": false, "displayRecovery": false, "pluginEditDisplay": 1},
+            })).unwrap();
+            display::start(&sessions, &store, &request).map_err(TextFailure::from)
+        };
+        let answer = || serde_json::from_value(json!({"kind": "plugin", "text": "a cat"})).unwrap();
+        let first = start(revision).unwrap();
+        assert_eq!(serde_json::to_value(&first.step).unwrap(),
+            json!({"kind": "plugin", "text": "a dog 1", "variables": [{"name": "mood", "value": "heard"}]}));
+        let done = serde_json::to_value(display::resume(&sessions, first.session.unwrap(), answer()).unwrap()).unwrap();
+        assert_eq!((&done["step"]["text"], done["step"].get("variables")), (&json!("a heard not saved"), None), "{done}");
+        // A waiting pass keeps the revision readable, so a page that loads again must not leave one.
+        let left = start(revision).unwrap();
+        sessions.reset_renderer_session();
+        assert!(matches!(display::resume(&sessions, left.session.unwrap(), answer()), Err(DisplayReadError::Missing("session"))));
+        assert_eq!(start(revision + 1).unwrap_err().code, "stale");
+    });
+}
+
+#[test]
+fn a_page_load_ends_a_lua_listener_that_still_runs_for_a_text() {
+    on_stack(|| {
+        let mut data = database();
+        data["characters"][0]["triggerscript"] = json!([{"comment": "", "type": "start", "conditions": [], "lowLevelAccess": false, "effect": [{"type": "triggerlua",
+            "code": "listenEdit('editDisplay', function(id, value, meta) while true do end end)"}]}]);
+        let (_directory, store, _) = stored(&data);
+        let revision = store.revision().unwrap();
+        let (sessions, store) = (RenderDisplaySessions::default(), shared(store).1);
+        let mut host = host();
+        host["tauri"] = json!(true);
+        let request: TextDisplayRequest = serde_json::from_value(json!({
+            "context": {"characterId": "character", "conversationId": "conversation", "presetId": "preset", "revision": revision, "totalMessages": 3, "index": 1,
+                "chatId": "m1", "nativeHistory": {"edits": []}},
+            "host": host, "text": "a dog", "live": true,
+            "scripts": {"regexExcluded": false, "displayRecovery": false, "pluginEditDisplay": 1},
+        })).unwrap();
+        let (sender, ended) = std::sync::mpsc::channel();
+        let page = sessions.clone();
+        let loads = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(std::time::Duration::from_millis(20)) { page.reset_renderer_session(); }
+        });
+        let result = display::start(&sessions, &store, &request);
+        drop(sender);
+        loads.join().unwrap();
+        // One that runs into its time limit instead leaves the text to the steps after it.
+        assert!(matches!(result, Err(DisplayReadError::Stage(StageError::Cancelled))), "{result:?}");
+    });
+}
+
+fn run_lore(store: &mut PersistentStore, target: Json, counted: Json, draws: Vec<f64>) -> Result<TextLoreReply, TextFailure> {
+    let request: TextLoreRequest = serde_json::from_value(json!({"target": target, "host": host(), "counted": counted})).unwrap();
+    attempt(request.target.revision.is_some(), |budget| lore::run(store, &request, Tape::new(draws.clone()), budget))
+}
+
+#[test]
+fn lore_activates_once_the_page_has_counted_its_texts() {
+    on_stack(|| {
+        let (_directory, mut store, _) = stored(&database());
+        let entry = |key: &str, content: &str, always: bool| json!({"key": key, "secondkey": "", "comment": key, "content": content, "mode": "normal",
+            "insertorder": 100, "alwaysActive": always, "selective": false, "id": key});
+        let lore = json!([entry("third", "@@keep_activate_after_match\n@@probability 50\nMatched {{user}}", false), entry("absent", "Unmatched", false), entry("always", "Always", true)]);
+        let mut target = unsaved(json!({"character": {"globalLore": lore}, "settings": {"loreBookDepth": 5, "loreBookToken": 100}}));
+        let first = run_lore(&mut store, target.clone(), Json::Null, vec![0.1; 8]);
+        let Ok(TextLoreReply::Count { revision, count, draws }) = first else { panic!("{first:?}") };
+        assert!(!count.is_empty() && !draws.is_empty());
+        target["revision"] = json!(revision);
+        let tokens = vec![7; count.len()];
+        let second = run_lore(&mut store, target.clone(), json!({"tokens": tokens, "draws": draws}), vec![]);
+        let Ok(TextLoreReply::Lore { actives, writes, .. }) = second else { panic!("{second:?}") };
+        let mut prompts: Vec<_> = actives.iter().map(|active| serde_json::to_value(&active.prompt).unwrap()).collect();
+        prompts.sort_by_key(|prompt| prompt.to_string());
+        assert_eq!(prompts, [json!("Always"), json!("Matched {{user}}")]);
+        assert_eq!(writes, [(WireText::Text("__internal_ka_third".into()), Some(WireText::Text("true".into())))]);
+        let short = run_lore(&mut store, target, json!({"tokens": [], "draws": draws}), vec![]);
+        assert_eq!(short, Err(TextFailure { code: "failed", name: Some("lore-count".into()) }));
+    });
+}
+
+fn render_markdown(texts: Json, highlight: bool) -> Result<Vec<Json>, TextFailure> {
+    let request: TextMarkdownRequest = serde_json::from_value(json!({
+        "texts": texts, "highlight": highlight, "error": "Error",
+        "quotes": {"customQuotes": false, "customQuotesData": null, "unformatQuotes": false, "blockquoteStyling": false},
+        "js": {"caseUnicode": null, "segmenter": null},
+    })).unwrap();
+    attempt(true, |budget| Ok(markdown::render(&request, budget)?))
+        .map(|replies| replies.iter().map(|reply| serde_json::to_value(reply).unwrap()).collect())
+}
+
+#[test]
+fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
+    on_stack(|| {
+        let code = "$$x$$\n\n```js\nlet a\n```";
+        let replies = render_markdown(json!([{"text": "**b**"}, {"text": code}]), true).unwrap();
+        assert_eq!((&replies[0]["kind"], &replies[1]), (&json!("html"), &json!({"kind": "math", "tex": ["x"]})));
+        assert!(replies[0]["html"].as_str().unwrap().contains("<strong>b</strong>"), "{}", replies[0]);
+        let asked = render_markdown(json!([{"text": code, "math": ["<math>x</math>"]}]), true).unwrap();
+        assert_eq!((&asked[0]["kind"], asked[0]["blocks"].as_array().map(Vec::len)), (&json!("highlights"), Some(1)));
+        let done = render_markdown(json!([{"text": code, "math": ["<math>x</math>"], "highlights": ["<b>let</b> a"]}]), true).unwrap();
+        let html = done[0]["html"].as_str().unwrap();
+        assert!(html.contains("<math>x</math>") && html.contains("<b>let</b> a"), "{html}");
+        assert_eq!(render_markdown(json!([{"text": code, "math": ["x"], "highlights": []}]), true),
+            Err(TextFailure { code: "failed", name: Some("markdown-highlights".into()) }));
+    });
+}

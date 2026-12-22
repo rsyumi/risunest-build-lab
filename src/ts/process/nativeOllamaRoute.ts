@@ -201,8 +201,10 @@ export interface NativeOllamaRouteOptions {
     onRerollOwner?(pending: NativeGenerationTicket | undefined): void
     onIgpPrimary?(messageId: string, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
         hostSignal: AbortSignal, ownsOutput: () => boolean, continuedIndex?: number): Promise<void>
-    /** Returns what ends the page state allowed while the prepared ticket runs. */
-    onPrepared?(status: NativeGenerationStatus): (() => void) | undefined
+    onPrepared?(ticket: NativeGenerationTicket, status: NativeGenerationStatus): {
+        releaseNavigation(): void
+        releaseMessageEdit(): void
+    } | undefined
     /** The send's model uses the Ollama SDK, whose provider failures the TS route throws. */
     ollamaSdk?: boolean
     /** The send's memory is hanurai. */
@@ -294,7 +296,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let ticket: NativeGenerationTicket | undefined
     let status: NativeGenerationStatus | undefined
     let guarded = false
-    let releasePrepared: (() => void) | undefined
+    let prepared: ReturnType<NonNullable<NativeOllamaRouteOptions['onPrepared']>> | undefined
     let original: PersistentRevisionLease | undefined
     let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
@@ -352,6 +354,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     const cancel = (requested: 'user' | 'authority') => {
         stopWatchingBans()
         closeProgress()
+        prepared?.releaseMessageEdit()
         if (!ticket) return undefined
         // A user Stop may still await a script or tool. A later hard cancellation must reach the owner.
         const reason = cancelReason === 'authority' ? 'authority' : requested
@@ -417,9 +420,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const images = await getEmotionImages()
         // A status read can overtake the live reader, or its view can unmount during the lookup.
         if (count <= seenEmotions || !isCurrent() || !hasAuthority() || !ownsOutput()) return
-        const unseen = names.slice(seenEmotions - count)
+        recordEmotions(target.characterId, images, names.slice(seenEmotions - count))
         seenEmotions = count
-        recordEmotions(target.characterId, images, unseen)
     }
     let processEmotions: Promise<void> | undefined
     const receiveStatus = async (current: NativeGenerationStatus, hostSignal?: AbortSignal) => {
@@ -767,7 +769,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
-        releasePrepared = options.onPrepared?.(status)
+        prepared = options.onPrepared?.(ticket, status)
         // TS holds the conversation's compatibility pin while `editoutput` handlers read the reply.
         const session = serveEditOutput && !terminal(status) ? runtime.getActiveConversationSession() : null
         const outputPin = session?.isActive && session.characterId === target.characterId
@@ -788,9 +790,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 }
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
+                if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
+                    prepared?.releaseMessageEdit()
+                }
             }
         } finally { outputPin?.release() }
         stopInference()
+        prepared?.releaseMessageEdit()
         if (status.emotionPending) {
             const owner = ticket
             const local = status.emotionLocalEmbedding === true
@@ -858,6 +864,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
             ...(!primary && speech && { speech }) }
     } catch (error) {
+        prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
             // This failure tears down the pumps that a live script can still need after Stop.
             const abandoningHost = (servePageCalls && !!executing) || !!inferenceHost
@@ -894,7 +901,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         stopWatchingBans()
         stopInference()
         pluginHost?.stop()
-        releasePrepared?.()
+        prepared?.releaseMessageEdit()
+        prepared?.releaseNavigation()
         signal?.removeEventListener('abort', abort)
         if (original) await releasePersistentRevisionLease(original)
     }
