@@ -6642,7 +6642,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                     let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
                     let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: expected {host}, got {call:?}"); };
                     assert_eq!(serde_json::to_value(&call).unwrap()["call"], host["call"], "{id}");
-                    assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["before"], "{id}: variables before host reply");
+                    assert_eq!(harness.conversation()["scriptstate"], host["scriptstate"], "{id}: variables while the page answers");
                     let answer = serde_json::from_value(json!({"id":call_id,"index":0,"last":true,
                         "text":json!({"ok":true,"value":host["value"]}).to_string()})).unwrap();
                     let next = port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
