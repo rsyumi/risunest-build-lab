@@ -151,6 +151,7 @@ async_commands![
     render_display::render_display_resume,
     render_display::render_display_styles,
     render_display::render_display_cancel,
+    text_service::text_cbs,
     native_services::translation::translation_start,
     native_services::translation::translation_resume,
     native_services::translation::translation_cancel,
