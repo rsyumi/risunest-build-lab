@@ -6,31 +6,29 @@
 //!
 //! The owner feeds [`Event`]s to [`Client::handle`] and carries out the [`Action`]s it returns, in order. Every call
 //! the owner starts with [`Event::Start`] ends with exactly one [`Action::Settled`] for its id, possibly much later or
-//! never: the core sets no limit for a server that never answers, and neither does the TS client;
-//! [`Client::pending`] names those calls. When the client stops ([`Stopped`]), the owner ends the calls still pending.
+//! never: TS leaves some calls waiting forever (a server that never answers, a stream that ended without the answer,
+//! a stdio server that never sends a message without an id after the handshake), and so does the core;
+//! [`Client::pending`] names them. When the client stops ([`Stopped`]), the owner ends the calls still pending.
 //!
 //! Transports, as TS speaks them:
 //! - Streamable HTTP (2025-03-26): every message is a `POST` to the URL; a JSON answer is read whole, an event stream
-//!   answer stays open and answers the request when a message with its id arrives on any stream of the client, or
-//!   with an error when that stream ends first. The `Mcp-Session-Id` of an answer to `initialize` is sent from then
-//!   on; a `404` to a message sent with a session, or a `401` to one sent with a token, starts over with a new
-//!   handshake and sends the message once more.
-//! - HTTP with SSE (2024-11-05), when `initialize` is answered with `404` or `405`: a `GET` opens the event stream,
-//!   whose `endpoint` event names where every later message is posted; answers arrive on that stream. The next use
-//!   after its end connects again.
+//!   answer stays open and answers the request when a message with its id arrives on any stream of the client. The
+//!   `Mcp-Session-Id` of a JSON answer to `initialize` is sent from then on; a `404` while a session is set, or a
+//!   `401` while a token is set, ends the session ([`Call::Close`]'s work) and sends the same message again.
+//! - HTTP with SSE (2024-11-05), when `initialize` is answered with `404`: a `GET` opens the event stream, whose
+//!   `endpoint` event names where every later message is posted; answers arrive on that stream.
 //! - Stdio, over a server process the owner spawned and approved: each message is one JSON line written to it, and
 //!   [`Event::Stdout`] carries what the process prints. The core never starts, approves or watches the process; it
 //!   asks for [`Action::Kill`] when the client is closed.
 //!
 //! Authorization runs when `initialize` is answered with `401`: a refresh token the owner stores
-//! ([`Action::LoadRefresh`]), else, where the owner allows a login ([`Client::set_may_login`]), the OAuth discovery,
-//! client registration and authorization code flow, with the browser ([`Action::OpenUrl`]) and the code prompt
-//! ([`Action::Prompt`]) as the owner's steps.
+//! ([`Action::LoadRefresh`]), else the OAuth discovery, client registration and authorization code flow, with the
+//! browser ([`Action::OpenUrl`]) and the code prompt ([`Action::Prompt`]) as the owner's steps.
 //!
 //! Within one event, continuations TS would run per microtask run in the order they were woken, each until it waits
 //! for the host again. Requests and timers are numbered from 1 in the order the core creates them. The core reads no
-//! clock: the waits of a stdio start are [`Action::StartTimer`]s, and the inactivity window of the native HTTP client
-//! is the host's (see [`Action::Send`]).
+//! clock: the one-second waits of a stdio start are [`Action::StartTimer`]s, and the inactivity window of the native
+//! HTTP client is the host's (see [`Action::Send`]).
 
 mod client;
 pub(crate) mod oauth;
@@ -46,19 +44,18 @@ use risunest_ir::{Budget, Text, Value};
 
 /// A call the owner starts: one `MCPClient` method.
 pub enum Call {
-    /// `checkHandshake()`, which resolves with the server's `initialize` result. Calls that need a handshake at the
-    /// same time share one. The first Connect of a stdio client is the start `initializeMCPs` runs once the process
-    /// is spawned: pings until one is answered, a second apart and ten seconds apart after the tenth, then
-    /// `checkHandshake()`, with a failure thrown as `Failed to initialize stdio MCP: …`. A later one is
+    /// `checkHandshake()`, which resolves with the server's `initialize` result. The first Connect of a stdio client
+    /// is the start `initializeMCPs` runs once the process is spawned: up to ten pings a second apart until one is
+    /// answered, then `checkHandshake()`, with a failure thrown as `Failed to initialize stdio MCP: …`. A later one is
     /// `checkHandshake()` alone, as every later use of the client in TS is.
     Connect,
     /// `getToolList()`: the tools, every page of them, as the server listed them.
     ListTools,
-    /// `callTool(name, arguments)`, which resolves with the result's `content` as the server sent it, or with one text
-    /// part naming the error. `None` is an `undefined` argument.
+    /// `callTool(name, arguments)`, which resolves with the result's `content` as the server sent it (possibly
+    /// `undefined`), or with one text part naming a JSON-RPC error. `None` is an `undefined` argument.
     CallTool { name: Text, arguments: Option<Value> },
-    /// `destroy()`: forgets the session, the endpoint and the token, aborts every request, and for a stdio client asks
-    /// for [`Action::Kill`]. Calls in flight end with an error, and the client connects no more.
+    /// `destroy()`: forgets the session, the endpoint and the token, aborts the response streams of `POST` requests,
+    /// and for a stdio client asks for [`Action::Kill`]. The tool list and server info stay cached.
     Close,
 }
 
@@ -113,8 +110,9 @@ pub enum Action {
     /// The host applies the native client's inactivity window (600 s without a head or a body chunk) and answers a
     /// request it releases that way with [`Event::Failed`]: after the head, with `Request cancelled`.
     Send { request: u64, need: HttpNeed },
-    /// Cancel a request. The core has ended what waited for it, as the native client does, and ignores every later
-    /// event for it.
+    /// Cancel the request of a response stream the client kept, which may have ended already. A body the core still
+    /// read is ended with `Request cancelled`, as the native client's body stream does, and every later event for the
+    /// request is ignored.
     Abort { request: u64 },
     /// Start a timer of `ms` milliseconds and answer with [`Event::Timer`].
     StartTimer { timer: u64, ms: f64 },
@@ -132,12 +130,14 @@ pub enum Action {
     StoreRefresh(RefreshRecord),
     /// A call ended.
     Settled { op: u64, outcome: Outcome },
+    /// A promise TS never awaits was rejected: the app reports it as an unhandled rejection.
+    Unhandled { error: Text },
 }
 
 /// Why [`Client::handle`] stopped the client, with the actions the failing step produced before it, in order. The
-/// owner still applies the [`Action::Settled`] and [`Action::StoreRefresh`] among them; the others ask for work whose
-/// answer the stopped client no longer takes. [`Client::pending`] then names the calls left without a `Settled`, the
-/// one whose failure stopped the client included, and the owner rejects them.
+/// owner still applies the [`Action::Settled`], [`Action::Unhandled`] and [`Action::StoreRefresh`] among them; the
+/// others ask for work whose answer the stopped client no longer takes. [`Client::pending`] then names the calls left
+/// without a `Settled`, the one whose failure stopped the client included, and the owner rejects them.
 #[derive(Debug)]
 pub struct Stopped {
     pub error: ServiceError,
@@ -168,15 +168,8 @@ impl Client {
         self.runtime.handle(event, budget)
     }
 
-    /// `this.mayLogin`: whether a handshake may ask the user to log in. Without it, a server that wants a login fails
-    /// the handshake.
-    pub fn set_may_login(&mut self, allowed: bool) { self.runtime.set_may_login(allowed); }
-
     /// The calls started and not yet given their [`Action::Settled`], by id.
     pub fn pending(&self) -> Vec<u64> { self.runtime.pending() }
-
-    /// `this.initialized`: whether the client has a session, so that its next call needs no handshake.
-    pub fn initialized(&self) -> bool { self.runtime.initialized() }
 
     /// `this.serverInfo`: the `initialize` result of the latest handshake whose answer had a `serverInfo`, set as soon
     /// as that answer arrives and replaced by a later one; [`Value::Undefined`] before the first.
@@ -243,6 +236,7 @@ impl std::fmt::Debug for Action {
             Action::LoadRefresh { load } => formatter.debug_struct("LoadRefresh").field("load", load).finish(),
             Action::StoreRefresh(record) => formatter.debug_tuple("StoreRefresh").field(record).finish(),
             Action::Settled { op, outcome } => formatter.debug_struct("Settled").field("op", op).field("outcome", outcome).finish(),
+            Action::Unhandled { .. } => formatter.debug_struct("Unhandled").field("error", &HIDDEN).finish(),
         }
     }
 }

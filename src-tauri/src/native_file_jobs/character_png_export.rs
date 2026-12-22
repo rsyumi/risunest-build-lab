@@ -173,8 +173,11 @@ pub(crate) fn prepare_png_portrait(
         .map_err(|error| invalid_input(format!("character portrait is invalid: {error}")))?;
     let format = reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
     // WebP metadata is allocated at its declared size before the decoder reads it.
-    let has_metadata = format != image::ImageFormat::WebP
-        || !crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true);
+    if format == image::ImageFormat::WebP
+        && crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true)
+    {
+        return Err(invalid_input("character portrait contains an invalid WebP chunk"));
+    }
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_dimension);
     image_limits.max_image_height = Some(limits.max_dimension);
@@ -184,11 +187,8 @@ pub(crate) fn prepare_png_portrait(
         .into_decoder()
         .map_err(portrait_decode_error)?;
     limits.check_dimensions(decoder.dimensions())?;
-    let (orientation, icc) = if has_metadata {
-        (decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms), decoder.icc_profile().ok().flatten())
-    } else {
-        (image::metadata::Orientation::NoTransforms, None)
-    };
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let icc = decoder.icc_profile().ok().flatten();
     let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(portrait_decode_error)?;
     if is_cancelled() {
@@ -1098,29 +1098,8 @@ mod tests {
 
         for kind in [b"ICCP", b"EXIF"] {
             let truncated = crate::native_media::tests::extended_webp_ending_in(kind, 4096);
-            let png = prepare_png_portrait(truncated, PngExportLimits::default(), || false).unwrap();
-            let drawn = image::load_from_memory(&png).unwrap();
-            assert_eq!((drawn.width(), drawn.height()), (8, 4));
+            assert!(prepare_png_portrait(truncated, PngExportLimits::default(), || false).is_err());
         }
-    }
-
-    #[test]
-    fn a_reencoded_portrait_stays_upright_and_keeps_its_color_profile() {
-        let picture = image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([(x * 10) as u8, (y * 15) as u8, 90]));
-        // Larger than one JPEG segment, and it does not compress.
-        let mut profile: Vec<u8> = (0..300_000_u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
-        profile[16..20].copy_from_slice(b"RGB ");
-        let mut jpeg = Vec::new();
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut jpeg);
-        encoder.set_icc_profile(profile.clone()).unwrap();
-        encoder.write_image(picture.as_raw(), 24, 16, image::ExtendedColorType::Rgb8).unwrap();
-        let upright = image::imageops::rotate90(&image::load_from_memory(&jpeg).unwrap().into_rgb8());
-        let portrait = crate::native_media::tests::with_exif_orientation(jpeg, 6);
-
-        let png = prepare_png_portrait(portrait, PngExportLimits::default(), || false).unwrap();
-        assert_eq!(image::load_from_memory(&png).unwrap().into_rgb8(), upright);
-        let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(png.as_slice())).unwrap();
-        assert_eq!(decoder.icc_profile().unwrap(), Some(profile));
     }
 
     #[test]

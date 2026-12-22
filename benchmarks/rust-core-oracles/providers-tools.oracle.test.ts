@@ -42,6 +42,8 @@ type Case = OracleCase & {
     history?: Record<string, Json>
     replies: Reply[]
     toolReplies?: ToolReply[]
+    // Runs the request with `structuredClone` unavailable.
+    noStructuredClone?: boolean
 }
 type Event = { send: { url: string; method: string; headers: [string, string][]; body: string | null } } | { tool: { name: string; args: unknown } } | { show: string } | { alert: string }
 
@@ -227,6 +229,7 @@ async function observe(fixture: Fixture, entry: Case) {
         previewBody: false,
     }
     try {
+        if (entry.noStructuredClone) globalThis.structuredClone = undefined as never
         const response = aborter ? await requestChatDataMain(argument as never, 'model', aborter.signal) : await requestChatDataMain(argument as never, 'model')
         const drained = await drain(response)
         const shows = events.flatMap(event => ('show' in event ? [event.show] : []))
@@ -237,6 +240,7 @@ async function observe(fixture: Fixture, entry: Case) {
     } catch (error) {
         outcome = { type: 'thrown', error: String(error) }
     } finally {
+        globalThis.structuredClone = clone
         trace = null
         aborter = null
     }

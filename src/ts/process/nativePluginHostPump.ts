@@ -256,7 +256,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                     json = await waitWhileLive(previewProviderAnswer(reply.call, signal, hook), signal, hook.assertTarget)
                 } else if (reply.call.kind === 'provider') {
                     const { preparing, followUp, collectStream, argument } = reply.call
-                    const buffered = preparing ? !collectStream : !!followUp || !!options.bufferedProviders
+                    const buffered = preparing || followUp ? !collectStream : !!options.bufferedProviders
                     const providerOptions = preparing || followUp || (!buffered && argument?.mode === 'model') ? options : undefined
                     reply = await waitWhileLive(serveProvider(holding, reply.call, signal, exchange, buffered, providerOptions), signal)
                     holdingPreparationPlugin = false

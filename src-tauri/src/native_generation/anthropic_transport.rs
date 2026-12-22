@@ -5,7 +5,7 @@ use super::{
     tool_records::ToolRecords,
     tools::Pending,
 };
-use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, HttpRequestSpec, LlmFormat, ProviderCall, ToolSpec}, Budget, Charge, Text, Value};
+use risunest_ir::{chat::PromptMessage, clock::{Clock, System}, provider::{FailureCategory, LlmFormat, ProviderCall, ToolSpec}, Budget, Text, Value};
 use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
@@ -174,6 +174,8 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     build_inner(messages, config, budget, false)
 }
 
+const STREAM_CONTRADICTED: &str = "The additional parameter \"stream\" contradicts the streaming setting of this request.";
+
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
@@ -186,7 +188,8 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.bedrock() && !preview && !config.is_batch() && requests_streaming(&request) != config.streaming {
-        return Err(BuildError::Unsupported("useStreaming"));
+        // An additional parameter asks for the other form, whose paid reply could not be read.
+        return Err(BuildError::Thrown(Text::from_str(STREAM_CONTRADICTED, budget)?));
     }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
@@ -199,7 +202,8 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
         let mut request = request;
         let url = url::Url::parse(&request.spec.url).unwrap();
         assert_eq!(url.scheme(), "https");
-        assert_eq!(url.host_str(), Some("bedrock-runtime.us-east-1.amazonaws.com"));
+        let region = config.key().next().and_then(|key| key.split(':').nth(2)).unwrap().trim();
+        assert_eq!(url.host_str(), Some(format!("bedrock-runtime.{region}.amazonaws.com").as_str()));
         request.spec.url = format!("{origin}{}", url.path());
         request
     } else { request };
@@ -362,35 +366,6 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
     delivery.publish_snapshot(Value::Text(text), limits, false, terminal).await
 }
 
-/// Requests again a stream that reported an overload.
-struct OverloadRetry { request: Option<(HttpRequestSpec, Charge)>, rule: AttemptRule, sent: u32 }
-
-impl OverloadRetry {
-    fn new(request: &HttpRequestSpec, rule: AttemptRule, budget: &Budget) -> Result<Self, Failure> {
-        let request = if rule.retries_overloaded_stream(0) {
-            let charge = budget.reserve_owned(request.body.len()).map_err(|error| transport::at(Stage::Request, error))?;
-            Some((request.clone(), charge))
-        } else { None };
-        Ok(Self { request, rule, sent: 0 })
-    }
-
-    fn available(&self) -> bool { self.rule.retries_overloaded_stream(self.sent) }
-
-    async fn send(&mut self, limits: TransportLimits, context: &TransportContext) -> Result<http::OpenResponse, Failure> {
-        self.sent += 1;
-        tokio::select! { biased;
-            _ = context.cancel.cancelled() => return Err(Failure::Cancelled),
-            _ = tokio::time::sleep(std::time::Duration::from_millis(1000)) => (),
-        }
-        let mut request = match (&self.request, self.available()) {
-            (Some((request, _)), true) => request.clone(),
-            _ => self.request.take().expect("an available retry keeps its request").0,
-        };
-        http::intercept(&mut request, "anthropic_streaming_retry", http::BodyForm::Text, context).await?;
-        http::exchange_streamed(request, limits, context, "native-generation-anthropic", None).await
-    }
-}
-
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
@@ -402,11 +377,10 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
     }
     config.keep_alive(&built, limits);
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    let mut overload = OverloadRetry::new(&built.spec, config.attempt_rule(), budget)?;
     http::intercept(&mut built.spec, "anthropic_streaming", http::BodyForm::Text, context).await?;
     http::fetch_refusal(built.fetch_error)?;
     let opened = http::exchange_streamed(built.spec, limits, context, "native-generation-anthropic", None).await?;
-    let mut status = opened.status;
+    let status = opened.status;
     if status != 200 {
         let body = http::read_body_text(opened, limits, context).await?;
         let message = config.secrets(budget)?.shown(&body, budget)?;
@@ -416,7 +390,7 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
 
     delivery.stream_opened();
     let mut body = opened.into_body(limits, context)?;
-    let mut session = StreamSession::new().retrying_overload(overload.available());
+    let mut session = StreamSession::new();
     let at = |error| transport::at(Stage::StreamJson, error);
     let mut pending = false;
     let result = loop {
@@ -446,20 +420,6 @@ async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig
             });
         }
         delivery.stream_updated();
-        if session.overloaded() {
-            let notice = Text::from_str("Overload detected, retrying...", budget).map_err(at)?;
-            publish_streamed(notice, &reply_keys, delivery, limits, budget, false).await?;
-            drop(body);
-            let opened = overload.send(limits, context).await?;
-            delivery.stream_updated();
-            status = opened.status;
-            if status != 200 {
-                let text = http::read_body_text(opened, limits, context).await?;
-                return publish_streamed(text, &reply_keys, delivery, limits, budget, true).await;
-            }
-            body = opened.into_body(limits, context)?;
-            session = StreamSession::new().retrying_overload(overload.available());
-        }
         if delivery.stream_ready_at().is_some() { pending = true; }
         else { publish_streamed(session.snapshot(budget).map_err(at)?, &reply_keys, delivery, limits, budget, false).await?; }
     };

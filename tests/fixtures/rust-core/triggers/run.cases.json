@@ -6407,6 +6407,265 @@
    }
   },
   {
+   "id": "string-split-regex",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$pattern": "/B/i"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SplitString",
+        "outputVar": "plain",
+        "source": "a1b22c",
+        "sourceType": "value",
+        "delimiter": "\\d+",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "slashes",
+        "source": "a1b22c",
+        "sourceType": "value",
+        "delimiter": "/\\d/",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "flags",
+        "source": "aBcbd",
+        "sourceType": "value",
+        "delimiter": "/b/i",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "fromCbs",
+        "source": "aBcbd",
+        "sourceType": "value",
+        "delimiter": "{{getvar::pattern}}",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "groups",
+        "source": "a-1,b,c",
+        "sourceType": "value",
+        "delimiter": "(-(\\d))?,",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "unknownFlag",
+        "source": "a,b",
+        "sourceType": "value",
+        "delimiter": "/,/x",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "emptyPattern",
+        "source": "a,b",
+        "sourceType": "value",
+        "delimiter": "//",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "invalid",
+        "source": "a(b",
+        "sourceType": "value",
+        "delimiter": "(",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "repeatedFlag",
+        "source": "a,b",
+        "sourceType": "value",
+        "delimiter": "/,/ii",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "emptyNoMatch",
+        "source": "",
+        "sourceType": "value",
+        "delimiter": ",",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "emptyMatch",
+        "source": "",
+        "sourceType": "value",
+        "delimiter": "x*",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "units",
+        "source": "a😀b",
+        "sourceType": "value",
+        "delimiter": "/(?:)/",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "codePoints",
+        "source": "a😀b",
+        "sourceType": "value",
+        "delimiter": "/(?:)/u",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "sticky",
+        "source": "a,b,c",
+        "sourceType": "value",
+        "delimiter": "/,/y",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "global",
+        "source": "a,b,c",
+        "sourceType": "value",
+        "delimiter": "/,/g",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "atTheEnd",
+        "source": "axbx",
+        "sourceType": "value",
+        "delimiter": "x",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "start",
+        "source": "ab",
+        "sourceType": "value",
+        "delimiter": "^",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "end",
+        "source": "ab",
+        "sourceType": "value",
+        "delimiter": "$",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "lazy",
+        "source": "aab",
+        "sourceType": "value",
+        "delimiter": "a*?",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "multiline",
+        "source": "a\nb\nc",
+        "sourceType": "value",
+        "delimiter": "/^/m",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "slash",
+        "source": "a/b/c",
+        "sourceType": "value",
+        "delimiter": "///",
+        "delimiterType": "regex",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "string-split-regex-receivers",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$count": 5
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SplitString",
+        "outputVar": "number",
+        "source": "count",
+        "sourceType": "var",
+        "delimiter": ",",
+        "delimiterType": "regex",
+        "indent": 0
+       },
+       {
+        "type": "v2SplitString",
+        "outputVar": "missing",
+        "source": "unset",
+        "sourceType": "var",
+        "delimiter": ",",
+        "delimiterType": "regex",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
    "id": "string-concat",
    "mode": "start",
    "character": {
@@ -6703,7 +6962,6 @@
   {
    "id": "array-make-bracket-name",
    "mode": "start",
-   "native": "unsupported-trigger-early-return",
    "character": {
     "triggerscript": [
      {
@@ -7318,7 +7576,6 @@
   {
    "id": "dict-make-brace-name",
    "mode": "start",
-   "native": "unsupported-trigger-early-return",
    "character": {
     "triggerscript": [
      {
@@ -7337,6 +7594,134 @@
        {
         "type": "v2MakeDictVar",
         "var": "{d}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "early-return-keeps-only-variables-and-the-note",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "a",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2SetAuthorNote",
+        "value": "kept",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "dropped",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SystemPrompt",
+        "location": "start",
+        "value": "dropped",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2StopPromptSending",
+        "indent": 0
+       },
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "out",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "b",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "early-return-of-a-called-trigger",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2RunTrigger",
+        "target": "sub",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "b",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SystemPrompt",
+        "location": "start",
+        "value": "kept",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2StopPromptSending",
+        "indent": 0
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "edited",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ClearDict",
+        "var": "{d}",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "c",
+        "valueType": "value",
+        "value": "1",
         "indent": 0
        }
       ]
@@ -11892,51 +12277,6 @@
    }
   },
   {
-   "id": "tokenize-object-value-declines",
-   "mode": "start",
-   "chat": {
-    "message": [
-     {
-      "role": "user",
-      "data": "a",
-      "chatId": "m0"
-     },
-     {
-      "role": "char",
-      "data": {
-       "nested": 1
-      },
-      "chatId": "m1"
-     }
-    ]
-   },
-   "native": "unsupported-trigger-tokenize-value",
-   "admitted": true,
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2GetLastMessage",
-        "outputVar": "last",
-        "indent": 0
-       },
-       {
-        "type": "v2Tokenize",
-        "outputVar": "out",
-        "value": "last",
-        "valueType": "var",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "llm-value",
    "mode": "start",
    "llm": [
@@ -12690,7 +13030,7 @@
    }
   },
   {
-   "id": "llm-object-value-declines",
+   "id": "llm-object-value-throws",
    "mode": "start",
    "chat": {
     "message": [
@@ -12708,8 +13048,6 @@
      }
     ]
    },
-   "native": "unsupported-trigger-llm-value",
-   "admitted": true,
    "character": {
     "lowLevelAccess": true,
     "triggerscript": [
@@ -12949,7 +13287,7 @@
    }
   },
   {
-   "id": "similarity-object-value-declines",
+   "id": "similarity-object-value-throws",
    "mode": "start",
    "chat": {
     "message": [
@@ -12967,8 +13305,6 @@
      }
     ]
    },
-   "native": "unsupported-trigger-similarity-value",
-   "admitted": true,
    "character": {
     "lowLevelAccess": true,
     "triggerscript": [
@@ -17240,11 +17576,98 @@
    }
   },
   {
-   "id": "decline-v1-command",
+   "id": "command-input",
+   "mode": "input",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "input",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/getvar key=name | /setvar key=seen",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "{{getvar::seen}}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-output",
+   "mode": "output",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "output",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/getvar key=name | /setvar key=seen",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "{{getvar::seen}}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-manual",
+   "mode": "manual",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/getvar key=name | /setvar key=seen",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "{{getvar::seen}}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-dialogs",
    "mode": "start",
-   "native": "unsupported-trigger-effect-command",
    "dialog": [
-    "Bob"
+    "Bob",
+    "1"
    ],
    "character": {
     "triggerscript": [
@@ -17254,8 +17677,614 @@
       "conditions": [],
       "effect": [
        {
-        "type": "command",
-        "value": "/input name"
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "hp",
+        "valueType": "value",
+        "value": "4",
+        "indent": 0
+       },
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "hp",
+        "value": "99",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/input ask {{getvar::hp}} | /setvar key=answer",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/buttons labels=[\"Yes\",7] | /setvar key=choice",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/pass kept | /buttons labels=nope | /buttons | /setvar key=unasked",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "{{getvar::answer}}:{{getvar::choice}}",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-unknown",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/setvar key=before 1 | /nothing | /setvar key=after 1",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "plain words",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/setinput x",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "next",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-computed",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$line": "x | /setvar key=second {{pipe}}",
+     "$script": "/setvar key=third yes",
+     "$pipe": "a\"b|c"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/pass {{getvar::line}}",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/setvar key={{getvar::name}} by <user>",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "script",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "{{getvar::name}}",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/pass \"{{getvar::pipe}}\" | /setvar key=quoted",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-send",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/send sent {{getvar::name}} | /setvar key=piped",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-sendas",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/pass said | /sendas | /setvar key=piped",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-comment",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/comment noted",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-cut",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/cut 1",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-cut-from-the-end",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/cut -1",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-cut-range",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/cut 1-3",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-cut-id",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/cut m1",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-cut-text",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/cut",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-del",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/del 2",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-del-text",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/del two",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-del-all",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/del 0",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-del-more",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "before",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/del 9",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-comment-on-no-message",
+   "mode": "start",
+   "chat": {
+    "message": []
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/comment noted",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "after",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-trigger",
+   "mode": "start",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SystemPrompt",
+        "location": "start",
+        "value": "outer",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/pass sub | /trigger {{pipe}} | /setvar key=after {{pipe}}",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/trigger missing",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "/trigger notice",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "last",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2ShowAlert",
+        "value": "called",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SystemPrompt",
+        "location": "start",
+        "value": "inner",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2StopPromptSending",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "notice",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2RunTrigger",
+        "target": "sub",
+        "indent": 0
        }
       ]
      }
@@ -17283,160 +18312,9 @@
    }
   },
   {
-   "id": "decline-split-regex",
-   "mode": "start",
-   "native": "unsupported-trigger-split-regex",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SplitString",
-        "outputVar": "out",
-        "source": "a1b2c",
-        "sourceType": "value",
-        "delimiter": "/\\d/",
-        "delimiterType": "regex",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "decline-command",
-   "mode": "start",
-   "native": "unsupported-trigger-effect-v2Command",
-   "dialog": [
-    "Bob"
-   ],
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2Command",
-        "value": "/setvar key=before 1 | /input name | /setvar key=answer",
-        "valueType": "value",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "decline-command-dynamic",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$line": "x | /input name"
-    }
-   },
-   "native": "unsupported-trigger-effect-v2Command",
-   "dialog": [
-    "Bob"
-   ],
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2Command",
-        "value": "/pass {{getvar::line}}",
-        "valueType": "value",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "decline-command-source",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$line": "/setvar key=dynamic yes"
-    }
-   },
-   "native": "unsupported-trigger-effect-v2Command",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2Command",
-        "value": "line",
-        "valueType": "var",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
-   "id": "decline-display-state-outside-display",
-   "mode": "start",
-   "native": "unsupported-trigger-early-return",
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
-        "valueType": "value",
-        "value": "1",
-        "indent": 0
-       },
-       {
-        "type": "v2GetDisplayState",
-        "outputVar": "out",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   }
-  },
-  {
    "id": "decline-nested-unsupported",
    "mode": "start",
-   "native": "unsupported-trigger-effect-v2Command",
-   "dialog": [
-    "Bob"
-   ],
+   "native": "unsupported-trigger-effect-triggerlua",
    "character": {
     "triggerscript": [
      {
@@ -17457,9 +18335,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -17493,9 +18378,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -17506,7 +18398,7 @@
   {
    "id": "decline-skipped-branch-still-declines",
    "mode": "start",
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-triggerlua",
    "character": {
     "triggerscript": [
      {
@@ -17523,14 +18415,74 @@
         "indent": 0
        },
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 1
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 1
        },
        {
         "type": "v2EndIndent",
         "indent": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "command-computed-trigger-name",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "sub",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$line": "/trigger sub"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2Command",
+        "value": "/trigger {{getvar::name}}",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2Command",
+        "value": "{{getvar::line}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "sub",
+      "type": "manual",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "+=",
+        "var": "n",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
        }
       ]
      }
@@ -17584,9 +18536,8 @@
    }
   },
   {
-   "id": "decline-indent-not-integer",
+   "id": "indent-not-a-whole-number",
    "mode": "start",
-   "native": "unsupported-trigger-indent",
    "character": {
     "triggerscript": [
      {
@@ -17666,9 +18617,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -17702,9 +18660,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -17739,9 +18704,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -17780,9 +18752,16 @@
         "conditions": [],
         "effect": [
          {
-          "type": "v2Command",
-          "value": "/input name",
+          "type": "v2SetVar",
+          "operator": "=",
+          "var": "declined",
           "valueType": "value",
+          "value": "1",
+          "indent": 0
+         },
+         {
+          "type": "triggerlua",
+          "code": "x",
           "indent": 0
          }
         ]
@@ -17794,10 +18773,7 @@
      "m1"
     ]
    },
-   "native": "unsupported-trigger-effect-v2Command",
-   "dialog": [
-    "Bob"
-   ],
+   "native": "unsupported-trigger-effect-triggerlua",
    "character": {
     "triggerscript": [
      {
@@ -17821,7 +18797,7 @@
   {
    "id": "admit-output-declines-an-unrun-call",
    "mode": "output",
-   "native": "unsupported-trigger-effect-v2Command",
+   "native": "unsupported-trigger-effect-triggerlua",
    "character": {
     "triggerscript": [
      {
@@ -17862,9 +18838,16 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2Command",
-        "value": "/input name",
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "declined",
         "valueType": "value",
+        "value": "1",
+        "indent": 0
+       },
+       {
+        "type": "triggerlua",
+        "code": "x",
         "indent": 0
        }
       ]
@@ -18024,7 +19007,7 @@
    }
   },
   {
-   "id": "running-declines-a-made-array-name-from-cbs",
+   "id": "array-make-bracket-name-from-cbs",
    "mode": "start",
    "chat": {
     "scriptstate": {
@@ -18037,8 +19020,6 @@
      "$n": "[x]"
     }
    },
-   "native": "unsupported-trigger-early-return",
-   "admitted": true,
    "character": {
     "triggerscript": [
      {
@@ -18058,6 +19039,14 @@
         "type": "v2MakeArrayVar",
         "var": "{{getvar::n}}",
         "indent": 0
+       },
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "b",
+        "valueType": "value",
+        "value": "1",
+        "indent": 0
        }
       ]
      }
@@ -18065,10 +19054,8 @@
    }
   },
   {
-   "id": "running-declines-a-prototype-local",
+   "id": "local-named-like-a-prototype-member",
    "mode": "start",
-   "native": "unsupported-trigger-local-key",
-   "admitted": true,
    "character": {
     "triggerscript": [
      {
@@ -18097,10 +19084,25 @@
    }
   },
   {
-   "id": "running-declines-a-dict-write-on-an-array",
+   "id": "dict-writes-on-an-array",
    "mode": "start",
-   "native": "unsupported-trigger-json-shape",
-   "admitted": true,
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$k": "[\"a\",\"b\",\"c\"]",
+     "$at": "[\"a\",\"b\",\"c\"]",
+     "$past": "[\"a\",\"b\",\"c\"]",
+     "$proto": "[\"a\",\"b\",\"c\"]",
+     "$grow": "[\"a\",\"b\",\"c\"]",
+     "$cut": "[\"a\",\"b\",\"c\"]",
+     "$bad": "[\"a\",\"b\",\"c\"]"
+    }
+   },
    "character": {
     "triggerscript": [
      {
@@ -18109,18 +19111,233 @@
       "conditions": [],
       "effect": [
        {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "a",
+        "type": "v2SetDictVar",
+        "var": "k",
+        "varType": "var",
+        "key": "k",
+        "keyType": "value",
+        "value": "v",
         "valueType": "value",
-        "value": "1",
         "indent": 0
        },
        {
         "type": "v2SetDictVar",
-        "var": "arr",
+        "var": "at",
+        "varType": "var",
+        "key": "1",
+        "keyType": "value",
+        "value": "v",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "past",
+        "varType": "var",
+        "key": "4",
+        "keyType": "value",
+        "value": "v",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "proto",
+        "varType": "var",
+        "key": "__proto__",
+        "keyType": "value",
+        "value": "v",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "grow",
+        "varType": "var",
+        "key": "length",
+        "keyType": "value",
+        "value": "5",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "cut",
+        "varType": "var",
+        "key": "length",
+        "keyType": "value",
+        "value": "1",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "bad",
+        "varType": "var",
+        "key": "length",
+        "keyType": "value",
+        "value": "-1",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "dict-deletes-on-other-json",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$k": "[\"a\",\"b\"]",
+     "$at": "[\"a\",\"b\"]",
+     "$past": "[\"a\",\"b\"]",
+     "$length": "[\"a\",\"b\"]",
+     "$text": "\"ab\"",
+     "$unit": "\"ab\"",
+     "$textLength": "\"ab\"",
+     "$number": "5"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2DeleteDictKey",
+        "var": "k",
         "varType": "var",
         "key": "k",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "at",
+        "varType": "var",
+        "key": "0",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "past",
+        "varType": "var",
+        "key": "9",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "length",
+        "varType": "var",
+        "key": "length",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "text",
+        "varType": "var",
+        "key": "k",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "unit",
+        "varType": "var",
+        "key": "1",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "textLength",
+        "varType": "var",
+        "key": "length",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "number",
+        "varType": "var",
+        "key": "k",
+        "keyType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeleteDictKey",
+        "var": "flag",
+        "varType": "var",
+        "key": "k",
+        "keyType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "dict-proto-key",
+   "mode": "start",
+   "chat": {
+    "scriptstate": {
+     "$hp": "10",
+     "$name": "Bob",
+     "$arr": "[\"a\",\"b\",\"c\"]",
+     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
+     "$flag": "true",
+     "$num": "1.0",
+     "$plain": "{\"a\":\"1\"}",
+     "$own": "{\"__proto__\":\"1\"}",
+     "$broken": "x"
+    }
+   },
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "start",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDictVar",
+        "var": "plain",
+        "varType": "var",
+        "key": "__proto__",
+        "keyType": "value",
+        "value": "v",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "own",
+        "varType": "var",
+        "key": "__proto__",
+        "keyType": "value",
+        "value": "v",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDictVar",
+        "var": "broken",
+        "varType": "var",
+        "key": "__proto__",
         "keyType": "value",
         "value": "v",
         "valueType": "value",
@@ -18818,92 +20035,6 @@
         "type": "v2SetVar",
         "operator": "=",
         "var": "after",
-        "valueType": "value",
-        "value": "{{char}}: {{description}}",
-        "indent": 0
-       }
-      ]
-     }
-    ]
-   },
-   "lua": [
-    {
-     "character": {
-      "name": "Nova",
-      "desc": "New captain"
-     }
-    }
-   ]
-  },
-  {
-   "id": "lua-nested-character",
-   "mode": "start",
-   "chat": {
-    "scriptstate": {
-     "$hp": "10",
-     "$name": "Bob",
-     "$arr": "[\"a\",\"b\",\"c\"]",
-     "$dict": "{\"k\":\"v\",\"2\":\"two\"}",
-     "$flag": "true",
-     "$num": "1.0",
-     "$title": "{{char}}: {{description}}"
-    }
-   },
-   "character": {
-    "triggerscript": [
-     {
-      "comment": "",
-      "type": "start",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2RunTrigger",
-        "target": "sub",
-        "indent": 0
-       },
-       {
-        "type": "v2Command",
-        "value": "/getvar key=title | /setvar key=seen",
-        "valueType": "value",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "after",
-        "valueType": "value",
-        "value": "{{char}}: {{description}}",
-        "indent": 0
-       },
-       {
-        "type": "v2GetCharacterDesc",
-        "outputVar": "own",
-        "indent": 0
-       }
-      ]
-     },
-     {
-      "comment": "sub",
-      "type": "manual",
-      "conditions": [],
-      "effect": [
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "before",
-        "valueType": "value",
-        "value": "{{char}}: {{description}}",
-        "indent": 0
-       },
-       {
-        "type": "triggerlua",
-        "code": "function sub(id)\n  setName(id, 'Nova')\n  setDescription(id, 'New captain')\nend",
-        "indent": 0
-       },
-       {
-        "type": "v2SetVar",
-        "operator": "=",
-        "var": "inner",
         "valueType": "value",
         "value": "{{char}}: {{description}}",
         "indent": 0

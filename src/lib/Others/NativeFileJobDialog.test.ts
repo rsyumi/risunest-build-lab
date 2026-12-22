@@ -257,7 +257,7 @@ describe('result text', () => {
         expect(buttonLabels()).toEqual([language.risuNest.importDialog.close])
         nativeFileOperationOutcome.set(null)
         await tick()
-        await changeLanguage('ko')
+        changeLanguage('ko')
         try {
             expect(language.risuNest.importDialog.close).not.toBe('Close')
             nativeFileOperationOutcome.set({ ...outcome })

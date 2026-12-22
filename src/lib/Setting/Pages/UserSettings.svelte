@@ -382,7 +382,7 @@
                 openIframe = true;
             })}
         >
-            {language.modelSettings.login}
+            Login
         </button>
     {/if}
 </div>
@@ -393,7 +393,7 @@
         <iframe
             bind:this={accountIframe}
             src={openIframeURL}
-            title={language.modelSettings.login}
+            title="login"
             class="w-full h-full"
         >
         </iframe>
