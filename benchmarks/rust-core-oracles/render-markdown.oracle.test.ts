@@ -10,15 +10,16 @@ import { renderTables, tablesPath } from './render-markdown.tables.mjs'
 // Strings that are not well-formed travel as their UTF-16 units, since serde_json rejects isolated surrogate escapes.
 type Text = string | { u: number[] }
 type MarkdownCase = OracleCase & { source: Text; decline?: string }
-// `md` is the plain instance, `highlight` the `mdHighlight` one.
-type Result = { md: Text; highlight: Text }
+// `md` is the plain instance, `highlight` the `mdHighlight` one and `notes` the one for release notes.
+type Result = { md: Text; highlight: Text; notes: Text }
 
 // The cases come from render-markdown.cases.mjs and run only the markdown-it package the app imports, built from the
-// configuration text in the parser source, so no product module is executed or hashed. The versions are pinned below.
+// configuration text in the parser and web engine sources, so no product module is executed or hashed. The versions are pinned below.
 const settle = { generator: import.meta.url, tsSources: [] }
 const set = readOracleCases<MarkdownCase>('render', 'markdown')
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const parserSource = readFileSync(join(repositoryRoot, 'src/ts/parser/parser.svelte.ts'), 'utf8').replaceAll('\r\n', '\n')
+const engineSource = readFileSync(join(repositoryRoot, 'src/ts/text/webEngine.ts'), 'utf8').replaceAll('\r\n', '\n')
 
 function decodeText(text: Text) {
     if (typeof text === 'string') return text
@@ -82,6 +83,16 @@ function appInstances() {
     return { md, mdHighlight }
 }
 
+function releaseNotesInstance() {
+    const uses = [...engineSource.matchAll(/\b(?:releaseNotes|markdownit)\b.*/g)].map(([line]) => line)
+    expect(uses, 'webEngine.ts configures the release notes in another place').toEqual([
+        "markdownit from 'markdown-it'", expect.stringMatching(/^releaseNotes = markdownit\('zero'/), 'releaseNotes.render(markdown)',
+    ])
+    const match = engineSource.match(/\nconst releaseNotes = (markdownit\([\s\S]*?\n\]\))\n/)
+    expect(match).not.toBeNull()
+    return new Function('markdownit', `return ${match![1]}`)(markdownit) as MarkdownIt
+}
+
 it('notices a plugin, a renderer rule or other configuration added to the parser source', () => {
     expect(configurationDrift(parserSource)).toEqual([])
     const additions = ['md.use(plugin)', 'mdHighlight.use(plugin, {})', 'md.renderer.rules.fence = rule', 'mdHighlight.renderer.rules.text = rule',
@@ -133,13 +144,23 @@ it('builds the app configuration the Rust renderer ports', () => {
     expect(md.options.highlight).toBeNull()
     expect(mdHighlight.options.highlight!('a<b', 'js', '')).toBe('<pre-hljs-placeholder lang="js">a<b</pre-hljs-placeholder>')
     expect(mdHighlight.options.highlight!('a<b', '', '')).toBe('')
+
+    const notes = releaseNotesInstance()
+    expect(notes.options).toMatchObject({ html: false, xhtmlOut: false, breaks: true, langPrefix: 'language-', linkify: false, typographer: false, highlight: null, maxNesting: 20 })
+    expect([notes.core.ruler, notes.block.ruler, notes.inline.ruler, notes.inline.ruler2].map(enabledRules)).toEqual([
+        ['normalize', 'block', 'inline', 'text_join'],
+        ['fence', 'blockquote', 'hr', 'list', 'heading', 'paragraph'],
+        ['text', 'newline', 'escape', 'backticks', 'emphasis', 'link', 'image', 'entity'],
+        ['balance_pairs', 'emphasis', 'fragments_join'],
+    ])
 })
 
 it('renders the markdown cases', () => {
     const { md, mdHighlight } = appInstances()
+    const notes = releaseNotesInstance()
     const results = set.cases.map((entry): Result => {
         const source = decodeText(entry.source)
-        return { md: encodeText(md.render(source)), highlight: encodeText(mdHighlight.render(source)) }
+        return { md: encodeText(md.render(source)), highlight: encodeText(mdHighlight.render(source)), notes: encodeText(notes.render(source)) }
     })
     expect(results.some(result => result.md !== result.highlight)).toBe(true)
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)

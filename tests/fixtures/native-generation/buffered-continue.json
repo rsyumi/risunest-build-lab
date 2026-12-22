@@ -1191,6 +1191,106 @@
       }
     },
     {
+      "id": "reverse-cbs",
+      "model": "reverse_proxy",
+      "base": "cbs",
+      "database": {
+        "preset": {
+          "id": "preset-a",
+          "name": "Synthetic preset",
+          "aiModel": "reverse_proxy",
+          "forceReplaceUrl": "https://synthetic-preview.invalid/v1/chat/completions",
+          "proxyKey": "sk-synthetic-preview-proxy-key-41b2",
+          "mainPrompt": "Synthetic main.",
+          "jailbreak": "",
+          "globalNote": "",
+          "maxContext": 4000,
+          "maxResponse": 64,
+          "promptTemplate": null,
+          "promptPreprocess": false,
+          "formatingOrder": [
+            "main",
+            "description",
+            "personaPrompt",
+            "chats",
+            "lastChat",
+            "jailbreak",
+            "lorebook",
+            "globalNote",
+            "authorNote"
+          ],
+          "localNetworkMode": false,
+          "localNetworkTimeoutSec": 600
+        },
+        "tail": {
+          "role": "char",
+          "chatId": "continue-base",
+          "data": "The {{lower::BOAT}}{{#if {{equal::a::a}}}} drifted{{/if}} past {{char}}",
+          "saying": "character",
+          "futureMessage": "keep me"
+        },
+        "rootChanges": {
+          "set": {
+            "aiModel": "reverse_proxy",
+            "openAIKey": "",
+            "genTime": 1
+          },
+          "removed": []
+        }
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona."
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer with \"quotes\" and 한글."
+          },
+          {
+            "role": "user",
+            "content": "Second question with {escaped} braces."
+          },
+          {
+            "role": "assistant",
+            "content": "The boatdrifted past Synthetic character"
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note.\n\n[Continue the last response]"
+          }
+        ]
+      },
+      "reply": {
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "   across the river 한강.  "
+            }
+          }
+        ]
+      },
+      "stored": {
+        "role": "char",
+        "data": "The boatdrifted past Synthetic character   across the river 한강.",
+        "count": 4,
+        "futureMessage": "keep me",
+        "replaced": true
+      }
+    },
+    {
       "id": "default",
       "model": "gpt4o",
       "base": "default",
