@@ -6,8 +6,11 @@
     import type { PreparedDisplayStyles } from 'src/ts/parser/parser.svelte'
     import { DBState, selIdState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
+    import { isTauri } from 'src/ts/platform'
+    import { renderPostTranslation } from 'src/ts/text/textService'
+    import { postTranslationParse } from 'src/ts/text/webParser'
     import { alertError } from "../../ts/alert"
-    import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, trimMarkdown, trimNativeMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
+    import { addMetadataToElement, getDistance, ParseMarkdown, trimMarkdown, trimNativeMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
     import { getLLMCache, isExpTranslator, translateHTML, type TranslateHTMLContext } from "../../ts/translator/translator"
     import { doingChat } from 'src/ts/process/generationState'
     import { get } from 'svelte/store'
@@ -226,6 +229,7 @@
         if (!scriptContext) return undefined
         return {
             scriptContext,
+            parserProjection,
             projectedChatID: captureContext
                 ? captureParserIndex
                 : parserProjection?.projectedChatID ?? idx,
@@ -246,6 +250,8 @@
             blockquoteStyling: captureContext.settings.blockquoteStyling,
         }
     }
+
+    const renderTranslated = isTauri ? renderPostTranslation : postTranslationParse
 
     function createMarkupFinalizer(reads?: DisplayReadRecord) {
         const settings = captureContext?.settings ?? DBState.db
@@ -548,7 +554,7 @@
                     translationPhase = 'started'
                     translating = true
                     noteGenerationTranslation(job)
-                    const translated = await postTranslationParse(await translateHTML(
+                    const translated = await renderTranslated(await translateHTML(
                         marked,
                         false,
                         translationCharacter,

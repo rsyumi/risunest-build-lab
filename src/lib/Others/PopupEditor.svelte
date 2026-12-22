@@ -1,9 +1,10 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
-    import { DBState, popUpEditorStore } from '../../ts/stores.svelte';
+    import { onDestroy, onMount } from 'svelte';
+    import { DBState, popUpEditorStore, ScriptDisplayRefreshPointer } from '../../ts/stores.svelte';
     import type MonacoEditorType from './MonacoEditor.svelte';
     import { language } from 'src/lang';
-    import { evaluateText, latestEvaluation } from "src/ts/text/textService";
+    import { latestEvaluation } from "src/ts/text/latestEvaluation";
+    import { evaluateText } from "src/ts/text/textService";
     import { tokenize } from 'src/ts/tokenizer';
     import Toggles from '../SideBars/Toggles.svelte';
     import { getCurrentChat } from 'src/ts/storage/database.svelte';
@@ -16,13 +17,16 @@
 
     let chatParserValue = $state('')
     const runPreview = latestEvaluation()
+    onDestroy(runPreview.cancel)
 
     $effect(() => {
         if(!previewing){
+            runPreview.cancel()
             chatParserValue = ''
             return
         }
 
+        $ScriptDisplayRefreshPointer
         try {
             $state.snapshot(DBState.db.globalChatVariables)
             $state.snapshot(getCurrentChat()?.GLGlobalVariables)
@@ -31,7 +35,7 @@
         }
         const value = popUpEditorStore.value
         runPreview(() => evaluateText(value)).then((result) => {
-            if(result !== undefined && previewing){
+            if(result !== undefined){
                 chatParserValue = result
             }
         }).catch((error) => {
@@ -43,10 +47,11 @@
         if(!previewing){
             return
         }
-        tokenize(chatParserValue).then((toks) => {
-            tokens = toks
+        const text = chatParserValue
+        tokenize(text).then((toks) => {
+            if(text === chatParserValue) tokens = toks
         }).catch(() => {
-            tokens = 0
+            if(text === chatParserValue) tokens = 0
         })
     })
 

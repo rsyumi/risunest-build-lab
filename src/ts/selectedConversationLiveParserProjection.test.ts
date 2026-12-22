@@ -816,6 +816,7 @@ describe('selected conversation live parser projection', () => {
         const passes = [
             ['plain text', 'plain', undefined, 'live'],
             ['CBS over every message', '{{history}}', undefined, 'live'],
+            ['CBS of the row itself', 'Hello {{char}}', undefined, 'live'],
             ['a Lua listener', 'plain', 'lua', 'ordered'],
             ['a plugin hook', 'plain', 'plugin-v2', 'ordered'],
             ['a display trigger', 'plain', 'display-trigger', 'ordered'],
@@ -833,43 +834,35 @@ describe('selected conversation live parser projection', () => {
             const tail = await h.resolver.resolveTransientTail!({ message: live, storedTotalMessages: 8, signal, onStale() {} })
             if (row.kind !== 'bounded') throw new Error('Expected a bounded projection')
 
-            expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, dependency === 'lua' || dependency === 'plugin-v2' ? 'ordered' : 'detached'])
-            // The page holds the row itself, and asks the app core for the text that needs the others.
+            expect([row, greeting, tail].map(projection => projection?.context.parserContext.displayHistory?.pass)).toEqual([pass, pass, 'detached'])
+            // The page holds the row itself, and asks the app core for a text with CBS.
             expect([row, greeting, tail].map(projection => projection?.messages.length)).toEqual([1, 0, 1])
-            const whole = data === '{{history}}'
-            expect([row, greeting].map(projection => projection?.preparedText?.text)).toEqual(whole ? ['text of 7', 'text of -1'] : [undefined, undefined])
+            expect([row, greeting].map(projection => projection?.preparedText?.text)).toEqual(data.includes('{{') ? ['text of 7', 'text of -1'] : [undefined, undefined])
             expect(h.reads).not.toHaveBeenCalled()
             expect(h.acquire).not.toHaveBeenCalled()
             expect(h.forbiddenHistoryReads()).toBe(0)
         })
 
-        test('asks for custom HTML over every message once per row', async () => {
+        test('asks for custom HTML once per row', async () => {
             app.runtime = 'tauri'
             const h = await cachedHarness({ metadataOnly: true }, 7, 1)
-            h.dependencies.parserSource = () => ({ guiHTML: '{{history}}' })
+            h.dependencies.parserSource = () => ({ guiHTML: '<b>{{char}}</b>' })
             const createSeed = h.dependencies.createBoundedContextSeed
             h.dependencies.createBoundedContextSeed = (current) => {
                 const seed = createSeed(current)
-                Object.assign(seed.parserContext.database, { theme: 'customHTML', guiHTML: '{{history}}' })
+                Object.assign(seed.parserContext.database, { theme: 'customHTML', guiHTML: '<b>{{char}}</b>' })
                 return seed
             }
             const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
-            expect(row).toMatchObject({ kind: 'bounded', preparedLayout: { source: '{{history}}', text: 'markup of 7' } })
+            expect(row).toMatchObject({ kind: 'bounded', preparedLayout: { source: '<b>{{char}}</b>', text: 'markup of 7' } })
             expect(row).not.toHaveProperty('preparedText.text')
             expect(h.acquire).not.toHaveBeenCalled()
         })
 
-        test.each(['translate line by line', 'the setting is off'])('loads the conversation for scripts that still run in the page: %s', async (reason) => {
+        test('loads the conversation for scripts that run in the page while the setting is off', async () => {
             app.runtime = 'tauri'
-            const translates = reason === 'translate line by line'
-            expect(updateNativeDisplayRender(translates)).toBe(true)
+            expect(updateNativeDisplayRender(false)).toBe(true)
             const h = await cachedHarness({ unsafeDependencies: () => ['lua'] })
-            const createSeed = h.dependencies.createBoundedContextSeed
-            h.dependencies.createBoundedContextSeed = (current) => {
-                const seed = createSeed(current)
-                seed.parserContext.database.combineTranslation = translates
-                return seed
-            }
             const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
             expect(row.kind).toBe('complete')
             if (row.kind === 'complete') row.release()

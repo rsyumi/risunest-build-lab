@@ -323,12 +323,6 @@ fn a_text_whose_page_loads_again_while_it_runs_does_not_wait_for_an_answer() {
     });
 }
 
-/// The first step of a text display, as the command answers it.
-pub(crate) fn display_text(sessions: &RenderDisplaySessions, store: &StoreAccess, request: Json) -> Json {
-    let request: TextDisplayRequest = serde_json::from_value(request).unwrap();
-    serde_json::to_value(display::start(sessions, store, &request).map_err(TextFailure::from).unwrap()).unwrap()
-}
-
 fn run_lore(store: &mut PersistentStore, target: Json, counted: Json, draws: Vec<f64>) -> Result<TextLoreReply, TextFailure> {
     let request: TextLoreRequest = serde_json::from_value(json!({"target": target, "host": host(), "counted": counted})).unwrap();
     attempt(request.target.revision.is_some(), |budget| lore::run(store, &request, Tape::new(draws.clone()), budget))
@@ -358,9 +352,9 @@ fn lore_activates_once_the_page_has_counted_its_texts() {
     });
 }
 
-fn render_markdown(texts: Json, highlight: bool) -> Result<Vec<Json>, TextFailure> {
+fn render_markdown(texts: Json, option: &str) -> Result<Vec<Json>, TextFailure> {
     let request: TextMarkdownRequest = serde_json::from_value(json!({
-        "texts": texts, "highlight": highlight, "error": "Error",
+        "texts": texts, option: true, "error": "Error",
         "quotes": {"customQuotes": false, "customQuotesData": null, "unformatQuotes": false, "blockquoteStyling": false},
         "js": {"caseUnicode": null, "segmenter": null},
     })).unwrap();
@@ -372,15 +366,17 @@ fn render_markdown(texts: Json, highlight: bool) -> Result<Vec<Json>, TextFailur
 fn markdown_asks_the_page_for_formulas_and_highlighted_code() {
     on_stack(|| {
         let code = "$$x$$\n\n```js\nlet a\n```";
-        let replies = render_markdown(json!([{"text": "**b**"}, {"text": code}]), true).unwrap();
+        let replies = render_markdown(json!([{"text": "**b**"}, {"text": code}]), "highlight").unwrap();
         assert_eq!((&replies[0]["kind"], &replies[1]), (&json!("html"), &json!({"kind": "math", "tex": ["x"]})));
         assert!(replies[0]["html"].as_str().unwrap().contains("<strong>b</strong>"), "{}", replies[0]);
-        let asked = render_markdown(json!([{"text": code, "math": ["<math>x</math>"]}]), true).unwrap();
+        let asked = render_markdown(json!([{"text": code, "math": ["<math>x</math>"]}]), "highlight").unwrap();
         assert_eq!((&asked[0]["kind"], asked[0]["blocks"].as_array().map(Vec::len)), (&json!("highlights"), Some(1)));
-        let done = render_markdown(json!([{"text": code, "math": ["<math>x</math>"], "highlights": ["<b>let</b> a"]}]), true).unwrap();
+        let done = render_markdown(json!([{"text": code, "math": ["<math>x</math>"], "highlights": ["<b>let</b> a"]}]), "highlight").unwrap();
         let html = done[0]["html"].as_str().unwrap();
         assert!(html.contains("<math>x</math>") && html.contains("<b>let</b> a"), "{html}");
-        assert_eq!(render_markdown(json!([{"text": code, "math": ["x"], "highlights": []}]), true),
+        assert_eq!(render_markdown(json!([{"text": code, "math": ["x"], "highlights": []}]), "highlight"),
             Err(TextFailure { code: "failed", name: Some("markdown-highlights".into()) }));
+        let notes = render_markdown(json!([{"text": "# \"$$x$$\"\n\n<b>1</b>"}]), "releaseNotes").unwrap();
+        assert_eq!(notes, [json!({"kind": "html", "html": "<h1>&quot;$$x$$&quot;</h1>\n<p>&lt;b&gt;1&lt;/b&gt;</p>\n"})]);
     });
 }

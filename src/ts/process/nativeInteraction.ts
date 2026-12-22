@@ -239,7 +239,12 @@ export async function runChatInteraction(interaction: ChatInteraction, index: ()
 /** Runs the manual triggers named `name`, for `/trigger` in the composer, which holds the generation reservation. */
 export async function runTriggerCommand(name: string, generation: CommandGeneration | undefined): Promise<void> {
     await interact({ kind: 'trigger', name }, async () => {
-        await runTriggerCommandInTypeScript(name, { generation })
+        const run = async () => {
+            await runTriggerCommandInTypeScript(name, { generation })
+            return true
+        }
+        if (!generation?.withCompleteConversation) return run()
+        if (await generation.withCompleteConversation(run) === null) throw new ConversationSessionInactiveError()
         return true
     }, { reserved: true, signal: generation?.signal })
 }

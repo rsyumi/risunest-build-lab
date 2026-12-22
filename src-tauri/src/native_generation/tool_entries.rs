@@ -266,7 +266,7 @@ mod tests {
     fn each_entry_form_checks_the_kind_typescript_starts_for_it() {
         // The report as the page sends it, so the field name is pinned on both sides.
         let report: PluginCapture = serde_json::from_value(json!({"settled": true, "editProcess": 0, "editOutput": 0,
-            "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0,
+            "editDisplay": 0, "replacerBeforeRequest": 0, "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0,
             "mcpIds": ["plugin:registered"]})).unwrap();
         let registered = Some(report.mcp_ids.as_slice());
         let cases: &[(&str, Option<&str>, Option<&str>)] = &[

@@ -537,7 +537,7 @@ export const pluginV2 = {
 const pluginParticipationRegistries = {
     providers: 'reported',
     providerOptions: 'reported',
-    editdisplay: 'outside-route',
+    editdisplay: 'reported',
     editoutput: 'reported',
     editprocess: 'reported',
     editinput: 'outside-route',
@@ -625,6 +625,7 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
             && !syncReload?.pending && areV3PluginScriptsSettled()),
         editProcess: count('editprocess'),
         editOutput: count('editoutput'),
+        editDisplay: count('editdisplay'),
         replacerBeforeRequest: count('replacerbeforeRequest'),
         replacerAfterRequest: count('replacerafterRequest'),
         chatOutput: count('chatOutput'),
