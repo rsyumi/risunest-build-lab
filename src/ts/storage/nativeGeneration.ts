@@ -59,8 +59,6 @@ export interface NativeGenerationHost {
         language: string
         browserLanguage: string
         triggerId?: string
-        /** `toLocaleTimeString()` and `toLocaleDateString()`; a format these parts cannot express is left out. */
-        localeFormats?: { time?: NativeLocaleFormat; date?: NativeLocaleFormat }
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
@@ -68,7 +66,6 @@ export interface NativeGenerationHost {
     monthNames?: { short: string[]; long: string[] }
     /** Whether this start excludes regex, so a script run takes only the character's scripts. */
     regexExcluded: boolean
-    displayRecovery?: boolean
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
@@ -87,16 +84,6 @@ export interface NativeGenerationHost {
     lowSpec?: true
 }
 
-type NativeLocaleNumber<Field extends string> = { [Key in Field]: { twoDigit: boolean } }
-
-export interface NativeLocaleFormat {
-    parts: ('year' | 'hour' | 'dayPeriod' | { literal: string } | NativeLocaleNumber<'month'> | NativeLocaleNumber<'day'>
-        | NativeLocaleNumber<'minute'> | NativeLocaleNumber<'second'>)[]
-    /** The texts of each local hour. */
-    hours?: string[]
-    dayPeriods?: string[]
-}
-
 interface NativeProviderReference {
     name: string
     registered: boolean
@@ -111,7 +98,6 @@ export interface NativePluginParticipation {
     settled: boolean
     editProcess: number
     editOutput: number
-    editDisplay: number
     replacerBeforeRequest: number
     replacerAfterRequest: number
     chatOutput: number

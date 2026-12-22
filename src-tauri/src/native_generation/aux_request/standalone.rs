@@ -131,7 +131,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     -> Result<AuxPlan, Response> {
     if options.has_schema || options.schema.is_some() { return Err(unsupported("jsonSchema").into()); }
     let host = snapshot.host.as_ref();
-    prepare::plugin_participation(db, host, false, false)?;
+    prepare::plugin_participation(db, host, false)?;
     let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => id,
         None => {
@@ -146,7 +146,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     // The page captures the provider of the model it selected. It still checks the plugin's permission when it is called.
     let providers = host.and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root)).map(std::slice::from_ref).unwrap_or_default();
-    let mut defer = SchemaDeferral::default();
+    let mut defer = SchemaDeferral::new(snapshot);
     let mut target = resolve_attempt(mode, id, options, snapshot, db, providers, user_agent, Some(&mut defer))?;
     target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {

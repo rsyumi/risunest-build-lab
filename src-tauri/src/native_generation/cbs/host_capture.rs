@@ -17,8 +17,6 @@ pub(crate) struct HostCapture {
     pub(in crate::native_generation) month_names: Option<Box<super::chat_template::MonthLabels>>,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(in crate::native_generation) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
     /// Total rows in the selected, persisted window when the page can use summary-aware history.
@@ -117,8 +115,6 @@ pub(crate) struct PluginCapture {
     pub(crate) settled: bool,
     pub(crate) edit_process: u32,
     pub(crate) edit_output: u32,
-    #[serde(default)]
-    pub(crate) edit_display: u32,
     pub(crate) replacer_before_request: u32,
     pub(crate) replacer_after_request: u32,
     pub(crate) chat_output: u32,
@@ -190,7 +186,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, cbs: None, month_names: None, regex_excluded: false,
-            display_recovery: false, plugins: None, summary_aware_total: None, block_plugins: false,
+            plugins: None, summary_aware_total: None, block_plugins: false,
             local_mini_lm: false, emotion_mini_lm: false, local_distil_bart: false, finish_local_embedding_on_stop: false,
             hanurai_context_limit_error: None, http_error_prefix: None,
             image_view: false, page_calls: false, low_spec: false }

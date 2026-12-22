@@ -23,6 +23,7 @@ Object.defineProperty(globalThis, '__risunestOllamaPluginWitness', { value: () =
     button: additionalFloatingActionButtons.some(item => item.id === 'ollama-route-test-button'),
     setting: additionalSettingsMenu.some(item => item.id === 'ollama-route-test-setting'),
     editInput: pluginV2.editinput.size,
+    editDisplay: pluginV2.editdisplay.size,
 }) })
 const pluginFixtureStorage = pluginStorageStore.forOwner('ollama-route-plugin-fixture')
 Object.defineProperty(globalThis, '__risunestOllamaPluginRoundTrip', { value: () => pluginFixtureStorage.getItem('ollama-route-x1') })

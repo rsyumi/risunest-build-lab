@@ -640,6 +640,20 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -714,6 +728,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
     }
+
+    // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
+    let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
+        "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
+        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"cbs"}));
 }
 
 #[test]
@@ -895,6 +918,9 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
         ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
             "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
+        ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
+            "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
+            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
         ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
         ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
             Some(host(plugin_capture("provider"))), "memory-model"),
@@ -1046,8 +1072,7 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
         let settings = json!({
             "fallbackModels":{"memory":models}, "requestRetrys":1, "useStreaming":true,
             "textgenWebUIBlockingURL":format!("{}/api", server.origin), "mancerHeader":"synthetic-mancer",
-            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}",
-            "localStopStrings":["{{user}}:\\n","{{lastmessage}}","END"], "maxResponse":321, "temperature":80,
+            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}", "localStopStrings":[], "maxResponse":321, "temperature":80,
             "echoMessage":"Fallback summary.", "echoDelay":0
         });
         let (_directory, mut store, intent) = stored(&database(&records(&settings)));
@@ -1076,7 +1101,6 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
             assert_eq!(body["max_new_tokens"], 321);
             assert_eq!(body["truncation_length"], 94);
             assert_eq!(body["temperature"], 0.8);
-            assert_eq!(body["stopping_strings"], json!(["Synthetic user:\n"," Second question. ","END"]));
         }
         if fallback {
             assert_eq!(response, json!({"type":"success","model":"echo_model","result":"Fallback summary."}), "Mancer fallback");

@@ -32,10 +32,9 @@ pub(super) fn active_triggers(value: &Value, block_output: bool) -> bool {
     })
 }
 
-pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
+pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
-        Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(unsupported("plugins")),
@@ -86,11 +85,6 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
     Ok(())
 }
 
-pub(super) fn needs_live_display(snapshot: &PreparationSnapshot, streaming: bool) -> bool {
-    streaming && !snapshot.streaming_display_deferred()
-        && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery)
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum AdmissionStage { Reservation, Preview, Owned }
 
@@ -102,7 +96,6 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());
-    let live_display = needs_live_display(snapshot, streaming);
     let scripts = edit_process_scripts(snapshot, db)?;
     let block_output = streaming && matches!(stage, AdmissionStage::Preview);
     if active_triggers(&chara["triggerscript"], block_output) { return Err(unsupported("triggers")); }
@@ -110,8 +103,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::lua_admission::screen_output(chara, streaming)?;
     super::lua_admission::screen_history(&snapshot.history)?;
     let interceptors = targets.iter().any(|target| target.profile.uses_body_interceptors());
-    plugin_participation(db, snapshot.host.as_ref(), interceptors, live_display)?;
-    if live_display { super::lua_admission::screen_live_display(chara)?; }
+    plugin_participation(db, snapshot.host.as_ref(), interceptors)?;
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
@@ -145,7 +137,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let request_triggers = super::request_triggers::active(snapshot, evaluation);
         let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
         if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
-        if request_triggers { super::request_triggers::admit(&trigger, budget)?; }
+        if request_triggers { super::request_triggers::admit(snapshot, input, &trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
         let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
@@ -179,7 +171,9 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Reservation)
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {

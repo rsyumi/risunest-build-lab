@@ -3,7 +3,6 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
 import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
@@ -25,6 +24,7 @@ import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp
 import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
+import { noteNativeSend } from './generationState'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -590,6 +590,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     try {
         // The reply could not be stored either, so end the send before its request.
         if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
+        noteNativeSend(target)
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
             if (signal?.aborted) return
@@ -615,7 +616,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
-                displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
                 localMiniLM: true as const,
@@ -961,7 +961,6 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                         host: {
                             ...host,
                             monthNames: templateMonthNames(),
-                            displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
                             pageCalls: true,

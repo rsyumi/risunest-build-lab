@@ -443,13 +443,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> 
     }
 }
 
-/// A failed embedding request's message without the key it may repeat.
-pub(super) fn shown_failure(credential: Option<&Text>, message: &[u16], budget: &Budget) -> StageError {
-    let shown = DiagnosticSecrets::for_credential(credential.and_then(Text::as_unicode), budget)
-        .and_then(|secrets| secrets.shown_units(message, budget));
-    StageError::Host(shown.unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect()))
-}
-
 struct RouteRetrieval<R> {
     /// `None` where the policy never searches: HypaV3 without a similarity share, and SupaMemory without legacy Hypa
     /// or without an available embedding model, where `LegacyRetrieval` refuses before it searches.
@@ -470,7 +463,10 @@ impl<R: Retrieval> RouteRetrieval<R> {
                 if matches!(self.dependency, Dependency::LocalEmbedding) {
                     self.cut.wait(Dependency::StoppableEmbeddingFailure);
                 }
-                Err(shown_failure(self.credential.as_ref(), &message, budget))
+                let key = self.credential.as_ref().and_then(Text::as_unicode);
+                let shown = DiagnosticSecrets::for_credential(key, budget).and_then(|secrets| secrets.shown_units(&message, budget))
+                    .unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect());
+                Err(StageError::Host(shown))
             }
             result => result,
         }

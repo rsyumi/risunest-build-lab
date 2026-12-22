@@ -7,7 +7,6 @@ import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import type { ModelModeExtended } from './request/shared'
-import { captureLocaleFormats } from './localeFormats'
 import { localTimeZone } from './localTimeZone'
 
 export { localTimeZone }
@@ -74,7 +73,6 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
-            localeFormats: captureLocaleFormats(),
             ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),

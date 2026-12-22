@@ -7,17 +7,17 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
     !evaluation.module_lua.as_slice().is_empty() || super::lua_admission::has_output_listener(&snapshot.history.character)
 }
 
-fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
+fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation)
     -> Result<(), PreparationError> {
     super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.module_lua.as_slice(),
-        snapshot.mode.is_ordinary(), needs_live_display(snapshot, streaming))
+        snapshot.mode.is_ordinary())
 }
 
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     if evaluation.module_start && !snapshot.mode.is_ordinary() { return Err(unsupported("modules")); }
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
-    admit_module_output(snapshot, evaluation, streaming)?;
+    admit_module_output(snapshot, evaluation)?;
     super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice())
 }
@@ -53,11 +53,11 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
             super::lua_admission::screen_history(&snapshot.history)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false)?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
-        admit_module_output(snapshot, &evaluation, streaming)?;
+        admit_module_output(snapshot, &evaluation)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
@@ -90,9 +90,11 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
         return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
-    if evaluation.dynamic_assets && !embedding
-        && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
-        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    if evaluation.dynamic_assets {
+        if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {
+            return Err(StageError::Unsupported("memory-local-embedding".into()));
+        }
+        if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     }
     // A reachable v2Tokenize already validated the same local counter against the refreshed settings.
     if lua.tokens && evaluation.output_tokens.is_none() {
@@ -147,7 +149,9 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
             super::triggers::BufferedOutput::admit_selected(&evaluation.input, modules, snapshot.host.as_ref(), lua, budget)?
         } else { (false, false, Vec::new()) };
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
-        scripts.admit_output(snapshot.history.total(), budget)?;
+        let total = snapshot.history.total() as i64;
+        scripts.admit_output(total, budget)?;
+        if snapshot.mode.is_continue() { scripts.admit_output(total - 1, budget)?; }
         Ok(requirements)
     };
     let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;

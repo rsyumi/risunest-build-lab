@@ -379,7 +379,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
             // Root and module settings can change between reservation and the owned snapshot.
             super::triggers::admit_llm(&trigger, snapshot, db, true, budget)?;
             super::memory::admit_summary(snapshot, db, true, budget)?;
-            super::request_triggers::admit(&trigger, budget)?;
+            super::request_triggers::admit(snapshot, &input, &trigger, budget)?;
         }
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
         let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
