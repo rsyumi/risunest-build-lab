@@ -77,6 +77,27 @@ pub(super) async fn search(settings: &Value, documents: Vec<Text>, query: Text, 
     }
 }
 
+/// What `HypaProcesser` throws for a failed search.
+pub(super) struct Failure {
+    pub(super) message: String,
+    /// It throws the message itself and not an `Error`.
+    pub(super) thrown_text: bool,
+}
+
+impl Failure {
+    /// `requested` tells whether a provider was asked.
+    pub(super) fn new(error: StageError, settings: &Value, requested: bool) -> Self {
+        let message = match error {
+            StageError::Host(message) => String::from_utf16_lossy(&message),
+            StageError::Invalid(name) | StageError::Unsupported(name) | StageError::Limit(name) => format!("Embedding failed ({name})"),
+            _ => "Embedding failed".to_owned(),
+        };
+        // Voyage failures are always an Error, as are those of the page's own model.
+        let voyage = settings["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
+        Self { message, thrown_text: requested && !voyage }
+    }
+}
+
 fn operations() -> &'static Mutex<input_host::Operations> {
     static OPERATIONS: OnceLock<Mutex<input_host::Operations>> = OnceLock::new();
     OPERATIONS.get_or_init(Default::default)
@@ -189,16 +210,14 @@ async fn run(request: Request, cache: NativeCache) -> StoreResult<Reply> {
         result = &mut work => result,
     };
     drop(work);
-    let message = match result {
-        Ok(reply) => return Ok(reply),
-        Err(StageError::Cancelled) => return Ok(Reply::Cancelled),
-        Err(StageError::Host(message)) => String::from_utf16_lossy(&message),
-        Err(StageError::Invalid(name) | StageError::Unsupported(name) | StageError::Limit(name)) => format!("Embedding failed ({name})"),
-        Err(_) => "Embedding failed".to_owned(),
-    };
-    // Voyage failures are always an Error, as are those of the page's own model.
-    let voyage = request.settings["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
-    Ok(Reply::Failed { message, thrown_text: requested && !voyage })
+    Ok(match result {
+        Ok(reply) => reply,
+        Err(StageError::Cancelled) => Reply::Cancelled,
+        Err(error) => {
+            let Failure { message, thrown_text } = Failure::new(error, &request.settings, requested);
+            Reply::Failed { message, thrown_text }
+        }
+    })
 }
 
 #[tauri::command]

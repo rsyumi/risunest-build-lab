@@ -341,6 +341,14 @@ function writeSend() {
                 msg('user', 'Window reset.', 'window-anchor', { disabled: 'allBefore' }), ...windowMessages.slice(1)] },
         { id: 'history-window-at-zero', historyWindow: { start: 0, endedAtAllBefore: false },
             character: windowScripts, preset: { maxContext: 256 }, messages: windowMessages },
+        // The greeting is older than the window until the trigger leaves none of the window's messages.
+        ...[false, true].map(endedAtAllBefore => ({
+            id: `history-window-cut-away${endedAtAllBefore ? '-all-before' : ''}`, historyWindow: { start: 1007, endedAtAllBefore },
+            character: { ...windowScripts, firstMessage: 'Window greeting.',
+                triggerscript: startTrigger({ type: 'cutchat', start: '0', end: '0' }) },
+            preset: { maxContext: 256 }, messages: endedAtAllBefore
+                ? [msg('user', 'Window reset.', 'window-anchor', { disabled: 'allBefore' }), ...windowMessages.slice(1)]
+                : windowMessages })),
     )
 
     // A Lua `editRequest` listener gives the first or last user entry `multimodals`, which `tokenizeMultiModal` counts
@@ -463,6 +471,8 @@ function writeSettings() {
         { id: 'preset-values' },
         { id: 'preset-minimal', preset: { aiModel: null, currentPluginProvider: null, mainPrompt: null, jailbreak: null, globalNote: null,
             maxContext: null, maxResponse: null, temperature: null, promptTemplate: null, promptPreprocess: null, formatingOrder: null } },
+        { id: 'preset-without-models', root: { aiModel: 'root-model', subModel: 'root-sub-model', currentPluginProvider: 'root-provider',
+            repetition_penalty: 1.3, top_a: 0.4 }, preset: { aiModel: null, subModel: null, currentPluginProvider: null } },
         { id: 'preset-explicit-nulls', preset: { promptSettings: null, NAISettings: null, regex: null, reasonEffort: null, top_p: null,
             bias: null, customFlags: null, seperateModels: null, fallbackModels: null, modelTools: null, verbosity: null, thinkingTokens: null } },
         { id: 'preset-raw-fields', preset: { NAIadventure: true, NAIappendName: false, localStopStrings: ['stop'], repetition_penalty: 1.1,

@@ -301,10 +301,7 @@ impl SseDecoder {
             let mut unparsable = None;
             if has_tools {
                 let source = tool_calls_json(state.tools.as_deref().unwrap_or(&[]), budget)?;
-                // The tool metadata is internal. Preserve the wrapper's top-level object coercion
-                // even when the user asks for a dotted path in the displayed text.
-                let first = format.units().take_while(|unit| *unit != u16::from(b'.')).count();
-                let extracted = extract_json(&source, &format.slice(0, first, budget)?, budget)?;
+                let extracted = extract_json(&source, format, budget)?;
                 if extracted.len_units() != 0 { unparsable = Some(extracted); }
             }
             return Ok(StreamValue { texts, tool_calls: Vec::new(), has_tool_calls: has_tools, unparsable_tool_calls: unparsable });

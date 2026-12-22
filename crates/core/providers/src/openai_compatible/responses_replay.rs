@@ -113,7 +113,7 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
     DecodedToolCall {
         id: call.need("id").text(b),
         name: call.need("name").text(b),
-        arg: to_value(call.need("arg"), b),
+        arg: call.get("arg").map_or(risunest_ir::Value::Undefined, |arg| to_value(arg, b)),
         response: entry.need("response").list().iter().map(|item| match item.need("type").string().as_str() {
             "text" => ToolResponsePart::Text(item.need("text").text(b)),
             "image" => ToolResponsePart::Image { mime_type: item.need("mimeType").text(b), data: item.need("data").text(b) },

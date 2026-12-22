@@ -16,21 +16,21 @@ impl Tools {
     pub(in crate::native_generation) fn for_preview(registry: McpOwner, selection: ToolSelection, port: Option<Arc<HostPort>>, cancel: Cancellation)
         -> Result<Self, ToolsError> {
         let ToolSelection { selected, call_only, entries } = selection;
+        let server = |key, server| Slot { key, client: Client::Server { server, declined: false } };
         let slots = entries.into_iter().map(|Entry { key, kind }| {
             let builtin = |builtin| Box::new(BuiltinExecutor { server: Server::new(builtin, Box::new(OsEntropy)), graph: None });
             let executor: Box<dyn Executor> = match kind {
+                Kind::Remote { url } => return Ok(server(key, McpServer::Http { url })),
+                Kind::StdioCommand => return Ok(server(key, McpServer::Stdio)),
+                Kind::Unusable(error) => return Ok(server(key, McpServer::Unusable(error))),
                 Kind::Internal(Internal::GoogleSearch) => builtin(Builtin::GoogleSearch),
                 Kind::Internal(Internal::Dice) => builtin(Builtin::Dice),
                 Kind::Internal(Internal::GraphMem) => builtin(Builtin::GraphMem),
-                Kind::Remote { .. } | Kind::StdioCommand | Kind::StdioInvalid => Box::new(McpExecutor {
-                    owner: registry.clone(), entry: key.clone(), kind, denied: false, cancel: cancel.clone(),
-                }),
                 Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) => Box::new(PageExecutor {
                     port: port.clone().ok_or(ToolsError::Page("lost"))?, entry: key.clone(), cancel: cancel.clone(), in_round: false,
                 }),
-                Kind::UnknownInternal => return Err(ToolsError::Declined(key)),
             };
-            Ok(Slot { key, executor, ready: false })
+            Ok(Slot { key, client: Client::Own { executor, ready: false } })
         }).collect::<Result<_, _>>()?;
         Ok(Self { registry, selected, call_only, slots, cancel })
     }

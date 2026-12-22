@@ -145,8 +145,7 @@ pub(crate) fn extract_json_text(data: &Text, format: &Text, budget: &Budget) -> 
     }
 }
 
-// Keep the first scalar even if the path continues. For a nested object, follow the path to a text
-// result instead of passing an object to the caller as the recursive TypeScript call can do.
+// Follows the path to a text result and keeps the first scalar even if the path continues.
 pub(crate) fn extract_member(parsed: Value, format: &Text, budget: &Budget) -> Result<Text, Error> {
     let mut current = &parsed;
     for segment in js::units(format).split(|&unit| unit == u16::from(b'.')) {

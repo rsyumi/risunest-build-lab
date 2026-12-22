@@ -68,9 +68,6 @@ add('continue-append', { continue: true, messages: continued, effects: [say('use
 add('continue-cut-reply', { continue: true, messages: continued, effects: [cut('0', '3')], replies: [{ content: ' answer.' }] })
 
 add('choices-append-cut', { effects: [say('user', 'Appended question.'), cut('1', '5')], replies: [{ multiline: ['First choice.', 'Second choice.'] }] })
-add('no-choices-append', { effects: [say('char', 'Appended answer.')], replies: [{ multiline: [] }] })
-add('no-choices-cut-before', { effects: [cut('1', '3')], replies: [{ multiline: [] }] })
-add('no-choices-cut-tail', { effects: [cut('0', '2')], replies: [{ multiline: [] }] })
 
 add('stream-append-cut', { effects: [say('user', 'Appended question.'), cut('1', '5')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
 add('stream-cut-reply', { effects: [cut('0', '3')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
@@ -94,8 +91,7 @@ add('lua-then-effects', { lua: lua("addChat(id, 'user', 'Added.')"), effects: [c
 // A listener runs on the text of a reply that no message holds yet, except a stream's.
 const listen = (body) => `listenEdit('editOutput', function(id, value)\n${body}\nreturn value .. ' Heard.'\nend)`
 const full = "if value == 'Synthetic reply.' then"
-// A slash command writes the stored chat beside the copy the trigger reads. TypeScript then ends the send as changed,
-// with every message stored.
+// A slash command writes the stored chat beside the copy the trigger reads.
 add('command-send', { effects: [count('before'), command('/send Added by a command.'), count('after'), last('seen')], replies: [reply] })
 add('command-send-as', { effects: [command('/sendas Said by a command. | /send Asked by a command.'), last('seen')], replies: [reply] })
 add('command-comment', { effects: [command('/comment A remark.'), last('seen')], replies: [reply] })

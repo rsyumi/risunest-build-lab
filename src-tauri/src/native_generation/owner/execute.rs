@@ -478,7 +478,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
+                access: access.clone(), owner: owner.clone(), port: host_port.clone(),
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
@@ -905,11 +905,7 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
     let budget = Budget::new(*context.budget.limits(), host.cancel.flag()).map_err(|error| transport::at(Stage::Request, error))?;
     let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng, Some(host), graph)
         .map_err(super::tool_driver::tools_failure)?;
-    let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
-        Ok(listed) => listed,
-        // A client that throws fails the TypeScript send with what it threw.
-        Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
-    };
+    let listed = tools.list(&budget).await.map_err(super::tool_driver::tools_failure)?;
     let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
     Ok((tools, offered))
 }

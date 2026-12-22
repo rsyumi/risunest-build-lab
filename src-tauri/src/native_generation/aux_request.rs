@@ -265,6 +265,15 @@ impl Target {
     }
 }
 
+#[cfg(test)]
+impl AuxPlan {
+    pub(super) fn set_openai_test_url(&mut self, url: &str) {
+        for target in &mut self.targets {
+            if let Some(config) = target.attempt.openai_mut().filter(|config| config.has_fixed_url()) { config.set_direct_test_url(url.to_owned()); }
+        }
+    }
+}
+
 enum Attempt {
     Ollama(OllamaTarget),
     Compatible(CompatibleProvider),

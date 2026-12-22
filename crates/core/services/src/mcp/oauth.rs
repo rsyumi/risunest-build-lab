@@ -1,8 +1,8 @@
-//! `oauthLogin()`: the stored refresh token, then discovery, client registration and the authorization code flow.
-//! The browser, the code prompt and the refresh token store are the owner's.
+//! `refreshAccessToken()`, and `oauthLogin()`: discovery, client registration and the authorization code flow. The
+//! browser, the code prompt and the refresh token store are the owner's.
 
 use super::client::{fetch, object, read_json, stringify, text_units, owned, Response};
-use super::runtime::{Ctx, Delivery, State};
+use super::runtime::{Ctx, Delivery, IdKey, State, STOPPED};
 use super::{Action, RefreshRecord};
 use crate::exchange::ServiceError;
 use crate::js::{lossy, read, thrown, to_string, utf16, Fault, Js};
@@ -99,28 +99,52 @@ async fn post_form(ctx: &Ctx, url: &[u16], pairs: &[(String, String)]) -> Result
 
 fn pair(name: &str, value: String) -> (String, String) { (name.to_owned(), value) }
 
-/// `oauthLogin()`.
-pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
+/// The check of `untilDestroyed`, which starts the requests of a login.
+fn until_destroyed(ctx: &Ctx) -> Result<(), Fault> {
+    if ctx.with(|state| state.client.destroyed) { Err(thrown(STOPPED)) } else { Ok(()) }
+}
+
+/// `refreshAccessToken()`: whether the stored refresh token gave a new access token.
+pub(super) async fn refresh(ctx: &Ctx) -> Result<bool, Fault> {
     let cell = ctx.with(State::load);
     let Delivery::Record(record) = ctx.wait(cell).await else { return Err(protocol()) };
-    if let Some(record) = record.filter(Value::truthy) {
-        let budget = ctx.budget();
-        let base = Js::Value(&record);
-        let token_url = to_string(read(base, "tokenUrl", &budget)?, &budget)?;
-        let pairs = [
-            pair("grant_type", "refresh_token".to_owned()),
-            pair("refresh_token", string(read(base, "refreshToken", &budget)?, &budget)?),
-            pair("client_id", string(read(base, "clientId", &budget)?, &budget)?),
-            pair("client_secret", string(read(base, "clientSecret", &budget)?, &budget)?),
-        ];
-        let response = post_form(ctx, &token_url, &pairs).await?;
-        // TS takes the token from an answer that is not `200` and starts over after one that is.
-        if response.status != 200 {
-            let data = read_json(ctx, &response).await?;
-            return set_token(ctx, read(Js::Value(&data), "access_token", &ctx.budget())?);
-        }
+    let Some(record) = record.filter(Value::truthy) else { return Ok(false) };
+    let budget = ctx.budget();
+    let base = Js::Value(&record);
+    let stored = owned(read(base, "refreshToken", &budget)?, &budget)?;
+    if !stored.truthy() { return Ok(false); }
+    until_destroyed(ctx)?;
+    let token_url = to_string(read(base, "tokenUrl", &budget)?, &budget)?;
+    let pairs = [
+        pair("grant_type", "refresh_token".to_owned()),
+        pair("refresh_token", string(Js::Value(&stored), &budget)?),
+        pair("client_id", string(read(base, "clientId", &budget)?, &budget)?),
+        pair("client_secret", string(read(base, "clientSecret", &budget)?, &budget)?),
+    ];
+    let response = post_form(ctx, &token_url, &pairs).await?;
+    if response.status != 200 { return Ok(false); }
+    let data = read_json(ctx, &response).await?;
+    let budget = ctx.budget();
+    let token = read(Js::Value(&data), "access_token", &budget)?;
+    if !token.truthy() { return Ok(false); }
+    // A server may replace the refresh token at each use.
+    let next = owned(read(Js::Value(&data), "refresh_token", &budget)?, &budget)?;
+    if next.truthy() && !IdKey::of(&next).same(&IdKey::of(&stored)) {
+        let record = RefreshRecord {
+            client_id: owned(read(base, "clientId", &budget)?, &budget)?,
+            client_secret: owned(read(base, "clientSecret", &budget)?, &budget)?,
+            refresh_token: next,
+            token_url: owned(read(base, "tokenUrl", &budget)?, &budget)?,
+        };
+        ctx.with(|state| state.act(Action::StoreRefresh(record)));
     }
+    set_token(ctx, token)?;
+    Ok(true)
+}
 
+/// `oauthLogin()`.
+pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
+    until_destroyed(ctx)?;
     let (discovery, origin) = {
         let mut discovery = parse(&ctx.with(|state| state.client.url.clone()), &ctx.budget())?;
         discovery.set_pathname("/.well-known/oauth-authorization-server")?;
@@ -168,6 +192,7 @@ pub(super) async fn login(ctx: &Ctx) -> Result<(), Fault> {
         state.prompt("Input Authorization Code")
     });
     let Delivery::Answer(code) = ctx.wait(cell).await else { return Err(protocol()) };
+    if ctx.with(|state| state.client.destroyed) { return Err(thrown("AbortError: signal is aborted without reason")); }
 
     let budget = ctx.budget();
     let body = stringify(&object(vec![("code", text_units(&code, &budget)?)], &budget)?, &budget)?.unwrap_or_default();

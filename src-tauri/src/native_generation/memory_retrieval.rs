@@ -4,8 +4,7 @@ use super::{
     memory_http::{Executor, Operation, arc_bytes},
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
-    preparation_owner::{admit_tool, embedding_call, http_limits, EmbeddingCaller, OwnerError},
-    tools::ToolsError,
+    preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use risunest_ir::{chat::{PromptMessage, Role}, Budget, Charge, OwnedVec, Text, Value};
@@ -14,7 +13,6 @@ use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hyp
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
     HypaV1Retrieval, ImmediateCache}};
 use risunest_providers::embeddings::{self, CapturedConfig, Failure, Input, Output, Purpose, RemoteTarget, Service};
-use risunest_services::exchange::{EmbedInput, EmbedPurpose, Reply};
 use std::{mem::size_of, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
 
 pub(crate) struct CandidateCount {
@@ -249,14 +247,6 @@ impl<F: Fn(&Budget) -> Result<CapturedConfig, Failure>> EmbeddingService for Pol
     }
 }
 
-fn embedding_error(error: StageError) -> ToolsError {
-    match error {
-        StageError::Cancelled => ToolsError::Budget(risunest_ir::Error::Cancelled),
-        StageError::Limit(_) => ToolsError::Budget(risunest_ir::Error::Limit("graphmem-embedding")),
-        _ => ToolsError::Protocol("graphmem-embedding"),
-    }
-}
-
 pub(super) struct EmbedFailure {
     pub(super) error: StageError,
     /// How the provider's request failed. A failure of the page's model or before a request has none.
@@ -339,43 +329,6 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
         HostAnswer::Lost | HostAnswer::Cancelled => failed("Error: Local summary host is unavailable."),
         HostAnswer::Limit => failed("Error: Local summary exchange exceeded its size limit."),
         _ => failed("Error: Invalid local summary response."),
-    }
-}
-
-/// Graphmem calls getEmbeds directly, without the retrieval cache or a user Stop signal.
-pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose, input: EmbedInput, port: Option<&HostPort>,
-    transport: TransportLimits, budget: &Budget, hard_cancel: &Cancellation) -> Result<Reply, ToolsError> {
-    if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    let local = memory::remote_embedding(db).is_none();
-    // A stored model that the app does not have asks nothing, and reading its missing answer throws.
-    if local && memory::local_model(db).is_none() {
-        return Ok(Reply::EmbedFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
-    }
-    let purpose = match purpose {
-        EmbedPurpose::Document => EmbeddingPurpose::Document,
-        EmbedPurpose::Query => EmbeddingPurpose::Query,
-    };
-    let input = match input {
-        EmbedInput::One(text) => EmbeddingInput::Scalar(text),
-        EmbedInput::Batch(texts) => {
-            let mut batch = OwnedVec::new(budget)?;
-            for text in texts { batch.push(text)?; }
-            EmbeddingInput::Batch(batch)
-        }
-    };
-    let operation = admit_tool(budget).map_err(|error| embedding_error(terminal_failure(error)))?;
-    let result = embed(db, local, purpose, input, &operation, port, transport, Some(hard_cancel)).await;
-    if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    match result {
-        // The graphmem search discards the decoded vectors. Avoid copying them into a second uncharged buffer.
-        Ok(_) => Ok(Reply::Embedded(Vec::new())),
-        Err(EmbedFailure { error: StageError::Host(message), provider }) => match provider {
-            Some(Failure::Remote { .. } | Failure::Transport { .. }) => Ok(Reply::EmbedFailed(None)),
-            Some(Failure::Decode { diagnostic }) if diagnostic.equals_ascii(b"embedding-response-json") => Ok(Reply::EmbedFailed(None)),
-            Some(Failure::Decode { .. }) => Ok(Reply::EmbedFailed(Some(Text::from_str("Invalid embedding response.", budget)?))),
-            _ => Ok(Reply::EmbedFailed(Some(Text::from_units(&message, budget)?))),
-        },
-        Err(EmbedFailure { error, .. }) => Err(embedding_error(error)),
     }
 }
 

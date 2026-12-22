@@ -867,7 +867,7 @@ const pageCalls = (): Record<'avatar' | 'image' | 'drawn' | 'input' | 'question'
     JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-calls.json', 'utf8'))
 
 function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCall,
-    next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreviewReply) {
+    next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreviewReply | 'more') {
     const result = deferred<NativeGenerationPreviewReply>()
     let observation = deferred<NativeHostExchange>()
     let following: ReturnType<typeof deferred<NativeHostExchange>> | undefined
@@ -883,6 +883,7 @@ function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCa
         }
         if (!answer) return !serve ? observation.promise : following?.promise ?? { state: 'call', id: '1', call: first }
         const reply = next(answer)
+        if (reply === 'more') return { state: 'more' }
         const exchange: NativeHostExchange = 'kind' in reply ? { state: 'call', id: String(Number(answer.id) + 1), call: reply } : { state: 'closed' }
         if (!('kind' in reply)) result.resolve(reply)
         if (serve) return exchange
@@ -3662,13 +3663,13 @@ describe('ordinary native Send', () => {
         const locale = await import('src/lang')
         const { CurrentTriggerIdStore } = await import('../stores.svelte')
         CurrentTriggerIdStore.set('clicked-button')
-        if (lost) locale.changeLanguage('ko')
+        if (lost) await locale.changeLanguage('ko')
         const hanuraiContextLimitError = locale.language.errors.toomuchtoken
         const httpErrorPrefix = locale.language.errors.httpError
         const sending = run.capture(() => h.sendChat({ nativeIntent: 'ordinary' }))
         try { await h.pending() } finally {
             CurrentTriggerIdStore.set(null)
-            if (lost) locale.changeLanguage('en')
+            if (lost) await locale.changeLanguage('en')
         }
         expect(h.current.database.getDatabase().statics.messages).toBe(73)
         expect(h.current.completeLeases).not.toHaveBeenCalled()
@@ -7829,6 +7830,41 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             const outcome = await h.sendChat({ preview: true }).catch(error => error)
             expect(guests.join(), 'Prompt never calls the obsolete provider').toBe('')
             expect(outcome, 'Prompt detects provider replacement').toMatchObject({ message: 'Native preview provider changed' })
+        } finally {
+            await plugin.unload()
+        }
+    })
+
+    it.each([true, undefined])('preview reads a plugin stream to its end only for a reader (collectStream=%s)', async collectStream => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const name = 'synthetic-memory'
+        h.database.subModel = 'custom'
+        h.database.currentPluginProvider = name
+        const plugin = await loadSendChatPlugin('provider')
+        settlePlugin()
+        const chunks = ['First', ' second']
+        const cancelled = vi.fn()
+        plugin.api.addProvider(name, async () => ({ success: true, content: new ReadableStream<string>({
+            pull(controller) {
+                if (chunks.length) controller.enqueue(chunks.shift()!)
+                else controller.close()
+            },
+            cancel: cancelled,
+        }, { highWaterMark: 0 }) }))
+        const answers: unknown[] = []
+        try {
+            previewPort(h, { ...summaryProvider(name, [{ role: 'user', content: 'Synthetic' }]), collectStream } as NativeHostCall, answer => {
+                answers.push([answer.index, answer.chunk, JSON.parse(answer.text).value])
+                return answer.chunk ? 'more' : { body: '{"messages":[]}' }
+            })
+            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
+            expect(answers).toEqual(collectStream ? [
+                [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
+                [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
+            ] : [[0, undefined, { kind: 'open' }]])
+            expect(cancelled).toHaveBeenCalledTimes(collectStream ? 0 : 1)
+            expect(JSON.parse(send.previewBody)).toEqual({ messages: [] })
         } finally {
             await plugin.unload()
         }

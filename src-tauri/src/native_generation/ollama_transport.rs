@@ -1145,6 +1145,8 @@ async fn response_body(payload: RequestPayload<'_>, config: &CapturedOllamaConfi
             }))
     };
     let client = builder.build().map_err(|_| Failure::Network { stage: Stage::Request })?;
+    #[cfg(test)]
+    super::memory_http::assert_local(&url);
     let request = client.post(url).header(CONTENT_TYPE, "application/json").header(ACCEPT, "application/json")
         .header(USER_AGENT, agent).headers(headers).body(bytes);
     let send = async {
