@@ -136,10 +136,11 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let request_triggers = super::request_triggers::active(snapshot, evaluation);
         let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
         if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
-        if request_triggers { super::request_triggers::admit(&trigger, budget)?; }
+        if request_triggers { super::request_triggers::admit(snapshot, input, &trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
-        super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
+        let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
+        RouteScripts::admit_process(&scripts, &input.character, snapshot.history.total(), budget)?;
         super::memory::admit_summary(snapshot, db, request_triggers, budget).map(|()| (search, dialogs || llm_page, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -169,7 +170,9 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Reservation)
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {

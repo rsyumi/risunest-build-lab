@@ -129,6 +129,7 @@ impl BufferedOutput {
         let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
         let needs_page = runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), lua,
             host.is_some_and(|host| host.page_calls), budget).map_err(route_error)?;
+        super::cbs::admit_trigger_sources(input, host, &trigger.lists, "output", budget).map_err(route_error)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         Ok((needs_page, tokenize, fields))

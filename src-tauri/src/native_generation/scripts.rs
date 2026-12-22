@@ -1,9 +1,9 @@
-//! The stored editprocess and editoutput rules through the native regex runner. A rule past a native limit stays out
-//! of the send, which tells the user once.
+//! The stored editprocess and editoutput rules through the native regex runner. Preparation refuses unsupported
+//! output plans before reservation; an output-dependent refusal after dispatch is a terminal native failure.
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::stage::{
-    ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner,
+    ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner,
     StageError, Step, TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, Text, Value as Ir};
@@ -11,6 +11,7 @@ use risunest_records::{modules::SelectedModules, root::copy};
 use risunest_regex::cache::ResultLimits;
 use risunest_regex::runner::{OutputLimits, Runner, ScriptRunnerConfig};
 use risunest_regex::script::CustomScript;
+use risunest_regex::directives::{self, Directive};
 use risunest_prompt::response::{Emotion, OutputScripts};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -92,21 +93,17 @@ pub(super) fn record_emotion(names: &mut Vec<String>, name: &Text) {
     names.push(name);
 }
 
-/// What the prompt's rules leave for the page: the emotions they named and the rules a limit stopped.
 #[derive(Clone, Default)]
-pub(super) struct ProcessEmotions { names: Arc<Mutex<Vec<String>>>, pub(super) limits: Arc<OutputLimits> }
+pub(super) struct ProcessEmotions(Arc<Mutex<Vec<String>>>);
 
 impl ProcessEmotions {
-    pub(super) fn new(limit_notice: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
-        Self { names: Arc::default(), limits: Arc::new(OutputLimits::new(limit_notice)) }
-    }
-
     pub(super) fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.names.lock().unwrap_or_else(PoisonError::into_inner))
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
-pub(super) struct RouteScripts(Runner<SharedText>, Option<ProcessEmotions>);
+/// The last field holds edits when the runner succeeded but the route rejected its output.
+pub(super) struct RouteScripts(Runner<SharedText>, Option<ProcessEmotions>, Vec<Effect>);
 pub(super) struct ResponseScripts(Runner<SharedText>, Option<dynamic_assets::DynamicAssets>);
 
 fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
@@ -125,8 +122,7 @@ impl RouteScripts {
         // TS keeps `processScriptCache` across sends, so a later send can return what an earlier one stored. The route
         // reproduces a send whose every call misses it, which is what the oracles record: each send starts cold.
         config.result_cache = true;
-        config.skip_limited = true;
-        Ok(Self(Runner::new(config, text, ResultLimits::NORMAL), None))
+        Ok(Self(Runner::new(config, text, ResultLimits::NORMAL), None, Vec::new()))
     }
 
     pub(super) fn for_response(self) -> (SharedText, ResponseScripts) {
@@ -144,9 +140,55 @@ impl RouteScripts {
         (self.0.processor().clone(), ResponseScripts(self.0, None))
     }
 
+    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
+        self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
+            // The runner cannot compile a dynamic pattern yet, but the engine flags are already known.
+            if entry.dynamic_pattern && entry.flags.contains('v') && !entry.flags.contains('u') {
+                return Err(StageError::Unsupported(Cow::Borrowed("regex.engine")));
+            }
+            if directives::on_match(entry, chat_index) == Directive::Inject {
+                return Err(StageError::Unsupported(Cow::Borrowed("regex.inject")));
+            }
+            Ok(())
+        }).map_err(static_error)
+    }
+
+    /// Screen stored rules against the current history. The prompt machine supplies the count again after start triggers.
+    pub(super) fn admit_process(scripts: &[Ir], character: &Ir, message_count: usize, budget: &Budget) -> Result<(), StageError> {
+        let mut screen = Self::new(scripts, character, SharedText::new(Box::new(NoText)), budget)?;
+        if !screen.0.set_message_count(Some(message_count)) { return Err(StageError::Invalid(Cow::Borrowed("script-runner-busy"))); }
+        screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |_| Ok(())).map_err(static_error)
+    }
+
     pub(super) fn set_process_emotions(&mut self, emotions: ProcessEmotions) {
-        self.0.set_output_limits(emotions.limits.clone());
         self.1 = Some(emotions);
+    }
+}
+
+// `Runner::admit_static` parses no CBS.
+struct NoText;
+impl TextProcessor for NoText {
+    fn process(&mut self, _: &Text, _: &TextContext, _: &Budget) -> Result<TextOutput, StageError> {
+        Err(StageError::Invalid(Cow::Borrowed("script-screen")))
+    }
+    fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+}
+
+fn static_error(error: StageError) -> StageError {
+    match &error {
+        StageError::Unsupported(name) if name.starts_with("regex.") => error,
+        _ => script_error(error),
+    }
+}
+
+fn script_error(error: StageError) -> StageError {
+    match error {
+        StageError::Unsupported(name) if name.starts_with("cbs") => StageError::Unsupported(name),
+        StageError::Unsupported(name) => match &*name {
+            "@@inject" => StageError::Unsupported(Cow::Borrowed("regex.inject")),
+            _ => StageError::Unsupported(Cow::Borrowed("regex.engine")),
+        },
+        error => error,
     }
 }
 
@@ -167,12 +209,21 @@ impl RouteScripts {
             Ok(Step::NeedsHost(request @ HostRequest::PluginHook { .. })) => return Ok(Step::NeedsHost(request)),
             // Prompt regex does not have any live script callbacks.
             Ok(Step::NeedsHost(_)) => return Err(StageError::Unsupported(Cow::Borrowed("regex.host"))),
-            Err(error) => return Err(error),
+            Err(error) => return Err(script_error(error)),
         };
         let report = self.0.report();
+        if !output.effects.iter().all(is_injection) {
+            self.2 = output.effects;
+            return Err(StageError::Unsupported(Cow::Borrowed("regex.effect")));
+        }
+        // A search past the native limits, which TS finishes.
+        if report.skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_))) {
+            self.2 = output.effects;
+            return Err(StageError::Unsupported(Cow::Borrowed("regex.limit")));
+        }
         if !report.emotions.is_empty() {
             if let Some(emotions) = &self.1 {
-                let mut names = emotions.names.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut names = emotions.0.lock().unwrap_or_else(PoisonError::into_inner);
                 for event in &report.emotions {
                     if event.image.is_some() { record_emotion(&mut names, &event.name); }
                 }
@@ -182,11 +233,21 @@ impl RouteScripts {
     }
 }
 
+// Script CBS runs without run_var. Only inject writes the rule input back to the conversation.
+fn is_injection(effect: &Effect) -> bool {
+    matches!(effect, Effect::Message(MessageEdit::SetData { data: Ir::Text(_), .. }))
+}
+
 impl ScriptRunner for RouteScripts {
-    fn take_failure_effects(&mut self) -> Vec<Effect> { self.0.take_failure_effects() }
+    fn take_failure_effects(&mut self) -> Vec<Effect> {
+        let mut effects = if self.2.is_empty() { self.0.take_failure_effects() } else { std::mem::take(&mut self.2) };
+        effects.retain(is_injection);
+        effects
+    }
 
     fn set_prompt_message(&mut self, count: usize, index: usize) -> bool { self.0.set_prompt_message(count, index) }
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        self.2.clear();
         let step = self.0.run(request, budget);
         self.finish(step)
     }
@@ -268,17 +329,18 @@ mod tests {
     use risunest_ir::Limits;
     use std::sync::atomic::AtomicBool;
 
+    // CBS that writes a chat variable on every parse, which the route's processor does only under `run_var`.
+    struct Writes;
+    impl TextProcessor for Writes {
+        fn process(&mut self, input: &Text, _: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
+            Ok(TextOutput { text: input.copy(budget)?, effects: vec![Effect::ChatVariable { name: Text::from_str("seen", budget)?, value: Ir::Undefined }] })
+        }
+        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
+    }
+
     fn budget() -> Budget {
         Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
             max_depth: 64, max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap()
-    }
-
-    struct NoText;
-    impl TextProcessor for NoText {
-        fn process(&mut self, _: &Text, _: &TextContext, _: &Budget) -> Result<TextOutput, StageError> {
-            Err(StageError::Invalid(Cow::Borrowed("script-screen")))
-        }
-        fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
     }
 
     #[test]
@@ -297,5 +359,15 @@ mod tests {
             }
             assert_eq!(emotions.take(), expected, "{kind}");
         }
+    }
+
+    #[test]
+    fn a_run_that_writes_declines() {
+        let budget = budget();
+        let mut scripts = RouteScripts::new(&[], &Ir::Null, SharedText::new(Box::new(Writes)), &budget).unwrap();
+        let request = |input: &str| ScriptRequest { mode: ScriptMode::EditProcess, input: Text::from_str(input, &budget).unwrap(), chat_index: -1,
+            conditions: CbsConditions::default() };
+        assert!(matches!(scripts.run(request("plain"), &budget), Ok(Step::Done(_))));
+        assert_eq!(scripts.run(request("{{x}}"), &budget).err(), Some(StageError::Unsupported(Cow::Borrowed("regex.effect"))));
     }
 }
