@@ -1726,7 +1726,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
+        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
@@ -1740,7 +1740,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }

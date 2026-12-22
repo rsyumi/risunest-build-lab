@@ -7,7 +7,7 @@ import {
 import { documentConsumer, failureAnswer, encodeAnswer, waitWhileLive, type Exchange, type HostSend } from './nativePluginHostWire'
 import {
     type NativeInferencePreparation, runDialog, runImage, previewProviderAnswer, serveProvider, isMediaRead,
-    type MCPCall, runPluginCall, runInferenceCall, previewHook, previewPageCall, type NativePluginHostOptions,
+    type MCPCall, runPluginCall, runInferenceCall, previewHook, type NativePluginHostOptions,
 } from './nativePluginHostCalls'
 
 export interface NativePluginHost {
@@ -176,15 +176,14 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             if (pageLost && reply.call.kind === 'image') throw new Error('Lost native image owner')
             holdingPreparationPlugin = !!options.ticket && !!reply.call.preparing && (reply.call.kind === 'provider'
                 || reply.call.kind === 'replacerBeforeRequest' || reply.call.kind === 'replacerAfterRequest'
-                || reply.call.kind === 'bodyIntercepter' || reply.call.kind === 'toolRoundIntercepter')
+                || reply.call.kind === 'bodyIntercepter')
             if (holdingPreparationPlugin && pageLost) throw new Error('Native preparation page closed')
             preparation?.assertCurrent()
             options.preview?.assertCurrent()
             const media = isMediaRead(reply.call)
             const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
             const inferenceHost = options.preview?.localMiniLM && reply.call.kind === 'embed' ? options.preview : preparation
-            const served = hook ?? (previewPageCall(reply.call) ? options.preview : undefined)
-            if (options.preview && !media && !served && !inferenceHost) throw new Error('Unexpected native preview call')
+            if (options.preview && !media && !hook && !inferenceHost) throw new Error('Unexpected native preview call')
             if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !reply.call.followUp
                 && !options.bufferedProviders) {
                 // An idle end acknowledgement can precede a slow preview. Observe until the next foreground call.
@@ -245,12 +244,12 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                         inference.dispose()
                         activeEmbedding = undefined
                     }
-                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal, served?.assertTarget)
+                } else if (reply.call.kind === 'mcp') json = await waitWhileLive(runMCP(reply.call), signal)
                 else if (reply.call.kind === 'image') {
                     // The inlay write must use the checkpoint revision, even if the status poll is still behind.
                     const ownsOutput = outputImage && options.beforeNextChoice
                         ? await waitWhileLive(options.beforeNextChoice(undefined, signal, true), signal) : undefined
-                    const answer = await waitWhileLive(runImage(reply.call, signal, ownsOutput), signal, served?.assertTarget)
+                    const answer = await waitWhileLive(runImage(reply.call, signal, ownsOutput), signal)
                     if (answer === undefined) return
                     json = answer
                 } else if (hook && reply.call.kind === 'provider') {
@@ -271,7 +270,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                         signal.throwIfAborted()
                         if (!ownsOutput()) return
                     }
-                    json = await waitWhileLive(runPluginCall(call, signal, options, holding), signal, served?.assertTarget)
+                    json = await waitWhileLive(runPluginCall(call, signal, options, holding), signal, hook?.assertTarget)
                 }
             } finally {
                 if (outputImage) window.removeEventListener('pagehide', stopHost)
@@ -284,7 +283,7 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
                 }
             }
             signal.throwIfAborted()
-            if (reply.call.kind !== 'previewBody') served?.afterHook()
+            if (reply.call.kind !== 'previewBody') hook?.afterHook()
             holdingPreparationPlugin = false
             holdingTool = false
             const parts = json === undefined ? [{ id: holding, index: 0, last: true, text: '' }] : encodeAnswer(holding, reply.call.kind, json)

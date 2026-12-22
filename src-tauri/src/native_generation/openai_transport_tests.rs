@@ -521,7 +521,7 @@ async fn direct_stock_chat_uses_fixed_openai_url_and_the_catalog_wire_model() {
 }
 
 #[test]
-fn additional_parameter_tools_are_sent_and_declined_only_for_a_direct_auxiliary_request() {
+fn direct_chat_preparation_declines_advanced_additional_parameters_only_for_direct_stock() {
     let limits = OwnerLimits::production();
     let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
     let budget = &context.budget;
@@ -532,18 +532,17 @@ fn additional_parameter_tools_are_sent_and_declined_only_for_a_direct_auxiliary_
         let body: Json = serde_json::from_slice(&request.spec.body).unwrap();
         assert_eq!(body["response_format"], json!({"type":"json_object"}), "{model}");
     }
-    for (parameter, declared) in [
-        ("tools", json!([{"type":"function","function":{"name":"synthetic"}}])),
-        ("functions", json!([{"name":"synthetic"}])),
+    for (parameter, value, reason) in [
+        ("tools", r#"json::[{"type":"function","function":{"name":"synthetic"}}]"#, "tools"),
     ] {
         for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {
-            let mut cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
-                "applyAdditionalParamsToAll":true,"additionalParams":[[parameter, format!("json::{declared}")]]}), budget);
-            let request = build(messages(budget), &cfg, budget).unwrap();
-            let body: Json = serde_json::from_slice(&request.spec.body).unwrap();
-            assert_eq!(body[parameter], declared, "{model}");
-            let auxiliary = validate(messages(budget), &mut cfg, budget);
-            assert!(auxiliary.is_ok(), "{model} {parameter}: {auxiliary:?}");
+            let cfg = config("http://synthetic-proxy.invalid/ignored", json!({"aiModel":model,
+                "applyAdditionalParamsToAll":true,"additionalParams":[[parameter,value]]}), budget);
+            let result = build(messages(budget), &cfg, budget);
+            if model == "reverse_proxy" { assert!(result.is_ok()); }
+            else { assert!(matches!(result, Err(Failure::Provider {
+                category: "unsupported", stage: Stage::Request, detail: Some(detail), ..
+            }) if detail == reason), "{result:?}"); }
         }
     }
     for model in ["gpt41-mini", "deepinfra_deepseek-ai/DeepSeek-V3", "reverse_proxy"] {

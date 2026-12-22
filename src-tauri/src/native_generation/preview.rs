@@ -1,18 +1,17 @@
 use super::{
     cbs::HostCapture,
     host_port::{HostCall, HostPort},
-    inputs::{fallback_when_blank, truth, unsupported, PreparationError, PreparationSnapshot},
+    inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
     ollama_transport::{self as transport, Failure, Stage, TransportContext},
     owner::{self, CompatibleProvider, Diagnostic, OwnerHost, OwnerLimits, ReadyConfig},
     preparation_effects::{saved_text, PreparedVariablePlan, RecordUnit},
     preparation_owner::{self, CompletionValue, OwnerError, Resources},
     prepare::{unescape_messages, PreparedOllamaTurn, PreparedSend, RequestSchema},
     profile::SendTarget,
-    service, tool_driver, tools::Tools,
+    service,
 };
-use crate::native_mcp::McpOwner;
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{chat::PromptMessage, json, provider::ToolSpec, Budget, OwnedVec, Value as Ir};
+use risunest_ir::{chat::PromptMessage, json, Budget, OwnedVec, Value as Ir};
 use serde::Deserialize;
 use serde_json::Value;
 use std::future::Future;
@@ -39,7 +38,16 @@ pub(super) enum Outcome {
 }
 
 // Refuse missing capabilities before preparation can run any plugin.
-pub(super) fn admit(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
+pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind, has_port: bool) -> Result<(), PreparationError> {
+    if !has_port {
+        if snapshot.host.as_ref().is_some_and(HostCapture::has_edit_process) {
+            return Err(unsupported("plugins.editProcess"));
+        }
+        if kind == PreviewKind::Body && snapshot.host.as_ref().is_some_and(HostCapture::has_before_request) {
+            return Err(unsupported("plugins.beforeRequest"));
+        }
+        if super::memory::summary_page_calls(snapshot) { return Err(PreparationError::Invalid("plugins".into())); }
+    }
     if super::memory::legacy_hypa_preview_missing_embedding(snapshot) {
         return Err(unsupported("memory-local-embedding"));
     }
@@ -114,7 +122,7 @@ impl<F: Fn(i64) -> R, R: Future<Output = VariableRead>> PreviewVariables<F> {
 
 /// Prepare with fresh draws and a read-only cache for memory, Additional Text and trigger searches. Drop variable and memory plans.
 pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: PreparationSnapshot, kind: PreviewKind, host: &OwnerHost, port: Option<Arc<HostPort>>,
-    mcp: McpOwner, cache: NativeCache, max_bytes: usize, emotions: &Mutex<Vec<String>>, read_variables: impl Fn(i64) -> R) -> Outcome {
+    cache: NativeCache, max_bytes: usize, emotions: &Mutex<Vec<String>>, read_variables: impl Fn(i64) -> R) -> Outcome {
     let operation = match preparation_owner::admit(Arc::new(())) {
         Ok(operation) => operation,
         Err(error) => return Outcome::Preparation(service::owner_error(&OwnerError::Http(error))),
@@ -169,43 +177,33 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
         let failed = |failure| owner::transport_failure(&failure);
         let mut variables = PreviewVariables { read: read_variables, revision: snapshot.history.revision, previous: None, after_request: false };
         if prepared.request_triggers { variables.stage(&mut snapshot, attempt.variables); }
-        // `getTools()` runs once, before the first model's hooks.
-        let mut offered = list_tools(std::mem::take(&mut prepared.tools), mcp, port.clone(), &context).await.map_err(failed)?;
-        config.offer_tools(&mut offered);
         if remaining.len() != 0 {
-            let blank_advances = fallback_when_blank(&snapshot.preset, &snapshot.root);
             let mut prompt = owner::FallbackPrompt::new(&mut prepared, &snapshot);
             prompt.bind(&mut prepared, &mut config, &context.budget, true).map_err(failed)?;
             let after = snapshot.host.as_ref().is_some_and(|host| host.has_after_request(false));
             while let Some(target) = remaining.next() {
-                // A model that rejects the tools fails before it builds a request, and the next model answers.
-                if !config.rejects_tools() {
-                    let (body, current) = render_body(snapshot, &mut prepared, &mut config, port.as_deref(), &context, &mut variables).await?;
-                    snapshot = current;
-                    if body.len() > max_bytes { return Ok(Outcome::Limit); }
-                    if !blank_advances { return Ok(Outcome::Body(body)); }
-                    if after {
-                        let process_emotions = std::mem::take(&mut *emotions.lock().unwrap_or_else(|error| error.into_inner()));
-                        let call = HostCall::PreviewBody { body, process_emotions };
-                        let answer = owner::ask_replacer(call, port.as_deref(), &cancel, &context.budget).await.and_then(owner::replacer_result)
-                            .map_err(|error| error.diagnostic("replacer-after"))?;
-                        match answer {
-                            Some(Ir::Bool(true)) => variables.after_request = true,
-                            Some(Ir::Bool(false)) => return Ok(Outcome::BodyHandled),
-                            _ => return Err(owner::ReplacerFailure::Failed { detail: "result", message: None }.diagnostic("replacer-after")),
-                        }
-                    } else if !body.encode_utf16().all(risunest_ir::text::is_whitespace) {
-                        return Ok(Outcome::Body(body));
+                let (body, current) = render_body(snapshot, &mut prepared, &mut config, port.as_deref(), &context, &mut variables).await?;
+                snapshot = current;
+                if body.len() > max_bytes { return Ok(Outcome::Limit); }
+                if after {
+                    let process_emotions = std::mem::take(&mut *emotions.lock().unwrap_or_else(|error| error.into_inner()));
+                    let call = HostCall::PreviewBody { body, process_emotions };
+                    let answer = owner::ask_replacer(call, port.as_deref(), &cancel, &context.budget).await.and_then(owner::replacer_result)
+                        .map_err(|error| error.diagnostic("replacer-after"))?;
+                    match answer {
+                        Some(Ir::Bool(true)) => variables.after_request = true,
+                        Some(Ir::Bool(false)) => return Ok(Outcome::BodyHandled),
+                        _ => return Err(owner::ReplacerFailure::Failed { detail: "result", message: None }.diagnostic("replacer-after")),
                     }
+                } else if !body.encode_utf16().all(risunest_ir::text::is_whitespace) {
+                    return Ok(Outcome::Body(body));
                 }
                 context.budget.restart_interval().map_err(|error| failed(transport::at(Stage::Request, error)))?;
                 let next = match service::preview_fallback(&mut prepared, &snapshot, host, renamed.as_deref(), target) {
                     Ok(next) => next,
                     Err(error) => return Ok(Outcome::Preparation(error)),
                 };
-                config.return_tools(&mut offered);
                 prompt.advance_target(&mut prepared, &mut config, &context.budget, next, remaining.len() != 0).map_err(failed)?;
-                config.offer_tools(&mut offered);
             }
         }
         render_body(snapshot, &mut prepared, &mut config, port.as_deref(), &context, &mut variables).await.map(|(body, _)| Outcome::Body(body))
@@ -217,18 +215,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
         }
     } else { rendering.await };
     result.unwrap_or_else(Outcome::Request)
-}
-
-/// The definitions of the selected tools, as the request writes them. A preview calls none, and an MCP server that wants
-/// a sign-in is left out rather than asked.
-async fn list_tools(selection: super::tool_entries::ToolSelection, mcp: McpOwner, port: Option<Arc<HostPort>>, context: &TransportContext)
-    -> Result<Vec<ToolSpec>, Failure> {
-    if selection.entries.is_empty() { return Ok(Vec::new()); }
-    let mut tools = Tools::for_preview(mcp.without_login(), selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
-    match tools.list(&context.budget).await.map_err(tool_driver::tools_failure)? {
-        Ok(listed) => Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect()),
-        Err(message) => Err(Failure::Sdk { stage: Stage::Request, message }),
-    }
 }
 
 async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<PreparationSnapshot>, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig,

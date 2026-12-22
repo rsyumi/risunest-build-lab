@@ -100,7 +100,7 @@ fn release(inbox: mpsc::Sender<Msg>, close: bool) {
     tauri::async_runtime::spawn(async move {
         if close {
             let (reply, _) = oneshot::channel();
-            if inbox.send(Msg::Start { call: StartCall::Close, login: true, reply }).await.is_err() { return; }
+            if inbox.send(Msg::Start { call: StartCall::Close, reply }).await.is_err() { return; }
         }
         let _ = inbox.send(Msg::Detach).await;
     });
@@ -124,7 +124,6 @@ pub(crate) struct McpOwner {
     launch: Arc<stdio::Launcher>,
     pub(crate) google_http: NativeHttp,
     limits: Limits,
-    login: bool,
 }
 
 impl Default for McpOwner {
@@ -142,15 +141,12 @@ struct ToolCall<'a> {
 impl McpOwner {
     fn with_connector(connect: Arc<Connector>, limits: Limits) -> Self {
         Self {
-            registry: Arc::default(), page: Arc::default(), connect, limits, login: true,
+            registry: Arc::default(), page: Arc::default(), connect, limits,
             google_http: NativeHttp::default(),
             #[cfg(desktop)]
             launch: Arc::new(stdio::spawn),
         }
     }
-
-    /// The same clients for calls that never open a sign-in: a server that wants one is left without a client.
-    pub(crate) fn without_login(&self) -> Self { Self { login: false, ..self.clone() } }
 
     #[cfg(test)]
     pub(crate) fn with_google_http(mut self, http: NativeHttp) -> Self {
@@ -220,7 +216,7 @@ impl McpOwner {
             client.inbox.clone()
         };
         let (reply, answer) = oneshot::channel();
-        inbox.send(Msg::Start { call, login: self.login, reply }).await.ok()?;
+        inbox.send(Msg::Start { call, reply }).await.ok()?;
         // A waiting call must not keep its client open: a closed client ends once nothing can answer its calls.
         drop(inbox);
         Some(answer)
@@ -263,21 +259,6 @@ impl McpOwner {
     /// A stdio shutdown must reap the process before another registration can take its place.
     pub(crate) fn close(&self, instance: u64) {
         let mut registry = self.registry();
-        if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
-    }
-
-    /// The native owner may have opened this entry for Send without the page holding an instance.
-    #[cfg(desktop)]
-    fn close_stdio(&self, entry: &str) {
-        if stdio_config(entry).is_none() { return; }
-        let mut registry = self.registry();
-        registry.order.retain(|selected| selected != entry);
-        let instance = if let Some(pending) = registry.starting.remove(entry) {
-            self.page.cancel_approval(pending.approval);
-            pending.instance
-        } else if let Some(&instance) = registry.live.get(entry) {
-            instance
-        } else { return };
         if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
     }
 
@@ -438,7 +419,7 @@ impl McpOwner {
         let client = Client::stdio(Box::new(OsEntropy), &budget).map_err(|_| STDIO_FAILED)?;
         let (sender, inbox) = mpsc::channel(actor::INBOX);
         let (reply, answer) = oneshot::channel();
-        sender.try_send(Msg::Start { call: StartCall::Connect, login: true, reply }).map_err(|_| STDIO_FAILED)?;
+        sender.try_send(Msg::Start { call: StartCall::Connect, reply }).map_err(|_| STDIO_FAILED)?;
         let mut registry = self.registry();
         let pending = registry.starting.get(&entry).filter(|start| start.instance == instance).ok_or(STDIO_FAILED)?;
         let process = self.page.approved(pending.approval, || {
@@ -581,10 +562,7 @@ impl McpOwner {
     /// `getToolList()` of the connected client of `entry`; `None` where the entry has none.
     pub(crate) async fn entry_tools(&self, entry: &str) -> Option<Reply> {
         let instance = self.connected(entry)?;
-        let reply = self.start(instance, StartCall::ListTools).await?;
-        // The next call opens a client that can sign in.
-        if reply.login_required() { forget(&mut self.registry(), instance); }
-        Some(reply)
+        self.start(instance, StartCall::ListTools).await
     }
 
     /// `callTool(name, arguments)` on the connected client of `entry`, `arguments` as JSON and `None` for `undefined`.
@@ -672,13 +650,8 @@ pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) {
-    match (instance, entry) {
-        (Some(instance), None) => owner.close(instance),
-        #[cfg(desktop)]
-        (None, Some(entry)) => owner.close_stdio(&entry),
-        _ => {}
-    }
+pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: u64) {
+    owner.close(instance)
 }
 
 #[tauri::command]

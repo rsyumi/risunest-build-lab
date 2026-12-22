@@ -124,7 +124,6 @@ describe('host tool bridge wiring', () => {
         await initializeMCPs()
         native.on = false
         native.commands.length = 0
-        localStorage.removeItem('risuNestNativeOllamaGeneration')
         remote.methods.length = 0
         vi.mocked(alertConfirm).mockReset().mockResolvedValue(false)
         DBState.db.modules[0].name = 'Module A'
@@ -167,7 +166,6 @@ describe('host tool bridge wiring', () => {
         remote.methods.length = 0
 
         native.on = true
-        localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
         state.moduleMcps = [remote.url]
         expect(await values()).toEqual(typescript)
         expect(MCPs[remote.url]).toBeInstanceOf(NativeMCPClient)

@@ -8,7 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // Local inference (transformers, WebLLM) stays in the page and is not listed.
 const engineModules = [
   /^src\/etc\/o200k_base\.json$/,
-  /^src\/ts\/(?:cbs|cbsPure|cbsHistoryAccess|tokenizer|tokenizer\/gemmaTokenizer)\.ts$/,
+  /^src\/ts\/(?:cbs|cbsPure|tokenizer|tokenizer\/gemmaTokenizer)\.ts$/,
   /^src\/ts\/parser\/(?:parser\.svelte|chatML)\.ts$/,
   /^src\/ts\/process\/(?:index\.svelte|scripts|scriptings|triggers|lorebook\.svelte|exampleMessages|stringlize|displayCbsCompiler|cbsArithmetic|infunctions|pyworker)\.ts$/,
   /^src\/ts\/process\/(?:lua(?!DisplayTimeouts)|regex(?!Import|TimeoutScope))[A-Z]\w*\.ts$/,
@@ -40,8 +40,8 @@ function importGraphPlugin(graph) {
   };
 }
 
-/** The engine modules left in a build, each with the modules outside the engine that import it, and what only they hold. */
-export function remainingEngine(output, graph) {
+/** The size of each module in the page's chunks, and the modules of each worker, by name. */
+export function bundledModules(output) {
   const sizes = new Map();
   const workers = [];
   for (const item of output) {
@@ -52,10 +52,16 @@ export function remainingEngine(output, graph) {
       }
     } else if (/worker[^/]*\.map$/i.test(item.fileName)) {
       const sources = JSON.parse(String(item.source)).sources ?? [];
-      const engine = [...new Set(sources.map(source => moduleName(resolve(root, "dist/assets", source))).filter(isEngine))].sort();
-      if (engine.length) workers.push({ worker: item.fileName, engine });
+      workers.push({ worker: item.fileName, modules: [...new Set(sources.map(source => moduleName(resolve(root, "dist/assets", source))))].sort() });
     }
   }
+  return { sizes, workers };
+}
+
+/** The engine modules left in a build, each with the modules outside the engine that import it, and what only they hold. */
+export function remainingEngine(output, graph) {
+  const { sizes, workers: allWorkers } = bundledModules(output);
+  const workers = allWorkers.map(({ worker, modules }) => ({ worker, engine: modules.filter(isEngine) })).filter(({ engine }) => engine.length);
   const importers = new Map();
   for (const [importer, info] of graph) {
     for (const [kind, ids] of [["static", info.static], ["dynamic", info.dynamic]]) {

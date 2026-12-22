@@ -3,7 +3,7 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
+import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -20,12 +20,12 @@ import {
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
+import { serveNativeMcpPage } from './mcp/nativeMcp'
 import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { getModuleMcps, getModuleTriggers } from './modules'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -51,7 +51,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
         return language.risuNest.nativeGeneration.requestHeader
     }
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return language.risuNest.nativeGeneration.unsupported
+        return unsupportedReplyMessage(field)
     }
     return null
 }
@@ -651,11 +651,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
-            // Even a Send with no tools replaces the previous page selection.
-            if (pageStdio.size && !signal?.aborted) {
-                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
-                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
-            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
@@ -941,7 +936,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            const host = captureNativeHost(undefined, 'send', true)
+            const host = captureNativeHost(undefined, 'send')
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {
@@ -984,11 +979,8 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                     return result
                 } finally { pin?.release() }
             }
-            const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
-            const tools = options.kind === 'body' && getModuleMcps().length
-            if (tools) serveNativeMcpPage()
-            // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
-            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
+            // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.summary ? run : run()
         })
         reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {

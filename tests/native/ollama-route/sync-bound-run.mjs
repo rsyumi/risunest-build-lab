@@ -459,7 +459,7 @@ try {
     assert.equal(a.origin, b.origin, 'Both devices load the same app origin')
     fixture = await startOllamaFixture({ corsOrigin: a.origin })
     await verifyRoot(a)
-    await a.driver.seed(fixture.origin, true, false)
+    await a.driver.seed(fixture.origin)
     await a.driver.startApp()
     const characters = await a.driver.evaluate(`[...new Set([...document.querySelectorAll('[data-char-id]')].map(element => element.dataset.charId))]`)
     assert.equal(characters.length, 1, 'Device A lists its one synthetic character')

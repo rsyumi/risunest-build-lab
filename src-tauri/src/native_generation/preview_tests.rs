@@ -8,17 +8,17 @@ const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/native-ge
 const EXPECTED: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/native-generation/previews/preview.expected.json");
 
 // Fields drop in order: the app and its store close before the directory is removed.
-pub(super) struct Harness { app: crate::test_app::MockApp, _directory: tempfile::TempDir }
+struct Harness { app: crate::test_app::MockApp, _directory: tempfile::TempDir }
 
 /// Everything a preview could write: the revision, the stored records, every device setting (the generation journal
 /// among them), the device embedding rows and the listed generations.
 #[derive(Debug, PartialEq)]
-pub(super) struct Stored {
+struct Stored {
     revision: i64, root: Value, preset: Value, character: Value, conversation: Value,
     device_revision: i64, settings: Vec<(String, rusqlite::types::Value)>, embeddings: Vec<Vec<rusqlite::types::Value>>,
 }
 
-pub(super) fn setup(root: &Value, preset: &Value, character: &Value) -> Harness {
+fn setup(root: &Value, preset: &Value, character: &Value) -> Harness {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let stage = store.replace_begin().unwrap();
@@ -33,8 +33,8 @@ pub(super) fn setup(root: &Value, preset: &Value, character: &Value) -> Harness 
 }
 
 impl Harness {
-    pub(super) fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
-    pub(super) fn request(&self, kind: &str, host: Option<Value>) -> PreviewRequest {
+    fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
+    fn request(&self, kind: &str, host: Option<Value>) -> PreviewRequest {
         self.preview_request(kind, host, None)
     }
     fn preview_request(&self, kind: &str, host: Option<Value>, operation: Option<&str>) -> PreviewRequest {
@@ -49,7 +49,7 @@ impl Harness {
         if let Some(operation) = operation { request["operation"] = json!(operation); }
         serde_json::from_value(request).unwrap()
     }
-    pub(super) async fn stored(&self) -> Stored {
+    async fn stored(&self) -> Stored {
         assert!(commands::active(self.handle()).await.unwrap().is_empty(), "a preview listed a generation");
         let state = self.app.state::<PersistentStoreState>();
         with_store(state, |store| {
@@ -196,7 +196,7 @@ fn oracle() -> Value {
 }
 
 // The first capture keeps the whole stored root; later ones keep what differs from it.
-pub(super) fn records(first: &Value, result: &Value) -> (Value, Value, Value) {
+fn records(first: &Value, result: &Value) -> (Value, Value, Value) {
     let mut root = first["database"]["root"].clone();
     let changes = &result["database"]["rootChanges"];
     if let Some(removed) = changes["removed"].as_array() {
@@ -560,7 +560,7 @@ async fn custom_model_previews_exclude_global_credentials_when_the_key_is_missin
     }
 }
 
-pub(super) fn case_records(id: &str) -> (Value, Value, Value) {
+fn case_records(id: &str) -> (Value, Value, Value) {
     let oracle = oracle();
     let cases = oracle["cases"].as_array().unwrap();
     let case = cases.iter().find(|case| case["id"] == id).unwrap();
@@ -609,40 +609,18 @@ async fn legacy_minilm_previews_defer_only_with_stored_hypa_memory() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn previews_answer_start_trigger_page_calls_without_native_writes() {
-    let start = |effects: Value| json!([{"comment":"","type":"start","conditions":[],"effect":effects}]);
-    let prompt = |name: &str| json!({"type":"v2SystemPrompt","location":"start","value":format!("Got {{{{getvar::{name}}}}}."),"valueType":"value","indent":0});
-    let (root, preset, character) = case_records("ollama-hosted");
-    for (label, effects, call, answer, shown) in [
-        ("avatar", json!([{"type":"triggerlua","code":r#"onStart = async(function(id) setChatVar(id, "pic", getCharacterImage(id)) end)"#}, prompt("pic")]),
-            json!({"kind":"luaAvatar","avatar":"character","characterId":"character","preparing":true}), "{{inlayed::avatar}}", "Got "),
-        ("input", json!([{"type":"v2GetAlertInput","display":"Where?","displayType":"value","outputVar":"place","indent":0}, prompt("place")]),
-            json!({"kind":"dialog","type":"input","msg":"Where?","preparing":true}), "Harbor", "Got Harbor."),
-    ] {
-        let mut character = character.clone();
-        character["lowLevelAccess"] = json!(true);
-        character["triggerscript"] = start(effects);
-        let harness = setup(&root, &preset, &character);
-        let before = harness.stored().await;
-        for kind in ["prompt", "body"] {
-            let mut host = hook_host(false, false, false);
-            host["pageCalls"] = json!(true);
-            let mut served = 0;
-            let preview = hooked(&harness, kind, host, |request| {
-                assert_eq!(*request, call, "{label} {kind}");
-                served += 1;
-                Some(json!({"ok":true,"value":answer}))
-            }).await.unwrap();
-            assert_eq!(served, 1, "{label} {kind}");
-            let text = match preview {
-                Preview::Prompt { prompt, .. } => prompt.get().to_owned(),
-                Preview::Body { body, .. } => body,
-                other => panic!("{label} {kind}: {}", serde_json::to_value(other).unwrap()),
-            };
-            assert!(text.contains(shown), "{label} {kind}: {text}");
-        }
-        assert_eq!(harness.stored().await, before, "{label}");
+async fn lua_avatar_previews_decline_before_inlay_writes() {
+    let (root, preset, mut character) = case_records("ollama-hosted");
+    character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[
+        {"type":"triggerlua","code":"onStart = async(function(id) getCharacterImage(id) end)"}
+    ]}]);
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    for kind in ["prompt", "body"] {
+        let result = commands::preview(harness.handle(), harness.request(kind, None)).await.unwrap();
+        assert!(matches!(result, Preview::Unsupported { unsupported } if unsupported == "lua-host:getCharacterImageMain"), "{kind}");
     }
+    assert_eq!(harness.stored().await, before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -932,7 +910,7 @@ fn hook_setup(id: &str, after_only: bool) -> Harness {
     setup(&root, &preset, &character)
 }
 
-pub(super) fn hook_host(process: bool, before: bool, after: bool) -> Value {
+fn hook_host(process: bool, before: bool, after: bool) -> Value {
     json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false,
         "plugins": { "settled": true, "editProcess": u32::from(process), "editOutput": 0,
             "replacerBeforeRequest": u32::from(before), "replacerAfterRequest": u32::from(after),
@@ -940,22 +918,46 @@ pub(super) fn hook_host(process: bool, before: bool, after: bool) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn request_hooks_of_the_page_need_no_native_call_for_the_body_or_the_prompt() {
+async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation_and_stores_nothing() {
     let harness = hook_setup("ollama-hosted", false);
     let before = harness.stored().await;
+    let host = hook_host(false, true, false);
     let after = commands::preview(harness.handle(), harness.request("body", Some(hook_host(false, false, true)))).await.unwrap();
-    let Preview::Body { body, .. } = after else { panic!("the page runs afterRequest hooks on the returned body") };
+    let Preview::Body { body, .. } = after else { panic!("after-only needs no native port") };
     let actual: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(actual["stream"], true);
     assert_eq!(actual["body"]["stream"], true);
+    let refused = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.unwrap();
+    assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.beforeRequest" }));
     // The prompt is the machine's list before request replacers, as TS shows it.
-    let host = hook_host(false, true, false);
-    assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host))).await, Ok(Preview::Prompt { .. })));
+    assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await, Ok(Preview::Prompt { .. })));
+    let process = hook_host(true, false, false);
+    for kind in ["prompt", "body"] {
+        let refused = commands::preview(harness.handle(), harness.request(kind, Some(process.clone()))).await.unwrap();
+        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.editProcess" }));
+    }
+    assert_eq!(harness.stored().await, before);
+
+    // Without a page operation, a summary cannot run its afterRequest hook.
+    let (mut root, mut preset, mut character) = case_records("ollama-hosted");
+    root["plugins"] = json!([{ "name": "synthetic", "enabled": true, "version": "3.0" }]);
+    let server = serve(|_, _| Vec::new()).await;
+    root["ollamaURL"] = json!(server.origin);
+    root["supaModelType"] = json!("subModel");
+    preset["subModel"] = json!("ollama-hosted");
+    character["supaMemory"] = json!(true);
+    let host = hook_host(false, false, true);
+    let harness = setup(&root, &preset, &character);
+    let before = harness.stored().await;
+    for kind in ["prompt", "body"] {
+        let error = commands::preview(harness.handle(), harness.request(kind, Some(host.clone()))).await.err().unwrap();
+        assert!(error.to_string().contains("invalid:plugins"), "{kind}: {error}");
+    }
     assert_eq!(harness.stored().await, before);
 }
 
 // Serve the same operation-specific exchanges as the page. None simulates losing the document mid-call.
-pub(super) async fn hooked(harness: &Harness, kind: &str, host: Value, mut reply: impl FnMut(&Value) -> Option<Value>) -> Result<Preview, StoreError> {
+async fn hooked(harness: &Harness, kind: &str, host: Value, mut reply: impl FnMut(&Value) -> Option<Value>) -> Result<Preview, StoreError> {
     use super::host_port::HostExchange;
     use crate::native_script::input_host::{self, HostEnd};
     let operation = uuid::Uuid::new_v4().to_string();

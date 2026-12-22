@@ -59,8 +59,8 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
         || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
         return Err(unsupported("jsonSchema"));
     }
-    // A page request keeps the page's own list, which can be newer than the stored one.
-    let banned = if matches!(caller, Caller::Standalone) { BannedScripts::from_names(&overrides.ban_characterset) } else { BannedScripts::compile(db) };
+    if overrides.has_tools { return Err(unsupported("tools")); }
+    let banned = BannedScripts::compile(db)?;
     let schema_cbs = match caller {
         Caller::Standalone => true,
         Caller::Script => snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(),
@@ -202,7 +202,6 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             provider_fields.push("jsonSchema");
             if instruct { provider_fields.extend_from_slice(&chat_template::FIELDS); }
             if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
-            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) { provider_fields.extend_from_slice(openai::RESPONSES_FIELDS); }
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
@@ -294,7 +293,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                 }
                 if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
             }
-            let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            if overrides.risu_access {
+                provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            }
             Ok(Target::new(Attempt::Compatible(provider), first_system))
         }
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),

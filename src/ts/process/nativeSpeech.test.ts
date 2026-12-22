@@ -5,7 +5,8 @@ const events = vi.hoisted(() => [] as unknown[])
 vi.mock('svelte/internal/client', async original => ({
     ...await original<typeof import('svelte/internal/client')>(), effect_root: () => () => {},
 }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
+const runtime = vi.hoisted(() => ({ current: 'tauri' as 'tauri' | 'web' }))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: runtime.current, os: 'windows' })))
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), ...(await import('../globalApi.testSupport')).tauriCoreModule(),
 }))
@@ -33,19 +34,12 @@ vi.mock('@huggingface/transformers', () => ({
 
 import { invoke } from '@tauri-apps/api/core'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
-import { loadDeviceSettings } from '../storage/deviceSettings'
 import { getElevenTTSVoices, getFishSpeechModels, getVOICEVOXVoices, sayTTS } from './tts'
 import { translate } from '../translator/translator'
 import {
     getTTSPostprocessors, getTTSPreprocessors, registerTTSPostprocessor, registerTTSPreprocessor,
     unregisterTTSPostprocessor, unregisterTTSPreprocessor,
 } from './ttsHooks'
-
-function enableNative(enabled: boolean) {
-    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
-    loadDeviceSettings({ getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
-        removeItem: key => { markers.delete(key) }, flush: async () => {} })
-}
 
 function core(answer: (command: string, args: Record<string, any>) => unknown) {
     vi.mocked(invoke).mockImplementation((async (command: string, args: Record<string, any>) => answer(command, args)) as typeof invoke)
@@ -59,7 +53,7 @@ beforeEach(() => {
         characters: [], translatorType: 'google', translator: 'ko', translatorInputLanguage: 'en', aiModel: 'gpt',
         elevenLabKey: 'synthetic', voicevoxUrl: 'https://voice.example', fishSpeechKey: 'synthetic-fish',
     } as unknown as Database)
-    enableNative(true)
+    runtime.current = 'tauri'
     events.length = 0
     core(command => {
         events.push(command)
@@ -203,8 +197,8 @@ it('releases unclaimed audio if the page cannot receive it', async () => {
     expect(events).toEqual([['cancelled', 9], 'TTS Error: Error: Speech request failed'])
 })
 
-it('keeps speech and voice lists in the page with native Send disabled', async () => {
-    enableNative(false)
+it('keeps speech and voice lists in the page on the web', async () => {
+    runtime.current = 'web'
     await sayTTS(char('elevenlab', { ttsSpeech: 'voice' }), 'test')
     vi.stubGlobal('fetch', async () => Response.json({ items: [{ _id: 'fish' }] }))
     expect(await getFishSpeechModels()).toEqual([{ _id: 'fish', title: '', description: '' }])

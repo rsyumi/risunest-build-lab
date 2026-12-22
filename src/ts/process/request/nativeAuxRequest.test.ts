@@ -19,7 +19,7 @@ import { tick } from 'svelte'
 import { language } from 'src/lang'
 import { LLMFormat, LLMTokenizer } from '../../model/types'
 import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from '../../storage/database.svelte'
-import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
+import { loadDeviceSettings } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
 import { deferred } from '../../storage/saveCoordinator.testSupport'
@@ -76,7 +76,6 @@ beforeEach(() => {
         getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
         removeItem: key => { markers.delete(key) }, flush: async () => {},
     })
-    updateNativeOllamaGeneration(true)
     setDatabaseLite({
         aiModel: 'echo_model', subModel: 'echo_model', echoMessage: 'local reply', requestRetrys: 0,
         botPresets: [{ id: 'preset' }], botPresetsId: 0, sdProvider: 'stability', stabilityKey: 'secret',
@@ -95,7 +94,7 @@ afterEach(async () => {
 })
 
 it('fails what the native engine does not answer where the app has no other engine', async () => {
-    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart) }
     const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
     await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
     bridge(() => ({ unsupported: 'synthetic' }))
@@ -198,7 +197,7 @@ it('sends a script call with its inline images and without the tools of a select
     })
     const call = (base64: string) => ({ formated: [{ role: 'user' as const, content: 'sky', multimodals: [{ ...image, base64 }] }], bias: {} })
     await expect(requestScriptChatData(call(canvasPng), 'model')).resolves.toEqual(success)
-    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }], options: { hasSchema: false } }])
+    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }], options: { hasTools: false } }])
     expect(requests[0].options).not.toHaveProperty('acceptStream')
     await requestScriptChatData(call(canvasPng), 'model', undefined, async () => ({ type: 'success', result: '' }))
     expect(requests[1].options).toMatchObject({ acceptStream: true })
@@ -273,10 +272,8 @@ it('runs only the Risu Access tools for a request that offers them', async () =>
     const lookup = { action: 'call', name: 'risu-list-characters', arguments: { count: 1, offset: 0 } }
     const { result, options, answers } = await request([{ action: 'initialize' }, { action: 'list' }, lookup])
     expect(result).toEqual(success)
-    expect(options).toMatchObject({ risuAccess: true })
+    expect(options).toMatchObject({ risuAccess: true, hasTools: false })
     expect(answers).toMatchObject([{ value: true }, { value: tools }, { value: [{ type: 'text', text: expect.stringContaining('Lighthouse') }] }])
-    // The native request has no field for the tools of any other caller.
-    await expect(requestChatData({ ...input(), tools }, 'submodel')).resolves.toMatchObject({ result: 'local reply' })
     // The page never opens another client for such a request.
     await expect(request([{ entry: 'internal:fs', action: 'initialize' }])).resolves.toMatchObject({ result: aborted, answers: [] })
 })
@@ -324,11 +321,10 @@ it('lets a plugin model stream to runLLMModel through the native request', async
     }
 })
 
-it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
+it.each(['default', 'web', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
     const arg = input()
     if (route === 'default') delete arg.nativeAux
     if (route === 'web') runtime.tauri = false
-    if (route === 'disabled') updateNativeOllamaGeneration(false)
     if (route === 'isolated surrogate') arg.formated[0].content = '\uD800'
     await expect(requestChatData(arg, 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
@@ -379,7 +375,7 @@ it('sends a direct V3 request with the effective model, original prompt and prov
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
-    const direct = { direct: true, acceptStream: true, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
+    const direct = { direct: true, acceptStream: true, hasTools: false, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
     expect(requests).toEqual([
         {
             mode: 'otherAx', messages, expectedRevision: 42, requestId: expect.any(String),
@@ -556,7 +552,7 @@ it('uses the selected revision and host for an image prompt before native image 
         requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',
         messages: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
-        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasSchema: false, hasCurrentChar: true, banCharacterset: [] },
+        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasTools: false, hasSchema: false, hasCurrentChar: true, banCharacterset: [] },
         host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
     })
 })
