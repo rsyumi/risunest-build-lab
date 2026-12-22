@@ -34,7 +34,7 @@ fn harness_for(name: &str, key: &str, retries: u32) -> Harness {
     widened_harness(json!({"aiModel":"gemini-2.5-flash-vertex"}), vertex_root(name, key, retries))
 }
 
-fn bind_image_writer(harness: &mut Harness) -> crate::test_app::MockApp {
+pub(super) fn bind_image_writer(harness: &mut Harness) -> crate::test_app::MockApp {
     use tauri::Manager;
     let app = crate::test_app::mock_app();
     app.manage(crate::native_media::ipc::NativeMediaIpcState::default());

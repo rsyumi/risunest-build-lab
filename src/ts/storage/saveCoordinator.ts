@@ -58,6 +58,7 @@ import {
     getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
+import { restoreStreamingConversationState } from './streamingConversationRegistry'
 import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
@@ -4518,6 +4519,9 @@ export class SaveCoordinator {
         const authority = baseline?.authority
         const overlay = authority?.overlay
         if (!baseline || !authority || !overlay || revision < overlay.revision) return
+        // The working set still names the old revision and its row positions until this runs, so it
+        // follows the installed rows without a wait in between.
+        const publish = () => this.publishWindowedRevision(baseline, authority, overlay, revision)
         if (overlay.revision < revision || this.pendingWindowedMetadata?.revision === revision) {
             const install = async (pinned: PersistentRevisionReader) => {
                 this.assertReadRevision(revision, pinned.revision)
@@ -4542,15 +4546,22 @@ export class SaveCoordinator {
                     return
                 }
                 this.assertReadRevision(revision, metadata.revision)
-                if (this.windowedCharacterBaseline !== baseline ||
-                    !await overlay.rebase(pinned, metadata.value.totalMessages) ||
-                    this.windowedCharacterBaseline !== baseline) return
-                this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
-                this.pendingWindowedMetadata = undefined
+                if (this.windowedCharacterBaseline !== baseline) return
+                await overlay.rebase(pinned, metadata.value.totalMessages, () => {
+                    if (this.windowedCharacterBaseline !== baseline) return
+                    this.installWindowedMetadata(baseline, metadata.value.conversation, 'remote', queued)
+                    this.pendingWindowedMetadata = undefined
+                    publish()
+                })
             }
             if (reader) await install(reader)
             else await withPersistentRevisionLease(await this.dependencies.store.acquireRevision(revision), install)
         }
+        publish()
+    }
+
+    private publishWindowedRevision(baseline: WindowedSelectedCharacterCapture, authority: WindowedConversationPersistenceAuthority,
+        overlay: WindowedConversationOverlay, revision: DataRevision): void {
         if (this.windowedCharacterBaseline !== baseline || overlay.revision !== revision) return
         this.currentRevision = revision
         const live = this.dependencies.captureSelectedConversationAuthority?.()
@@ -4580,6 +4591,11 @@ export class SaveCoordinator {
         const localCommit = origin === 'local'
         const old = baseline.shell.chats.find((chat) => chat.id === stored.id)
         if (!old) return
+        // A closed app can leave a streaming flag saved. This document's own replies decide the state.
+        if (origin === 'remote') {
+            stored = { ...stored }
+            restoreStreamingConversationState(stored as Chat)
+        }
         const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
