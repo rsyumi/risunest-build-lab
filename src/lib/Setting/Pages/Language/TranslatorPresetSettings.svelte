@@ -5,6 +5,8 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { alertConfirm, alertError, alertInput, alertNormal } from "src/ts/alert";
     import { downloadFile } from "src/ts/globalApi.svelte";
+    import { isTauri } from "src/ts/platform";
+    import { runNativeTranslatorPresetExport, runNativeTranslatorPresetImport } from "src/ts/storage/nativeTranslatorPresetRoute";
     import { DBState } from "src/ts/stores.svelte";
     import {
         createTranslatorPreset,
@@ -12,12 +14,26 @@
         defaultTranslatorPrompt,
         encodeTranslatorPresetFile,
         getTranslatorPresetDownloadName,
+        normalizeExportedTranslatorPreset,
+        normalizeImportedTranslatorPreset,
         normalizeTranslatorPresetState,
         syncCurrentTranslatorPresetToLegacyFields,
         translatorPresetImportExtensions,
     } from "src/ts/translator/presets";
     import { selectSingleFile } from "src/ts/util";
     import { language } from "src/lang";
+
+    async function importTranslatorPreset() {
+        if (isTauri) {
+            const preset = await runNativeTranslatorPresetImport({
+                allowAllExtensions: DBState.db.allowAllExtentionFiles ?? false,
+            });
+            return preset === null ? null : normalizeImportedTranslatorPreset(preset);
+        }
+
+        const selectedFile = await selectSingleFile(translatorPresetImportExtensions);
+        return selectedFile ? decodeTranslatorPresetFile(selectedFile.data) : null;
+    }
 
     function normalizeTranslatorPresets() {
         normalizeTranslatorPresetState(DBState.db);
@@ -28,7 +44,7 @@
     }
 </script>
 
-<span class="text-textcolor mt-4">{language.dialogs.preset}</span>
+<span class="text-textcolor mt-4">Preset</span>
 <select
     class={"risu-select border border-darkborderc focus:border-borderc rounded-md shadow-xs text-textcolor bg-transparent focus:ring-borderc focus:ring-2 focus:outline-hidden transition-colors duration-200 text-md px-4 py-2 mb-1"}
     bind:value={() => DBState.db.translatorPresetId, (value) => {
@@ -62,13 +78,13 @@
             const presets = DBState.db.translatorPresets;
 
             if (presets.length === 0) {
-                alertError(language.modelSettings.required);
+                alertError("There must be at least one preset.");
                 return;
             }
 
             const id = DBState.db.translatorPresetId;
             const preset = presets[id];
-            const newName = await alertInput(language.modelSettings.rename.replace('{name}', () => preset.name), [], preset.name);
+            const newName = await alertInput(`Enter new name for ${preset.name}`, [], preset.name);
 
             if (!newName || newName.trim().length === 0) return;
 
@@ -86,7 +102,7 @@
             const presets = DBState.db.translatorPresets;
 
             if (presets.length <= 1) {
-                alertError(language.modelSettings.required);
+                alertError("There must be at least one preset.");
                 return;
             }
 
@@ -114,16 +130,22 @@
                 const presets = DBState.db.translatorPresets;
 
                 if (presets.length === 0) {
-                    alertError(language.modelSettings.required);
+                    alertError("There must be at least one preset.");
                     return;
                 }
 
                 const preset = presets[DBState.db.translatorPresetId];
-                const saved = await downloadFile(
-                    getTranslatorPresetDownloadName(preset.name),
-                    await encodeTranslatorPresetFile(preset)
-                );
-                if (saved) alertNormal(language.successExport);
+                const fileName = getTranslatorPresetDownloadName(preset.name);
+                if (isTauri) {
+                    const result = await runNativeTranslatorPresetExport({
+                        preset: normalizeExportedTranslatorPreset(preset),
+                        fileName,
+                    });
+                    if (result === null) return;
+                } else {
+                    await downloadFile(fileName, await encodeTranslatorPresetFile(preset));
+                }
+                alertNormal(language.successExport);
             } catch (error) {
                 alertError(`${error}`);
             }
@@ -136,11 +158,9 @@
         class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer"
         onclick={async () => {
             try {
-                const selectedFile = await selectSingleFile(translatorPresetImportExtensions);
+                const newPreset = await importTranslatorPreset();
+                if (!newPreset) return;
 
-                if (!selectedFile) return;
-
-                const newPreset = await decodeTranslatorPresetFile(selectedFile.data);
                 const presets = DBState.db.translatorPresets;
 
                 presets.push(newPreset);

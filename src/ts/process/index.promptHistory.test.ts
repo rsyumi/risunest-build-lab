@@ -7,6 +7,8 @@ const testState = vi.hoisted(() => ({
     activeSession: null as unknown,
     runTrigger: vi.fn(),
     onTokenizeChat: null as null | (() => void | Promise<void>),
+    deferChatCounts: false,
+    loreActives: [] as unknown[],
     cbsCallbacks: new Map<string, (...args: any[]) => any>(),
     pluginV2: {
         editprocess: new Set<(content: string) => string | Promise<string>>(),
@@ -61,9 +63,12 @@ vi.mock('../tokenizer', async () => (await import('./tests/sendChatTestHarness')
         return chats.length
     },
     tokenizeNum: vi.fn(async () => 1),
+    deferChatCounts: () => testState.deferChatCounts,
 }))
 
-vi.mock('./lorebook.svelte', async () => (await import('./tests/sendChatTestHarness')).lorebookModule())
+vi.mock('./lorebook.svelte', async () => (await import('./tests/sendChatTestHarness')).lorebookModule({
+    loadLoreBookV3Prompt: async () => ({ actives: testState.loreActives }),
+}))
 
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(vi.fn()))
 
@@ -236,6 +241,8 @@ describe('sendChat prompt history characterization', () => {
         testState.activeSession = null
         testState.runTrigger.mockReset()
         testState.onTokenizeChat = null
+        testState.deferChatCounts = false
+        testState.loreActives = []
         testState.pluginV2.editprocess.clear()
         resetScriptCache()
     })
@@ -273,6 +280,64 @@ describe('sendChat prompt history characterization', () => {
         await expect(sendChat({ preview: true })).resolves.toBe(true)
         expect(previewFormated.map(message => message.content)).toEqual(change === 'adds'
             ? ['newer'] : ['older', 'boundary', 'newer'])
+    })
+
+    it.each([false, true])('trims the oldest history past maxContext with its depth prompt (counted after the loop: %s)', async (deferred) => {
+        const database = makeDatabase()
+        const owner = database.characters[0] as character
+        owner.customscript = []
+        owner.firstMessage = ''
+        owner.chats[0].fmIndex = -1
+        owner.chats[0].message = [
+            { role: 'user', data: 'older', chatId: 'older' },
+            { role: 'user', data: 'middle', chatId: 'middle' },
+            { role: 'user', data: 'newer', chatId: 'newer' },
+        ]
+        // The 50 tokens sendChat reserves, a template prompt, and two chats of one token each.
+        database.maxContext = 53
+        database.promptTemplate = [
+            { type: 'plain', type2: 'normal', role: 'system', text: 'template note' },
+            { type: 'chat', rangeStart: 0, rangeEnd: 'end' },
+        ]
+        setDatabaseLite(database)
+        mockTriggerClone()
+        testState.loreActives = [{
+            depth: 1, pos: 'depth', prompt: 'depth note', role: 'system', order: 0, tokens: 1, priority: 0, source: '',
+            inject: null,
+        }]
+        testState.deferChatCounts = deferred
+
+        await expect(sendChat({ preview: true })).resolves.toBe(true)
+        expect(previewFormated.map(message => message.content)).toEqual(['template note', 'newer', 'depth note'])
+    })
+
+    it('runs no editprocess plugin for a later message once a count fails, while counts are deferred', async () => {
+        const database = makeDatabase()
+        const owner = database.characters[0] as character
+        owner.customscript = []
+        owner.firstMessage = ''
+        owner.chats[0].fmIndex = -1
+        owner.chats[0].message = [
+            { role: 'user', data: 'older', chatId: 'older' },
+            { role: 'user', data: 'middle', chatId: 'middle' },
+            { role: 'user', data: 'newer', chatId: 'newer' },
+        ]
+        setDatabaseLite(database)
+        mockTriggerClone()
+        // The greeting runs through the plugin too, so only history messages are recorded.
+        const history = ['older', 'middle', 'newer']
+        const processed: string[] = []
+        testState.pluginV2.editprocess.add((content) => {
+            if (history.includes(content)) processed.push(content)
+            return content
+        })
+        testState.onTokenizeChat = () => {
+            if (processed.length > 0) throw new Error('synthetic count failure')
+        }
+        testState.deferChatCounts = true
+
+        await expect(sendChat({ preview: true })).rejects.toThrow('synthetic count failure')
+        expect(processed).toEqual(['older'])
     })
 
     it('formats ordinary messages with the configured name template and role', async () => {
@@ -444,11 +509,6 @@ describe('sendChat prompt history characterization', () => {
         setDatabaseLite(makeDatabase())
         const selectedCharacter = DBState.db.characters[0] as character
         const liveChat = selectedCharacter.chats[0]
-        liveChat.message = [
-            { role: 'user', data: 'WRITE:first', chatId: 'first' },
-            { role: 'char', data: 'seen={{previouschatlog::0}}', chatId: 'second' },
-            { role: 'user', data: 'seen={{previouschatlog::1}}', chatId: 'third' },
-        ]
         liveChat.fmIndex = -1
         selectedCharacter.customscript = [{
             comment: 'Prepare stored content',
@@ -464,62 +524,67 @@ describe('sendChat prompt history characterization', () => {
             type: 'editprocess',
             flag: 'g',
             ableFlag: true,
+        }, {
+            comment: 'Read the previous injected row in a later replacement',
+            in: 'READ',
+            out: 'prior={{previoususerchat}}',
+            type: 'editprocess',
+            flag: 'g',
+            ableFlag: true,
         }]
-        const session = new ActiveConversationSession({
-            characterId: selectedCharacter.chaId,
-            conversationId: liveChat.id!,
-            conversation: liveChat,
-            storeRevision: 46,
-        })
-        testState.activeSession = session
         mockTriggerClone()
+        const preview = async (messages: Message[]) => {
+            testState.activeSession = null
+            resetScriptCache()
+            liveChat.message = messages
+            const session = new ActiveConversationSession({
+                characterId: selectedCharacter.chaId,
+                conversationId: liveChat.id!,
+                conversation: liveChat,
+                storeRevision: 46,
+            })
+            testState.activeSession = session
+            await expect(sendChat({ preview: true })).resolves.toBe(true)
+            return session
+        }
 
-        await expect(sendChat({ preview: true })).resolves.toBe(true)
+        const session = await preview([
+            { role: 'user', data: 'WRITE:first', chatId: 'first' },
+            { role: 'char', data: 'seen={{previouschatlog::0}}', chatId: 'second' },
+            { role: 'user', data: 'seen={{previouschatlog::1}}', chatId: 'third' },
+            { role: 'char', data: 'READ', chatId: 'fourth' },
+        ])
 
-        expect(previewFormated.slice(-3).map((message) => message.content)).toEqual([
+        expect(previewFormated.slice(-4).map((message) => message.content)).toEqual([
             'first',
             'seen=first',
             'seen=seen=first',
+            'prior=seen=seen=STORED:first',
         ])
         expect(liveChat.message.map((message) => message.data)).toEqual([
             'STORED:first',
             'seen=STORED:first',
             'seen=seen=STORED:first',
+            'READ',
         ])
         expect(session.version).toBe(3)
         expect(session.activePinReasons).toEqual([])
-    })
 
-    it.each([true, 'allBefore'] as const)('stores an injected message in its own row after a message left out with %s', async (disabled) => {
-        setDatabaseLite(makeDatabase())
-        const selectedCharacter = DBState.db.characters[0] as character
-        const liveChat = selectedCharacter.chats[0]
-        liveChat.message = [
-            { role: 'user', data: 'left out', chatId: 'left-out', disabled },
-            { role: 'char', data: 'kept reply', chatId: 'kept' },
-            { role: 'user', data: 'STORED:last', chatId: 'last' },
-        ]
-        liveChat.fmIndex = -1
-        selectedCharacter.customscript = [{
-            comment: 'Persist processed content',
-            in: 'STORED:',
-            out: '@@inject',
-            type: 'editprocess',
-            flag: 'g',
-            ableFlag: true,
-        }]
-        testState.activeSession = new ActiveConversationSession({
-            characterId: selectedCharacter.chaId,
-            conversationId: liveChat.id!,
-            conversation: liveChat,
-            storeRevision: 46,
-        })
-        mockTriggerClone()
-
-        await expect(sendChat({ preview: true })).resolves.toBe(true)
-
-        expect(previewFormated.slice(-2).map((message) => message.content)).toEqual(['kept reply', 'last'])
-        expect(liveChat.message.map((message) => message.data)).toEqual(['left out', 'kept reply', 'STORED:last'])
+        const filtered = await preview([
+            { role: 'user', data: 'WRITE:hidden', chatId: 'hidden' },
+            { role: 'char', data: 'WRITE:reset', chatId: 'reset', disabled: 'allBefore' },
+            { role: 'user', data: 'WRITE:disabled', chatId: 'disabled', disabled: true },
+            { role: 'user', data: 'WRITE:first', chatId: 'first' },
+            { role: 'char', data: 'READ', chatId: 'second' },
+            { role: 'user', data: 'WRITE:tail', chatId: 'tail' },
+        ])
+        expect(liveChat.message.map((message) => message.data)).toEqual([
+            'WRITE:hidden', 'WRITE:reset', 'WRITE:disabled', 'STORED:first', 'READ', 'STORED:tail',
+        ])
+        expect(previewFormated.map((message) => message.content)).toEqual([
+            'first', 'prior=WRITE:hidden', 'tail',
+        ])
+        expect(filtered.activePinReasons).toEqual([])
     })
 
     it('adopts a later prompt message ID without treating it as an unversioned baseline edit', async () => {

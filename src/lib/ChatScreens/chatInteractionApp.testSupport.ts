@@ -5,12 +5,50 @@ import type { Database, Message, character } from 'src/ts/storage/database.svelt
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
 
-export async function bootChatInteractionApp(options: {
+interface BootOptions {
     realChat?: boolean
+    messageCount?: number
     messages?: Message[]
     root?: Partial<Database>
+    hypaV3?: boolean
+    hypaV3Summary?: boolean
+    escapeOutput?: boolean
+    emotionImages?: [string, string][]
     customscript?: character['customscript']
-} = {}) {
+    extraCharacters?: readonly { characterId: string; conversationId: string }[]
+}
+
+let lastBoot: Promise<unknown> | undefined
+let restoreGlobals = () => {}
+
+/**
+ * Modules keep one record across resets. An import that an earlier test left running would finish on the record of
+ * the next graph, whose own cyclic imports then wait for each other without end.
+ */
+async function settleEarlierImports() {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // A graph that waits for itself never settles, and never finishes on a later record either.
+    const stuck = new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000) })
+    await Promise.race([Promise.allSettled([lastBoot]).then(() => vi.dynamicImportSettled()), stuck])
+    clearTimeout(timer)
+}
+
+export async function bootChatInteractionApp(options: BootOptions = {}) {
+    vi.useRealTimers()
+    await settleEarlierImports()
+    restoreGlobals()
+    const boot = bootApp(options)
+    lastBoot = boot
+    try {
+        return await boot
+    } catch (error) {
+        vi.useRealTimers()
+        restoreGlobals()
+        throw error
+    }
+}
+
+async function bootApp(options: BootOptions) {
     vi.resetModules()
     // Each boot needs the probe compiled against its own Svelte module graph.
     if (options.realChat) vi.doUnmock('./Chat.svelte')
@@ -20,6 +58,10 @@ export async function bootChatInteractionApp(options: {
     vi.useFakeTimers({ toFake: ['queueMicrotask'] })
     const indexedDB = new IDBFactory()
     const previousGlobals = { indexedDB: globalThis.indexedDB, IDBKeyRange: globalThis.IDBKeyRange }
+    restoreGlobals = () => {
+        restoreGlobals = () => {}
+        Object.assign(globalThis, previousGlobals)
+    }
     Object.assign(globalThis, { indexedDB, IDBKeyRange })
     const stores = await import('src/ts/stores.svelte')
     const database = await import('src/ts/storage/database.svelte')
@@ -36,21 +78,32 @@ export async function bootChatInteractionApp(options: {
     vi.useRealTimers()
     resetChatMountProbe()
 
-    const messages: Message[] = options.messages ?? Array.from({ length: 5000 }, (_, index) => ({
+    const messages: Message[] = options.messages ?? Array.from({ length: options.messageCount ?? 5000 }, (_, index) => ({
         role: index % 2 ? 'char' : 'user', data: `Synthetic interaction row ${index}`, chatId: `interaction-${index}`,
     }))
     const owner = {
         type: 'character', chaId: interactionCharacterId, name: 'Synthetic interaction owner', image: '',
-        firstMessage: '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
-        emotionImages: [], additionalAssets: [], globalLore: [], customscript: options.customscript ?? [], triggerscript: [],
+        firstMessage: options.hypaV3Summary ? 'Synthetic greeting' : '', firstMsgIndex: -1, desc: '', notes: '', chatPage: 0, viewScreen: 'none', bias: [],
+        emotionImages: options.emotionImages ?? [], additionalAssets: [], globalLore: [],
+        customscript: options.customscript ?? [], triggerscript: [],
+        ...(options.hypaV3 ? { supaMemory: true } : {}),
+        ...(options.escapeOutput ? { escapeOutput: true } : {}),
         chatFolders: [{ id: 'folder-a', name: 'Folder A', folded: false }, { id: 'folder-b', name: 'Folder B', folded: false }],
         chats: [{ id: interactionConversationId, name: 'Synthetic selected chat', folderId: 'folder-a',
+            ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
+                text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
+            }] } }),
             note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
     } as unknown as character
+    const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({
+        ...structuredClone(owner), chaId: characterId, name: 'Synthetic navigation target', chatFolders: [],
+        chats: [{ id: conversationId, name: 'Synthetic other chat', note: '', localLore: [], message: [] }],
+    }))]
     const raw = factory.getRawPersistentDataStore()
     await raw.open()
     const prepared = await preparation.prepareDatabaseForBootstrap({
-        characters: [owner], characterOrder: [interactionCharacterId], streamingDisplayOptimizationMode: 'balanced', ...options.root,
+        characters: seededCharacters, characterOrder: seededCharacters.map(value => value.chaId), streamingDisplayOptimizationMode: 'balanced',
+        ...(options.hypaV3 ? { hypaV3: true } : {}), ...options.root,
     } as unknown as Database)
     await raw.replaceFromDatabase(prepared, 0)
     const runtime = runtimeModule.getPersistentDataRuntime()
@@ -108,7 +161,7 @@ export async function bootChatInteractionApp(options: {
         restore() {
             workingSetResidency.clear()
             stores.selectedCharID.set(-1)
-            Object.assign(globalThis, previousGlobals)
+            restoreGlobals()
         },
     }
 }
