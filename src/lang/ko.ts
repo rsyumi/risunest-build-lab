@@ -2216,11 +2216,9 @@ export const languageKorean = {
         luaOutputError: 'Lua editOutput 리스너 실행 중 오류가 발생했습니다.',
         luaOutputTriggerError: 'Lua onOutput 트리거 실행 중 오류가 발생했습니다.',
         nativeGeneration: {
-            unsupported: 'RisuNest에서 지원하지 않는 설정이나 내용({0})이 있어 응답을 생성하지 못했습니다. 해당 부분을 변경하거나 삭제한 후 다시 시도해주세요.',
-            anyPart: '캐릭터, 모듈 또는 프리셋',
-            newerData: '이 기기에 RisuNest 새 버전에서 저장한 데이터가 있습니다. 앱을 업데이트한 후 다시 시도해주세요.',
+            unsupported: "앱에서 응답을 생성할 수 없는 설정이나 내용이 있어 응답을 생성하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
             requestHeader: '요청 헤더에 보낼 수 없는 이름이나 값이 있어 메시지를 보내지 못했습니다.',
-            interaction: 'RisuNest에서 지원하지 않는 내용({0})이 있어 트리거나 버튼을 실행하지 못했습니다. 해당 부분을 변경하거나 삭제한 후 다시 시도해주세요.',
+            interaction: "앱에서 실행할 수 없는 설정이나 내용이 있어 트리거나 버튼을 실행하지 못했습니다. RisuNest 설정의 성능에서 '응답을 앱에서 생성'을 끄고 다시 시도해주세요.",
             receiveInterrupted: '동기화를 완료하지 못해 메시지를 보내지 못했습니다. 동기화를 다시 연결하거나 연결 해제한 후 다시 시도해주세요.',
         },
         displayRecovery: {
@@ -2755,6 +2753,9 @@ export const languageKorean = {
             pluginOutputCurrentChatOnly: '플러그인에 현재 채팅 기록만 전달',
             pluginOutputCurrentChatOnlyHelp:
                 '응답이 생성될 때 플러그인에 이 캐릭터의 다른 채팅 기록을 빼고 현재 채팅만 전달해 메모리 사용량을 줄이며, 다른 채팅 기록을 읽는 플러그인이 제대로 동작하지 않을 수 있습니다.',
+            nativeOllamaGeneration: '응답을 앱에서 생성',
+            nativeOllamaGenerationHelp:
+                'Ollama, Claude 직접 연결, OpenAI 호환 또는 Anthropic Messages 형식의 Custom API에서 지원되는 설정으로 응답을 앱에서 생성합니다.',
         },
         ui: {
             title: 'UI',

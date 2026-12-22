@@ -1068,6 +1068,13 @@ mod process {
                 reopened = owner.open_stdio(ENTRY, Some(consumer)) => assert!(matches!(reopened, Opened::Failed { .. })),
                 _ = owner.page.until_queued(1) => panic!("a stale reopen must not prompt after deselection"),
             }
+
+            // Turning off the native owner must also release a process opened only by Send.
+            let (send_only, log) = scripted(Mode::Serve, Json::Null);
+            assert_eq!(start(&send_only, ENTRY).await, Ok(true));
+            send_only.close_stdio(ENTRY);
+            assert_eq!(send_only.connected(ENTRY), None);
+            log.stopped.notified().await;
         });
     }
 
@@ -1114,7 +1121,7 @@ mod process {
     #[test]
     fn native_mcp_stdio_stale_approval() {
         run(async {
-            for action in ["replace", "deselect", "reset"] {
+            for action in ["replace", "deselect", "gate-off", "reset"] {
                 let (owner, log) = scripted(Mode::LaunchFailure, Json::Null);
                 owner.order(&[ENTRY.into()], &[]);
                 let mut opening = Box::pin(owner.ensure_stdio(ENTRY, Default::default()));
@@ -1125,6 +1132,7 @@ mod process {
                     "replace" => assert!(matches!(owner.page.next(Uuid::new_v4(), 0, Duration::ZERO).await, PageBatch::Idle),
                         "replacement page must not inherit an approval"),
                     "deselect" => { owner.order(&[], &[]); }
+                    "gate-off" => owner.close_stdio(ENTRY),
                     _ => owner.reset(),
                 }
                 owner.order(&[ENTRY.into()], &[]);

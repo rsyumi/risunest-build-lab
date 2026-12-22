@@ -5,6 +5,7 @@ import { answerNeed, read, wire, type WireNeed, type WireText } from '../nativeS
 import { isTauri } from '../platform'
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { getDatabase, type Database } from '../storage/database.svelte'
+import { getNativeOllamaGeneration } from '../storage/deviceSettings'
 
 type WireOutcome = { returned: WireText, alert: WireText | null } | { threw: WireText }
 
@@ -37,9 +38,9 @@ export function cacheState() {
     return { generation, bytes: getRuntimePerformanceBudgets().translationCacheBytes }
 }
 
-/** Whether translations may run in the app core. */
+/** Whether translations may run in the app core, which follows the native Send setting of this installation. */
 export function nativeTranslationRoute(): boolean {
-    return isTauri
+    return isTauri && getNativeOllamaGeneration()
 }
 
 export function webViewTranslator(db: Database): boolean {

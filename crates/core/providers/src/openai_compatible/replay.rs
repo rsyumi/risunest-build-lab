@@ -239,7 +239,7 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 165;
+const REQUEST_CASES: usize = 170;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 14] = [
     "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",

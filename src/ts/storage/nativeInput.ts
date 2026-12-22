@@ -8,7 +8,7 @@ import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
 import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
-import { getDeviceSettings } from './deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
 import type { NativeGenerationHost } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
@@ -278,7 +278,7 @@ export function captureNativeInputHost(now = Date.now()): NativeInputHost {
 
 /** Whether the input stage runs natively here: where the native send runs. */
 export function nativeInputAvailable(): boolean {
-    return isTauri
+    return isTauri && getNativeOllamaGeneration()
 }
 
 /**
