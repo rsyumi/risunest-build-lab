@@ -166,7 +166,8 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &NovelListCon
     generate_with_roles(messages, config, limits, context, sink, None).await
 }
 
-pub(super) async fn generate_direct(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits,
+/// [`generate`] with the speaker of every line, which only a main send leaves out.
+pub(super) async fn generate_speakers(messages: Vec<PromptMessage>, config: &NovelListConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, Vec<MessageRole>) {
     let mut roles = Vec::new();
     let outcome = generate_with_roles(messages, config, limits, context, sink, Some(&mut roles)).await;

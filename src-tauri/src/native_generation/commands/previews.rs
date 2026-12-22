@@ -105,8 +105,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     });
     let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
         target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-    let body = kind == super::preview::PreviewKind::Body;
-    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent, body), intent.target))).await?;
+    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent), intent.target))).await?;
     ensure_live()?;
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,

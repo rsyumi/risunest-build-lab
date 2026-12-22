@@ -2444,6 +2444,16 @@ impl PersistentStore {
         })
     }
 
+    /// The complete conversation as it now stands, for a view of `ticket` that renders its request with it.
+    pub(crate) fn generation_view_snapshot(&mut self, ticket: &Ticket) -> Result<PreparationSnapshot, GenerationError> {
+        let record = self.generation_record(ticket)?;
+        let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
+        let intent = OllamaIntent { target: record.target.clone(), effective_preset_id: preparation.preset_id.clone(),
+            mode: preparation.mode, host: preparation.host.clone(), history_window: None };
+        self.generation_history_on_lease(&record.target, |store, lease| store.generation_preparation_with_fence(&intent, lease,
+            HistoryRead::Complete, MAX_HISTORY_BYTES)).map(|(snapshot, _)| snapshot).map_err(|error| history_error(error.into()))
+    }
+
     // Only the live command owns the one-shot claim. Recheck its committed reply and settings
     // on a short lease before each handoff, without holding the store across a network request.
     pub(crate) fn generation_image_chat(&mut self, ticket: &Ticket, include_chat: bool) -> StoreResult<Option<(PreparationSnapshot, String)>> {
@@ -2591,12 +2601,12 @@ impl PersistentStore {
     }
 
     // Previews use complete history or the explicit window, even when supplied a selected chat's total.
-    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent, body: bool) -> Result<PreparationSnapshot, GenerationError> {
+    pub(crate) fn generation_preview_snapshot(&mut self, intent: &OllamaIntent) -> Result<PreparationSnapshot, GenerationError> {
         let (mut snapshot, _, _) = self.generation_send_snapshot(intent, MAX_HISTORY_BYTES, None).map_err(history_error)?;
         send_mode::continue_target(&snapshot, intent.mode)?;
         // A preview keeps the request's streaming mode but never displays an intermediate reply.
         snapshot.defer_streaming_display = Some(true);
-        let admission = crate::native_generation::prepare::admit_preview(&snapshot, body)?;
+        let admission = crate::native_generation::prepare::admit_preview(&snapshot)?;
         if let Some(host) = &mut snapshot.host {
             host.local_mini_lm = admission.local_embedding.is_some();
             host.finish_local_embedding_on_stop = admission.local_embedding == Some(LocalEmbedding::FinishOnStop);

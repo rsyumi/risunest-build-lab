@@ -829,7 +829,7 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
+        let preview = store.generation_preview_snapshot(&intent).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
         let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, stored_bytes(&rows[start..])).unwrap();
@@ -1009,10 +1009,10 @@ fn hypa_v3_unproven_summary_reads_the_complete_history() {
     }
 }
 
-// Past the byte limit a send reads its newest rows, back to the last one its memory has summarized.
+// Past the byte limit a send reads its newest rows, but never leaves out a row its memory has not summarized.
 #[test]
 fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
-    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(3)),
+    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(4)),
         ("unsummarized", 0.5, None), ("hypaV2", 0.5, None), ("hanurai", 0.5, None), ("supa", 0.5, None)] {
         let mut case = hypa_v3_summary_case();
         case["preset"]["maxContext"] = json!(max_context);
@@ -1768,7 +1768,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1777,7 +1777,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
 }
 
 #[test]

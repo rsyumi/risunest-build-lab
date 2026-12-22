@@ -206,7 +206,6 @@ async fn sends_over_a_long_history_match_the_typescript_oracle() {
                 status: "200 OK", body: serde_json::to_vec(&request["reply"]).unwrap(),
             }).collect()).await;
             let mut harness = oracle_harness(&server.origin, first, result, &definition["mode"]);
-            harness.intent.host = Some(super::output_host(false));
             if read == Read::Window { harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 2.0 }); }
             let mut parent: Option<Ticket> = None;
             for (index, request) in requests.iter().enumerate() {

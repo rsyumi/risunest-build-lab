@@ -16,7 +16,7 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const REPLY: &str = "The tide is low.";
 
-fn oracle() -> (Value, Value) {
+pub(super) fn oracle() -> (Value, Value) {
     buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.cases.json"),
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.expected.json"),
@@ -24,7 +24,7 @@ fn oracle() -> (Value, Value) {
 }
 
 // The recorded database with the custom model of the nested request on the owned server.
-fn database(records: &[Value], result: &Value, server: &Server) -> Value {
+pub(super) fn database(records: &[Value], result: &Value, server: &Server) -> Value {
     let mut database = buffered_oracle_database(&records[0]["result"], result, &server.origin);
     database["customModels"][0]["url"] = json!(format!("{}/v1/chat/completions", server.origin));
     database
@@ -48,19 +48,19 @@ fn plugins(case: &Value) -> Value {
     plugins
 }
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
+pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future).await.expect("the send did not progress")
 }
 
-fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
+pub(super) fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
     Some(serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":value.to_string()})).unwrap())
 }
 
 // A send driven through the commands of the page.
-struct Page { app: crate::test_app::MockApp, records: Records, ticket: Ticket, consumer: String }
+pub(super) struct Page { app: crate::test_app::MockApp, pub(super) records: Records, pub(super) ticket: Ticket, consumer: String }
 
 impl Page {
-    async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
+    pub(super) async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
         let records = setup_database(database);
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(records.store.open_native_job_store().unwrap()));
@@ -78,7 +78,7 @@ impl Page {
         Self { app, records, ticket, consumer: uuid::Uuid::new_v4().to_string() }
     }
 
-    fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
+    pub(super) fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
 
     async fn exchange(&self, view: bool, holding: Option<DecimalU64>, answer: Option<HostAnswerPart>) -> HostExchange {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
@@ -89,7 +89,7 @@ impl Page {
     }
 
     // The next call of a plugin, past the checkpoint at which the page shows the stored reply.
-    async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
+    pub(super) async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
         let mut next = self.exchange(view, None, None).await;
         loop {
             match next {
@@ -106,14 +106,14 @@ impl Page {
         }
     }
 
-    async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
+    pub(super) async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
         let ack = if view { commands::emotion_host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }
             else { commands::host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }.unwrap();
         assert!(matches!(ack, HostExchange::Idle | HostExchange::Closed), "{ack:?}");
     }
 
-    async fn settled(&self) -> RouteStatus {
+    pub(super) async fn settled(&self) -> RouteStatus {
         bounded(async {
             loop {
                 let status = commands::status(self.handle(), self.ticket.clone(), Some(1_000)).await.unwrap();
@@ -122,7 +122,7 @@ impl Page {
         }).await
     }
 
-    fn view(&self) -> tokio::task::JoinHandle<Value> {
+    pub(super) fn view(&self) -> tokio::task::JoinHandle<Value> {
         let (handle, ticket) = (self.handle(), self.ticket.clone());
         tokio::spawn(async move { json!(commands::emotion(handle, ticket, Some(Vec::new())).await.unwrap()) })
     }

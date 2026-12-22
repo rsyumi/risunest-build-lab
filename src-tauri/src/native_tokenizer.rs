@@ -1,3 +1,4 @@
+use crate::native_generation::page_model;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Limits, Text};
 use risunest_tokenizer::id::model::OwnedModel;
@@ -106,12 +107,15 @@ pub(crate) trait ModelAssets {
 }
 
 /// The bundled frontend assets. A release build embeds `frontendDist` in the binary on every target; a dev build with
-/// `devUrl` reads that directory from disk instead, so it finds the models only after a frontend build. A path that
-/// is not bundled resolves to `index.html`, which `Artifact::verify` refuses.
+/// `devUrl` reads that directory from disk instead. A path that is not bundled resolves to `index.html`, which
+/// `Artifact::verify` refuses.
 struct AppAssets(tauri::AppHandle);
 
 impl ModelAssets for AppAssets {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
+        // A development run can start before any frontend build.
+        #[cfg(debug_assertions)]
+        if let Ok(bytes) = std::fs::read(format!("{}/../public{path}", env!("CARGO_MANIFEST_DIR"))) { return Some(bytes); }
         self.0.asset_resolver().get(path.to_owned()).map(|asset| asset.bytes)
     }
 }
@@ -488,6 +492,8 @@ pub(crate) enum GenerationCounter {
     PluginMissing,
     Tiktoken(Encoding),
     Model(Arc<OwnedModel>),
+    /// The tokenizer of a Hugging Face repository, which runs in the page.
+    Page(Arc<str>),
 }
 
 #[derive(Debug)]
@@ -524,31 +530,25 @@ impl GenerationCounter {
         Self::with_models(id, &NO_MODELS)
     }
 
-    /// The missing plugin tokenizer returns `[0]` for every text. A real plugin callback needs a host.
-    pub(crate) fn counts(id: TokenizerId) -> bool { id == TokenizerId::PluginMissing || id.encoding().is_some() || MODEL_FAMILIES.contains(&id) }
-
     pub(crate) fn with_models<A: ModelAssets>(id: TokenizerId, models: &Models<A>) -> Result<Self, &'static str> {
         match id {
             TokenizerId::PluginMissing => Ok(Self::PluginMissing),
             TokenizerId::Cl100kBase => Ok(Self::Tiktoken(Encoding::Cl100kBase)),
             TokenizerId::O200kBase => Ok(Self::Tiktoken(Encoding::O200kBase)),
             id if MODEL_FAMILIES.contains(&id) => models.ensure(id).map(Self::Model).map_err(|_| "tokenizerModel"),
-            _ => Err("tokenizer"),
+            _ => unreachable!("a send resolves only the tokenizers that run here"),
         }
     }
 
-    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget, screen: bool) -> Result<u32, GenerationCountError> {
-        use GenerationCountError::{Stage, Tokenizer};
+    pub(crate) fn evaluate(&self, text: &Text, budget: &Budget) -> Result<u32, GenerationCountError> {
+        use GenerationCountError::Tokenizer;
         match self {
             Self::PluginMissing => Ok(1),
             Self::Tiktoken(encoding) => {
                 let input = tiktoken_input(text);
-                if screen && encoding.screen(&input).is_err() {
-                    return Err(Stage(StageError::Unsupported(Cow::Borrowed("tokenizer-regex-limit"))));
-                }
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
-            Self::Model(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
+            Self::Model(_) | Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
         }
     }
 
@@ -564,9 +564,19 @@ impl GenerationCounter {
                 .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
             Self::Model(model) => model.encode(text, budget).map_err(|error| match error {
                 StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                StageError::Unsupported(name) => Tokenizer(name.replace('-', "_")),
                 error => Stage(error),
             }),
+            Self::Page(model) => page_model::token_ids_blocking(model, text, budget),
         }
+    }
+
+    pub(crate) fn in_page(&self) -> bool { matches!(self, Self::Page(_)) }
+
+    /// [`Self::model_ids`] for a task that must not hold its thread while the page counts.
+    pub(crate) async fn model_ids_async(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
+        let Self::Page(model) = self else { return self.model_ids(text, budget) };
+        page_model::token_ids(model, text, budget).await
     }
 }
 
@@ -771,7 +781,7 @@ pub(crate) mod tests {
         let text = Text::from_str(&"word ".repeat(words), &budget).unwrap();
         for id in [TokenizerId::Cl100kBase, TokenizerId::Mistral] {
             let counter = generation_counter_from_public_assets(id).unwrap();
-            assert!(counter.evaluate(&text, &budget, true).unwrap() as usize >= words, "{id:?}");
+            assert!(counter.evaluate(&text, &budget).unwrap() as usize >= words, "{id:?}");
             assert!(counter.strong_ban_ids(&text, &budget).is_ok(), "{id:?}");
         }
     }
@@ -849,7 +859,7 @@ pub(crate) mod tests {
                         Text::from_units(&units, &budget).unwrap()
                     }
                 };
-                assert_eq!(counter.evaluate(&text, &budget, true).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
+                assert_eq!(counter.evaluate(&text, &budget).unwrap() as usize, expected.as_array().unwrap().len(), "{id}");
             }
         };
         check(&counter);

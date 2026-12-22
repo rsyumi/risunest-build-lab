@@ -466,7 +466,7 @@
             // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
             const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
                 ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow,
-                    signal: generation.signal, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
+                    signal: generation.signal, reservation: generation, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
                 : null
             if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
                 if (nativeInput.kind === 'stored' || nativeInput.stored) {

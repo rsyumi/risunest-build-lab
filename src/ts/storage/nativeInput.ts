@@ -5,15 +5,16 @@ import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { isConversationStop } from '../process/conversationStop'
+import type { GenerationReservation } from '../process/generationState'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
 import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
-import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
+import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost } from './nativeGeneration'
+import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -23,7 +24,7 @@ export interface NativeInputHost {
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
-    readonly plugins: { readonly settled: boolean; readonly editInput: number }
+    readonly plugins: { readonly settled: boolean; readonly editInput: number; readonly provider?: NativePluginParticipation['provider'] }
 }
 
 /** `native_script_input`'s reply. */
@@ -33,7 +34,9 @@ export type NativeInputReply = {
     readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
-        readonly emotions: readonly (readonly [string, string])[] }
+        readonly emotions: readonly (readonly [string, string])[]
+        /** A limit stopped an `editinput` rule, and the row went on without it. */
+        readonly regexTimeoutNotice?: boolean }
     | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
     | { readonly kind: 'declined'; readonly name: string }
     /** Nothing ran: the scripts need the page, a model or token counts, as `name` says. */
@@ -59,6 +62,8 @@ export interface NativeInputSubmit {
     readonly host: NativeInputHost
     /** The send's Stop, which withdraws a plugin handler call no handler has received yet. */
     readonly signal?: AbortSignal
+    /** The send's reservation, under which the page sends what a script asks for. */
+    readonly reservation?: GenerationReservation
     /** Whether the send stopped or left the conversation during the input stage. */
     readonly stopped?: () => boolean
 }
@@ -99,6 +104,7 @@ function reportInputNotices(reply: NativeInputReply) {
             else alertStore.set({ type: 'error', msg: message })
         } catch (error) { console.error(error) }
     }
+    if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -210,7 +216,8 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
     if (stopped(submit)) return ended(null)
     let scripts
     try {
-        scripts = await runInputInteraction(text, submit.signal)
+        const { signal, reservation } = submit
+        scripts = await runInputInteraction(text, signal && reservation && { signal, reservation })
     } catch (error) {
         return ended(isConversationStop(error) ? null : errorName(error))
     }
@@ -295,9 +302,10 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 }
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
+    const { settled, provider } = capturePluginParticipation()
     return {
         ...captureNativeEnvironment(now),
-        plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
+        plugins: { settled, editInput: pluginV2.editinput.size, ...(provider && { provider }) },
     }
 }
 
@@ -311,7 +319,7 @@ export function nativeInputAvailable(): boolean {
  * and for a slash command, it is `declined` and the TypeScript stage runs.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
-    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
+    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'reservation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
     if (submit.text.startsWith('/')) return { kind: 'declined', name: 'command' }
     const effectivePresetId = getEffectivePresetId(DBState.db)

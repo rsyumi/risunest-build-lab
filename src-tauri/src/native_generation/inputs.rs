@@ -196,10 +196,18 @@ fn protected_value<'a>(root: &'a Value, field: &str) -> Option<&'a Value> {
     truth(&root[flag]).then(|| root["protectedPresetValues"].get(field).unwrap_or(&root[field]))
 }
 
+const DEFAULT_MODEL: &str = "gemini-3-flash-preview";
+
 /// Resolve only the request target before reservation. Prompt, CBS and token counting read the original preset.
-pub(super) fn request_model<'a>(preset: &'a Value, root: &'a Value) -> &'a Value {
+pub(super) fn request_model<'a>(preset: &'a Value, root: &'a Value) -> &'a str {
     let field = |name: &str| protected_value(root, name).unwrap_or(&preset[name]);
-    separate_model("model", field("seperateModelsForAxModels"), field("seperateModels")).unwrap_or(&preset["aiModel"])
+    separate_model("model", field("seperateModelsForAxModels"), field("seperateModels"))
+        .map_or_else(|| base_model(preset), |model| model.as_str().unwrap_or_default())
+}
+
+/// `db.aiModel` once the bound preset is applied: a missing value takes the database default.
+pub(super) fn base_model(preset: &Value) -> &str {
+    if preset["aiModel"].is_null() { DEFAULT_MODEL } else { preset["aiModel"].as_str().unwrap_or_default() }
 }
 
 pub(super) fn fallback_models<'a>(preset: &'a Value, root: &'a Value) -> &'a [Value] {
@@ -221,7 +229,7 @@ pub(super) fn effective_settings(snapshot: &PreparationSnapshot) -> Result<Value
     let root = settings.as_object_mut().ok_or_else(|| PreparationError::Invalid("root".into()))?;
     let preset = snapshot.preset.as_object().ok_or_else(|| PreparationError::Invalid("preset".into()))?;
     let defaults = json!({
-        "aiModel": "gemini-3-flash-preview", "mainPrompt": null, "jailbreak": DEFAULT_JAILBREAK,
+        "aiModel": DEFAULT_MODEL, "mainPrompt": null, "jailbreak": DEFAULT_JAILBREAK,
         "globalNote": "", "maxContext": 4000, "maxResponse": 500,
         "formatingOrder": ["main", "description", "personaPrompt", "chats", "lastChat", "jailbreak", "lorebook", "globalNote", "authorNote"],
         "messageNameTemplate": null, "promptPreprocess": null, "promptTemplate": null, "promptSettings": {"maxThoughtTagDepth": -1},

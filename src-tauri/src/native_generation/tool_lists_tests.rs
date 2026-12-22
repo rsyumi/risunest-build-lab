@@ -111,7 +111,7 @@ async fn send(result: &Value, first: &Value, page_calls: bool, stop: bool) -> (H
     capture.plugins = Some(PluginCapture {
         settled: true, mcp_ids: vec!["plugin:synthetic".into()],
         provider: result["pluginModel"].is_object().then(|| PluginProvider { name: "synthetic".into(), registered: true,
-            tokenizer: None, tokenizer_function: false, model: Some(result["pluginModel"].clone()) }),
+            tokenizer: None, model: Some(result["pluginModel"].clone()) }),
         ..Default::default()
     });
     harness.intent.host = Some(capture);
