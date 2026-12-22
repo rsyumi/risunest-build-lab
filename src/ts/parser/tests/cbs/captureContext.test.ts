@@ -15,11 +15,9 @@ import { RegexWorkerClient } from '../../../process/regexWorkerClient'
 import { InMemoryWorker } from '../../../../../tests/support/regexWorker'
 import { authorNotePresetLinkPatch } from '../../../authorNotePresets'
 
-vi.mock('../../../platform', async () => (await import('../../../platform.testSupport')).platformModule(() => ({ runtime: live.platform, os: 'windows' })))
-vi.mock('@tauri-apps/api/core', async () => (await import('../../../globalApi.testSupport')).tauriCoreModule())
+vi.mock('../../../platform', async () => (await import('../../../platform.testSupport')).platformModule({ runtime: 'web', os: 'windows' }))
 
 const live = vi.hoisted(() => ({
-    platform: 'web' as 'web' | 'tauri',
     database: {} as Database,
     modules: [] as Array<{ id: string; name: string; namespace?: string }>,
     runtime: null as unknown as PersistentDataRuntime,
@@ -35,7 +33,6 @@ vi.mock('../../../storage/database.svelte', () => ({
     getDatabase: () => live.database,
     getCurrentCharacter: () => live.database.characters[0],
     getCurrentChat: () => live.database.characters[0]?.chats[0],
-    getEffectivePresetId: () => undefined,
 }))
 vi.mock('../../../stores.svelte', () => ({
     DBState: { get db() { return live.database } },
@@ -188,7 +185,6 @@ async function createProductScreenshotJob(input: {
 }
 
 beforeEach(() => {
-    live.platform = 'web'
     live.database = makeDatabase(makeCharacter('Live'), 'Live')
     live.modules = [{ id: 'live', name: 'Live', namespace: 'live-module' }]
     pluginV2.editprocess.clear()
@@ -451,12 +447,16 @@ test.each(['retained', 'first pass'])('fully loaded live displays survive a comm
     }
 })
 
-test.each([false, true])('initial live display preparation retries a revision-only advance unless aborted (%s)', async (abort) => {
+test.each([
+    ['initial', 'before', false], ['initial', 'before', true],
+    ['initial', 'after', false], ['initial', 'after', true],
+    ['later', 'after', false], ['later', 'after', true],
+] as const)('%s live display preparation retries a revision that the page adopts %s the read fails, unless aborted (%s)', async (pass, adoption, abort) => {
     const character = live.database.characters[0]
     const messages = character.chats[0].message
     character.chats[0].id = 'chat'
     character.chats[0] = createMetadataOnlySelectedConversation(character.chats[0])
-    let revision = 1
+    let revision = 1, pageRevision = 1
     let started!: () => void
     const reading = new Promise<void>((resolve) => { started = resolve })
     let finish!: () => void
@@ -475,10 +475,20 @@ test.each([false, true])('initial live display preparation retries a revision-on
     }
     const source = new PersistentConversationViewportSource({ characterId: character.chaId,
         conversationId: 'chat', revision, totalMessages: messages.length, rowBudget: 8, reader: { readConversationWindow } })
+    const listeners = new Set<(value: typeof source) => void>()
+    const adopt = () => {
+        pageRevision = revision
+        source.advanceUnchangedRevision(revision)
+        for (const listener of [...listeners]) listener(source)
+    }
     live.runtime = {
-        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: revision, navigationGeneration: 0 }),
-        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: revision }),
+        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: pageRevision, navigationGeneration: 0 }),
+        captureSelectedConversationAuthority: () => ({ totalMessages: source.snapshot().totalMessages, storeRevision: pageRevision }),
         getActiveConversationViewportSource: () => source,
+        subscribeActiveConversationViewportSource: (listener: (value: typeof source) => void) => {
+            listeners.add(listener)
+            return () => { listeners.delete(listener) }
+        },
         store: { acquireRevision: async (expected: number) => {
             if (expected !== revision) throw new RevisionConflictError(expected, revision)
             return { revision, readConversationWindow, release: async () => {} }
@@ -488,15 +498,25 @@ test.each([false, true])('initial live display preparation retries a revision-on
     const controller = new AbortController()
     const onStale = vi.fn()
     try {
-        const pending = acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,
+        const acquired = acquireLiveDisplayParserLease({ source: pass === 'later' ? 'plain' : '{{previouschatlog::0}}', character,
             signal: controller.signal, parseFirst: true, chatID: -1, onStale })
+        const pending = pass === 'later'
+            ? (await acquired)!.projection!.context.parserContext.prepareHistory!('{{previouschatlog::0}}', -1, false) : acquired
         const rejected = expect(pending).rejects.toThrow(RevisionConflictError)
         await reading
         revision = 2
-        source.advanceUnchangedRevision(revision)
+        if (adoption === 'before') adopt()
+        else {
+            finish()
+            await vi.waitFor(() => expect(listeners.size).toBe(1))
+            expect(onStale).not.toHaveBeenCalled()
+        }
         if (abort) controller.abort()
+        else if (adoption === 'after') adopt()
         finish()
         await rejected
+        expect(listeners.size).toBe(0)
+        if (abort && adoption === 'after') adopt()
         expect(onStale).toHaveBeenCalledTimes(abort ? 0 : 1)
 
         const fresh = await acquireLiveDisplayParserLease({ source: '{{previouschatlog::0}}', character,
@@ -639,47 +659,6 @@ test('background and bookmark contexts read precise history and refresh on unper
     expect(onStale).toHaveBeenCalledTimes(2)
     expect(await render(await prepare('HP'))).toBe('late tail')
     source.dispose()
-})
-
-test('backgrounds and bookmarks over the whole history leave the messages to the app core', async () => {
-    live.platform = 'tauri'
-    const { invoke } = await import('@tauri-apps/api/core')
-    const prepared: unknown[] = []
-    vi.mocked(invoke).mockImplementation(async (command, args) => {
-        if (command === 'render_display_epoch') return 17
-        if (command !== 'render_display_prepare') throw new Error(`Unexpected ${command}`)
-        prepared.push((args as { request: unknown }).request)
-        return { text: 'every message', reads: [], untracked: false }
-    })
-    const character = live.database.characters[0]
-    character.chats[0].id = 'chat'
-    character.chats[0] = createMetadataOnlySelectedConversation(character.chats[0])
-    character.triggerscript = [{ comment: '', type: 'manual', conditions: [], effect: [{ type: 'triggerlua', code: '' }] }]
-    const unread = async () => { throw new Error('The page must not read the messages') }
-    live.runtime = {
-        captureSelectedConversationTarget: () => ({ characterId: character.chaId, conversationId: 'chat', storeRevision: 1, navigationGeneration: 0 }),
-        captureSelectedConversationAuthority: () => ({ characterId: character.chaId, conversationId: 'chat', totalMessages: 2, storeRevision: 1, sessionVersion: 0, persistedSessionVersion: 0 }),
-        getActiveConversationViewportSource: () => null,
-        peekDisplayRecordRevision: () => 1,
-        store: { acquireRevision: async () => ({ revision: 1, readConversationWindow: unread, release: async () => {} }) },
-        acquireCompleteConversation: unread,
-    } as unknown as PersistentDataRuntime
-    try {
-        for (const parseFirst of [true, false]) {
-            const lease = await acquireLiveDisplayParserLease({ source: '<b>{{history}}</b>', character,
-                signal: new AbortController().signal, parseFirst, chatID: parseFirst ? -1 : 1 })
-            const { projection } = lease!
-            expect(parseFirst ? projection!.parsedSource : projection!.preparedText?.text).toBe('every message')
-            expect(projection!.context.parserContext.displayHistory?.pass).toBe('ordered')
-            lease!.release()
-        }
-        expect(prepared).toMatchObject([
-            { text: '<b>{{history}}</b>', markup: true, context: { index: -1, revision: 1, totalMessages: 2 } },
-            { text: '<b>{{history}}</b>', markup: false, context: { index: 1 } },
-        ])
-    } finally {
-        vi.mocked(invoke).mockReset()
-    }
 })
 
 test.each([false, true])('prepares newly exposed screenshot CBS and subsequent style parsing (style %s)', async (style) => {
