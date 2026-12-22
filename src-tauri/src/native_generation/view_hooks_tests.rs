@@ -3,7 +3,7 @@
 use super::{buffered_oracle, buffered_oracle_database, setup_database, Harness as Records};
 use super::loopback::{serve, Reply, Server};
 use crate::native_generation::{
-    aux_request::tests::{body_intercepter, numbers_as_f64},
+    aux_request::tests::numbers_as_f64,
     commands::{self, OpenAiTestUrl, Reservation, RouteOutput, RouteStatus},
     host_port::{HostAnswerPart, HostExchange},
     operation::{Phase, Ticket},
@@ -136,13 +136,7 @@ fn recorded(event: &Value, call: &Value, mode: &str, nested: &str) -> Value {
     let mut expected = match event["kind"].as_str().unwrap() {
         "before" => json!({"kind":"replacerBeforeRequest","mode":event["mode"],"messages":event["input"]}),
         "after" => json!({"kind":"replacerAfterRequest","mode":event["mode"],"text":event["input"]}),
-        // The send itself selects no tools here.
-        "body" if main => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
-        "body" => {
-            let (call, answer) = body_intercepter(event);
-            output = answer;
-            call
-        }
+        "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
         "provider" => {
             let mut argument = event["input"].clone();
             argument["mode"] = json!(mode);
@@ -275,9 +269,16 @@ async fn stop_or_a_lost_page_during_a_plugin_step_keeps_the_stored_reply() {
             if lost {
                 if on_view { page.app.state::<PersistentStoreState>().reset_renderer_session().unwrap(); }
                 else {
-                    // Another document takes over the send. The hook of the first cannot run again there.
-                    commands::host_exchange(page.handle(), page.ticket.clone(), uuid::Uuid::new_v4().to_string(), true, None, None, None)
-                        .await.unwrap();
+                    // Another document takes over the send. It gets neither the hook of the first nor a later one.
+                    let other = uuid::Uuid::new_v4().to_string();
+                    loop {
+                        match bounded(commands::host_exchange(page.handle(), page.ticket.clone(), other.clone(), true, None, None, Some(25_000)))
+                            .await.unwrap() {
+                            HostExchange::Closed => break,
+                            call @ HostExchange::Call { .. } => panic!("{id}: another document took {call:?}"),
+                            _ => {}
+                        }
+                    }
                 }
             } else {
                 bounded(commands::cancel(page.handle(), page.ticket.clone(), CancelReason::User)).await.unwrap();

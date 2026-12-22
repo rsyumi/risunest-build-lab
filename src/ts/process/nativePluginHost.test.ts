@@ -306,21 +306,6 @@ describe('native plugin host exchange', () => {
         await expect(active.finished).rejects.toThrow('Lost native image owner')
     })
 
-    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('fails the preparation if the page closes during a pending %s', async kind => {
-        const entered = deferred<void>()
-        await api.registerBodyIntercepter(() => {
-            entered.resolve()
-            return new Promise(() => {})
-        })
-        const active = serve(args => args.serve ? { state: 'call', id: '1', call: {
-            kind, preparing: true, label: 'openai_basic', body: { count: 0 },
-        } } : observation.promise)
-        await entered.promise
-        window.dispatchEvent(new Event('pagehide'))
-        await expect(active.finished).rejects.toThrow('Native preparation page closed')
-        host = undefined
-    })
-
     it('rejects a plugin call delivered to the preparation host before running the registered replacer', async () => {
         const replacer = vi.fn((messages: typeof request.call.messages) => messages)
         await api.addRisuReplacer('beforeRequest', replacer)

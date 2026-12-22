@@ -50,6 +50,7 @@ vi.mock(import('../stores.svelte'), async () => ({
     selIdState: { selId: -1 },
     alertStore: writable({ type: 'none', msg: '' }),
     selectedCharID: writable(-1),
+    CurrentTriggerIdStore: writable(null),
 } as unknown as typeof import('../stores.svelte')))
 
 vi.mock(import('../process/modules'), () => ({
@@ -60,7 +61,7 @@ vi.mock(import('../process/modules'), () => ({
 
 vi.mock(import('../storage/persistentDataRuntime.svelte'), async (original) => ({
     ...await original(),
-    flushPendingDataLocally: async () => { selection.revision = ++selection.session.storeRevision },
+    flushPendingDataLocallyForCheckpoint: async () => { selection.revision = ++selection.session.storeRevision; return true },
     peekActiveConversationSession: () => selection.session as never,
     peekDisplayRecordRevision: () => selection.revision,
     peekSelectedConversationAuthority: () => null,
@@ -77,11 +78,13 @@ import { createCbsHistoryAccess } from '../cbsHistoryAccess'
 import { reactiveCopy } from './nativeDisplayRoute.testSupport.svelte'
 import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
 import { pinnedDisplayHistory } from './displayHistory'
-import { ParseMarkdown, prepareNativeDisplaySource, resetAssetsCache, type simpleCharacterArgument } from './parser.svelte'
+import { ParseMarkdown, prepareNativeDisplaySource, resetAssetsCache, type PreparedDisplayStyles, type simpleCharacterArgument } from './parser.svelte'
+import * as native from './parser.svelte.native'
+import { DeferredInlayMarkerRegistry } from '../process/files/inlayRenderSource'
 import { processScriptFull } from '../process/scripts'
 import { DisplayReadRecord } from '../process/scriptVariableReads'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
-import { loadDeviceSettings, updateNativeDisplayRender } from '../storage/deviceSettings'
+import { loadDeviceSettings } from '../storage/deviceSettings'
 
 const character: simpleCharacterArgument = { type: 'simple', chaId: 'route-character', customscript: [], additionalAssets: [], emotionImages: [] }
 
@@ -114,7 +117,6 @@ const stylePage = (html: string) => ({ session: null, step: {
 } })
 
 it('batches only sanitized style elements and evaluates duplicate CBS in order', async () => {
-    expect(updateNativeDisplayRender(true)).toBe(true)
     const dynamic = '.row{order:{{randint::1::2}}}'
     const payloads = ['p{content:"</STYLE><img src=x>"}', dynamic, '.bad{'].map(text => Buffer.from(text).toString('hex'))
     const tag = (payload: string) => `<risu-style>${payload}</risu-style>`
@@ -155,7 +157,6 @@ it('preserves distinct native styles and variable reads for repeated surviving e
 })
 
 it('waits for the native style batch when ChatBody trims mixed-case markup after rendering', async () => {
-    expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<p>row</p><RISU-STYLE>' + Buffer.from('.box{color:red}').toString('hex') + '</RISU-STYLE>')
     page.step.trim = false
     let resolveStyles: () => void
@@ -178,7 +179,6 @@ it('waits for the native style batch when ChatBody trims mixed-case markup after
 })
 
 it('uses the existing script result if native style processing is unavailable and honors cancellation', async () => {
-    expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<b>scripted</b><risu-style>' + Buffer.from('.box{color:red}').toString('hex') + '</risu-style>')
     const controller = new AbortController()
     respond(command => {
@@ -197,9 +197,8 @@ it('uses the existing script result if native style processing is unavailable an
         .rejects.toMatchObject({ name: 'AbortError' })
 })
 
-it.each(['tauri', 'web'] as const)('renders without a native command on %s with opt-out or web-only execution', async runtime => {
-    selection.runtime = runtime
-    expect(updateNativeDisplayRender(runtime === 'web')).toBe(true)
+it('renders without a native command on the web', async () => {
+    selection.runtime = 'web'
     serve([])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toContain('<strong>scripted</strong>')
     expect(commands()).toEqual([])
@@ -265,11 +264,11 @@ it('sanitizes the HTML the app core renders, and returns it as it is for notrim'
 })
 
 it('goes on in TS from the script result after a decline, without running the scripts again', async () => {
-    expect(updateNativeDisplayRender(false)).toBe(true)
+    selection.runtime = 'web'
     serve([])
     const expected = await ParseMarkdown('first', character, 'normal', 0)
     vi.mocked(processScriptFull).mockClear()
-    expect(updateNativeDisplayRender(true)).toBe(true)
+    selection.runtime = 'tauri'
     serve([{ session: 4, step: { kind: 'scripts', text: 'first' } }, { declined: 'markdown-x' }])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toBe(expected)
     expect(vi.mocked(processScriptFull)).toHaveBeenCalledTimes(1)
@@ -325,6 +324,10 @@ it('runs CBS over the whole conversation in the app core, and shows the source w
     const prepare = async (source: string, answer: unknown) => {
         serve([answer])
         const { text, reads } = await prepareNativeDisplaySource(projection, source, true)
+        // The app build has no page engine to ask when the app core does not answer.
+        serve([answer])
+        const inApp = await native.prepareNativeDisplaySource(projection, source, true)
+        expect(inApp).toEqual({ source, text: 'text' in (answer as object) ? text : source, reads })
         return { text, untracked: reads.untracked, keys: [...reads.keys] }
     }
     expect(await prepare('{{history}}', { text: 'eight messages', reads: ['mood'], untracked: false }))
@@ -335,7 +338,6 @@ it('runs CBS over the whole conversation in the app core, and shows the source w
 })
 
 it('tells the app core where TS throws on a source tag, so its decline leaves TS to throw', async () => {
-    expect(updateNativeDisplayRender(true)).toBe(true)
     selection.current = undefined
     serve([{ declined: 'asset-source' }])
     await expect(ParseMarkdown('{{source::char}}', character, 'normal', 0)).rejects.toThrow("reading 'image'")
@@ -387,12 +389,12 @@ it('makes a reactive caller track the settings the TS stages track', async () =>
         ['{{source::char}}', character], ['{{source::other}}', character], ['{{img::a}}', character, { hideAllImages: true }],
     ]
     for (const [text, char, base] of renders) {
-        expect(updateNativeDisplayRender(false)).toBe(true)
+        selection.runtime = 'web'
         const ts = await trackedSettings(text, char, base)
-        expect(updateNativeDisplayRender(true)).toBe(true)
+        selection.runtime = 'tauri'
         expect(await trackedSettings(text, char, base), `${text} ${char ? 'with' : 'without'} a character`).toEqual(ts)
     }
-    expect(updateNativeDisplayRender(false)).toBe(true)
+    selection.runtime = 'web'
     expect(await trackedSettings('{{img::a}}', character)).toEqual(['assetWidth', 'hideAllImages', 'legacyMediaFindings', 'assetMaxDifference'])
     expect(await trackedSettings('plain', null)).toEqual([])
 })
@@ -456,4 +458,64 @@ it.each(['a saved row', 'a streaming reply'])('shows inert source without repeat
     } finally {
         await unmount(mounted)
     }
+})
+
+/** The app core, which declines the display session and scopes the styles. `answers` replaces single commands. */
+function serveText(answers: Record<string, (request: any) => unknown> = {}) {
+    const commands: Record<string, (args: any) => unknown> = {
+        render_display_start: () => ({ declined: 'markdown-x' }),
+        text_markdown: ({ request }) => request.texts.map(({ text }: { text: string }) => ({ kind: 'html', html: `<p>${text}</p>` })),
+        text_cbs: ({ request }) => ({ revision: 1, texts: request.texts.map(({ text }: { text: string }) => ({
+            text: text.replaceAll('{{getvar::order}}', '7'), writes: [], reads: ['order'], untracked: false,
+        })) }),
+        render_display_styles: ({ payloads }) => payloads.map((payload: string) => {
+            const css = Buffer.from(payload, 'hex').toString('utf-8')
+            return css.includes('{{') ? { decoded: css } : { css: `.chattext ${css}` }
+        }),
+        ...answers,
+    }
+    vi.mocked(invoke).mockImplementation(async (command, args) => command === 'render_display_epoch' ? 17 : commands[command]?.(args))
+}
+const styled = 'first<style>p{order:{{getvar::order}}}</style><style>i{order:1}</style><script>x()</script>'
+
+it('formats a declined text without the page engine, sanitized and with its styles scoped', async () => {
+    serveText()
+    const reads = new DisplayReadRecord()
+    const shown = '<p>first<style>.chattext p{order:7}</style><style>.chattext i{order:1}</style></p>'
+    expect(await native.ParseMarkdown(styled, null, 'normal', 0, {}, { variableReads: reads })).toBe(shown)
+    expect(reads.keys.has('order')).toBe(true)
+
+    // The caller of a notrim render has the app core scope its styles too.
+    const onNativeMarkup = vi.fn()
+    const markup = await native.ParseMarkdown(styled, null, 'notrim', 0, {}, { onNativeMarkup })
+    expect(onNativeMarkup).toHaveBeenCalledOnce()
+    expect(await native.trimNativeMarkdown(markup, { chatID: 0 })).toBe(shown)
+    expect(native.trimMarkdown(markup, { chatID: 0 })).toBe('<p>first</p>')
+
+    // The original of a text that turned out to have no translation keeps the styles of its first render.
+    const original: { format?: () => Promise<string>, preparedStyles?: PreparedDisplayStyles } = {}
+    await native.ParseMarkdown(styled, null, 'pretranslate', 0, {}, { onUntranslated: (format, preparedStyles) => Object.assign(original, { format, preparedStyles }) })
+    expect(native.trimMarkdown(await original.format!(), { preparedStyles: original.preparedStyles })).toBe(shown)
+})
+
+it('shows a text whose Markdown or styles the app core cannot render', async () => {
+    const failed = () => { throw { code: 'limit', name: 'input' } }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+        serveText({ text_markdown: failed })
+        expect(await native.ParseMarkdown('**first**<script>x()</script>', null, 'normal', 0)).toBe('**first**')
+        serveText({ text_cbs: failed })
+        expect(await native.ParseMarkdown(styled, null, 'normal', 0)).toBe('<p>first<style>.chattext i{order:1}</style></p>')
+        serveText({ render_display_styles: failed })
+        expect(await native.ParseMarkdown(styled, null, 'normal', 0)).toBe('<p>first</p>')
+    } finally {
+        error.mockRestore()
+    }
+})
+
+it('runs the CBS of onboarding HTML in the app core and keeps the variable bindings', async () => {
+    serveText()
+    const html = '<input risu-change-var-name="order" value="{{getvar::order}}"><style>p{order:{{getvar::order}}}</style>'
+    expect(await native.parseOnboardingHTML(html, { ...character, type: 'character' } as never, new DeferredInlayMarkerRegistry()))
+        .toBe('<input risu-change-var-name="order" value="7"><style>.chattext p{order:7}</style>')
 })
