@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import type { Channel } from '@tauri-apps/api/core'
-import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId, interactionSiblingId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
+import { bootChatInteractionApp, interactionCharacterId as characterId, interactionConversationId as conversationId } from '../../lib/ChatScreens/chatInteractionApp.testSupport'
 import type { Message } from '../storage/database.svelte'
 import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,

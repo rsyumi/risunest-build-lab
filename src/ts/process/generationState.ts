@@ -91,14 +91,6 @@ export function noteNativeSend({ characterId, conversationId }: { characterId: s
 export const isNativeSendReserved = (characterId: string, conversationId: string) =>
     activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
 
-/** Waits until no native send, of this page or an earlier one, is reserved any more, or for `waitMs`. */
-export async function nativeGenerationReleased(waitMs: number): Promise<void> {
-    const end = Date.now() + waitMs
-    while ((activeReservation?.nativeSend || isNativeGenerationNavigationAllowed()) && Date.now() < end) {
-        await new Promise(resolve => setTimeout(resolve, 20))
-    }
-}
-
 /** Waits until the reservation of a native send into the conversation is released. */
 export async function nativeSendReleased(characterId: string, conversationId: string): Promise<void> {
     while (isNativeSendReserved(characterId, conversationId)) {

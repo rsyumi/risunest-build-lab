@@ -2241,9 +2241,9 @@ export class ActiveWorkingSet {
     ): boolean {
         return (
             options.prepare === undefined &&
-            // A generation that needs the open chat whole closes navigation, so one that leaves it open reads its own history.
             this.dependencies.canActivateWorkingSet?.() !== false &&
             this.dependencies.canUseWindowedSelectedConversation?.() === true &&
+            this.dependencies.isConversationOperationActive?.() !== true &&
             this.dependencies.coordinator.runSelectedConversationTransition !==
                 undefined &&
             this.dependencies.coordinator.adoptWindowedSelectedConversation !==
