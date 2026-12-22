@@ -1,0 +1,968 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "legacy-connect",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-origin-keeps-port",
+      "client": {
+        "url": "http://127.0.0.1:9000/mcp/sse?key=1"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages/?session_id=x%20y\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-list-and-call-out-of-order",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "l",
+            "call": "listTools"
+          }
+        },
+        {
+          "start": {
+            "op": "t",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"called\"}]}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echoes text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}]}}\n\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-error-status-becomes-rpc-error",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "t",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "x",
+              "n": [
+                1,
+                2
+              ]
+            }
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 500,
+            "statusText": "Internal Server Error",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-401-fails-handshake",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 401,
+            "statusText": "Unauthorized",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-stream-refused",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 503,
+            "statusText": "Service Unavailable",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-stream-throws",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "fail": {
+            "request": 2,
+            "error": "connection refused"
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-blank-endpoint-waits",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: \n\n"
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-ping-answered-at-endpoint",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"srv-ping\",\"method\":\"ping\"}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-post-throws",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "t",
+            "call": "callTool",
+            "name": "echo",
+            "args": {
+              "text": "hello"
+            }
+          }
+        },
+        {
+          "fail": {
+            "request": 5,
+            "error": "fetch failed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-close-keeps-stream",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "x",
+            "call": "close"
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"srv-ping\",\"method\":\"ping\"}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-concurrent-connects-share-endpoint",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "a",
+            "call": "connect"
+          }
+        },
+        {
+          "start": {
+            "op": "b",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "event: endpoint\ndata: /messages?session=first\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 4,
+            "text": "event: endpoint\ndata: /messages?session=second\n\n"
+          }
+        },
+        {
+          "chunk": {
+            "request": 3,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 7,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "head": {
+            "request": 8,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legacy-endpoint-dot-segments",
+      "client": {
+        "url": "http://localhost:8808/sse"
+      },
+      "steps": [
+        {
+          "start": {
+            "op": "c",
+            "call": "connect"
+          }
+        },
+        {
+          "head": {
+            "request": 1,
+            "status": 404,
+            "statusText": "Not Found",
+            "headers": [
+              [
+                "Content-Type",
+                "text/plain"
+              ]
+            ]
+          }
+        },
+        {
+          "head": {
+            "request": 2,
+            "status": 200,
+            "statusText": "OK",
+            "headers": [
+              [
+                "Content-Type",
+                "text/event-stream"
+              ]
+            ]
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "event: endpoint\ndata: /a/../messages?session=abc\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 3,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 4,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "start": {
+            "op": "l",
+            "call": "listTools"
+          }
+        },
+        {
+          "head": {
+            "request": 5,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"00000005-0000-4000-8000-000000000005\",\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echoes text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}]}}\n\n"
+          }
+        },
+        {
+          "chunk": {
+            "request": 2,
+            "text": "data: {\"jsonrpc\":\"2.0\",\"id\":\"srv-ping\",\"method\":\"ping\"}\n\n"
+          }
+        },
+        {
+          "head": {
+            "request": 6,
+            "status": 202,
+            "statusText": "Accepted",
+            "headers": []
+          }
+        }
+      ]
+    }
+  ]
+}

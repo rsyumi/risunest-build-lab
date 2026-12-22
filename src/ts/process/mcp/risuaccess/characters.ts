@@ -1,10 +1,10 @@
-import { language } from 'src/lang'
-import { alertConfirm } from 'src/ts/alert'
 import { type character, type loreBook } from 'src/ts/storage/database.svelte'
-import { mutatePersistentCharacterDetail } from 'src/ts/storage/persistentDataRuntime.svelte'
+import { mutateCharacterDetailFields } from 'src/ts/storage/persistentDataRuntime.svelte'
+import { isWorkingSetCharacterStub, patchCatalogCharacterField } from 'src/ts/storage/workingSetCatalog'
 import { DBState } from 'src/ts/stores.svelte'
 import { pickHashRand } from 'src/ts/util'
-import { type MCPTool, MCPToolHandler, type RPCToolCallContent } from '../mcplib'
+import type { MCPTool, RPCToolCallContent } from '../mcplib'
+import { RisuAccessHandler } from './handler'
 import { getCharacter } from './utils'
 
 const characterNotFound = (id: string): RPCToolCallContent[] => [{
@@ -19,11 +19,7 @@ class CharacterMutationAbort extends Error {
   }
 }
 
-export class CharacterHandler extends MCPToolHandler {
-  private promptAccess(tool: string, action: string) {
-    return alertConfirm(language.mcpAccessPrompt.replace('{{tool}}', tool).replace('{{action}}', action))
-  }
-
+export class CharacterHandler extends RisuAccessHandler {
   private async commitCharacterMutation(
     requestedId: string,
     characterId: string,
@@ -32,8 +28,9 @@ export class CharacterHandler extends MCPToolHandler {
   ): Promise<RPCToolCallContent[]> {
     let response: RPCToolCallContent[] | undefined
     try {
-      const found = await mutatePersistentCharacterDetail(characterId, reason, ({ character }) => {
-
+      const found = await mutateCharacterDetailFields(characterId, reason, ({ character }) => {
+        // A conflict caused by this write may close the host before the coordinator retries it.
+        if (!response) this.signal?.throwIfAborted()
         response = mutate(character)
       })
       if (!found) return characterNotFound(requestedId)
@@ -415,7 +412,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterInfo(id: string, fields: string[]): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -461,7 +458,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterLorebooks(id: string, count: number = 100, offset: number = 0): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -494,7 +491,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterLorebook(id: string, entryNames: string[]): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -535,7 +532,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async setCharacterInfo(id: string, data: any): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -575,12 +572,15 @@ export class CharacterHandler extends MCPToolHandler {
       }
     }
 
-    return this.commitCharacterMutation(id, char.chaId, 'risu-set-character-info', (persisted) => {
+    let rename: { previous: string, detail: Omit<character, 'chats'> } | undefined
+    const response = await this.commitCharacterMutation(id, char.chaId, 'risu-set-character-info', (persisted) => {
+      const previous = persisted.name
       const persistedRecord = persisted as unknown as Record<string, unknown>
       for (const [field, value] of Object.entries(data)) {
         const realField = fieldRemap[field as keyof typeof fieldRemap]
         persistedRecord[realField] = value
       }
+      if (persisted.name !== previous) rename = { previous, detail: persisted }
       return [
         {
           type: 'text',
@@ -588,6 +588,14 @@ export class CharacterHandler extends MCPToolHandler {
         },
       ]
     })
+    // The field writer updates resident details. A catalog stub also exposes the name for lookup.
+    if (rename) {
+      const live = DBState.db.characters.find(candidate => candidate.chaId === char.chaId)
+      if (live && isWorkingSetCharacterStub(live) && live.name === rename.previous) {
+        patchCatalogCharacterField(live, rename.detail, 'name')
+      }
+    }
+    return response
   }
 
   async setCharacterLorebook(
@@ -598,7 +606,7 @@ export class CharacterHandler extends MCPToolHandler {
     newName?: string,
     alwaysActive?: boolean
   ): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -666,7 +674,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async deleteCharacterLorebook(id: string, name: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -715,7 +723,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterRegexScripts(id: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -755,7 +763,7 @@ export class CharacterHandler extends MCPToolHandler {
     flag?: string,
     ableFlag?: boolean
   ): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -820,7 +828,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async deleteCharacterRegexScripts(id: string, name: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -870,7 +878,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterAdditionalAssets(id: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -896,7 +904,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async deleteCharacterAdditionalAssets(id: string, assetName: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -946,7 +954,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async getCharacterLuaScript(id: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
@@ -976,7 +984,7 @@ export class CharacterHandler extends MCPToolHandler {
   }
 
   async setCharacterLuaScript(id: string, code: string): Promise<RPCToolCallContent[]> {
-    const char = await getCharacter(id)
+    const char = await getCharacter(id, this.target?.characterId)
     if (!char) {
       return [
         {
