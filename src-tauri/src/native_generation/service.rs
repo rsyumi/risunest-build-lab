@@ -167,7 +167,7 @@ impl CapturedPlan {
         let settings = CapturedSettings::for_target(snapshot, target, records)?;
         let format = if matches!(settings, CapturedSettings::Ollama(_)) {
             let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                .map_err(super::inputs::budget_error)?;
             super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
         } else { None };
         Ok((settings, format))
@@ -321,18 +321,6 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
     sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
 }
 
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
-}
-
 /// The stored schema texts a request can render, by what renders them.
 struct SchemaSources { extract: bool, interface: bool, claude: bool }
 
@@ -466,10 +454,12 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
+    // here, so a tokenizer that runs in the page does not count them either.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
+    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?
@@ -506,7 +496,7 @@ pub(crate) fn history_window_row(
             empty = Text::from_str("", &budget).map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
             &empty
         };
-        counter.evaluate(text, &budget, true).map(u64::from).map_err(|error| match error {
+        counter.evaluate(text, &budget).map(u64::from).map_err(|error| match error {
             GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
             GenerationCountError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.into_owned()),
             GenerationCountError::Stage(_) => PreparationError::Invalid("history-window-tokenizer".into()),
@@ -526,7 +516,7 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
             hosted_seen = true;
             if index != 0 {
                 let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                    .map_err(super::inputs::budget_error)?;
                 super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
                     .map_err(|_| super::inputs::unsupported("requestBuild"))?;
             }
@@ -650,6 +640,22 @@ pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllam
     let config = captured.ready(&OwnerHost::new("synthetic").unwrap());
     let limits = owner::OwnerLimits::production();
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)
+}
+
+// Runs the request triggers a prepared send waits for, as the owner does before the request.
+#[cfg(test)]
+pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut PreparedOllamaTurn) -> PreparationSnapshot {
+    let Some(mut messages) = prepared.before_request.take() else { return snapshot };
+    let context = super::ollama_transport::TransportContext::new(super::prepare::PREPARATION_LIMITS, super::ollama_decode::Cancellation::new()).unwrap();
+    let mut previous = None;
+    let edited = futures::executor::block_on(async {
+        let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
+        let rules = super::request_triggers::Rules::capture(&snapshot, Default::default(), &context.budget).ok()?;
+        edit.finish(rules, false).await.ok()
+    });
+    let Some((messages, _)) = edited else { panic!("the request triggers failed") };
+    super::ollama_transport::format_messages(prepared, Some(messages), &context.budget).unwrap();
+    snapshot
 }
 
 // Runs preparation under its gate; `ready` publishes the result while the gate is still held. Its send-effect and
@@ -987,7 +993,7 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     })).await?;
     let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
     let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = prepare_started_ollama(session, host, access, embedding, plugins).await;
+    let result = Box::pin(prepare_started_ollama(session, host, access, embedding, plugins)).await;
     if result.is_ok() { abandonment.armed = false; }
     result
 }
@@ -1024,18 +1030,20 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
-    // A module's output batch visits the card's first-effect Lua scripts too.
-    let output_search = (card_search && super::lua_admission::has_output_trigger(card))
+    let card_lua = super::lua_admission::interactions(card, Default::default(), &[]);
+    let card_search = card_lua.similarity || card_lua.dynamic_low_level;
+    // A module's output batch or triggers can reach the card's scripts too.
+    let output_search = card_search
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
             let low_level = super::inputs::truth(&module["lowLevelAccess"]);
-            (card_search || low_level) && super::inputs::array(&module["trigger"]).iter()
+            low_level && super::inputs::array(&module["trigger"]).iter()
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
-                    && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
+                    && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
         });
+    let trigger_search = super::trigger_similarity::may_search(&snapshot, embedded);
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
+        || snapshot.has_additional_text() || output_search || trigger_search {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -1056,15 +1064,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
-            // Preparation already selected the effective scripts. Keep the embedding port for output
-            // and reuse the preparation cache when either stage also runs a similarity search.
-            let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
-            let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
+            // Preparation already selected the effective scripts. Keep the embedding port for output when either stage
+            // also runs a similarity search. A script enabled during the request can still bring one, so the reply
+            // always has the cache, which opens nothing before a search.
+            let output_search = output_search || trigger_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
+            let cache = match cache { Some(cache) => cache, None => access.memory_cache()? };
             let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
-            if output_search {
-                if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }
-            }
+            if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(Some(cache), embedding.filter(|_| output_search)); }
             Ok(result)
         }
     }

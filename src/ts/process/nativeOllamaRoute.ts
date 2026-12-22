@@ -21,8 +21,9 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { captureNativeHost, capturePreparingProviders, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
+import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
 
@@ -98,6 +99,7 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
+    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return unsupportedMessage(category, field ?? null, 'preparation')
@@ -282,7 +284,7 @@ function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOll
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; continuedIndex?: number; chatOutputSampled: boolean; resendChat?: boolean;
         ownsEmptyChoices?: () => Promise<boolean>; viewRow?: Message | null;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket; messageId?: string; data: string };
         speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
     | { completed: false; error: string; errorResponse: boolean; generationInfo?: MessageGenerationInfo }
@@ -309,6 +311,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let servePageCalls = false
     let providerPins: ReturnType<typeof pinNativeProviders>
     let shownToolAlerts = 0
+    let shownRedraws = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -466,6 +469,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         return current
     }
+    // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
+    const showRedraws = () => {
+        const redraw = status?.redraw
+        if (!redraw || redraw.count <= shownRedraws || !hasAuthority()) return
+        const unseen = redraw.rows.slice(shownRedraws - redraw.count)
+        shownRedraws = redraw.count
+        applyScriptRedraws(unseen)
+    }
     const readStatus = async () => {
         assertAuthority()
         if (signal?.aborted || (cancelReason && !cancellation)) abort()
@@ -526,9 +537,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     // A streamed Continue retains an imported ID that can occur earlier in the conversation.
     const readOutput = async ({ messageId, continuedMessageId, imageView }: NativeGenerationStatus) => {
         const replaced = messageId === continuedMessageId
-        const output = await store.readConversationWindow(replaced ? { ...target, limit: 1 }
-            : { ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                ...(imageView && { anchorOccurrence: 'last' as const }) })
+        const output = await store.readConversationWindow({ ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+            ...((replaced || imageView) && { anchorOccurrence: 'last' as const }) })
         const row = output?.value.messages.find(row => row.chatId === messageId)
         return { row, continuedIndex: replaced && row ? output?.value.startIndex : undefined }
     }
@@ -631,8 +641,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            // Native has no port for a view that reaches no plugin, which ends its host at once.
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -761,6 +771,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
         await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
+        showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -791,6 +802,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
+                showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
@@ -805,6 +817,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         assertAuthority()
         const settlement = await settle(status)
+        showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
@@ -819,6 +832,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             && status.output === 'committed' && speech?.some(item => !item.streamed)) {
             await options.speakBufferedOutput?.(speech)
         }
+        // Without a reply, TS ends a send whose output trigger removed the last message in silence.
+        if (status.phase === 'stale' && status.output === 'emptyChoices') return { completed: false }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         const info = status.phase === 'failed' ? status.errorInfo : undefined
         if (!signal?.aborted && (status.phase === 'stale'
@@ -857,11 +872,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const presented = primary && !status.resendChat && !status.followUp ? primary : undefined
         if (presented && !status.emotionPending) return { completed: true, ...presented, chatOutputSampled: false }
         const { row, continuedIndex } = await readOutput(status)
+        // The next Continue takes the last message, which an output trigger may have added after the reply.
+        const tail = status.followUp && (await store.readConversationWindow({ ...target, limit: 1 }))?.value.messages[0]
         return { completed: true, message: presented?.message ?? row?.data ?? '', messageId: row?.chatId, continuedIndex,
             chatOutputSampled: !primary && chatOutputSampled,
             ...(status.emotionPending && { viewRow: row }),
             ...(status.resendChat && { resendChat: true }),
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket, messageId: tail?.chatId, data: tail?.data ?? '' } }),
             ...(!primary && speech && { speech }) }
     } catch (error) {
         if (ticket && (!status || !terminal(status))) {

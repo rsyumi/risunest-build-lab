@@ -89,7 +89,7 @@ pub(super) fn entries(modules: &SelectedModules, registered: Option<&[String]>, 
     let mut entries: Vec<Entry> = Vec::new();
     for module in modules.records() {
         budget.work(1)?;
-        // `getModuleMcps`: a truthy `v.mcp?.url`. The module admission refuses a truthy URL that is not text.
+        // `getModuleMcps`: a truthy `v.mcp?.url`. A stored URL that is not text names no server.
         let Some(mcp) = module.get(b"mcp", budget)? else { continue };
         let Some(Value::Text(url)) = mcp.get(b"url", budget)? else { continue };
         if url.len_units() == 0 { continue; }

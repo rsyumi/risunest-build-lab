@@ -162,6 +162,11 @@ export async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }
             case 'error':
                 alertError(call.msg as string)
                 return '{"ok":true}'
+            case 'speak': {
+                const { sayTTS } = await import('./tts')
+                await sayTTS(null, call.msg as string)
+                return '{"ok":true}'
+            }
             case 'input': return replacerAnswer(await alertInput(call.msg as string))
             case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
             case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
@@ -413,6 +418,19 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
+/** Stores an image a model answered with, which the reply names as `key`. */
+async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal): Promise<string> {
+    try {
+        const { writeInlayImage } = await import('./files/inlays')
+        signal.throwIfAborted()
+        await writeInlayImage(new Image(), { id: call.key, data: Buffer.from(call.data, 'base64') })
+        return '{"ok":true}'
+    } catch (error) {
+        signal.throwIfAborted()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
 async function adoptInlay(ticket: NativeGenerationTicket | undefined, signal: AbortSignal): Promise<string> {
     if (!ticket) throw new Error('Unexpected native inlay publication')
     const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
@@ -442,6 +460,7 @@ export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | Image
     if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
     if (call.kind === 'luaAvatar') return runLuaAvatar(call, signal, options)
     if (isMediaRead(call)) return runMediaRead(call, signal)
+    if (call.kind === 'storeInlay') return storeInlay(call, signal)
     if (call.kind === 'embed') return runEmbeddingCall(call, signal)
     if (call.kind === 'localSummary') throw new Error('Unexpected summary on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal, options, holding)

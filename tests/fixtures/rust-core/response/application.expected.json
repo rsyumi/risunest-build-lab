@@ -1,21 +1,21 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
-  "fixtureSha256": "00fb8cd56fd945cd8732b420d4aa9de8fffb8cb94ebf1491147f298da7989c5a",
+  "fixtureSha256": "50b4e8cce2ac5d3509bbb57f0ef6368c68bf12905985b950bf1efe8720b2b76e",
   "tsSourceSha256": {
-    "src/ts/characters.ts": "0b467fdd4a8fbc82b826d751133c413eaa5febcdb13f876f69908a08559205c8",
+    "src/ts/characters.ts": "02236c7ea8292ed8646efeb7b0264f51eb54e6b59dc2e4ddea75ee37374f7171",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
-    "src/ts/process/index.svelte.ts": "62f47ffa2bf058d246b86fd9aa18746ee28c69806f7c6ec82a1f66231fcebb07",
-    "src/ts/process/scripts.ts": "02c2bb9bad71362ea055f199da5bec3c7da1bca189dcad5fa92b75f5ade7e205",
-    "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
+    "src/ts/process/index.svelte.ts": "ab0ce3e2ecb3fa265ee366cc15bfd54e898651c907fa71350ebf999739e385b4",
+    "src/ts/process/scripts.ts": "b452455803f60809f3c0090d22025a78854a4b25c5f9098376ce00cf5c4382a5",
+    "src/ts/process/currentChatParserPass.ts": "cf5581341a145538fe093a68b21fcb28545a4ae76dbc9c6b7cb29d3a6f69e148",
     "src/ts/process/inlayScreen.ts": "4003ffc532ceff0a4b96ddb7fc06ab20bec1640fb750dc8b357806741f5a6827",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
-    "src/ts/process/generationConversationOperation.ts": "374f37efd32033aed9b0f67285988d83cd2646ce612b593fbcb35286b892f07a",
+    "src/ts/process/generationConversationOperation.ts": "dd1261a5a4244d5faf598e2cb0d8d7e6b5fee341b64753ce866c31e9f5191c0d",
     "src/ts/responseVariants.ts": "1a96cb31fb5f7b7bd33cfa9c37f934621732452c72f62252de614c6062472ece",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/parser/parser.svelte.ts": "92625760fc504cda4fa5aaa725125945f14321c1676e46b83d82738c8b0ecd7b",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
+    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
     "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437"
   },
   "node": "v24.12.0",
@@ -9552,7 +9552,7 @@
       }
     },
     {
-      "id": "decline-output-trigger",
+      "id": "output-trigger",
       "result": {
         "entry": {
           "response": {
@@ -9733,7 +9733,7 @@
       }
     },
     {
-      "id": "decline-chat-output",
+      "id": "chat-output-listener",
       "result": {
         "entry": {
           "response": {
@@ -10242,6 +10242,368 @@
               "output": "No stop yet. Second part!"
             }
           ]
+        },
+        "hooks": [],
+        "listenerCalls": 0,
+        "emotions": null,
+        "send": {
+          "returned": true
+        },
+        "alerts": [],
+        "requests": 1
+      }
+    },
+    {
+      "id": "stream-inject",
+      "result": {
+        "entry": {
+          "response": {
+            "type": "streaming"
+          },
+          "continue": false,
+          "generationId": "00000000-0000-4000-8000-000000000001",
+          "saying": "character",
+          "generationInfo": {
+            "model": "Ollama Local synthetic-model",
+            "generationId": "00000000-0000-4000-8000-000000000001",
+            "inputTokens": 71,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTiming": {
+              "stage1": 0,
+              "stage2": 0,
+              "stage3": 0,
+              "stage4": 0
+            }
+          },
+          "promptInfo": {},
+          "character": {
+            "chaId": "character",
+            "name": "Synthetic character",
+            "type": "character",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "emotionImages": [],
+            "inlayViewScreen": null,
+            "viewScreen": "none",
+            "customscript": [
+              {
+                "comment": "",
+                "in": "secret",
+                "out": "@@inject",
+                "type": "editoutput"
+              },
+              {
+                "comment": "",
+                "in": "END$",
+                "out": "[{{lastmessage}}]",
+                "type": "editoutput"
+              }
+            ],
+            "triggerscript": []
+          },
+          "presetRegex": [],
+          "settings": {
+            "removeIncompleteResponse": false,
+            "ttsAutoSpeech": false
+          },
+          "plugins": {
+            "editoutput": 0,
+            "chatOutput": 0
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "exit": {
+          "application": {
+            "result": "A secret word. END",
+            "emoChanged": false,
+            "resendChat": false
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "A  word. [A secret word. END]",
+                "saying": "character",
+                "time": 1767225600000,
+                "generationInfo": {
+                  "model": "Ollama Local synthetic-model",
+                  "generationId": "00000000-0000-4000-8000-000000000001",
+                  "inputTokens": 71,
+                  "outputTokens": 64,
+                  "maxContext": 4000,
+                  "stageTiming": {
+                    "stage1": 0,
+                    "stage2": 0,
+                    "stage3": 0,
+                    "stage4": 0
+                  }
+                },
+                "promptInfo": {},
+                "chatId": "00000000-0000-4000-8000-000000000001"
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "stream": {
+          "raw": [
+            "A sec",
+            "A secret word",
+            "A secret word. END"
+          ],
+          "published": [
+            {
+              "index": 3,
+              "output": "A sec"
+            },
+            {
+              "index": 3,
+              "output": "A  word"
+            },
+            {
+              "index": 3,
+              "output": "A  word. [A secret word. END]"
+            }
+          ]
+        },
+        "hooks": [],
+        "listenerCalls": 0,
+        "emotions": null,
+        "send": {
+          "returned": true
+        },
+        "alerts": [],
+        "requests": 1
+      }
+    },
+    {
+      "id": "continue-inject-read",
+      "result": {
+        "entry": {
+          "response": {
+            "type": "success",
+            "result": "secret word. END",
+            "model": "ollama-hosted"
+          },
+          "continue": true,
+          "generationId": "00000000-0000-4000-8000-000000000001",
+          "saying": "character",
+          "generationInfo": {
+            "model": "Ollama Local synthetic-model",
+            "generationId": "00000000-0000-4000-8000-000000000001",
+            "inputTokens": 76,
+            "outputTokens": 64,
+            "maxContext": 4000,
+            "stageTiming": {
+              "stage1": 0,
+              "stage2": 0,
+              "stage3": 0,
+              "stage4": 0
+            }
+          },
+          "promptInfo": {},
+          "character": {
+            "chaId": "character",
+            "name": "Synthetic character",
+            "type": "character",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "emotionImages": [],
+            "inlayViewScreen": null,
+            "viewScreen": "none",
+            "customscript": [
+              {
+                "comment": "",
+                "in": "secret",
+                "out": "@@inject",
+                "type": "editoutput"
+              },
+              {
+                "comment": "",
+                "in": "^(Before.*)END$",
+                "out": "$1[{{lastmessage}}]",
+                "type": "editoutput"
+              }
+            ],
+            "triggerscript": []
+          },
+          "presetRegex": [],
+          "settings": {
+            "removeIncompleteResponse": false,
+            "ttsAutoSpeech": false
+          },
+          "plugins": {
+            "editoutput": 0,
+            "chatOutput": 0
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "Before: ",
+                "chatId": "continue-base",
+                "saying": "character",
+                "time": 100
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
+        },
+        "exit": {
+          "application": {
+            "result": "Before:  word. [Before: secret word. END]",
+            "emoChanged": false,
+            "resendChat": false
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              },
+              {
+                "role": "char",
+                "data": "Before:  word. [Before: secret word. END]",
+                "chatId": "00000000-0000-4000-8000-000000000001",
+                "saying": "character",
+                "time": 1767225600000,
+                "generationInfo": {
+                  "model": "Ollama Local synthetic-model",
+                  "generationId": "00000000-0000-4000-8000-000000000001",
+                  "inputTokens": 76,
+                  "outputTokens": 64,
+                  "maxContext": 4000,
+                  "stageTiming": {
+                    "stage1": 0,
+                    "stage2": 0,
+                    "stage3": 0,
+                    "stage4": 0
+                  }
+                },
+                "promptInfo": {}
+              }
+            ],
+            "lastMemory": "NewChat"
+          }
         },
         "hooks": [],
         "listenerCalls": 0,
