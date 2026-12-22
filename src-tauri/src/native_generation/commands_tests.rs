@@ -1164,12 +1164,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, false, false, None, true),
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
-        (vec![remote.as_str()], 4, false, false, None, true),
+        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, None, false),
+        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
         (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();

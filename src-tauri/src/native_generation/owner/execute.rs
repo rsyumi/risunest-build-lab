@@ -862,11 +862,8 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             if matches!(&committed, TerminalDecision::Normal { .. }) && !lifecycle.cancel.is_cancelled() {
                 execution.emotion_view = sink.emotion_view.take();
             }
-            match &stream {
-                Some(closing) => save_closing(&access, &owner, &lifecycle.id, closing).await,
-                None => if let Some((output, choices)) = offer.unsaved_reply() {
-                    save_reply(&access, &owner, &lifecycle.id, output, None, Some(choices)).await;
-                }
+            if let Some((output, choices)) = offer.unsaved_reply() {
+                save_reply(&access, &owner, &lifecycle.id, output, sink.tool_graph(), stream.is_none().then_some(choices)).await;
             }
             lifecycle.defer(Pending::Offer { offer, committed, uncommitted, stream });
             execution.diagnostic = diagnostic;

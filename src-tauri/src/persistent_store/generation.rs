@@ -1632,6 +1632,10 @@ fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<J
 fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Record) -> StoreResult<()> {
     let mut stored = next.clone();
     let ended = stored.phase.terminal() && stored.attempt.is_none();
+    // A stored reply replaces the text saved while its write was held up, and later writes only extend it.
+    let replaced = stored.checkpoint != 0 && stored.attempt.is_none() && journal.records.get(&sequence).is_some_and(|previous|
+        previous.committed_revision != stored.committed_revision && previous.attempt.as_ref().is_some_and(|attempt|
+            matches!(attempt.kind, AttemptKind::Output { .. } | AttemptKind::Listener { .. })));
     if ended {
         if let Some(Preparation { normalization: Normalization::Pending { assignments }, .. }) = &mut stored.preparation {
             *assignments = None;
@@ -1642,7 +1646,7 @@ fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Re
     journal.prune_except(Some(sequence));
     // The journal validates first, so a refused write deletes nothing.
     write_journal(tx, journal)?;
-    if ended {
+    if ended || replaced {
         tx.execute("DELETE FROM device_settings WHERE key=?1", [format!("{STREAM_PARTIAL_PREFIX}{}:{sequence}", journal.epoch)])?;
     }
     Ok(())
@@ -4312,7 +4316,8 @@ impl PersistentStore {
     /// reply adds its role and response variants.
     pub(crate) fn generation_save_reply(&mut self, owner: &Owner, lifecycle_id: &str, output: &ClosingOutput,
         variables: Option<&PreparedVariablePlan>, choices: Option<(MessageRole, &[String])>) -> StoreResult<bool> {
-        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
+        // No periodic save of the same reply is newer.
+        let partial = StreamPartial { sequence: u64::MAX, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
             prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None,
             choices: choices.map(|(role, variants)| SavedChoices { role, variants: Cow::Borrowed(variants) }) };
         self.generation_store_partial(owner, lifecycle_id, partial, variables, None, true)

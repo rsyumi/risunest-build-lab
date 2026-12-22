@@ -42,8 +42,6 @@ pub struct Projected {
     sampling: SamplingSettings,
     system_content: Option<Text>,
     system_role: Option<Role>,
-    /// Whether an additional parameter declares functions of a stock model, whose calls the app never offered.
-    pub declares_functions: bool,
 }
 
 impl Projected {
@@ -146,9 +144,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let key = if custom { empty()? } else { stored::text(stored::named(google, "accessToken"), budget)?.unwrap_or(empty()?) };
         (key, empty()?, empty()?, None)
     };
-    let additional_params = reader.additional_parameters(&model)?;
-    let declares_functions = !reverse && !custom && declares_functions(&additional_params, budget)?;
-    Ok(Projected {
+    let projected = Projected {
         vertex,
         descriptor,
         attempts: AttemptRule {
@@ -165,7 +161,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
             anti_server_overloads,
             simplified_tool_use: reader.flag("simplifiedToolUse"),
             stream_gemini_thoughts: reader.flag("streamGeminiThoughts"),
-            additional_params,
+            additional_params: reader.additional_parameters(&model)?,
         },
         label,
         key,
@@ -175,6 +171,9 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         sampling: reader.sampling_settings()?,
         system_content: reader.optional_text("systemContentReplacement")?,
         system_role: reader.role("systemRoleReplacement")?,
-        declares_functions,
-    })
+    };
+    if !reverse && !custom && declares_functions(&projected.settings.additional_params, budget)? {
+        return Err(BuildError::Unsupported("tools"));
+    }
+    Ok(projected)
 }
