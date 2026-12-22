@@ -481,11 +481,10 @@ pub(crate) fn count_generation_text(encoding: Encoding, text: &str) -> Result<u3
     count_tiktoken(encoding, text)
 }
 
-// The batch limits bound the command's messages, and the page counts a text the command declines. A send counts its own
-// texts in this process only, at any length.
+// The batch limits bound the command's messages. A send counts its own texts in this process, at any length.
 fn count_tiktoken(encoding: Encoding, text: &str) -> Result<u32, NativeTokenizerError> {
-    encoding.count_in_pieces(text).map(|count| count as u32)
-        .map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))
+    encoding.check(text).map_err(|special| refused(0, Refusal::DisallowedSpecial(special)))?;
+    Ok(encoding.count(text).map_err(|refusal| refused(0, refusal))? as u32)
 }
 
 #[derive(Clone)]
@@ -509,14 +508,6 @@ impl From<StageError> for GenerationCountError {
 
 impl From<risunest_ir::Error> for GenerationCountError {
     fn from(error: risunest_ir::Error) -> Self { Self::Stage(error.into()) }
-}
-
-fn model_error(error: StageError) -> GenerationCountError {
-    match error {
-        StageError::Invalid(_) => GenerationCountError::Tokenizer("tokenizer_failed".into()),
-        StageError::Unsupported(name) => GenerationCountError::Tokenizer(name.replace('-', "_")),
-        error => GenerationCountError::Stage(error),
-    }
 }
 
 fn tiktoken_input(text: &Text) -> Cow<'_, str> {
@@ -557,8 +548,7 @@ impl GenerationCounter {
                 let input = tiktoken_input(text);
                 count_tiktoken(*encoding, &input).map_err(|error| Tokenizer(error.code))
             }
-            Self::Model(model) => model.count_in_pieces(text, budget).map(|count| count as u32).map_err(model_error),
-            Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
+            Self::Model(_) | Self::Page(_) => self.model_ids(text, budget).map(|ids| ids.len() as u32),
         }
     }
 
@@ -567,12 +557,16 @@ impl GenerationCounter {
     }
 
     pub(crate) fn model_ids(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, GenerationCountError> {
-        use GenerationCountError::Tokenizer;
+        use GenerationCountError::{Stage, Tokenizer};
         match self {
             Self::PluginMissing => Ok(vec![0]),
             Self::Tiktoken(encoding) => encoding.encode(&tiktoken_input(text))
                 .map_err(|refusal| Tokenizer(refused(0, refusal).code)),
-            Self::Model(model) => model.encode(text, budget).map_err(model_error),
+            Self::Model(model) => model.encode(text, budget).map_err(|error| match error {
+                StageError::Invalid(_) => Tokenizer("tokenizer_failed".into()),
+                StageError::Unsupported(name) => Tokenizer(name.replace('-', "_")),
+                error => Stage(error),
+            }),
             Self::Page(model) => page_model::token_ids_blocking(model, text, budget),
         }
     }
@@ -791,24 +785,6 @@ pub(crate) mod tests {
             assert!(count >= words, "{id:?}");
             // `strong_ban_ids` reads its IDs here too, but for hundreds of variants of its text.
             assert_eq!(counter.model_ids(&text, &budget).unwrap().len(), count, "{id:?}");
-        }
-    }
-
-    // Token IDs go into a request, so a run past the encoder's bound has none. A count takes the run in pieces; Claude's
-    // is the one of TS.
-    #[test]
-    fn a_long_run_is_counted_but_has_no_ids() {
-        let budget = Budget::new(MODEL_LIMITS, Arc::default()).unwrap();
-        for (id, text, count) in [
-            (TokenizerId::Cl100kBase, format!("{}x", " ".repeat(900_001)), 7_033),
-            (TokenizerId::Claude, "a".repeat(150_000), 9_375),
-        ] {
-            let text = Text::from_str(&text, &budget).unwrap();
-            let counter = generation_counter_from_public_assets(id).unwrap();
-            assert_eq!(counter.evaluate(&text, &budget).unwrap(), count, "{id:?}");
-            for ids in [counter.model_ids(&text, &budget), counter.strong_ban_ids(&text, &budget)] {
-                assert!(matches!(&ids, Err(GenerationCountError::Tokenizer(code)) if code == "tokenizer_regex_limit"), "{id:?}: {ids:?}");
-            }
         }
     }
 

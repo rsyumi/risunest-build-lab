@@ -19,6 +19,9 @@ use risunest_providers::embeddings::Failure;
 use std::{borrow::Cow, mem::size_of, sync::{Arc, OnceLock, atomic::{AtomicBool, AtomicU8}}, time::Duration};
 use tokio::{sync::Semaphore, task::JoinHandle, time::Instant};
 
+mod summary_batch;
+use summary_batch::SummaryBatch;
+
 fn operation_slots() -> Arc<Semaphore> {
     static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone()
@@ -409,11 +412,27 @@ impl Completion {
     }
 }
 
+/// Ends once the page that started the send is gone, which can happen before owner registration or while the provider has
+/// yet to answer.
+async fn page_closed(page: Option<(aux_request::BanUpdates, Arc<AtomicBool>)>) {
+    let Some((mut updates, reset)) = page else { return std::future::pending().await };
+    let closed = async { while updates.changed().await.is_ok() {} };
+    tokio::pin!(closed);
+    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
+    std::future::poll_fn(|cx| {
+        if reset.load(std::sync::atomic::Ordering::Acquire) { std::task::Poll::Ready(()) }
+        else { std::future::Future::poll(closed.as_mut(), cx) }
+    }).await
+}
+
+/// A summary enabled after reservation must not wait on a main-only pump.
+fn serves_summaries(snapshot: &PreparationSnapshot, preview: bool) -> bool {
+    snapshot.host.as_ref().is_some_and(|host| host.page_calls || host.has_edit_process() || (preview && host.needs_aux_exchange()))
+}
+
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, schema: Option<&mut RequestSchema>, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, v3_queued: Option<(usize, &mut HypaQueue)>, plugin_port: Option<&HostPort>, host: Option<&OwnerHost>,
     page_lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
-    #[cfg(test)]
-    if let Some(url) = host.and_then(|host| host.openai_test_url.as_deref()) { config.plan.set_openai_test_url(url); }
     let port_bytes = if plugin_port.is_some() { http::arc_bytes::<HostPort>()? } else { 0 };
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
@@ -423,16 +442,8 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let page = host.and_then(|host| host.ban_updates.as_ref());
     let reset = || page.is_some_and(|(_, reset)| reset.load(std::sync::atomic::Ordering::Acquire));
     let updates = page.map(|(receiver, _)| receiver);
-    // A page can disappear before owner registration or while the provider has yet to answer.
-    let closed = async {
-        let Some(mut receiver) = updates.cloned() else { return std::future::pending::<()>().await };
-        while receiver.changed().await.is_ok() {}
-    };
-    tokio::pin!(closed);
-    // The supervisor closes the channel to wake a stalled call. Check the flag before polling a faster retry.
-    let mut page_closed = std::future::poll_fn(|cx| {
-        if reset() { std::task::Poll::Ready(()) } else { std::future::Future::poll(closed.as_mut(), cx) }
-    });
+    let page_closed = page_closed(page.cloned());
+    tokio::pin!(page_closed);
     let hypa_v3 = v3_queued.is_some();
     if let (Some(rate), Some((queued, queue))) = (config.rate.as_mut(), v3_queued) {
         tokio::select! { biased;
@@ -699,6 +710,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let mut context = None;
     let mut hypa_queue = HypaQueue::default();
     let mut embedding_rate = None;
+    let mut summaries: Option<SummaryBatch> = None;
     // Subrequests render before the preparation writes have been collected into a record plan.
     let mut renamed = None;
     let mut abandonment = Abandonment { operation: resources.operation.clone(), armed: true };
@@ -749,6 +761,9 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
         }
         if !matches!(&progress, CoreYield::NeedsHost { core, .. } if core.queued_hypa_v3().is_some()) {
             hypa_queue.close();
+        }
+        if !matches!(&progress, CoreYield::NeedsHost { request: HostRequest::LlmNext, .. }) {
+            if let Some(batch) = summaries.take() { resources.memory = batch.close().await; }
         }
         match progress {
             CoreYield::Done(mut raw) => {
@@ -852,16 +867,39 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                             }
                         }
-                        let named = core.waiting_on_memory_http() || core.waiting_on_count();
+                        let memory = core.waiting_on_memory_http() && !core.waiting_on_trigger_search();
                         match executor.execute(request, stop).await.map_err(OwnerError::from) {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
                             Err(error) => {
                                 // The executor ended with its failed exchange, so the next request opens another.
                                 drop(executor);
-                                match if named { failed_memory_call(error, &resources.operation) } else { Err(error) } {
+                                match if memory { failed_memory_call(error, &resources.operation) } else { Err(error) } {
                                     Ok(reply) => work = Work::Resume { core, reply },
                                     Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                                 }
+                            }
+                        }
+                    }
+                    request @ (HostRequest::LlmBatch(_) | HostRequest::LlmNext) if resources.host.is_some()
+                        && core.waiting_on_hypa_v3_summary() && context.is_some() => {
+                        let (snapshot, names) = context.as_ref().unwrap();
+                        let batch = match (request, summaries.take()) {
+                            (HostRequest::LlmBatch(requests), _) => SummaryBatch::new(requests, core.request_view().writes, snapshot, &mut resources),
+                            (_, Some(batch)) => Ok(batch),
+                            _ => Err(StageError::Invalid("summary-batch".into()).into()),
+                        };
+                        let mut batch = match batch {
+                            Ok(batch) => batch,
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        };
+                        match batch.next(&mut resources, snapshot, names, renamed.as_deref(), &mut hypa_queue).await {
+                            Ok(reply) => {
+                                summaries = Some(batch);
+                                work = Work::Resume { core, reply };
+                            }
+                            Err(error) => {
+                                batch.close().await;
+                                return Completion::failed(error, FailureState::Core(core), resources);
                             }
                         }
                     }
@@ -871,10 +909,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref(), core.request_view()) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
-                            // A summary enabled after reservation must not wait on a main-only pump.
-                            resources.plugin_port.as_deref().filter(|_| snapshot.host.as_ref().is_some_and(|host| {
-                                host.page_calls || host.has_edit_process() || (resources.preview && host.needs_aux_exchange())
-                            }))
+                            resources.plugin_port.as_deref().filter(|_| serves_summaries(snapshot, resources.preview))
                         } else { None };
                         let v3_queued = core.waiting_on_hypa_v3_summary().then(|| core.queued_hypa_v3().unwrap_or_default());
                         let stop = resources.stop.as_ref().filter(|_| v3_queued.is_some() || resources.host.is_none());
@@ -995,8 +1030,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    // The machine ends with the name and keeps what it changed before.
-                    request => work = Work::Resume { core, reply: HostReply::Unsupported(prepare::unanswered_name(&request)) },
+                    request => return Completion::failed(prepare::unanswered(&request).into(), FailureState::Core(core), resources),
                 }
             }
         }

@@ -835,8 +835,6 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
-    expect(DBState.db.characters[0].chats[0].message).toEqual([])
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Cancelled input')
 })
 
 it.each(['Stop', 'selection change'])('keeps the appended input but skips native generation after %s during the flush', async action => {

@@ -87,8 +87,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::NovelAi(config) => config.set_test_origin(origin),
         CompatibleProvider::LegacyInstruct(config) => config.set_test_origin(origin),
         CompatibleProvider::Cohere(config) => config.set_test_origin(origin),
-        CompatibleProvider::Echo(_) | CompatibleProvider::Plugin(_) | CompatibleProvider::BlockedPlugin(_)
-            | CompatibleProvider::Unbuilt(_) => {}
+        CompatibleProvider::Echo(_) | CompatibleProvider::Plugin(_) | CompatibleProvider::BlockedPlugin(_) => {}
         CompatibleProvider::TextTemplate(_) => panic!("template requests need an owned URL"),
     }
 }
@@ -486,14 +485,14 @@ fn image_translation_refuses_media_the_page_does_not_hold_and_a_schema_that_is_n
     dynamic["schema"] = json!("interface Region {\n    {{char}}: string;\n}");
     let request = page_request("dynamic-schema", intent.target.expected_revision, "translate", &case["messages"], &dynamic);
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
-    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}));
     for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
         for options in [&options, &json!({"noMultiGen":true})] {
             let mut messages = case["messages"].clone();
             messages[0]["multimodals"][0]["base64"] = json!(url);
             let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, options);
             let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
-            assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"multimodals"}), "{url} {options}");
+            assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}), "{url} {options}");
         }
     }
     let mut messages = case["messages"].clone();
@@ -695,7 +694,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
-        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins"),
+        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "requestBuild"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
         ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({}), json!({}), ""),
@@ -899,8 +898,7 @@ fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_
     for (label, fixture, patch, defers) in [
         ("fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},"jsonSchemaEnabled":true,"jsonSchema":schema}), true),
         ("Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,"jsonSchema":schema}), true),
-        ("Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"answer","extractJson":"{{char}}"}), true),
-        ("Claude ignores the schema", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}), false),
+        ("Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}), true),
         ("disabled schema", &openai, json!({"jsonSchemaEnabled":false,"jsonSchema":schema}), false),
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true,"jsonSchema":r#"{"description":"{{char}}"}"#}), false),
         ("Claude without a key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":schema}), false),

@@ -212,14 +212,17 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     result.unwrap_or_else(Outcome::Request)
 }
 
-/// The definitions of the selected tools, as the request writes them. A preview calls none.
+/// The definitions of the selected tools, as the request writes them. A preview calls none, and an MCP server that wants
+/// a sign-in is left out rather than asked.
 async fn list_tools(selection: super::tool_entries::ToolSelection, mcp: McpOwner, port: Option<Arc<HostPort>>, context: &TransportContext)
     -> Result<Vec<ToolSpec>, Failure> {
     if selection.entries.is_empty() { return Ok(Vec::new()); }
     let port = port.map(|port| Arc::new(HostPort::clone(&port).with_mcp()));
-    let mut tools = Tools::for_preview(mcp, selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
-    let listed = tools.list(&context.budget).await.map_err(tool_driver::tools_failure)?;
-    Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect())
+    let mut tools = Tools::for_preview(mcp.without_login(), selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
+    match tools.list(&context.budget).await.map_err(tool_driver::tools_failure)? {
+        Ok(listed) => Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect()),
+        Err(message) => Err(Failure::Sdk { stage: Stage::Request, message }),
+    }
 }
 
 async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<PreparationSnapshot>, prepared: &mut PreparedOllamaTurn, config: &mut ReadyConfig,
@@ -312,7 +315,6 @@ async fn body(provider: &mut CompatibleProvider, mut messages: Vec<PromptMessage
         CompatibleProvider::Cohere(config) => config.preview(messages, budget)?,
         CompatibleProvider::Plugin(_) | CompatibleProvider::BlockedPlugin(_) =>
             return Ok(r#"{"error":"Plugin is not supported in preview mode"}"#.to_owned()),
-        CompatibleProvider::Unbuilt(target) => return Err(target.failure()),
     };
     text.as_unicode().map(str::to_owned).ok_or(Failure::Type { stage: Stage::Request, operation: "serialize-request" })
 }

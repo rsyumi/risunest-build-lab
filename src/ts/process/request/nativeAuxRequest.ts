@@ -19,7 +19,7 @@ import { getAdditionalParameters, type ModelModeExtended } from './shared'
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' | 'multiline' }>
 /** A stream the provider finished: its whole text. The text so far went to the progress channel, if there is one. */
 type Finished = Buffered | { type: 'streaming', result: string }
-type Reply = { unsupported: string } | { stale: true } | Finished | { type: 'fail', result: string, thrown: true }
+type Reply = { unsupported: string } | Finished | { type: 'fail', result: string, thrown: true }
 
 const requestModes: readonly ModelModeExtended[] = ['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx']
 
@@ -254,7 +254,7 @@ async function sendNativeAux(
             reply = await invoke<Reply>('native_generation_aux_request', { request, ...(progress && { progress }) })
             requestId = undefined
             if (cancelled) return aborted
-            if (tries === STALE_RETRIES || !('stale' in reply)) break
+            if (tries === STALE_RETRIES || !('unsupported' in reply) || reply.unsupported !== 'requestBuild') break
             // A save can land between reading the revision and reading the settings. Nothing was sent yet.
             const revision = await store.readRevision()
             if (cancelled) return aborted
@@ -262,7 +262,6 @@ async function sendNativeAux(
             pluginHost?.stop()
             request.expectedRevision = revision
         }
-        if ('stale' in reply) return { type: 'fail', result: language.risuSaveRevisionConflict }
         if ('unsupported' in reply) {
             if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
                 // A request past the size limits ends here instead of going out on the other route.

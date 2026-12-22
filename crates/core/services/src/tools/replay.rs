@@ -3,14 +3,14 @@
 //! with (as `JSON.stringify` wrote it) or threw, and the number of values it drew. A `route` case looks the name up as
 //! `mcp.ts` does over one selected entry. A thrown message the case marks as engine text matches up to the error name.
 //! A googlesearch or graphmem case runs its ops in order on one server, against the prompts, requests, stored values,
-//! searches and chat variable writes TypeScript made and what each op resolved with.
+//! embeddings and chat variable writes TypeScript made and what each op resolved with.
 
 use super::{not_found, Builtin, Call, Outcome, Run, Server};
-use crate::exchange::{HttpResponse, Machine, Need, Reply, ServiceError, Setting, Step, Transport};
+use crate::exchange::{EmbedInput, EmbedPurpose, HttpResponse, Machine, Need, Reply, ServiceError, Setting, Step, Transport};
 use crate::js::{lossy, units};
 use risunest_ir::provider::HttpMethod;
 use risunest_ir::rng::{Rng, Tape};
-use risunest_ir::{json, Budget, Error, Limits, Text, Value};
+use risunest_ir::{json, Budget, Error, Limits, OwnedVec, Text, Value};
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -344,26 +344,49 @@ const GRAPH: (&[u8], &[u8]) = (
     include_bytes!("../../../../../tests/fixtures/rust-core/services/tools/graphmem.expected.json"),
 );
 
-const GRAPH_CASES: usize = 94;
+const GRAPH_CASES: usize = 93;
 
-/// A text TypeScript embedded, which `converts` marks as possibly another value. The run searches with its text, the way
-/// a stored value reads (empty for null, an array or an object).
-fn embedded(value: &Value, b: &Budget) -> String {
-    value.stored_text(b).unwrap().map(|text| lossy(&units(&text))).unwrap_or_default()
-}
-
-/// The documents TypeScript held, each text once.
-fn embedded_documents(names: &Value, b: &Budget) -> Vec<String> {
-    let mut documents: Vec<String> = Vec::new();
-    for name in list(names) {
-        let name = embedded(name, b);
-        if !documents.contains(&name) { documents.push(name); }
+fn purpose_name(purpose: EmbedPurpose) -> &'static str {
+    match purpose {
+        EmbedPurpose::Document => "document",
+        EmbedPurpose::Query => "query",
     }
-    documents
 }
+
+/// The input of an embedding the run asked for, as JSON.
+fn sent_input(input: &EmbedInput, b: &Budget) -> String {
+    let value = match input {
+        EmbedInput::One(text) => Value::Text(text.copy(b).unwrap()),
+        EmbedInput::Batch(texts) => {
+            let mut items = OwnedVec::new(b).unwrap();
+            for text in texts { items.push(Value::Text(text.copy(b).unwrap())).unwrap(); }
+            Value::Array(items)
+        }
+    };
+    encoded(&value, b)
+}
+
+/// The input TypeScript passed to `getEmbeds`, as JSON. In a case marked `converts` it holds values that are not
+/// strings, which the run sends as text the way a stored value reads (empty for null, an array or an object).
+fn expected_input(purpose: &str, input: &Value, converts: bool, b: &Budget) -> String {
+    if !converts { return encoded(input, b); }
+    let text = |value: &Value| Value::Text(value.stored_text(b).unwrap().unwrap_or_else(|| Text::from_str("", b).unwrap()));
+    let value = if purpose == "document" {
+        let mut items = OwnedVec::new(b).unwrap();
+        for item in list(input) { items.push(text(item)).unwrap(); }
+        Value::Array(items)
+    } else {
+        text(input)
+    };
+    encoded(&value, b)
+}
+
+/// `count` vectors, as the harness's embeddings hold them.
+fn vectors(count: usize) -> Vec<Vec<f64>> { (0..count).map(|index| vec![0.25, -0.5, index as f64 / 8.0]).collect() }
 
 fn graph_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
     let mut server = Server::new(Builtin::GraphMem, Box::new(Tape::new(Vec::new())));
+    let converts = get(entry, "converts", b).is_some_and(Value::truthy);
     let ops = list(need(entry, "ops", b));
     let results = list(need(result, "ops", b));
     ensure!(ops.len() == results.len(), "{} ops, {} results", ops.len(), results.len());
@@ -373,10 +396,7 @@ fn graph_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
         let read = units(&text(need(expected, "read", b), b));
         if let Some(current) = &variable { ensure!(*current == read, "op {index}: the variable reads {} where the run left {}", lossy(&read), lossy(current)); }
         variable = Some(read);
-        let documents = embedded_documents(need(expected, "documents", b), b);
-        let failed = get(expected, "failed", b);
-        let mut searches = list(need(expected, "searches", b)).iter();
-        let mut asked_after_failure = false;
+        let mut embeds = list(need(expected, "embeds", b)).iter();
         let mut written: Option<Vec<u16>> = None;
         let outcome = drive(&mut server, op, b, |asked| match asked {
             Need::ReadChatVariable { key } => {
@@ -389,27 +409,22 @@ fn graph_case(entry: &Value, result: &Value, b: &Budget) -> Checked {
                 written = Some(units(&value));
                 Ok(Reply::Written)
             }
-            Need::Search { documents: ours, query } => {
-                let ours: Vec<_> = ours.iter().map(|text| lossy(&units(text))).collect();
-                ensure!(ours == documents, "op {index}: a search over {ours:?} where TypeScript held {documents:?}");
-                // TypeScript embeds the documents ahead of the first search, and the run with it.
-                if let Some(failed) = failed {
-                    ensure!(!std::mem::replace(&mut asked_after_failure, true), "op {index}: a search after a failed one");
-                    return Ok(Reply::SearchFailed(get(failed, "error", b).map(|message| text(message, b))));
-                }
-                let search = searches.next().ok_or_else(|| format!("op {index}: a search TypeScript did not make"))?;
-                let (ours, theirs) = (lossy(&units(&query)), embedded(need(search, "query", b), b));
-                ensure!(ours == theirs, "op {index}: a search for {ours} where TypeScript searched for {theirs}");
-                Ok(match (get(search, "ranked", b), get(search, "error", b)) {
-                    (Some(ranked), _) => Reply::Ranked(list(ranked).iter()
-                        .map(|name| Some(Text::from_str(&embedded(name, b), b).unwrap())).collect()),
-                    (None, Some(message)) => Reply::SearchFailed(Some(text(message, b))),
-                    (None, None) => Reply::SearchFailed(None),
+            Need::Embed { purpose, input } => {
+                let embed = embeds.next().ok_or_else(|| format!("op {index}: an embedding TypeScript did not ask for"))?;
+                let purpose = purpose_name(purpose);
+                ensure!(string(need(embed, "purpose", b)) == purpose, "op {index}: a {purpose} embedding where TypeScript asked for {}", string(need(embed, "purpose", b)));
+                let (ours, theirs) = (sent_input(&input, b), expected_input(purpose, need(embed, "input", b), converts, b));
+                ensure!(ours == theirs, "op {index}: embedding input {ours} where TypeScript passed {theirs}");
+                let ended = need(embed, "outcome", b);
+                Ok(match (get(ended, "vectors", b), get(ended, "error", b)) {
+                    (Some(count), _) => Reply::Embedded(vectors(number(count) as usize)),
+                    (None, Some(message)) => Reply::EmbedFailed(Some(text(message, b))),
+                    (None, None) => Reply::EmbedFailed(None),
                 })
             }
             other => Err(format!("op {index}: unexpected need {other:?}")),
         })?;
-        ensure!(searches.next().is_none(), "op {index}: TypeScript searched further");
+        ensure!(embeds.next().is_none(), "op {index}: TypeScript asked for more embeddings");
         let theirs = match need(expected, "written", b) { Value::Null => None, value => Some(units(&text(value, b))) };
         ensure!(written == theirs, "op {index}: wrote {:?} where TypeScript wrote {:?}", written.as_deref().map(lossy), theirs.as_deref().map(lossy));
         compare_outcome(outcome, op, need(expected, "outcome", b), b).map_err(|error| format!("op {index}: {error}"))?;
@@ -428,7 +443,7 @@ fn read_memory(arguments: &str, b: &Budget) -> Run {
     Run::new(Call::CallTool { name: Text::from_str("readMemory", b).unwrap(), arguments: Some(json::parse_json(arguments, b).unwrap()) })
 }
 
-// A read keeps the parsed entries while its search is out, charged to the budget until the run is dropped.
+// A read keeps the parsed entries while its batches are out, charged to the budget until the run is dropped.
 #[test]
 fn kept_entries_are_charged() {
     let b = budget();
@@ -439,7 +454,7 @@ fn kept_entries_are_charged() {
     let mut run = read_memory(r#"{"query":["a"]}"#, &b);
     assert!(matches!(run.start(&mut server, &b), Ok(Step::Need(Need::ReadChatVariable { .. }))));
     let step = run.resume(&mut server, Reply::ChatVariable(graph), &b);
-    assert!(matches!(&step, Ok(Step::Need(Need::Search { documents, .. })) if documents.len() == 120));
+    assert!(matches!(&step, Ok(Step::Need(Need::Embed { input: EmbedInput::Batch(names), .. })) if names.len() == 50));
     drop(step);
     let held = b.owned_bytes().saturating_sub(base);
     assert!(held >= 120_000, "{held} bytes held for 120 names of 1,000 bytes");
@@ -449,7 +464,8 @@ fn kept_entries_are_charged() {
 }
 
 // The loop over the query terms charges work where it sends nothing, so a long query with `search_depth` 0 ends at
-// the work limit.
+// the work limit. A depth TypeScript loops through without end (each depth after the first has nothing to search for)
+// ends after one embedding per term.
 #[test]
 fn query_term_loops_charge_work() {
     let b = budget();
@@ -457,7 +473,19 @@ fn query_term_loops_charge_work() {
     let mut server = Server::new(Builtin::GraphMem, Box::new(Tape::new(Vec::new())));
     let mut run = read_memory(&format!(r#"{{"query":[{terms}],"search_depth":0}}"#), &b);
     assert!(matches!(run.start(&mut server, &b), Ok(Step::Need(Need::ReadChatVariable { .. }))));
-    let entries = Text::from_str(r#"[{"name":"a"}]"#, &b).unwrap();
-    let ended = run.resume(&mut server, Reply::ChatVariable(entries), &limited(1 << 28, 100_000));
+    let entries = || Reply::ChatVariable(Text::from_str(r#"[{"name":"a"}]"#, &b).unwrap());
+    assert!(matches!(run.resume(&mut server, entries(), &b), Ok(Step::Need(Need::Embed { .. }))));
+    let ended = run.resume(&mut server, Reply::Embedded(vectors(1)), &limited(1 << 28, 100_000));
     assert_eq!(ended.err(), Some(ServiceError::Limit(Error::Limit("work"))));
+
+    let mut run = read_memory(r#"{"query":["a","b"],"search_depth":1e300}"#, &b);
+    assert!(matches!(run.start(&mut server, &b), Ok(Step::Need(Need::ReadChatVariable { .. }))));
+    let mut step = run.resume(&mut server, entries(), &b).unwrap();
+    let mut queries = 0;
+    while let Step::Need(Need::Embed { purpose, .. }) = step {
+        queries += usize::from(purpose == EmbedPurpose::Query);
+        step = run.resume(&mut server, Reply::Embedded(vectors(1)), &b).unwrap();
+    }
+    assert!(matches!(step, Step::Done(Outcome::Returned(_))));
+    assert_eq!(queries, 2);
 }

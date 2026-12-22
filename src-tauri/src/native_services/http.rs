@@ -188,8 +188,7 @@ pub(crate) fn response_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     headers.iter().map(|(name, value)| {
         let bytes = value.as_bytes();
         let decoded = match std::str::from_utf8(bytes) {
-            // A page `Headers` holds characters up to U+00FF. The plugin passes any other value one character per byte.
-            Ok(text) if name != "mcp-session-id" && text.chars().all(|character| character <= '\u{ff}') => text.to_owned(),
+            Ok(text) if name != "mcp-session-id" => text.to_owned(),
             _ => bytes.iter().copied().map(char::from).collect(),
         };
         (name.as_str().to_owned(), decoded)
@@ -466,17 +465,17 @@ mod tests {
     }
 
     #[test]
-    fn response_headers_hold_what_a_page_reads() {
+    fn response_headers_decode_utf8_and_keep_opaque_bytes() {
         use crate::native_services::tests::{Answer, Server};
         let server = Server::start(|_| Answer::Raw([
-            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg; name=\"café\"\r\nX-Tag: 한\r\n".as_bytes(),
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg; name=\"café 한글\"\r\n".as_bytes(),
             b"X-Tag: first\r\nX-Tag: opaque-\xff\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
         ].concat()));
         let (status, headers, body) = answered(&format!("http://127.0.0.1:{}/", server.port), 64).unwrap();
         assert_eq!((status, body), (200, b"ok".to_vec()));
-        assert!(headers.contains(&("content-type".to_owned(), "audio/mpeg; name=\"café\"".to_owned())), "{headers:?}");
+        assert!(headers.contains(&("content-type".to_owned(), "audio/mpeg; name=\"café 한글\"".to_owned())), "{headers:?}");
         let tags: Vec<_> = headers.iter().filter(|(name, _)| name == "x-tag").map(|(_, value)| value.as_str()).collect();
-        assert_eq!(tags, ["\u{ed}\u{95}\u{9c}", "first", "opaque-\u{ff}"]);
+        assert_eq!(tags, ["first", "opaque-\u{ff}"]);
     }
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {

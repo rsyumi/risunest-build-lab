@@ -179,7 +179,7 @@ for (const tokenizer of ['gemma', 'cohere']) {
 }
 write('accounting', accounting)
 
-// --- strong-ban: strongBan(data, bias) and its localStorage cache, where @ stands for the active tokenizer ---
+// --- strong-ban: strongBan(data, bias) and its localStorage cache ---
 const bans = []
 const ban = (id, data, fields = {}) => bans.push({ id, tokenizer: 'cl100k_base', data: str(data), bias: '{}', ...fields })
 ban('hello', 'Hello')
@@ -190,16 +190,12 @@ ban('final-sigma', 'ΟΔΟΣ')
 ban('titlecase', 'ǅungla')
 ban('astral-first', '🙂smile')
 ban('lone-surrogate', 'a\ud800b')
-ban('cache-hit', 'cached', { cache: '{"tokenizer":@,"tokens":[5,900,5]}', bias: '{"7":3,"900":1}' })
-ban('cache-hit-empty', 'cached', { cache: '{"tokenizer":@,"tokens":[]}', bias: '{"7":3}' })
-ban('cache-other-tokenizer', 'cached', { cache: '{"tokenizer":"synthetic","tokens":[5]}' })
-ban('cache-without-tokens', 'cached', { cache: '{"tokenizer":@}' })
-ban('cache-earlier-version', 'cached', { cache: '{"5":-100,"x":1}' })
+ban('cache-hit', 'cached', { cache: '{"5":-100,"x":1}' })
 ban('cache-empty', 'cached', { cache: '' })
 ban('cache-invalid', 'cached', { cache: 'not json' })
 ban('cache-number', 'cached', { cache: '7' })
 ban('empty-data', '')
-ban('empty-data-cached', '', { cache: '{"tokenizer":@,"tokens":[1]}' })
+ban('empty-data-cached', '', { cache: '{"1":-100}' })
 ban('special-token', '<|endoftext|>')
 ban('plugin-code-points', 'Hi', { tokenizer: 'plugin', reply: 'code-points' })
 ban('plugin-half-length-cached', 'Ab ', { tokenizer: 'plugin', reply: 'half-length', caching: true })
@@ -439,25 +435,6 @@ write('web-encode', [
     ...Object.entries(viterbi).map(([name, input]) => ({ id: `novellist:${name}`, tokenizer: 'novellist', input })),
     ...unicodeCases,
     ...limitCases,
-])
-
-// --- long-runs: the counts of a text around a run that the native encoders take only in pieces ---
-// One tokenizer for each pattern and normalizer. `letters` draws the run's characters from its alphabet.
-const longRuns = {
-    letters: { repeat: 'a', count: 150000 },
-    'mixed-letters': { letters: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', count: 150000 },
-    spaces: { repeat: ' ', count: 150000 },
-    lines: { repeat: '\n', count: 150000 },
-    punctuation: { repeat: '!', count: 150000 },
-    korean: { repeat: '가나다라마바사', count: 21500 },
-}
-const longRun = (tokenizer, name, run) => ({ id: `${tokenizer}:${name}`, tokenizer, before: 'Look:', run, after: 'end.' })
-write('long-runs', [
-    ...['claude', 'cohere', 'llama3', 'deepseek'].flatMap(tokenizer =>
-        Object.entries(longRuns).map(([name, run]) => longRun(tokenizer, name, run))),
-    // Runs whose length changes in the normalizer.
-    longRun('claude', 'ligatures', { repeat: 'ﬀ', count: 75000 }),
-    longRun('cohere', 'decomposed-letters', { repeat: 'e\u0301', count: 150000 }),
 ])
 
 // --- google-cloud: tokenizeGoogleCloud's countTokens requests, how it reads each answer, and its memo ---

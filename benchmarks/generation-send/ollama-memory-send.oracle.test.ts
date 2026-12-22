@@ -692,11 +692,15 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
                 // Summaries the row stores before the send stay first; the send appends its own.
                 const stored = before.hypaV3Data?.summaries.length ?? 0
                 if (stored) expect(saved.hypaV3Data?.summaries.slice(0, stored), entry.id).toEqual(before.hypaV3Data!.summaries)
+                // Several summaries cover one message each.
+                const several = entry.summaryCount > 1
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.text), entry.id)
-                    .toEqual(entry.summaryCount ? ['Synthetic summary A.'] : [])
+                    .toEqual(several ? entry.steps.slice(0, entry.summaryCount).map(step => step.content)
+                        : entry.summaryCount ? ['Synthetic summary A.'] : [])
                 expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.chatMemos), entry.id)
-                    .toEqual(entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
+                    .toEqual(several ? entry.summaryMemos!.map(memo => [memo])
+                        : entry.summaryCount ? [entry.summaryMemos ?? ['memory-message-1', 'memory-message-2']] : [])
                 if (main) expect(main.jsonMemory, entry.id).toEqual(memory(saved))
             } else {
                 // Hanurai and HypaV2 leave `lastMemory` alone; Hanurai stores nothing in the conversation.

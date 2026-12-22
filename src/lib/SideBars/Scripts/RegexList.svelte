@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
     import type { customscript } from "src/ts/storage/database.svelte";
     import RegexData from "./RegexData.svelte";
     import Sortable from "sortablejs";
@@ -78,7 +77,7 @@
 </script>
     <div class="contain w-full max-w-full mt-2 flex flex-col p-3 border-selected border-1 bg-darkbg rounded-md" bind:this={ele}>
         {#if value.length === 0}
-                <div class="text-textcolor2">{language.editorText.noScripts}</div>
+                <div class="text-textcolor2">No Scripts</div>
         {/if}
         {#each value as customscript, i (customscript)}
             <RegexData idx={i} bind:value={value[i]} onOpen={() => onOpen(customscript)} onClose={() => onClose(customscript)} onRemove={() => {

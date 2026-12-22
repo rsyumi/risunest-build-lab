@@ -28,13 +28,6 @@ impl Model {
             Self::HuggingFace(processor) => processor.encode(text, budget),
         }
     }
-    pub(crate) fn count(&self, text: &Text, budget: &Budget) -> Result<usize, StageError> {
-        match self {
-            Self::SentencePiece(processor) => processor.encode(text, budget).map(|ids| ids.len()),
-            #[cfg(feature = "huggingface")]
-            Self::HuggingFace(processor) => processor.count(text, budget),
-        }
-    }
 }
 
 // The tokenizers with a model, one slot each.
@@ -74,10 +67,6 @@ impl OwnedModel {
 
     /// The IDs of `text`, as the family's encoder returns them.
     pub fn encode(&self, text: &Text, budget: &Budget) -> Result<Vec<u32>, StageError> { self.0.encode(text, budget) }
-
-    /// How many IDs `text` has. Text that [`Self::encode`] declines as `tokenizer-regex-limit` is counted in pieces,
-    /// which can add a few tokens at each cut.
-    pub fn count_in_pieces(&self, text: &Text, budget: &Budget) -> Result<usize, StageError> { self.0.count(text, budget) }
 }
 
 // The slot and artifact format of `id` once its bytes are the recorded artifact, refused as `register` documents.
