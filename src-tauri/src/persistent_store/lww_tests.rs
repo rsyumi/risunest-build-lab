@@ -5538,7 +5538,7 @@ fn receive_kernel_installs_both_archive_directions_through_commit_only_cas() {
         if mode == "waited" {
             // The character arrived after its archive and was edited here before the archive applied.
             target.connection.execute("UPDATE lww_receive_rows SET status='held' WHERE request_id=?1 AND key=?2", params![header.request_id, archive.key.as_str()]).unwrap();
-            target.connection.execute("UPDATE lww_units SET version='receive:earlier' WHERE json_extract(key,'$[0]') IN ('exists','order')", []).unwrap();
+            target.connection.execute("UPDATE lww_units SET version='receive:earlier' WHERE json_extract(key,'$[0]')='exists'", []).unwrap();
         }
         let before_unit = read_unit(&target.connection, &archive.key).unwrap();
         let before_outbox = serde_json::to_value(target.lww_read_outbox(0.into(), 100).unwrap()).unwrap();
