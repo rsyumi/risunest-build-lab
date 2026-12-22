@@ -10,7 +10,13 @@ use std::borrow::Cow;
 
 pub(super) struct CapturedLore { input: Option<LoreInput> }
 
-impl CapturedLore { pub(super) fn bearing(&self) -> bool { self.input.is_some() } }
+impl CapturedLore {
+    /// The index of the oldest of `total` messages that a scan can read, or `total` when nothing scans.
+    pub(super) fn start(&self, total: usize, budget: &Budget) -> Result<usize, StageError> {
+        let Some(input) = &self.input else { return Ok(total) };
+        crate::native_script::lore_start(input, total, budget).map_err(|_| StageError::Invalid("lore-history".into()))
+    }
+}
 
 pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &Budget) -> Result<CapturedLore, StageError> {
     let selected = modules.records().iter().collect::<Vec<_>>();

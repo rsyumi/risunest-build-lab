@@ -2387,7 +2387,6 @@ export const languageEnglish = {
         },
 
         backgroundDataFailed: 'Some changes to the data could not be completed.',
-        savingDelayed: 'Saving is delayed because another operation is using the data.',
         scriptTimeout: 'A Lua script took too long and was stopped.',
         textServiceFailed: 'The text could not be processed.',
         luaRequestError: 'An error occurred while running the Lua editRequest listener.',
@@ -2400,6 +2399,7 @@ export const languageEnglish = {
             requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
             interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
             receiveInterrupted: 'The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.',
+            continueReroll: 'The response could not be continued because regenerating it did not finish. Open the chat again, then try again.',
         },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',
