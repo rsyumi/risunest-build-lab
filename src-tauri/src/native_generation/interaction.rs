@@ -28,7 +28,7 @@ use crate::native_script::input_host::{self, Finish};
 use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use crate::persistent_store::lww::UnitMutation;
-use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, Resolution, ScriptVariable,
+use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, RecoveryIssue, Resolution, ScriptVariable,
     Splice, Target};
 use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
@@ -381,6 +381,7 @@ fn commit(run: &Run, store: &mut PersistentStore, number: u32, revision: i64, bi
                 return Ok(taken.stored(Some((revision, keys))));
             }
             Resolution::NotCommitted => segment.attempt = None,
+            Resolution::Unresolved(RecoveryIssue::Busy) => return Ok(InteractionReply::Ready { segment: number, reason: Some("busy".into()) }),
             Resolution::Unresolved(_) => return Err(error("unresolved-commit")),
         }
     }
@@ -439,6 +440,7 @@ fn write(run: &Run, store: &mut PersistentStore, segment: &mut Segment, target: 
             segment.attempt = None;
             Err(StoreError::RevisionConflict { expected: revision, actual: revision })
         }
+        Ok(Resolution::Unresolved(RecoveryIssue::Busy)) => Err(StoreError::CommitBusy),
         Ok(Resolution::Unresolved(_)) => Err(error("unresolved-commit")),
         Err(error) => {
             // A busy store may not even say whether it holds the commit, so the next try settles that first.

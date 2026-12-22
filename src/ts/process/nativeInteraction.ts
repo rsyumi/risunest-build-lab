@@ -167,6 +167,8 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
                 const { segment, reason } = reply
                 refused = reason === undefined ? 0 : refused + 1
                 if (refused === ATTEMPTS) throw new Error(language.chatConversationActionFailed, { cause: reason })
+                // The other writer needs a moment to finish.
+                if (refused) await new Promise(resolve => setTimeout(resolve, refused * 50))
                 reply = await store(() => ({ kind: 'commit', segment }))
             } else if (reply.kind === 'pending' || reply.kind === 'committed') {
                 reply = await status(null, NATIVE_GENERATION_STATUS_WAIT_CAP_MS)
