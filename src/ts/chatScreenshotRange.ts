@@ -8,7 +8,6 @@ import {
 } from './chatParserHistory'
 import { prepareCbsHistory } from './prepareCbsHistory'
 import type { CbsHistoryAccess } from './cbsHistoryAccess'
-import { hasCbsSyntax } from './parser/cbsSyntax'
 import { pinnedDisplayHistory } from './parser/displayHistory'
 import { routesDisplayNatively } from './parser/nativeDisplayRouting'
 import rfdc from 'rfdc'
@@ -314,7 +313,7 @@ export async function createChatScreenshotJobFromDialogSnapshot(
     await hydrateScreenshotSpeakerCharacters(reader, parserMessages, renderContext, signal)
     renderContext.parserContext.historyOffset = historyStart
     renderContext.parserContext.historyAccess = historyAccess
-    if (native) await prepareNativeRows(snapshot, renderContext, selectedMessages, selectionStartIndex, signal)
+    if (native) await prepareNativeRows(snapshot, renderContext, selectedMessages, selectionStartIndex, indirections, signal)
     const preparedRows = new Map(historyAccess.preparedRows())
     renderContext.parserContext.prepareHistory = async (source, chatID, complete) => {
         const access = await prepareCbsHistory({
@@ -350,17 +349,19 @@ export async function createChatScreenshotJobFromDialogSnapshot(
     })
 }
 
-/** Runs the CBS of the rows, and of the custom HTML around each, in the app core. */
+/** Runs the CBS that names messages outside the range in the app core. The rows parse the rest as they render. */
 async function prepareNativeRows(
     snapshot: ChatScreenshotDialogSnapshot, renderContext: ChatScreenshotRenderContext, messages: Message[],
-    start: number, signal?: AbortSignal,
+    start: number, indirections: Readonly<Record<string, unknown>>, signal?: AbortSignal,
 ): Promise<void> {
     const { settings, parserContext, presetRegex, moduleRegexScripts, moduleAssets } = renderContext
-    const layout = settings.theme === 'customHTML' && hasCbsSyntax(settings.guiHTML ?? '') ? settings.guiHTML : undefined
+    const wholeHistory = (source: string | undefined) =>
+        !!source && planChatParserHistory({ source, indirections }).requiresFullHistory
+    const layout = settings.theme === 'customHTML' && wholeHistory(settings.guiHTML) ? settings.guiHTML : undefined
     const preparedDisplayText: NonNullable<ChatScreenshotRenderContext['preparedDisplayText']> = {}
     const preparedLayout: NonNullable<ChatScreenshotRenderContext['preparedLayout']> = {}
     for (const [offset, message] of messages.entries()) {
-        const text = hasCbsSyntax(message.data)
+        const text = wholeHistory(message.data)
         if (!text && !layout) continue
         const { prepareNativeDisplaySource } = await import('./parser/parser.svelte')
         const chatID = start + offset

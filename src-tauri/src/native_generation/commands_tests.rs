@@ -29,8 +29,6 @@ mod emotion;
 
 #[path = "plugin_provider_tests.rs"]
 mod plugin_provider;
-#[path = "live_display_tests.rs"]
-mod live_display;
 
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
@@ -450,7 +448,7 @@ async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_l
 
     // Extend the prefix covered by the TS summary. The saved greeting memo is null.
     // The primary request and its token counts must stay identical.
-    let mut messages = (0..4090).map(|index| json!({"role":"user","data":"Earlier turn.","chatId":format!("old-{index}")}))
+    let mut messages = (0..200).map(|index| json!({"role":"user","data":"Earlier turn.","chatId":format!("old-{index}")}))
         .collect::<Vec<_>>();
     messages.extend_from_slice(base["messages"].as_array().unwrap());
     let mut conversation = base["conversation"].clone();
@@ -463,19 +461,24 @@ async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_l
     character["chats"] = json!([conversation]);
     let mut host = page_host(false);
     host["summaryAwareTotal"] = json!(messages.len());
+    let window_start = |harness: &Harness, ticket: &Ticket| {
+        let journal = with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
+        journal["journal"]["records"][ticket.sequence.0.to_string()]["preparation"]["window"]["start"].as_u64()
+    };
     // Experimental memory requires an explicit window to omit the summarized prefix.
     let mut experimental = root.clone();
     experimental["hypaV3Presets"][0]["settings"]["useExperimentalImpl"] = json!(true);
     let full = setup_database(experimental, preset.clone(), character.clone());
-    assert_eq!(full.reservation_with_host(host.clone()).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
+    let Reservation::Ticket { ticket, .. } = full.reservation_with_host(host.clone()).await else { panic!("not reserved") };
+    assert_eq!(window_start(&full, &ticket), None);
 
     let harness = setup_database(root, preset, character);
     let revision = harness.revision();
-    assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
     let ticket = match harness.reservation_with_host(host).await {
         Reservation::Ticket { ticket, .. } => ticket,
         other => panic!("saved summary not reserved: {other:?}"),
     };
+    assert!(window_start(&harness, &ticket).is_some_and(|start| start >= 200));
     assert_eq!(harness.revision(), revision);
     assert_eq!(server.requests(), 0);
 
@@ -1131,10 +1134,8 @@ async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
     for (root, messages, character, name) in [
         (json!({ "banCharacterset": ["NotAScript"] }), None, json!({}), "banCharacterset"),
-        (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
         (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
             json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
     ] {
@@ -2304,24 +2305,34 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn display_listeners_leave_an_ordinary_send_native() {
+async fn only_live_display_callbacks_decline_an_ordinary_stream() {
     let body = reply(json!("Synthetic stream reply.")) + "\n";
-    for (streaming, deferred, code) in [
-        (true, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, false, "editDisplayFuncs[1] = function(id, value) return value end"),
-        (true, false, "listenEdit('editInput', function(id, value) return value end)"),
-        (false, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, true, "listenEdit('editDisplay', function(id, value) return value end)"),
+    for (streaming, deferred, recovered, plugin, lua, refusal) in [
+        (true, false, false, 1, None, Some("plugins.editDisplay")),
+        (true, false, false, 0, Some("listenEdit('editDisplay', function(id, value) return value end)"), Some("lua-display")),
+        (true, false, false, 0, Some("editDisplayFuncs[1] = function(id, value) return value end"), Some("lua-display")),
+        (true, false, false, 0, Some("listenEdit('editInput', function(id, value) return value end)"), None),
+        (false, false, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, false, true, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, true, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
     ] {
         let server = serve("200 OK", &body, true).await;
-        let character = json!({"triggerscript":[
+        let character = lua.map_or_else(|| json!({}), |code| json!({"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
-        ]});
+        ]}));
         let harness = setup_character(&server.origin, json!({"useStreaming":streaming,"streamingDeferDisplayProcessing":deferred}), None, character);
+        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"displayRecovery":recovered,
+            "plugins":{"settled":true,"editProcess":0,"editOutput":0,"editDisplay":plugin,"replacerBeforeRequest":0,
+                "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
         let revision = harness.revision();
-        let reserved = harness.reservation_with_host(page_host(false)).await;
+        let reserved = harness.reservation_with_host(host).await;
         assert_eq!(harness.revision(), revision);
         assert_eq!(server.requests(), 0);
+        if let Some(unsupported) = refusal {
+            assert_eq!(reserved, Reservation::Unsupported { unsupported: unsupported.into() });
+            assert!(harness.active().await.is_empty());
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reserved else { panic!("expected reservation: {reserved:?}"); };
         if !deferred {
             commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
@@ -2354,7 +2365,7 @@ async fn display_listeners_leave_an_ordinary_send_native() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_module_display_leaves_the_stored_reply() {
+async fn selected_module_display_runs_only_on_stored_rows() {
     use crate::render_display_regex::tests::{on_stack, stored_module_display};
     use Delivery::*;
     #[derive(Clone, Copy, Debug)]
@@ -2378,8 +2389,15 @@ async fn selected_module_display_leaves_the_stored_reply() {
         let harness = setup(&server.origin, root, continuing.then(|| capture["messages"].clone()));
         let mut request = harness.reserve_request();
         request["host"] = page_host(false);
+        request["host"]["displayRecovery"] = json!(recovery);
         if continuing { request["intent"] = json!({"kind":"continue"}); }
         let reservation = harness.reserve_request_value(request).await.unwrap();
+        if matches!(delivery, Live) {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "lua-display".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{delivery:?}: {reservation:?}"); };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;

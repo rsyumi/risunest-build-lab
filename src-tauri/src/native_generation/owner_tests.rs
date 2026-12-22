@@ -82,6 +82,8 @@ mod trigger_modules;
 mod lua_hosts;
 #[path = "model_records_tests.rs"]
 mod model_records;
+#[path = "live_display_tests.rs"]
+mod live_display;
 #[path = "reply_scripts_tests.rs"]
 mod reply_scripts;
 #[path = "memory_modes_tests.rs"]

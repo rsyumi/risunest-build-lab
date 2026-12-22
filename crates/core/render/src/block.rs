@@ -9,8 +9,10 @@ use crate::meter::Meter;
 use crate::token::{Kind, Token};
 use crate::url::{normalize_link, validate_link};
 use crate::utils::{ascii_trim, code, is_space, is_space_at, js_trim, normalize_reference, s, Units};
-use crate::Engine;
 use std::collections::HashMap;
+
+/// `maxNesting` of the default preset.
+pub(crate) const MAX_NESTING: i32 = 100;
 
 pub(crate) struct Reference {
     pub(crate) href: Units,
@@ -21,8 +23,8 @@ pub(crate) struct Reference {
 pub(crate) type References = Option<HashMap<Units, Reference>>;
 
 /// `ParserBlock.prototype.parse` (parser_block.mjs) for a nonempty source: the block tokens and `env.references`.
-pub(crate) fn parse(src: &[u16], engine: Engine, case: Option<UnicodeVersion>, meter: &Meter) -> Result<(Vec<Token>, References)> {
-    let mut state = BlockState::new(src, engine, case, meter)?;
+pub(crate) fn parse(src: &[u16], case: Option<UnicodeVersion>, meter: &Meter) -> Result<(Vec<Token>, References)> {
+    let mut state = BlockState::new(src, case, meter)?;
     let (start, end) = (state.line, state.line_max);
     state.tokenize(start, end)?;
     Ok((state.tokens, state.references))
@@ -46,7 +48,6 @@ const LIST_CHAIN: [Rule; 3] = [Rule::Fence, Rule::Blockquote, Rule::Hr];
 
 struct BlockState<'s, 'm, 'b> {
     src: &'s [u16],
-    engine: Engine,
     /// The engine's case tables, for reference labels.
     case: Option<UnicodeVersion>,
     meter: &'m Meter<'b>,
@@ -70,10 +71,10 @@ struct BlockState<'s, 'm, 'b> {
 
 impl<'s, 'm, 'b> BlockState<'s, 'm, 'b> {
     /// `StateBlock` (state_block.mjs).
-    fn new(src: &'s [u16], engine: Engine, case: Option<UnicodeVersion>, meter: &'m Meter<'b>) -> Result<Self> {
+    fn new(src: &'s [u16], case: Option<UnicodeVersion>, meter: &'m Meter<'b>) -> Result<Self> {
         meter.work(src.len())?;
         let mut state = Self {
-            src, engine, case, meter, references: None, tokens: Vec::new(), b_marks: Vec::new(), e_marks: Vec::new(), t_shift: Vec::new(),
+            src, case, meter, references: None, tokens: Vec::new(), b_marks: Vec::new(), e_marks: Vec::new(), t_shift: Vec::new(),
             s_count: Vec::new(), bs_count: Vec::new(), blk_indent: 0, line: 0, line_max: 0, tight: false, list_indent: -1,
             parent: Parent::Root, level: 0, charged: 0,
         };
@@ -207,7 +208,6 @@ impl<'s, 'm, 'b> BlockState<'s, 'm, 'b> {
 
     fn run(&mut self, rule: Rule, start: usize, end: usize, silent: bool) -> Result<bool> {
         self.meter.work(1)?;
-        if self.engine == Engine::Notes && matches!(rule, Rule::Table | Rule::Reference | Rule::HtmlBlock | Rule::Lheading) { return Ok(false); }
         match rule {
             Rule::Table => self.table(start, end, silent),
             Rule::Fence => self.fence(start, end, silent),
@@ -240,7 +240,7 @@ impl<'s, 'm, 'b> BlockState<'s, 'm, 'b> {
             self.line = line;
             if line >= end { break; }
             if self.s_count[line] < self.blk_indent { break; }
-            if self.level >= self.engine.max_nesting() {
+            if self.level >= MAX_NESTING {
                 self.line = end;
                 break;
             }

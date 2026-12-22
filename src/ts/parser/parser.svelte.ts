@@ -4,7 +4,7 @@ import { prepareYouTubeIframe } from './youtubeEmbed';
 import { hasCbsSyntax } from './cbsSyntax';
 import { CbsHistoryAccessError, type CbsHistoryAccess } from '../cbsHistoryAccess';
 import markdownit from 'markdown-it'
-import { appVer, getCurrentCharacter, getDatabase, type Database, type character, type customscript, type loreBook, type triggerscript } from '../storage/database.svelte';
+import { appVer, getCurrentCharacter, getDatabase, getEffectivePresetId, type Database, type character, type customscript, type loreBook, type triggerscript } from '../storage/database.svelte';
 import { DBState, selIdState } from '../stores.svelte';
 import { aiWatermarkingLawApplies, getFileSrc, getFileImageSource } from '../globalApi.svelte';
 import { isTauri } from "src/ts/platform"
@@ -23,9 +23,10 @@ import { getInlayAssetMetadata } from '../process/files/inlays';
 import { DeferredInlayMarkerRegistry, getInlayRenderSources, renderDeferredInlaySourceMarkup, type InlayRenderSource } from '../process/files/inlayRenderSource';
 import { supportsImageReservation } from '../process/files/imageGeometryRender';
 import { routesDisplayNatively } from './nativeDisplayRouting';
-import { nativeDisplayStyles, prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
+import { nativeDisplayContext, nativeDisplayStyles, prepareDisplayNatively, renderDisplayNatively, type NativeDisplayHost, type NativeDisplayMode,
     type NativeDisplayRequest, type NativeDisplayResult, type NativeDisplayStyles, type NativeStyleTable } from './nativeDisplayRender';
-import { displayContextFor, displayPluginModel } from './displayContext';
+import { openDisplayHistory } from './displayHistory';
+import { flushPendingDataLocally, peekActiveConversationSession, peekDisplayRecordRevision, peekSelectedConversationAuthority } from '../storage/persistentDataRuntime.svelte';
 import type { BoundedLiveChatParserProjection, PreparedDisplaySource } from '../selectedConversationLiveParserProjection';
 import { getModuleAssets, getModuleLorebooks, getModules, type RisuModule } from '../process/modules';
 import hljs from 'highlight.js/lib/core'
@@ -183,7 +184,7 @@ export function risuEscape(text:string){
     })
 }
 
-export interface MarkdownRenderSettings {
+interface MarkdownRenderSettings {
     customQuotes?: boolean
     customQuotesData?: [string, string, string, string]
     unformatQuotes?: boolean
@@ -827,6 +828,23 @@ function tracked<T>(track:boolean, read:() => T): T {
     return track ? read() : untrack(read)
 }
 
+function displayContextFor(
+    char: character | simpleCharacterArgument, chatID: number, renderContext: ParseMarkdownRenderContext, conditions: CbsConditions,
+) {
+    return untrack(() => nativeDisplayContext(char, chatID, renderContext, conditions, getCurrentCharacter(),
+        () => getEffectivePresetId(), (characterId, conversationId) => openDisplayHistory({
+            captureSelectedConversationAuthority: peekSelectedConversationAuthority, getActiveConversationSession: peekActiveConversationSession,
+            peekDisplayRecordRevision, flushPendingDataLocally,
+        }, characterId, conversationId)))
+}
+
+function displayPluginModel(context: ParseMarkdownRenderContext) {
+    return untrack(() => {
+        const db = context.scriptContext?.parserContext.database ?? DBState.db
+        return typeof db.aiModel === 'string' && db.aiModel.startsWith('pluginmodel:::') ? getModelInfo(db.aiModel, db) : undefined
+    })
+}
+
 export async function prepareNativeLiveDisplay(projection: BoundedLiveChatParserProjection, signal?: AbortSignal) {
     signal?.throwIfAborted()
     if (!projection.liveDelivery || !projection.context.transientReply) return null
@@ -994,7 +1012,7 @@ async function parseMarkdownForDisplay(
     let nativeHistory = !!renderContext.scriptContext?.parserContext.displayHistory
     const displayScripts: NativeDisplayHost['scripts'] = async (text, nativeDisplay) => {
         if (nativeHistory && !nativeDisplay) return text
-        if (!renderContext.scriptContext || nativeDisplay?.history.pass === 'ordered') renderContext.onLiveScripts?.()
+        if (!renderContext.scriptContext) renderContext.onLiveScripts?.()
         return (await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
             captureContext: renderContext.scriptContext,
             cache: renderContext.scriptContext || native?.kind === 'declined' ? 'bypass' : 'normal',
@@ -1140,10 +1158,9 @@ export async function parseOnboardingHTML(
     data:string,
     char:character,
     deferredInlays:DeferredInlayMarkerRegistry,
-    evaluate:(text:string) => string | Promise<string> = (text) => risuChatParser(text, { chara: char }),
 ){
     data = await parseAdditionalAssets(data ?? '', char, 'normal', { ch: -1 }, { deferredInlays })
-    data = await evaluate(data)
+    data = risuChatParser(data, { chara: char })
     data = await parseInlayAssets(data, deferredInlays)
     data = encodeStyle(data)
     return trimMarkdown(data, {

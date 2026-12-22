@@ -51,9 +51,6 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
         },
     ))
 
-/** Longer than a test runs, so that a close ends only when its sends have settled. */
-const CLOSE_BOUND = 60_000
-
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
@@ -259,9 +256,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
         // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
-        if (command === 'text_cbs' || command === 'text_scripts') {
-            return (await import('../text/textCore.testSupport')).answerTextCommand(command, args.request, database, runtime.store)
-        }
         commands.push(command)
         sent.get(command)?.()
         switch (command) {
@@ -2007,49 +2001,6 @@ describe('ordinary native Send', () => {
         }
     }, 30_000)
 
-    it('stores the @@inject text of the message it sends only after the native Send', async () => {
-        const rule = (input: string, out: string) => ({ comment: '', in: input, out, type: 'editdisplay', ableFlag: false })
-        const h = await fixture({ realChat: true, messageCount: 2, customscript: [rule(' RAW$', ' DONE'), rule(' DONE$', '@@inject')] })
-        // No app core displays rows here.
-        ;(await import('../storage/deviceSettings')).updateNativeDisplayRender(false)
-        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
-        const generation = await import('./generationState')
-        const target = document.createElement('div')
-        document.body.append(target)
-        mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        const sent = async () => (await h.current.raw.readConversationWindow({ characterId, conversationId, startIndex: 2, limit: 1 }))!.value.messages[0].data
-        // A display must hold its write from here on, before a ticket guards the chat.
-        let reserved = false
-        h.options.onReserve = () => { reserved = generation.isNativeSendReserved(characterId, conversationId) }
-        try {
-            const input = await vi.waitFor(() => {
-                const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
-                expect(element).not.toBeNull()
-                return element!
-            })
-            input.value = 'Synthetic question RAW'
-            input.dispatchEvent(new Event('input', { bubbles: true }))
-            await h.current.svelte.tick()
-            target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
-            await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
-            await h.pending()
-            expect(reserved).toBe(true)
-            await vi.waitFor(() => expect([...target.querySelectorAll('.chattext')].map(row => row.textContent!.trim())).toContain('Synthetic question'))
-            expect(await sent()).toBe('Synthetic question RAW')
-            await h.finish()
-            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
-            await vi.waitFor(async () => {
-                await h.runtime.flushPendingDataLocally('display-inject')
-                expect(await sent()).toBe('Synthetic question DONE')
-            })
-            expect(await h.storedReply()).toBe('Synthetic native reply')
-            expect(h.cancelReasons).toEqual([])
-        } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
-        }
-    }, 30_000)
-
     it.each([false, true])('refuses to save an older message while a native Send runs, then saves the kept draft (popup=%s)', async popup => {
         const h = await fixture({ realChat: true })
         h.database.risunestChatEditPopup = popup
@@ -3667,7 +3618,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })
@@ -4355,7 +4306,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4370,6 +4321,7 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
@@ -5118,7 +5070,7 @@ describe('ordinary native Send', () => {
         const h = await fixture()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
-        const closing = h.runtime.closeNativeGenerations(CLOSE_BOUND)
+        const closing = h.runtime.closeNativeGenerations(2_000)
         await expect(sending).resolves.toBe(false)
         await expect(closing).resolves.toMatchObject({ fenced: [] })
         expect(h.cancelReasons).toEqual(['lifecycle'])
@@ -6799,7 +6751,7 @@ describe('ordinary native Send', () => {
 
     it('stores the auxiliary IGP reply after native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
         h.database.subModel = 'ollama-hosted'
         const primary = 'Synthetic primary reply'
@@ -6817,9 +6769,9 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ role: 'char', data: primary + auxiliary })
     })
 
-    it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
+    it('sends on the TypeScript route after a native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
         const { generatingConversations } = await import('../storage/generatingConversationRegistry')
@@ -6968,7 +6920,7 @@ describe('ordinary native Send', () => {
     it('records a cancellation that lands before execution as aborted, though its status has no cancel reason either', async () => {
         const h = await fixture()
         h.options.cancelBeforeExecution = true
-        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(CLOSE_BOUND) }
+        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(2_000) }
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
         expect(h.cancelReasons).toEqual(['lifecycle'])
         expect(h.status()).toMatchObject({ phase: 'cancelled', cancelDecision: null, dispatch: 'none', output: 'none', stopped: false })
@@ -7586,7 +7538,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await h.whenSent('native_generation_cancel')
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
             await expect(sending).resolves.toBe(false)
             await h.runtime.flushPendingDataLocally('request-patch-edit')
             expect(h.cancelReasons).toEqual(['edit'])
@@ -8223,7 +8175,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const stale = new SelectedConversationPromotionStaleError()
         const plugin = await loadSendChatPlugin()
         const provider = h.stubProvider()
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         h.options.onReserve = () => {
             h.current.completeLeases.mockImplementationOnce(async () => {
                 if (navigate) h.runtime.fenceNavigation()
@@ -8249,7 +8201,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             preset.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted'] }
         })
         h.current.selected().chats[0].promptPresetId = bound
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         const plugin = await loadSendChatPlugin('sendChatWithProvider')
         const provider = h.stubProvider()
         try {

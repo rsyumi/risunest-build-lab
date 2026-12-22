@@ -28,7 +28,9 @@ import type { RegexOperationResults } from './regexOperations';
 import { tryExecuteNativeRegexBatch } from "./nativeRegexBatch";
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from "../runtimePerformanceProfile";
 import { createConversationOperationContext, type ConversationOperationContext, type ConversationCommitObserver } from "./conversationOperationContext";
-import { peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
+import { createScriptConversationAccess } from "./scriptConversationAccess";
+import { getPersistentDataRuntime, peekActiveConversationSession } from "../storage/persistentDataRuntime.svelte";
+import { isMetadataOnlySelectedConversation } from "../storage/selectedConversationLifecycle";
 import {
     ConversationSessionInactiveError,
     ConversationSessionStaleError,
@@ -42,17 +44,15 @@ import {
     getChatVar,
     setChatVarOnConversation,
 } from "../parser/chatVar.svelte";
-import { findActiveHistoryWindow, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
+import { findActiveHistoryWindow, getHistoryMessage, resolveHistoryWindowChat, toWindowIndex } from "./historyWindowIndex";
 import { recordAmbientChatVariableReads, recordChatVariableReads, DisplayReadRecord } from "./scriptVariableReads";
 import { findCharacterById } from "./scriptCharacterLookup";
 import { beginDisplayScriptRun, getDisplayRegexTimeoutScope, noticeRegexTimeout, noticeScriptTimeout } from "./scriptTimeoutNotice";
 import { nextDisplayListenerOrder } from "./luaDisplayTimeouts";
 import { displayRecoveryTarget, isDisplayRecoveryMarked } from "../displayRecovery.svelte";
 import { openHistoryWindowCopy, writeHistoryWindowMessage, type HistoryWindowCopy } from "./historyWindowWrite";
-import { admitDisplayEdit, editDisplayRow, type DisplayOwner } from "./displayRowEdits";
 import type { GenerationScriptPosition } from "./generationOutputPhase";
 import { isConversationStop } from "./conversationStop";
-import { untilAborted } from "../abortSignals";
 
 export type ScriptMode = 'editinput'|'editoutput'|'editprocess'|'editdisplay'
 
@@ -256,16 +256,6 @@ function captureScriptConversationOwner(
         version: null,
         selectedCharacterId,
     }
-}
-
-/** The conversation a display pass runs in. Throws once another one is open. */
-function captureDisplayOwner(
-    char: character | simpleCharacterArgument, characterId: string, conversationId: string | undefined,
-): ScriptConversationOwner & DisplayOwner {
-    const owner = captureScriptConversationOwner(char)
-    const { chat } = owner
-    if (!chat || owner.selectedCharacterId !== characterId || chat.id !== conversationId) throw new ConversationSessionInactiveError()
-    return { ...owner, chat }
 }
 
 function requireScriptConversationOwner(owner: ScriptConversationOwner): void {
@@ -654,13 +644,13 @@ async function runNativeDisplay(
     run: NativeDisplayRunner,
 ) {
     const live = run.history.pass !== 'detached'
-    // The conversation does not hold a streaming reply yet.
-    const streaming = options.captureContext?.transientReply === true
-    const selected = () => captureDisplayOwner(char, run.characterId, run.conversationId)
     // The conversation can change between complete and partly loaded while the pass waits.
     const current = () => {
         options.signal?.throwIfAborted()
-        return selected()
+        const owner = captureScriptConversationOwner(char)
+        const { chat } = owner
+        if (owner.selectedCharacterId !== run.characterId || chat?.id !== run.conversationId) throw new ConversationSessionInactiveError()
+        return { ...owner, chat }
     }
     options.signal?.throwIfAborted()
     const owner = live ? current() : undefined
@@ -668,7 +658,6 @@ async function runNativeDisplay(
     const plugins = live && !displayRecovery ? [...pluginV2.editdisplay] : []
     let pluginIndex = 0
     let compatibilityPin: ActiveConversationPin | undefined
-    let runningHook: Promise<string | null | undefined> | undefined
     const commit = (variables: NativeDisplayVariable[] = []) => {
         if (live && variables.length) setDisplayVariables(current(), variables)
     }
@@ -693,10 +682,7 @@ async function runNativeDisplay(
                 // A plugin hook can read chat variables without notice.
                 options.variableReads?.markUntracked()
                 const before = { ...chat.scriptstate }
-                runningHook = Promise.resolve(plugin(text))
-                // A hook that does not answer must not keep the finished reply from its own display.
-                const answer = await (streaming && options.signal ? untilAborted(runningHook, options.signal) : runningHook) ?? text
-                runningHook = undefined
+                const answer = await plugin(text) ?? text
                 const after = { ...current().chat.scriptstate }
                 const variables: [string, string | null][] = []
                 for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
@@ -715,19 +701,18 @@ async function runNativeDisplay(
         commit(result.variables)
         // Each @@inject targets this same row. Its final value is one edit.
         const injected = result.edits.at(-1)
-        if (live && injected && !streaming) await editDisplayRow(selected, run, injected.data, options)
+        if (live && injected) await editDisplayRow(current(), run, injected.data, options)
         for (const [name, image] of result.emotions) recordScriptEmotion(char.chaId, [name, image, Date.now()])
         const text = result.dynamicAssets
             ? await matchDynamicAssets(char, result.text, options.captureContext?.moduleAssets ?? getModuleAssets(), new Map(), options.signal)
             : result.text
         return { data: text, emoChanged: result.emotions.length > 0 }
     } finally {
-        const release = () => compatibilityPin?.release()
-        // The hook may still read the whole conversation.
-        if (runningHook) void runningHook.then(release, release)
-        else release()
+        compatibilityPin?.release()
     }
 }
+
+type DisplayOwner = ScriptConversationOwner & { chat: Chat }
 
 /** Display writes neither end a send nor render the rows again. */
 function setDisplayVariables({ chat, session }: DisplayOwner, variables: NativeDisplayVariable[]) {
@@ -736,6 +721,41 @@ function setDisplayVariables({ chat, session }: DisplayOwner, variables: NativeD
         return
     }
     for (const { name, value } of variables) setChatVarOnConversation(chat, name, value as string)
+}
+
+/** Writes the `@@inject` text of a row, unless the row has changed since the view asked for its display. */
+async function editDisplayRow({ chat, database, session, selectedCharacterId }: DisplayOwner, run: NativeDisplayRunner, data: string, options: ProcessScriptOptions) {
+    const { index, message } = run
+    const shown = (row: Readonly<Message> | undefined) =>
+        !!row && (!message || (row.chatId === message.chatId && row.data === message.data))
+    if (session) {
+        if (!shown(getHistoryMessage(chat, index))) return
+        const access = createScriptConversationAccess(chat, database, { origin: 'display', onCommitted: options.onConversationCommit })
+        if (!access) throw new ConversationSessionInactiveError()
+        access.editMessage(index, (row) => { row.data = data })
+        access.commit()
+        return
+    }
+    const window = findActiveHistoryWindow(selectedCharacterId, chat.id)
+    if (window && index >= window.absoluteStartIndex) {
+        if (!writeHistoryWindowMessage(window, index, (row) => shown(row) ? { ...row, data } : row)) throw new ConversationSessionInactiveError()
+        return
+    }
+    if (!isMetadataOnlySelectedConversation(chat)) {
+        const row = getHistoryMessage(chat, index)
+        if (shown(row)) row!.data = data
+        return
+    }
+    const runtime = getPersistentDataRuntime()
+    const target = runtime.captureSelectedConversationTarget()
+    const row = runtime.getActiveConversationViewportSource()?.snapshot().rowAt(index)?.message ?? message
+    if (!target || !shown(row)) return
+    const controller = await runtime.captureWindowedMessageMutation(target, index, row!)
+    try {
+        if (!options.signal?.aborted) controller?.bindTarget?.(0)?.replace({ ...row!, data })
+    } finally {
+        controller?.release()
+    }
 }
 
 /** The inlay a listener shows for `getCharacterImage` and `getPersonaImage`, or no text without an image. */
@@ -982,8 +1002,6 @@ async function applyScriptRegex(
     let conversationOperationCommitted = false
     const retryableRead = !!options.outputPosition && conversationAccess === 'read-only' && !!conversationOwner?.session
     let pendingEmotions: [string, string, number][] | undefined
-    /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
-    let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
     const finish = <T>(result: T): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
@@ -995,12 +1013,6 @@ async function applyScriptRegex(
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
-            if (injected) {
-                const { row, text, owner } = injected
-                const { chat, selectedCharacterId } = owner()
-                const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
-                if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
-            }
             try {
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
@@ -1131,17 +1143,7 @@ async function applyScriptRegex(
                                 const index = toWindowIndex(chat, chatID)
                                 if (chat.message[index]) chat.message[index].data = data
                             }
-                            else if (!historyWindow) {
-                                const row = chat.message[options.promptInjectIndex ?? chatID]
-                                if (mode === 'editdisplay') {
-                                    injected ??= { row, text: row.data, owner: () => captureDisplayOwner(char, selchar.chaId, chat.id) }
-                                }
-                                row.data = data
-                            }
-                            else if (mode === 'editdisplay') {
-                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
-                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, data)
-                            }
+                            else if (!historyWindow) chat.message[options.promptInjectIndex ?? chatID].data = data
                             else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
                             }

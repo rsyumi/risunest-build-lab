@@ -135,15 +135,13 @@ export function nativeDisplayContext(
     const owner = parser?.character ?? selected
     if (!char || owner?.chaId !== char.chaId || !Number.isSafeInteger(index) || index < -1) return
     const chat = parser ? owner.chats[owner.chatPage] : resolveHistoryWindowChat(owner.chats?.[owner.chatPage])
-    if (!chat?.id) return
-    // Its messages cannot be read here. Only the store knows them.
-    const unloaded = isMetadataOnlySelectedConversation(chat)
-    if (!unloaded && !chat.message) return
+    if (!chat?.id || !chat.message) return
     const projection = context.parserProjection
     if (projection && (projection.characterId !== char.chaId || projection.conversationId !== chat.id || projection.chatID !== index)) return
     const message = index < 0 ? undefined : projection ? projection.messages[projection.projectedChatID]
-        : unloaded ? undefined : parser ? chat.message[context.projectedChatID ?? index] : getHistoryMessage(chat, index)
-    if (index >= 0 && !message && !projection && !unloaded) return
+        : parser ? chat.message[context.projectedChatID ?? index] : getHistoryMessage(chat, index)
+    // Only the store knows the rows of a conversation that is not loaded.
+    if (index >= 0 && !message && !projection && !isMetadataOnlySelectedConversation(chat)) return
     if (message && conditions.chatRole && conditions.chatRole !== message.role) return
     if (index < 0 && conditions.chatRole && conditions.chatRole !== 'char') return
     if (conditions.firstmsg != null && conditions.firstmsg !== (index < 0)) return
@@ -531,12 +529,6 @@ async function renderOnce(
     const firstSlot = host.registry.nextSlot
     let scripted: { firstParsed: string, data: string } | null = null
     let session: number | null = null
-    // Ends a pass that is still running, also while a listener holds it.
-    const cancel = () => {
-        if (session !== null) cancelSession(session)
-        session = null
-    }
-    host.signal?.addEventListener('abort', cancel, { once: true })
     const declined = (reason: string): NativeDisplayResult => ({ kind: 'declined', reason, scripted })
     const call = async (command: string, args: Record<string, unknown>): Promise<Response | null> => {
         const response = await renderCommand<Response>(command, args, host.signal).catch(() => null)
@@ -651,7 +643,6 @@ async function renderOnce(
             response = await call('render_display_resume', { session, reply })
         }
     } finally {
-        host.signal?.removeEventListener('abort', cancel)
-        cancel()
+        if (session !== null) cancelSession(session)
     }
 }

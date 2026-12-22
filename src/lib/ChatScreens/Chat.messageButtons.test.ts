@@ -38,7 +38,7 @@ vi.mock('src/ts/globalApi.svelte', () => ({
     getFileSrc: vi.fn(async (source: string) => source),
     createChatCopyName: vi.fn(),
 }))
-vi.mock('src/ts/text/webParser', () => ({ risuChatParser: (value: string) => value }))
+vi.mock('src/ts/process/scripts', () => ({ risuChatParser: (value: string) => value }))
 vi.mock('src/ts/model/modellist', () => ({ getModelInfo: (model: string) => ({ shortName: model || 'model' }) }))
 vi.mock('src/ts/process/scriptings', () => ({ runLuaInteractionTrigger: vi.fn() }) satisfies Partial<typeof import('src/ts/process/scriptings')>)
 vi.mock('src/ts/process/triggers', () => ({ runTrigger: vi.fn() }))
