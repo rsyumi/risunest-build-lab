@@ -66,12 +66,12 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
     check().map_err(output_script_error)
 }
 
-pub(super) fn admit_lua_hosts(snapshot: &PreparationSnapshot, db: &Value, lua: &super::lua_admission::Interactions, page: bool)
+pub(super) fn admit_lua_hosts(db: &Value, lua: &super::lua_admission::Interactions, page: bool)
     -> Result<bool, StageError> {
     if let Some(name) = lua.page.filter(|_| !page) {
         return Err(StageError::Unsupported(format!("lua-host:{name}").into()));
     }
-    Ok(lua.similarity && super::trigger_similarity::model(snapshot, db)? == super::trigger_similarity::Model::Local)
+    Ok(lua.similarity && super::trigger_similarity::local(db))
 }
 
 // A script adopted after the request may require a port the original send did not retain.
@@ -86,16 +86,12 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     let page = page && page_calls(snapshot);
     if !page && inline_image(&snapshot.history.character) { return Err(StageError::Unsupported("inlayViewScreen".into())); }
     if trigger_page && !page { return Err(StageError::Unsupported("triggers".into())); }
-    if admit_lua_hosts(snapshot, &snapshot.root, &lua, page)? && !embedding {
-        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    let local_model = super::trigger_similarity::local(&snapshot.root);
+    if admit_lua_hosts(&snapshot.root, &lua, page)? && !embedding || evaluation.dynamic_assets && local_model && !embedding {
+        return Err(invalid(super::trigger_similarity::MODEL_UNAVAILABLE));
     }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
-    if evaluation.dynamic_assets {
-        if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {
-            return Err(StageError::Unsupported("memory-local-embedding".into()));
-        }
-        if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
-    }
+    if evaluation.dynamic_assets && !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     // A reachable v2Tokenize already validated the same local counter against the refreshed settings.
     if lua.tokens && evaluation.output_tokens.is_none() {
         let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;

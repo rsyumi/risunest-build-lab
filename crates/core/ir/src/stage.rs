@@ -279,6 +279,9 @@ pub enum HostRequest {
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
+    /// One summary by a chat model that runs in the page (`chatCompletion`, `src/ts/process/webllm.ts`). The host returns
+    /// the model's text as `HostReply::Value(Value::Text(_))` or the stringified error as `HostReply::Failed`.
+    LocalChat { model: Text, messages: Vec<PromptMessage> },
     Embed(EmbedRequest),
     Conversation(ConversationRead),
     /// A network call the stage built itself, sent as plain `fetch` sends it, such as the `countTokens` POST of
@@ -352,7 +355,7 @@ impl HostRequest {
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
             Self::Llm(_) => HostKind::Llm,
-            Self::LocalSummary { .. } => HostKind::LocalSummary,
+            Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
             Self::Http(_) => HostKind::Http,

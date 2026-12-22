@@ -242,11 +242,11 @@ fn chat_accounting(settings: &Settings<'_>, host: Option<&HostCapture>, budget: 
     let flags = if let Some(meta) = host.and_then(HostCapture::provider).and_then(|p| p.model_for(model.as_unicode()?)) {
         super::cbs::PluginProvider::flags(meta)
     } else {
-        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?.with_models(host);
-        risunest_providers::catalog::model_flags(&model, &source).map_err(|error| match error {
+        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
+        risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
             risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
             _ => StageError::Unsupported(Cow::Borrowed("model")),
-        })?
+        })?.flags
     };
     let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
         None | Some(Ir::Null) => true,
@@ -401,11 +401,10 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         let tokens = || Tokens { accounting, counter: counter.clone(), screen, failure: trace.failure.clone(),
             google: google.clone().map(|cloud| GoogleCount { cloud, pending: None, waiting: trace.count_http.clone() }) };
         let lore = super::lore::stage(capture, text.clone(), tokens(), runtime.rng.clone());
-        let additional: Option<Box<dyn SimilaritySearch + Send>> = match additional_model(snapshot, db)? {
-            Some(model) => Some(Box::new(super::trigger_similarity::Search::capture(db, model, runtime.cut.clone(), cache.clone(), budget)?)),
-            None => None,
-        };
-        let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
+        let additional: Option<Box<dyn SimilaritySearch + Send>> = if snapshot.has_additional_text() {
+            Some(Box::new(super::trigger_similarity::Search::capture(db, runtime.cut.clone(), cache.clone(), budget)?))
+        } else { None };
+        let search = super::trigger_similarity::stage(db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
         let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
         let prompt_tokens = tokens();
         let memory = match memory {

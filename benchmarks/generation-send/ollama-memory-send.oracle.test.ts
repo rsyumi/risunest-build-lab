@@ -141,25 +141,43 @@ async function checkVoyageV3(
     const db = databaseFor(base, remote)
     db.hypaV3Presets[0].settings.summaryChunkSeparator = '\\.\\s+'
     const root = { ...remote.root, hypaV3Presets: db.hypaV3Presets, hypaModel: 'voyageContext3', voyageApiKey: 'synthetic-voyage-token' }
-    const groups = db.characters[0].chats[0].hypaV3Data!.summaries.map(summary => summary.text.split('. '))
+    const experimental = db.hypaV3Presets[0].settings.useExperimentalImpl
+    const producer = experimental ? 'hypa-v2' as const : 'hypa-v3-group' as const
+    const { summaries } = db.characters[0].chats[0].hypaV3Data!
+    const groups = summaries.map(summary => summary.text.split('. '))
+    // One group request replaces the document requests, and every chunk of a summary takes that summary's vector.
+    const lengths = summaries.map(summary => summary.text.split('\n\n').length)
+    const vectors: number[][] = []
+    let requests = 0
+    while (vectors.length < lengths.reduce((sum, length) => sum + length)) vectors.push(...remote.steps[requests++].vectors!)
+    const documents = groups.map((group, i) => group.map(() => vectors[lengths.slice(0, i).reduce((sum, length) => sum + length, 0)]))
+    const trace = reference.trace.slice(requests)
+    const steps = remote.steps.slice(requests)
+    const inputsOf = (body: string) => [JSON.parse(body).input as string | string[]].flat()
     const provider = getContextProvider(root.hypaModel)!
     const identity = hypaEmbeddingIdentity(root.hypaModel)
     const keys = await hypaCacheKeys(groups.flatMap(group => group.map(content => ({
-        producer: 'hypa-v3-group' as const, content, identity, contextSuffix: provider.getCacheKeySuffix(group),
+        producer, content, identity, contextSuffix: provider.getCacheKeySuffix(group),
     }))))
-    const documents = groups.map((group, i) => group.map(() => remote.steps[0].vectors![i]))
+    const cachedVectors = documents.flat()
+    if (experimental) for (const [index, { phase, body }] of trace.entries()) {
+        if (phase !== 'embedding') continue
+        keys.push(...await hypaCacheKeys(inputsOf(body).map(content => ({ producer, content, identity, contextSuffix: provider.getCacheKeySuffix() }))))
+        cachedVectors.push(...steps[index].vectors!)
+    }
     const store = getPersistentDataStore()
     for (const warm of [false, true]) {
-        const id = warm ? 'hypav3-voyage-warm' : 'hypav3-voyage-cold'
+        const id = `${remote.id}-voyage-${warm ? 'warm' : 'cold'}`
         const runtime = await activate(base, { ...remote, root, id }, warm)
         alerts.errors.length = 0
-        let position = warm ? 1 : 0
+        // The experimental mode caches its queries too.
+        let position = !warm ? 0 : experimental ? trace.length : 1
         serve(async (input, init) => {
             const index = position++
-            const expected = reference.trace[index]
-            const step = remote.steps[index]
-            if (!expected || init?.method !== 'POST') throw new Error(`${id}: unexpected provider request`)
-            if (expected.phase === 'main') {
+            const expected = trace[index - 1]
+            const step = steps[index - 1]
+            if (index > trace.length || init?.method !== 'POST') throw new Error(`${id}: unexpected provider request`)
+            if (expected?.phase === 'main') {
                 expect(String(input), id).toBe(hostedEndpoint)
                 expect(init.body, id).toBe(expected.body)
                 return Response.json({ model: 'synthetic-memory-model', done: true,
@@ -167,18 +185,18 @@ async function checkVoyageV3(
             }
             expect(String(input), id).toBe('https://api.voyageai.com/v1/contextualizedembeddings')
             expect(new Headers(init.headers).get('authorization') === 'Bearer ' + root.voyageApiKey, id).toBe(true)
-            const inputs = index === 0 ? groups : [[JSON.parse(expected.body).input]]
+            const inputs = index === 0 ? groups : inputsOf(expected.body).map(text => [text])
             expect(init.body, id).toBe(JSON.stringify({
                 model: 'voyage-context-3', inputs, input_type: index === 0 ? 'document' : 'query',
             }))
-            const vectors = index === 0 ? documents : [step.vectors!]
-            return Response.json({ data: vectors.map(group => ({ data: group.map(embedding => ({ embedding })) })) })
+            const reply = index === 0 ? documents : step.vectors!.map(vector => [vector])
+            return Response.json({ data: reply.map(group => ({ data: group.map(embedding => ({ embedding })) })) })
         })
         resetScriptCache()
         const reservation = reserveGeneration()
         expect(reservation, id).not.toBeNull()
         await expect(sendChat({ historyLimit: false }, reservation!).finally(() => reservation!.release()), id).resolves.toBe(true)
-        expect(position, id).toBe(reference.trace.length)
+        expect(position, id).toBe(trace.length + 1)
         expect(alerts.errors, id).toEqual([])
         await runtime.flushPendingDataLocally(`${id}-persist`)
         await reload(`${id}-reopen`)
@@ -186,7 +204,7 @@ async function checkVoyageV3(
         expect(memory(saved), id).toEqual(reference.afterReloadStored)
         expect((await vectorStore.keys()).sort(), id).toEqual([...keys].sort())
         const cached = await getHypaEmbeddingCache().read(keys)
-        expect(keys.map(key => Array.from(cached.get(key)?.vector ?? [])), id).toEqual(documents.flat())
+        expect(keys.map(key => Array.from(cached.get(key)?.vector ?? [])), id).toEqual(cachedVectors)
     }
 }
 
@@ -736,8 +754,10 @@ it.each(['memory', 'additional text'])('captures %s Send requests and persisted 
     const references = results as LocalReference[]
     const reference = references.find(entry => entry.id === 'supa-summary-success')!
     const supa = { entry: set.cases.find(entry => entry.id === reference.id)!, reference }
-    const ranked = references.find(entry => entry.id === 'hypav3-remote-similarity-picks-middle')!
-    await checkVoyageV3(base, set.cases.find(entry => entry.id === ranked.id)!, ranked, handler => { fetchHandler = handler })
+    for (const id of ['hypav3-remote-similarity-picks-middle', 'hypav3-remote-similarity-picks-middle-greeting', 'hypav3-experimental-remote-ranked']) {
+        const ranked = references.find(entry => entry.id === id)!
+        await checkVoyageV3(base, set.cases.find(entry => entry.id === id)!, ranked, handler => { fetchHandler = handler })
+    }
     for (const id of ['hypav2-remote-embedding', 'legacy-hypa-ranked-stored-resume', 'hanurai-remote-embedding']) {
         const reference = references.find(entry => entry.id === id)!
         await checkLocalInference(base, set.cases.find(entry => entry.id === id)!, reference, handler => { fetchHandler = handler }, supa)

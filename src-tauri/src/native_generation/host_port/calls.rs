@@ -55,6 +55,8 @@ pub(crate) enum HostCall {
     IgpPrimary { message_id: Text, output_hash: Text },
     Embed { model: Text, texts: Vec<Text>, phase: EmbeddingPhase },
     LocalSummary(Text),
+    /// One summary by a chat model of the page. `messages` holds `{ role, content }` objects.
+    LocalChat { model: Text, messages: Value },
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
@@ -69,7 +71,7 @@ pub(crate) enum HostCall {
 impl HostCall {
     pub(super) fn bound(&self) -> bool {
         matches!(self, Self::Dialog(_) | Self::Image { .. } | Self::InlayImage(_) | Self::InlayCaption(_) |
-            Self::LuaAvatar { .. } | Self::LocalSummary(_) |
+            Self::LuaAvatar { .. } | Self::LocalSummary(_) | Self::LocalChat { .. } |
             Self::AssetImage(_) | Self::PreviewBody { .. } | Self::IgpPrimary { .. } | Self::InlayPublished { bound: true } |
             Self::Mcp { .. } | Self::Embed { phase: EmbeddingPhase::Tool, .. })
     }
@@ -114,6 +116,7 @@ impl fmt::Debug for HostCall {
             Self::PreviewBody { .. } => f.write_str("PreviewBody"),
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
             Self::LocalSummary(text) => f.debug_struct("LocalSummary").field("text_units", &text.len_units()).finish(),
+            Self::LocalChat { messages, .. } => f.debug_struct("LocalChat").field("messages", &messages.array().map(<[_]>::len)).finish(),
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Provider { name, .. } => f.debug_struct("Provider").field("name_units", &name.len_units()).finish(),

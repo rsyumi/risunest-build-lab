@@ -267,16 +267,15 @@ pub(crate) struct HypaV3WindowSettings {
 }
 
 impl HypaV3WindowSettings {
-    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<Self>, PreparationError> {
-        let max_context = db["maxContext"].as_f64().unwrap_or_default();
-        if !(max_context > 0.0) { return Ok(None); }
-        Ok(super::memory::hypa_v3_window_parameters(snapshot, db)?
-            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory }))
+    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Option<Self> {
+        let max_context = db["maxContext"].as_f64().filter(|max| *max > 0.0)?;
+        super::memory::hypa_v3_window_parameters(snapshot, db)
+            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory })
     }
 }
 
 pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
-    HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?)
+    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?))
 }
 
 pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
@@ -304,12 +303,9 @@ pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Resul
             return Ok(None);
         }
     }
-    match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
-        // Imported zero asks similarity search to include the entire prompt history.
-        Ok(Some(settings)) if settings.query_chat_count <= 0.0 || settings.query_chat_count.fract() != 0.0 => Ok(None),
-        Err(PreparationError::Unsupported(_)) => Ok(None),
-        result => result,
-    }
+    // Imported zero asks similarity search to include the entire prompt history.
+    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &db)
+        .filter(|settings| settings.query_chat_count > 0.0 && settings.query_chat_count.fract() == 0.0))
 }
 
 // RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
@@ -461,7 +457,11 @@ pub(crate) fn history_window_selector(
         hypav2: truth(&db["hypav2"]), hypa_v3: truth(&db["hypaV3"]),
     }) {
         HistoryMode::Complete => return Ok(None),
-        HistoryMode::HypaV3 => Some(HypaV3WindowSettings::from_snapshot(snapshot, &db)?.ok_or_else(|| super::inputs::unsupported("memory"))?),
+        HistoryMode::HypaV3 => match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
+            Some(settings) => Some(settings),
+            // Without its preset the run ends with an error.
+            None => return Ok(None),
+        },
         HistoryMode::Window => None,
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
@@ -1034,7 +1034,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
                     && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
         });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_active(&snapshot, &snapshot.root)
         || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
         Some(access.memory_cache()?)
     } else { None };

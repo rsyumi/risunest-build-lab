@@ -93,11 +93,11 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
         }
         Ok(())
     };
-    // The preview port serves media reads, captured hooks and local embeddings.
+    // The preview port serves media reads, captured hooks and the page's local models.
     let capture = capture.map(|mut capture| {
         capture.page_calls = false;
         capture.local_mini_lm &= session.is_some();
-        capture.local_distil_bart = false;
+        capture.local_distil_bart &= session.is_some();
         capture.emotion_mini_lm = false;
         capture.image_view = false;
         capture.finish_local_embedding_on_stop = false;

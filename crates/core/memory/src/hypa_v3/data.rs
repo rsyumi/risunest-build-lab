@@ -1,11 +1,11 @@
 //! The stored `hypaV3Data` record (`src/ts/process/memory/hypav3.ts:1660-1718`): conversion of the captured value,
 //! orphan cleanup and the serializable value a run stores.
 use crate::hypa_v2::key::{unique, Key, KeyIndex};
+use crate::record::{text_field, unreadable, StoredText};
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::borrow::Cow;
 
-fn decline(field: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(field)) }
 fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
 
 fn slot<'a>(value: &'a mut Value, key: &[u8], budget: &Budget) -> Result<Option<&'a mut Value>, StageError> {
@@ -33,24 +33,22 @@ pub(crate) struct Memory {
 }
 
 impl Memory {
-    /// `toHypaV3Data` over the captured value. A shape the TS policy throws on, or coerces where this port does not,
-    /// declines before any dependency call.
+    /// `toHypaV3Data` over the captured value. A shape the TS policy throws on is unreadable, which ends the run before
+    /// any dependency call. A summary's text of another type reads as text.
     pub(crate) fn decode(stored: Option<Value>, budget: &Budget) -> Result<Self, StageError> {
         let Some(mut root) = stored.filter(Value::truthy) else {
             let mut root = Value::Object(OwnedVec::new(budget)?);
             root.define(text("summaries", budget)?, Value::Null, budget)?;
             return Ok(Self { root, summaries: OwnedVec::new(budget)? });
         };
-        if !matches!(root, Value::Object(_)) { return Err(decline("hypaV3Data")); }
+        if !matches!(root, Value::Object(_)) { return Err(unreadable()); }
         // The legacy property is dropped from the working copy.
         root.take(b"lastSelectedSummaries", budget)?;
-        let mut entries = take_array(&mut root, b"summaries", budget)?.ok_or_else(|| decline("hypaV3Data.summaries"))?;
+        let mut entries = take_array(&mut root, b"summaries", budget)?.ok_or_else(unreadable)?;
         let mut summaries = OwnedVec::new(budget)?;
         for entry in entries.as_mut_slice() {
             let mut value = std::mem::replace(entry, Value::Undefined);
-            if !matches!(value, Value::Object(_)) { return Err(decline("hypaV3Data.summaries")); }
-            if !matches!(value.get(b"text", budget)?, Some(Value::Text(_))) { return Err(decline("hypaV3Data.summaries.text")); }
-            let mut memos = take_array(&mut value, b"chatMemos", budget)?.ok_or_else(|| decline("hypaV3Data.summaries.chatMemos"))?;
+            let mut memos = take_array(&mut value, b"chatMemos", budget)?.ok_or_else(unreadable)?;
             // `new Set(memos.map(null -> undefined))`: a Set stores -0 as +0.
             for memo in memos.as_mut_slice() {
                 budget.work(1)?;
@@ -93,11 +91,8 @@ impl Memory {
         Ok(Some(memos(summary, budget)?.last().unwrap_or(&Value::Undefined)))
     }
 
-    pub(crate) fn text(&self, index: usize, budget: &Budget) -> Result<&Text, StageError> {
-        match self.summaries.as_slice()[index].get(b"text", budget)? {
-            Some(Value::Text(text)) => Ok(text),
-            _ => Err(StageError::Invalid(Cow::Borrowed("hypa-v3-summary-text"))),
-        }
+    pub(crate) fn text(&self, index: usize, budget: &Budget) -> Result<StoredText<'_>, StageError> {
+        text_field(&self.summaries.as_slice()[index], b"text", budget)
     }
 
     pub(crate) fn important(&self, index: usize, budget: &Budget) -> Result<bool, StageError> {

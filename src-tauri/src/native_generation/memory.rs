@@ -3,7 +3,7 @@ use super::{
     cbs::HostCapture,
     inputs::{array, text, truth, LocalEmbedding, PreparationError, PreparationSnapshot},
     memory_http::Operation,
-    memory_retrieval::{self, PolicyRetrieval},
+    memory_retrieval::PolicyRetrieval,
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
     prepare::{ir_value, names, stored_scalar},
     provider_http::DiagnosticSecrets,
@@ -18,7 +18,8 @@ use risunest_memory::{
     hanurai::{Hanurai, HanuraiConfig, Retrieval, RetrievalOutput},
     hypa_v1::EmbeddingTarget,
     hypa_v2::{HypaV2, HypaV2Config, SummaryOutput, SummaryService},
-    hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory},
+    hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory, TaskLimits},
+    record::UNREADABLE_RECORD,
     summary::Summary,
     supa::{SupaMemory, SupaMemoryConfig, LEGACY_QUERY_MEMO},
 };
@@ -54,10 +55,13 @@ pub(super) fn is_local_model(model: &str) -> bool {
         | "bgem3" | "bgem3GPU" | "multiMiniLM" | "multiMiniLMGPU" | "bgeM3Ko" | "bgeM3KoGPU")
 }
 
+/// The page's model for `hypaModel || 'MiniLM'`. A stored list or object holds no name.
 pub(super) fn local_model(db: &Value) -> Option<&str> {
-    let model = &db["hypaModel"];
-    if !truth(model) { return Some("MiniLM"); }
-    model.as_str().filter(|name| is_local_model(name))
+    match &db["hypaModel"] {
+        Value::Array(_) | Value::Object(_) => Some("MiniLM"),
+        model if !truth(model) => Some("MiniLM"),
+        model => model.as_str().filter(|name| is_local_model(name)),
+    }
 }
 
 pub(super) fn hanurai_active(snapshot: &PreparationSnapshot) -> bool {
@@ -73,21 +77,9 @@ pub(super) fn hypa_v3_active(snapshot: &PreparationSnapshot, db: &Value) -> bool
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && truth(&db["hypaV3"])
 }
 
-fn legacy_hypa_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+pub(super) fn legacy_hypa_active(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     active(snapshot, db) && !truth(&db["hanuraiEnable"]) && !truth(&db["hypav2"]) && !truth(&db["hypaV3"])
         && truth(&db["hypaMemory"])
-}
-
-pub(super) fn legacy_hypa_retrieval_active(snapshot: &PreparationSnapshot) -> bool {
-    let db = &snapshot.root;
-    legacy_hypa_active(snapshot, db) && (remote_embedding(db).is_some() || full_history_local_embedding(snapshot, db))
-}
-
-pub(super) fn legacy_hypa_preview_missing_embedding(snapshot: &PreparationSnapshot) -> bool {
-    let db = &snapshot.root;
-    // Only a stored Hypa record can supply chunks for local ranking.
-    legacy_hypa_active(snapshot, db) && local_model(db).is_some() && !full_history_local_embedding(snapshot, db)
-        && snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|data| data.starts_with("hypa:"))
 }
 
 struct V3Preset<'a> { settings: &'a Value, legacy_prompt: Option<&'a str> }
@@ -115,11 +107,22 @@ impl<'a> V3Preset<'a> {
     }
     fn number(&self, field: &str, default: f64) -> f64 { self.settings[field].as_f64().unwrap_or(default) }
     fn similarity_ratio(&self) -> f64 { self.number("similarMemoryRatio", 0.4) }
-    fn requests_per_minute(&self) -> f64 { self.number("summarizationRequestsPerMinute", 20.0) }
+    /// The limits of the experimental mode's summary requests. A model of the page serves them one at a time.
+    fn summary_limits(&self) -> Option<TaskLimits> {
+        self.sub_model().then(|| TaskLimits { per_minute: self.number("summarizationRequestsPerMinute", 20.0),
+            concurrent: self.number("summarizationMaxConcurrent", 1.0) })
+    }
+    fn embedding_limits(&self) -> TaskLimits {
+        TaskLimits { per_minute: self.number("embeddingRequestsPerMinute", 100.0), concurrent: self.number("embeddingMaxConcurrent", 1.0) }
+    }
+    fn experimental(&self) -> bool { self.boolean("useExperimentalImpl") }
     fn query_chat_count(&self) -> f64 { self.number("queryChatCount", 3.0) }
     fn preserve_orphaned_memory(&self) -> bool { self.boolean("preserveOrphanedMemory") }
     fn boolean(&self, field: &str) -> bool { self.settings[field].as_bool().unwrap_or(false) }
     fn text(&self, field: &str, default: &'a str) -> &'a str { self.settings[field].as_str().unwrap_or(default) }
+    /// The auxiliary model, or a chat model that runs in the page.
+    fn summary_model(&self) -> &'a str { self.text("summarizationModel", "subModel") }
+    fn sub_model(&self) -> bool { self.summary_model() == "subModel" }
     fn prompt(&self) -> &'a str {
         match self.settings.get("summarizationPrompt") {
             Some(value) => value.as_str().unwrap_or(""),
@@ -132,101 +135,44 @@ pub(super) fn hypa_v3_similarity_active(snapshot: &PreparationSnapshot) -> bool 
     hypa_v3_active(snapshot, &snapshot.root) && V3Preset::selected(&snapshot.root).is_some_and(|preset| preset.similarity_ratio() > 0.0)
 }
 
-fn local_embedding_ready(snapshot: &PreparationSnapshot, db: &Value, policy: LocalEmbedding) -> bool {
-    // Reservation reduces the renderer capability to the selected lane; an already reserved send cannot
-    // change which side observes its Stop if memory settings change while the ticket waits.
-    let finish_on_stop = policy == LocalEmbedding::FinishOnStop;
-    snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm
-        && (snapshot.streaming.is_none() || host.finish_local_embedding_on_stop == finish_on_stop))
-        && local_model(db).is_some()
-}
-
-fn full_history_local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    snapshot.history.window.is_none() && local_embedding_ready(snapshot, db, LocalEmbedding::FinishOnStop)
-}
-
-fn supports_memory_mode(snapshot: &PreparationSnapshot) -> bool {
-    snapshot.mode.is_ordinary() || snapshot.history.window.is_none()
-        || snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_none())
-}
-
+/// What a user Stop does to the embeddings the page makes for the memory policy, or `None` when the policy asks for none.
 pub(super) fn local_embedding(snapshot: &PreparationSnapshot, db: &Value) -> Option<LocalEmbedding> {
-    if !supports_memory_mode(snapshot) { return None; }
-    if (hanurai_active(snapshot) || hypa_v2_active(snapshot) || legacy_hypa_active(snapshot, db))
-        && full_history_local_embedding(snapshot, db) {
-        return Some(LocalEmbedding::FinishOnStop);
+    local_model(db)?;
+    if hypa_v3_active(snapshot, db) {
+        return V3Preset::selected(db).is_some_and(|preset| preset.similarity_ratio() > 0.0).then_some(LocalEmbedding::InterruptOnStop);
     }
-    if hypa_v3_active(snapshot, db) && local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop)
-        && V3Preset::selected(db).is_some_and(|preset| preset.similarity_ratio() > 0.0) {
-        return Some(LocalEmbedding::InterruptOnStop);
-    }
-    None
+    (hanurai_active(snapshot) || hypa_v2_active(snapshot) || legacy_hypa_active(snapshot, db)).then_some(LocalEmbedding::FinishOnStop)
 }
+
+fn experimental_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value) -> Option<V3Preset<'a>> {
+    V3Preset::selected(db).filter(|preset| preset.experimental() && hypa_v3_active(snapshot, db))
+}
+
+/// The queue starts another task while the integer count is below the configured rate.
+fn tasks_per_minute(limits: TaskLimits) -> usize { limits.per_minute.ceil() as usize }
 
 pub(super) fn experimental_summary_rate(snapshot: &PreparationSnapshot, db: &Value) -> Option<usize> {
-    if !hypa_v3_active(snapshot, db) { return None; }
-    let preset = V3Preset::selected(db)?;
-    // The queue starts another task while the integer count is below the configured rate.
-    preset.boolean("useExperimentalImpl").then(|| preset.requests_per_minute().ceil() as usize)
+    experimental_preset(snapshot, db)?.summary_limits().map(tasks_per_minute)
 }
 
-fn qualified_v3_preset<'a>(snapshot: &PreparationSnapshot, db: &'a Value, windowed: bool) -> Result<V3Preset<'a>, PreparationError> {
-    let unsupported = super::inputs::unsupported;
-    let preset = V3Preset::selected(db).ok_or_else(|| unsupported("memory"))?;
-    let remote = remote_embedding(db);
-    if preset.boolean("useExperimentalImpl") {
-        if preset.number("summarizationMaxConcurrent", 1.0) != 1.0 || preset.requests_per_minute() < 1.0 {
-            return Err(unsupported("memory"));
-        }
-        // The page validates the limiter even for sequential local batches.
-        if preset.similarity_ratio() > 0.0 && (remote.is_some()
-            || preset.number("embeddingMaxConcurrent", 1.0) > preset.number("embeddingRequestsPerMinute", 100.0)) {
-            return Err(unsupported("memory"));
-        }
-    }
-    let remote = remote.filter(|model| !windowed || !voyage_model(model));
-    if preset.similarity_ratio() > 0.0 && remote.is_none() && !local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop) {
-        return Err(unsupported("memory-local-embedding"));
-    }
-    Ok(preset)
+pub(super) fn experimental_embedding_rate(snapshot: &PreparationSnapshot, db: &Value) -> Option<usize> {
+    experimental_preset(snapshot, db).map(|preset| tasks_per_minute(preset.embedding_limits()))
 }
 
 pub(super) fn experimental_hypa_v3(db: &Value) -> bool {
-    V3Preset::selected(db).is_some_and(|preset| preset.boolean("useExperimentalImpl"))
+    V3Preset::selected(db).is_some_and(|preset| preset.experimental())
 }
 
-pub(super) fn hypa_v3_window_parameters(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<(f64, bool)>, PreparationError> {
-    if !hypa_v3_active(snapshot, db) { return Ok(None); }
-    // The selector runs before the snapshot has a history window.
-    let preset = qualified_v3_preset(snapshot, db, true)?;
-    Ok(Some((preset.query_chat_count(), preset.preserve_orphaned_memory())))
+pub(super) fn hypa_v3_window_parameters(snapshot: &PreparationSnapshot, db: &Value) -> Option<(f64, bool)> {
+    if !hypa_v3_active(snapshot, db) { return None; }
+    V3Preset::selected(db).map(|preset| (preset.query_chat_count(), preset.preserve_orphaned_memory()))
 }
 
-pub(super) fn eligibility(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
-    if snapshot.hypa_v3_window.is_some() && !hypa_v3_active(snapshot, db) {
-        return Err(super::inputs::unsupported("memory"));
-    }
-    if !active(snapshot, db) { return Ok(()); }
-    let reason = if !supports_memory_mode(snapshot) { "memory" }
-    else if truth(&db["hanuraiEnable"]) || truth(&db["hypav2"]) {
-        if snapshot.history.window.is_some() { "memory" }
-        else if remote_embedding(db).is_none() && !full_history_local_embedding(snapshot, db) {
-            "memory-local-embedding"
-        }
-        else { return Ok(()); }
-    }
-    else if truth(&db["hypaV3"]) {
-        if snapshot.history.window.is_some() != snapshot.hypa_v3_window.is_some() { "memory" }
-        else { return qualified_v3_preset(snapshot, db, snapshot.history.window.is_some()).map(|_| ()); }
-    }
-    else if snapshot.history.window.is_some() { "memory" }
-    // Only a stored Hypa record can supply chunks for ranking before the first local summary.
-    else if local_distil_bart(snapshot, db) && truth(&db["hypaMemory"]) && !legacy_hypa_retrieval_active(snapshot)
-        && snapshot.history.conversation["supaMemoryData"].as_str().is_some_and(|data| data.starts_with("hypa:")) {
-        "memory-local-embedding"
-    }
-    else { return Ok(()); };
-    Err(super::inputs::unsupported(reason))
+/// The history was read for the memory mode of the reservation. Another mode chosen since then needs other messages.
+pub(super) fn admit_history(snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+    let (window, summary_window) = (snapshot.history.window.is_some(), snapshot.hypa_v3_window.is_some());
+    let suits = if hypa_v3_active(snapshot, db) { window == summary_window } else { !summary_window && !(window && active(snapshot, db)) };
+    if suits { Ok(()) } else { Err(PreparationError::Invalid("memory-history-window".into())) }
 }
 
 fn decline(reason: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(reason)) }
@@ -248,19 +194,17 @@ pub(super) fn ollama_config<'a>(root: &'a Value, user_agent: &'a str) -> Result<
         streaming: false, think: ollama_thinking(root), additional: None, browser_user_agent: user_agent })
 }
 
-pub(super) fn local_distil_bart(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    active(snapshot, db) && !hanurai_active(snapshot) && !hypa_v3_active(snapshot, db)
-        && db["supaModelType"] == "distilbart" && snapshot.host.as_ref().is_some_and(|host| host.local_distil_bart)
+/// Whether the page serves the summaries: DistilBART's, or those of a chat model HypaV3 runs there.
+pub(super) fn local_summary(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    if !active(snapshot, db) || hanurai_active(snapshot) { return false; }
+    let local = if hypa_v3_active(snapshot, db) { V3Preset::selected(db).is_some_and(|preset| !preset.sub_model()) }
+        else { db["supaModelType"] == "distilbart" };
+    local && snapshot.host.as_ref().is_some_and(|host| host.local_distil_bart)
 }
 
 fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Result<(), StageError> {
-    if model_type.equals_ascii(b"distilbart") {
-        return local_distil_bart(snapshot, db).then_some(()).ok_or_else(|| decline("memory-local-summary"));
-    }
-    if !model_type.equals_ascii(b"subModel") {
-        // Legacy completions uses globalFetch without any requestChatData hooks.
-        return Ok(());
-    }
+    // Legacy completions uses globalFetch without any requestChatData hooks, and the page runs the local models.
+    if !model_type.equals_ascii(b"subModel") { return Ok(()); }
     aux_request::resolve_summary(snapshot, db, "")
         .map(drop).map_err(|error| match error {
             PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
@@ -268,16 +212,9 @@ fn qualify(snapshot: &PreparationSnapshot, db: &Value, model_type: &Text) -> Res
         })
 }
 
-// The model HypaV3 summarizes with; only the sub-model runs natively.
-fn hypa_v3_summary_model(preset: &V3Preset<'_>, budget: &Budget) -> Result<Text, StageError> {
-    let model = Text::from_str(preset.text("summarizationModel", "subModel"), budget)?;
-    if !model.equals_ascii(b"subModel") { return Err(decline("memory-local-summary")); }
-    Ok(model)
-}
-
 pub(super) fn hypa_v3_summary_needs_history(snapshot: &PreparationSnapshot, db: &Value) -> bool {
     hypa_v3_active(snapshot, db)
-        && V3Preset::selected(db).is_some_and(|preset| preset.text("summarizationModel", "subModel") == "subModel")
+        && V3Preset::selected(db).is_some_and(|preset| preset.sub_model())
         && aux_request::summary_uses_schema_cbs(snapshot, db)
 }
 
@@ -291,7 +228,9 @@ fn scalar_text(value: &Value, budget: &Budget) -> Result<Text, StageError> {
 pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, request_triggers: bool, budget: &Budget) -> Result<(), StageError> {
     if !active(snapshot, db) || hanurai_active(snapshot) { return Ok(()); }
     let model = if hypa_v3_active(snapshot, db) {
-        hypa_v3_summary_model(&V3Preset::selected(db).ok_or_else(|| decline("memory"))?, budget)?
+        // The run reports a missing preset.
+        let Some(preset) = V3Preset::selected(db) else { return Ok(()); };
+        Text::from_str(preset.summary_model(), budget)?
     } else { scalar_text(&db["supaModelType"], budget)? };
     // Only the sub-model uses requestChatData. Summary requests do not run the main request's triggers.
     if request_triggers && model.equals_ascii(b"subModel") { return Err(decline("triggers")); }
@@ -348,7 +287,7 @@ struct SupaStage<T, R> {
 }
 impl<T: TokenCounter + Send, R: Retrieval + Send> SupaStage<T, R> {
     fn step(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
-        let step = step.map_err(policy_error)?;
+        let step = step?;
         if matches!(&step, Step::NeedsHost(HostRequest::Llm(_) | HostRequest::Http(_) | HostRequest::LocalSummary { .. }))
             && !self.cut.pending(Dependency::Embedding) {
             self.cut.wait(Dependency::Summary);
@@ -373,29 +312,16 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for SupaStage<T, R
     }
 }
 
-/// The chat's saved memory does not have the shape its mode stores.
-const UNREADABLE_RECORD: &str = "memory-record";
-/// The shapes TypeScript throws on too. It gets past some of the others, so those stay unsupported.
-const UNREADABLE_SHAPES: [&str; 5] = ["supaMemoryData.json", "hypaV2Data", "hypaV3Data", "hypaV3Data.summaries",
-    "hypaV3Data.summaries.chatMemos"];
+const MISSING_PRESET: &str = "hypa-v3-preset";
 
 /// What the user reads when the memory policy itself cannot continue.
 pub(super) fn diagnostic(name: &str) -> Option<&'static str> {
     Some(match name {
         LEGACY_QUERY_MEMO => "Legacy Hypa could not form the embedding query because a chat ID was not text.",
         UNREADABLE_RECORD => "The saved memory of this chat could not be read.",
-        "supa-memory-no-progress" => "SupaMemory cannot summarize a system message that is larger than its chunk size.",
+        MISSING_PRESET => "Preset not found. Please select a valid preset.",
         _ => return None,
     })
-}
-
-fn policy_error(error: StageError) -> StageError {
-    match error {
-        StageError::Unsupported(name) if UNREADABLE_SHAPES.contains(&&*name) => invalid(UNREADABLE_RECORD),
-        StageError::Unsupported(name) if name.starts_with("supaMemoryData") || name.starts_with("hypaV2Data") || name.starts_with("hypaV3Data")
-            || name.starts_with("hypa-v3-") => decline("memory"),
-        error => error,
-    }
 }
 
 struct V3Stage<T, R> {
@@ -406,14 +332,16 @@ struct V3Stage<T, R> {
 impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
     fn step(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
         match &step {
-            Ok(Step::NeedsHost(HostRequest::Llm(_))) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
-            Ok(Step::NeedsHost(HostRequest::Embed(_))) => {
-                if let Some(queued) = self.policy.queued_embeddings() { self.cut.wait_for_v3_embedding(queued); }
-            }
+            Ok(Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LocalChat { .. })) => self.cut.wait_for_v3_summary(self.policy.queued_summaries()),
+            Ok(Step::NeedsHost(HostRequest::Embed(_) | HostRequest::Http(_))) => match self.policy.queued_embeddings() {
+                Some(queued) => self.cut.wait_for_v3_embedding(queued),
+                // No limit counts the standard mode's requests or the groups of a contextual model.
+                None => self.cut.finish_v3(),
+            },
             Ok(Step::NeedsHost(_)) => {}
             _ => self.cut.finish_v3(),
         }
-        step.map_err(policy_error)
+        step
     }
 }
 
@@ -443,10 +371,23 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> 
     }
 }
 
+/// A failed embedding request's message without the key it may repeat.
+pub(super) fn shown_failure(credential: Option<&Text>, message: &[u16], budget: &Budget) -> StageError {
+    let shown = DiagnosticSecrets::for_credential(credential.and_then(Text::as_unicode), budget)
+        .and_then(|secrets| secrets.shown_units(message, budget));
+    StageError::Host(shown.unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect()))
+}
+
+enum Searched<R> {
+    By(R),
+    /// HypaV3 without a similarity share and SupaMemory without legacy Hypa never search.
+    Never,
+    /// Neither the page nor a service has the stored model name, which fails the first search.
+    UnknownModel,
+}
+
 struct RouteRetrieval<R> {
-    /// `None` where the policy never searches: HypaV3 without a similarity share, and SupaMemory without legacy Hypa
-    /// or without an available embedding model, where `LegacyRetrieval` refuses before it searches.
-    inner: Option<R>,
+    inner: Searched<R>,
     cut: DependencyCut,
     dependency: Dependency,
     credential: Option<Text>,
@@ -463,57 +404,53 @@ impl<R: Retrieval> RouteRetrieval<R> {
                 if matches!(self.dependency, Dependency::LocalEmbedding) {
                     self.cut.wait(Dependency::StoppableEmbeddingFailure);
                 }
-                let key = self.credential.as_ref().and_then(Text::as_unicode);
-                let shown = DiagnosticSecrets::for_credential(key, budget).and_then(|secrets| secrets.shown_units(&message, budget))
-                    .unwrap_or_else(|_| "Memory embedding request failed.".encode_utf16().collect());
-                Err(StageError::Host(shown))
+                Err(shown_failure(self.credential.as_ref(), &message, budget))
             }
             result => result,
         }
     }
+
+    /// One call of the policy. `empty` answers it where nothing is searched.
+    fn search(&mut self, texts: bool, empty: RetrievalOutput, budget: &Budget,
+        call: impl FnOnce(&mut R) -> Result<Step<RetrievalOutput>, StageError>) -> Result<Step<RetrievalOutput>, StageError> {
+        if texts { self.cut.start(); }
+        let step = match &mut self.inner {
+            Searched::By(inner) => call(inner),
+            Searched::UnknownModel if texts => Err(unknown_model()),
+            Searched::Never | Searched::UnknownModel => return Ok(Step::Done(empty)),
+        };
+        self.accept(step, budget)
+    }
+
+    fn searcher(&self) -> Option<&R> { match &self.inner { Searched::By(inner) => Some(inner), _ => None } }
 }
 
 impl<R: Retrieval> Retrieval for RouteRetrieval<R> {
-    fn is_contextual_summary(&self) -> bool {
-        self.inner.as_ref().is_some_and(Retrieval::is_contextual_summary)
-    }
-
-    fn document_order(&self) -> Option<&[usize]> { self.inner.as_ref().and_then(Retrieval::document_order) }
-    fn queued_embeddings(&self) -> Option<usize> { self.inner.as_ref().and_then(Retrieval::queued_embeddings) }
+    fn is_contextual_summary(&self) -> bool { self.searcher().is_some_and(Retrieval::is_contextual_summary) }
+    fn document_order(&self) -> Option<&[usize]> { self.searcher().and_then(Retrieval::document_order) }
+    fn queued_embeddings(&self) -> Option<usize> { self.searcher().and_then(Retrieval::queued_embeddings) }
 
     fn prepare_queries(&mut self, queries: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if !queries.is_empty() { self.cut.start(); }
-        let inner = self.inner.as_mut().ok_or_else(|| invalid("memory-retrieval"))?;
-        let step = inner.prepare_queries(queries, budget);
-        self.accept(step, budget)
+        self.search(!queries.is_empty(), RetrievalOutput::Prepared, budget, |inner| inner.prepare_queries(queries, budget))
     }
 
     fn prepare_groups(&mut self, documents: Vec<Text>, group_lengths: &[usize], budget: &Budget)
         -> Result<Step<RetrievalOutput>, StageError>
     {
-        if !documents.is_empty() { self.cut.start(); }
-        let inner = self.inner.as_mut().ok_or_else(|| invalid("memory-retrieval"))?;
-        let step = inner.prepare_groups(documents, group_lengths, budget);
-        self.accept(step, budget)
+        self.search(!documents.is_empty(), RetrievalOutput::Prepared, budget, |inner| inner.prepare_groups(documents, group_lengths, budget))
     }
 
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if !documents.is_empty() { self.cut.start(); }
-        let Some(inner) = &mut self.inner else { return Ok(Step::Done(RetrievalOutput::Prepared)); };
-        let step = inner.prepare(documents, budget);
-        self.accept(step, budget)
+        self.search(!documents.is_empty(), RetrievalOutput::Prepared, budget, |inner| inner.prepare(documents, budget))
     }
 
     fn query(&mut self, query: Text, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        self.cut.start();
-        let Some(inner) = &mut self.inner else { return Ok(Step::Done(RetrievalOutput::Scored(Vec::new()))); };
-        let step = inner.query(query, budget);
-        self.accept(step, budget)
+        self.search(true, RetrievalOutput::Scored(Vec::new()), budget, |inner| inner.query(query, budget))
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
         self.cut.resumed();
-        let inner = self.inner.as_mut().ok_or_else(|| invalid("resume"))?;
+        let Searched::By(inner) = &mut self.inner else { return Err(invalid("resume")); };
         let step = inner.resume(reply, budget);
         self.accept(step, budget)
     }
@@ -522,7 +459,6 @@ impl<R: Retrieval> Retrieval for RouteRetrieval<R> {
 struct LegacyRetrieval<R> {
     inner: R,
     cut: DependencyCut,
-    supported: bool,
 }
 
 impl<R> LegacyRetrieval<R> {
@@ -534,7 +470,6 @@ impl<R> LegacyRetrieval<R> {
 
 impl<R: Retrieval> Retrieval for LegacyRetrieval<R> {
     fn prepare(&mut self, documents: Vec<Text>, budget: &Budget) -> Result<Step<RetrievalOutput>, StageError> {
-        if !self.supported { return Err(decline("memory-local-embedding")); }
         let result = self.inner.prepare(documents, budget);
         self.step(result)
     }
@@ -560,26 +495,24 @@ fn hanurai_stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnapsho
         },
         context_limit_error: Text::from_str(context_limit_error, budget)?,
     };
-    let local = full_history_local_embedding(snapshot, db);
-    let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
-    let retrieval = route_retrieval(db, local, cut, dependency, cache, false, budget)?;
+    let retrieval = route_retrieval(db, cut, stop_dependency(db), cache, false, budget)?;
     Ok(Box::new(Hanurai::new(config, tokens, retrieval)))
 }
 
-fn local_embedding_model(db: &Value) -> Option<&str> {
-    local_model(db).or_else(|| match &db["hypaModel"] {
-        Value::Array(_) | Value::Object(_) => Some("MiniLM"),
-        _ => None,
-    })
+/// The wait of a mode whose embeddings of the page finish after a user Stop.
+fn stop_dependency(db: &Value) -> Dependency {
+    if local_model(db).is_some() { Dependency::LocalEmbedding } else { Dependency::Embedding }
 }
 
+fn unknown_model() -> StageError { StageError::Host("Unsupported embedding model.".encode_utf16().collect()) }
+
 pub(super) fn graphmem_supported(db: &Value, has_port: bool) -> bool {
-    remote_embedding(db).is_some() || (has_port && local_embedding_model(db).is_some())
+    remote_embedding(db).is_some() || (has_port && local_model(db).is_some())
 }
 
 pub(super) fn embedding_config(db: &Value, local: bool, budget: &Budget)
     -> Result<(EmbeddingTarget, impl Fn(&Budget) -> Result<CapturedConfig, risunest_providers::embeddings::Failure> + Send + 'static, Option<Text>), StageError> {
-    let model = if local { local_embedding_model(db) } else { remote_embedding(db) }.ok_or_else(|| decline("memory-local-embedding"))?;
+    let model = if local { local_model(db) } else { remote_embedding(db) }.ok_or_else(unknown_model)?;
     let custom = model == "custom";
     let voyage = voyage_model(model);
     let custom_settings = &db["hypaCustomSettings"];
@@ -606,26 +539,30 @@ pub(super) fn embedding_config(db: &Value, local: bool, budget: &Budget)
     Ok((target, capture, credential))
 }
 
-fn route_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Dependency, cache: Option<(&Operation, NativeCache)>,
+fn route_retrieval(db: &Value, cut: DependencyCut, dependency: Dependency, cache: Option<(&Operation, NativeCache)>,
     unsearched: bool, budget: &Budget) -> Result<impl Retrieval + Send + 'static, StageError>
 {
-    if unsearched { return Ok(RouteRetrieval { inner: None, cut, dependency, credential: None }); }
+    let local = local_model(db).is_some();
+    if unsearched { return Ok(RouteRetrieval { inner: Searched::Never, cut, dependency, credential: None }); }
+    if !local && remote_embedding(db).is_none() {
+        return Ok(RouteRetrieval { inner: Searched::UnknownModel, cut, dependency, credential: None });
+    }
     let (operation, cache) = cache.ok_or_else(|| invalid("memory-cache"))?;
     let (target, capture, credential) = embedding_config(db, local, budget)?;
     let target = if matches!(dependency, Dependency::HypaV3Embedding) {
-        if V3Preset::selected(db).is_some_and(|preset| preset.boolean("useExperimentalImpl")) { target.for_experimental_summary() }
-        else { target.for_summary_chunks() }
+        // A model of the page takes ten texts at a time and a service fifty.
+        if experimental_hypa_v3(db) { target.for_experimental_summary(if local { 10 } else { 50 }) } else { target.for_summary_chunks() }
     } else { target };
     // Use short cache segments for document batches on both desktop and mobile.
     const CACHE_BATCH: usize = 64;
-    let inner = PolicyRetrieval::new(target, cache, capture, CACHE_BATCH, operation, local).map_err(policy_error)?;
-    Ok(RouteRetrieval { inner: Some(inner), cut, dependency, credential })
+    let inner = PolicyRetrieval::new(target, cache, capture, CACHE_BATCH, operation, local)?;
+    Ok(RouteRetrieval { inner: Searched::By(inner), cut, dependency, credential })
 }
 
 /// The retrieval of one trigger similarity search, built as Hanurai builds its `new HypaProcesser()`.
-pub(super) fn search_retrieval(db: &Value, local: bool, cut: DependencyCut, dependency: Dependency,
+pub(super) fn search_retrieval(db: &Value, cut: DependencyCut, dependency: Dependency,
     cache: Option<(&Operation, NativeCache)>, budget: &Budget) -> Result<impl Retrieval + Send + 'static, StageError> {
-    route_retrieval(db, local, cut, dependency, cache, false, budget)
+    route_retrieval(db, cut, dependency, cache, false, budget)
 }
 
 struct V2Stage<T, R> {
@@ -635,7 +572,7 @@ struct V2Stage<T, R> {
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> V2Stage<T, R> {
     fn accept(&self, step: Result<Step<MemoryOutput>, StageError>) -> Result<Step<MemoryOutput>, StageError> {
-        let step = step.map_err(policy_error)?;
+        let step = step?;
         let summary = match &step {
             Step::NeedsHost(HostRequest::Llm(_) | HostRequest::LocalSummary { .. }) => true,
             Step::NeedsHost(HostRequest::Http(_)) => !self.cut.pending(Dependency::Embedding),
@@ -666,7 +603,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V2Stage<T, R> 
 
 struct NoMemory;
 impl MemoryStage for NoMemory {
-    fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(decline("memory")) }
+    fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(invalid("memory")) }
     fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { Err(invalid("resume")) }
 }
 
@@ -682,21 +619,21 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         return hanurai_stage(snapshot, db, tokens, cut, cache, budget);
     }
     if hypa_v3_active(snapshot, db) {
-        let preset = V3Preset::selected(db).ok_or_else(|| decline("memory"))?;
+        let preset = V3Preset::selected(db).ok_or_else(|| invalid(MISSING_PRESET))?;
         let summary = (|| {
-            let model = hypa_v3_summary_model(&preset, budget)?;
+            let model = Text::from_str(preset.summary_model(), budget)?;
             qualify(snapshot, db, &model)?;
             let prompt = Text::from_str(preset.prompt(), budget)?;
             Ok((Summary::hypa_v3(&model, &prompt, processor, budget)?, None))
         })();
         let similar_memory_ratio = preset.similarity_ratio();
-        let retrieval = route_retrieval(db, local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(),
-            Dependency::HypaV3Embedding, cache, similar_memory_ratio <= 0.0, budget)?;
-        let use_experimental_impl = preset.boolean("useExperimentalImpl");
+        let retrieval = route_retrieval(db, cut.clone(), Dependency::HypaV3Embedding, cache, similar_memory_ratio <= 0.0, budget)?;
+        let use_experimental_impl = preset.experimental();
         // Both loops compare whole message counts with these settings, so a fraction completes the message it reaches in
         // a batch and drops out of the minimum. A batch needs at least one message to make progress.
-        let max_chats_per_summary = preset.number("maxChatsPerSummary", 6.0).ceil().max(1.0);
-        let query_chat_count = preset.query_chat_count().floor().max(0.0);
+        const MAX_COUNT: f64 = 9_007_199_254_740_991.0;
+        let max_chats_per_summary = preset.number("maxChatsPerSummary", 6.0).ceil().clamp(1.0, MAX_COUNT);
+        let query_chat_count = preset.query_chat_count().floor().clamp(0.0, MAX_COUNT);
         let config = HypaV3Config {
             max_response: stored_scalar(&db["maxResponse"], budget)?.stored_number(budget)?
                 .filter(|value| value.is_finite()).unwrap_or(500.0),
@@ -711,6 +648,8 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             summary_chunk_separator: Text::from_str(preset.text("summaryChunkSeparator", r"\n\n"), budget)?,
             query_chat_count,
             use_experimental_impl,
+            summary_limits: preset.summary_limits(),
+            embedding_limits: Some(preset.embedding_limits()),
             contextual_embedding: retrieval.is_contextual_summary(),
             prepared: snapshot.hypa_v3_window.as_ref().map(|window| {
                 let effective_memos = window.effective_memos.iter().map(|memo| Text::from_str(memo, budget))
@@ -738,11 +677,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             (scalar_text(&db["supaMemoryPrompt"], budget)?, Some(scalar_text(&db["supaMemoryKey"], budget)?))
         };
         let summary = if hypa_v2 { Summary::hypa_v2(&model, &prompt, key.as_ref(), processor, budget) }
-            else { Summary::supa(&model, &prompt, key.as_ref(), processor, budget) };
-        let summary = summary.map_err(|error| match error {
-            StageError::Unsupported(_) => decline("memory"),
-            error => error,
-        })?;
+            else { Summary::supa(&model, &prompt, key.as_ref(), processor, budget) }?;
         let credential = key.filter(|_| !model.equals_ascii(b"subModel"));
         Ok((summary, credential))
     })();
@@ -759,9 +694,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
             chunk_size: setting("hypaChunkSize", 3000.0)?,
         };
         let stored = snapshot.history.conversation.get("hypaV2Data").map(|value| ir_value(value, 0, budget)).transpose()?;
-        let local = full_history_local_embedding(snapshot, db);
-        let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
-        let retrieval = route_retrieval(db, local, cut.clone(), dependency, cache, false, budget)?;
+        let retrieval = route_retrieval(db, cut.clone(), stop_dependency(db), cache, false, budget)?;
         let policy = HypaV2::new(config, stored, tokens, retrieval, QualifiedSummary(summary));
         return Ok(Box::new(V2Stage { policy, cut }));
     }
@@ -775,10 +708,7 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         user_name: Text::from_str(&names.user_name, budget)? };
     let stored = stored_scalar(&snapshot.history.conversation["supaMemoryData"], budget)?
         .stored_text(budget)?.map(Ir::Text);
-    let local = as_hyper && full_history_local_embedding(snapshot, db);
-    let supported = local || (as_hyper && remote_embedding(db).is_some());
-    let dependency = if local { Dependency::LocalEmbedding } else { Dependency::Embedding };
-    let inner = route_retrieval(db, local, cut.clone(), dependency, cache, !supported, budget)?;
-    let retrieval = LegacyRetrieval { inner, cut: cut.clone(), supported };
+    let inner = route_retrieval(db, cut.clone(), stop_dependency(db), cache, !as_hyper, budget)?;
+    let retrieval = LegacyRetrieval { inner, cut: cut.clone() };
     Ok(Box::new(SupaStage { policy: SupaMemory::new(config, stored, tokens, retrieval, QualifiedSummary(summary)), cut }))
 }

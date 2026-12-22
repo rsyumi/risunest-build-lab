@@ -7,6 +7,7 @@ pub(crate) mod key;
 use crate::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use data::{memo_value, raw_memo, Memory};
 use key::{unique, Key, KeyIndex};
+use crate::record::ended;
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::num::number_to_text;
 use risunest_ir::ordering::sort_descending;
@@ -91,6 +92,8 @@ struct State {
     failures: u32,
     batch: OwnedVec<usize>,
     batch_tokens: f64,
+    /// A summary of this run is in `memory`, so every outcome stores it.
+    has_new_summary: bool,
     /// The message being counted when the count must outlive a yield or becomes part of the result.
     candidate: Option<PromptMessage>,
     main_index: usize,
@@ -109,6 +112,8 @@ struct State {
 enum Call { Count(usize), Candidate, Summarize(Text), Prepare(Vec<Text>, Charge), Query(Text) }
 enum Finish { Error(Text), Complete }
 enum Next { Call(Call), Finish(Finish) }
+/// How far one dependency took the run.
+enum Turn { Next, Wait(Dependency, HostRequest), Finish(Finish) }
 
 fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -219,7 +224,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         let end = resumed.unwrap_or(0);
         Ok(Box::new(State {
             chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, idx: end, failures: 0,
-            batch: OwnedVec::new(budget)?, batch_tokens: 0.0, candidate: None,
+            batch: OwnedVec::new(budget)?, batch_tokens: 0.0, has_new_summary: false, candidate: None,
             main_index: 0, main_prompt: text("", budget)?, main_tokens: 0.0,
             distance: 1, scores: OwnedVec::new(budget)?, score_index: KeyIndex::new(), ranked: OwnedVec::new(budget)?, rank_index: 0,
             detail_prompt: text("", budget)?, detail_tokens: 0.0,
@@ -429,12 +434,8 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
             }
             (Phase::Summary, Reply::Summary(SummaryOutput::Success(summary))) => {
                 state.failures = 0;
-                state.candidate = Some(system(summary));
+                state.candidate = Some(system(summary.copy(budget)?));
                 state.phase = Phase::SummaryCount;
-            }
-            (Phase::SummaryCount, Reply::Count(_)) => {
-                // The summary count is observable but never added to the total (`:512-515`).
-                let summary = state.candidate.take().ok_or_else(|| invalid("hypa-v2-summary"))?.content;
                 let details = summary_details(&summary, budget)?;
                 let mut memos = OwnedVec::new(budget)?;
                 let raw = state.raw_memos.as_slice();
@@ -445,8 +446,11 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
                 let last = memo_value(&state.chats[last], raw_memo(raw, last), budget)?;
                 let memos = unique(memos.as_mut_slice(), budget)?;
                 state.memory.append(summary, memos, last, details, budget)?;
+                state.has_new_summary = true;
                 state.tokens -= state.batch_tokens;
             }
+            // The summary count is observable but never added to the total (`:512-515`).
+            (Phase::SummaryCount, Reply::Count(_)) => { state.candidate = None; }
             (Phase::Main, Reply::Count(count)) => {
                 let count = f64::from(count);
                 let candidate = state.candidate.take().ok_or_else(|| invalid("hypa-v2-main"))?;
@@ -488,12 +492,21 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
         Ok(None)
     }
 
+    /// Ends a run that cannot continue. It keeps the summaries the run made.
+    fn stopped(&self, state: Box<State>, error: StageError, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
+        if !state.has_new_summary || budget.check().is_err() { return Err(error); }
+        let message = ended("[HypaV2] ", &error, budget)?;
+        self.finish(state, Finish::Error(message), budget).map_err(|_| error)
+    }
+
     fn finish(&self, state: Box<State>, finish: Finish, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         budget.check()?;
-        let State { chats, raw_memos, memory, tokens, idx, candidate, .. } = *state;
+        let State { chats, raw_memos, memory, tokens, idx, candidate, has_new_summary, .. } = *state;
         if let Finish::Error(error) = finish {
-            // Errors return the original chats and publish no stored-memory change.
-            return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects: Vec::new(), error: Some(error) }));
+            // Errors return the original chats. The stored memory changes only by the summaries made before.
+            let effects = if has_new_summary { vec![Effect::ChatField { field: text(MEMORY_FIELD, budget)?, value: memory.encode(budget)? }] }
+                else { Vec::new() };
+            return Ok(Step::Done(MemoryOutput { chats, current_tokens: tokens, effects, error: Some(error) }));
         }
         let mut message = candidate.ok_or_else(|| invalid("hypa-v2-wrapper"))?;
         message.memo = Some(text("supaMemory", budget)?);
@@ -538,38 +551,53 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Hypa
 
     fn drive(&mut self, mut state: Box<State>, budget: &Budget) -> Result<Step<MemoryOutput>, StageError> {
         loop {
-            let call = match self.next(&mut state, budget)? {
-                Next::Finish(finish) => return self.finish(state, finish, budget),
-                Next::Call(call) => call,
-            };
-            budget.check()?;
-            let (dependency, step) = match call {
-                Call::Count(position) => (Dependency::Tokenizer,
-                    lift(self.tokenizer.count(TokenInput::Message(&state.chats[position]), budget)?, Reply::Count)),
-                Call::Candidate => {
-                    let candidate = state.candidate.as_ref().ok_or_else(|| invalid("hypa-v2-candidate"))?;
-                    (Dependency::Tokenizer, lift(self.tokenizer.count(TokenInput::Message(candidate), budget)?, Reply::Count))
-                }
-                Call::Summarize(input) => (Dependency::Summary, lift(self.summary.summarize(input, budget)?, Reply::Summary)),
-                Call::Prepare(documents, charge) => {
-                    let step = self.retrieval.prepare(documents, budget);
-                    drop(charge);
-                    (Dependency::Retrieval, lift(step?, Reply::Retrieval))
-                }
-                Call::Query(query) => (Dependency::Retrieval, lift(self.retrieval.query(query, budget)?, Reply::Retrieval)),
-            };
-            match step {
-                Step::NeedsHost(request) => return Ok(self.suspend(state, dependency, request)),
-                Step::Done(reply) => {
-                    if let Some(finish) = self.accept(&mut state, reply, budget)? { return self.finish(state, finish, budget); }
-                }
-            }
+            let turn = self.turn(&mut state, budget);
+            state = match self.settle(state, turn, budget)? { Ok(state) => state, Err(step) => return Ok(step) };
         }
     }
 
-    fn suspend(&mut self, state: Box<State>, dependency: Dependency, request: HostRequest) -> Step<MemoryOutput> {
-        self.suspended = Some((state, dependency));
-        Step::NeedsHost(request)
+    fn turn(&mut self, state: &mut State, budget: &Budget) -> Result<Turn, StageError> {
+        let call = match self.next(state, budget)? {
+            Next::Finish(finish) => return Ok(Turn::Finish(finish)),
+            Next::Call(call) => call,
+        };
+        budget.check()?;
+        let (dependency, step) = match call {
+            Call::Count(position) => (Dependency::Tokenizer,
+                lift(self.tokenizer.count(TokenInput::Message(&state.chats[position]), budget)?, Reply::Count)),
+            Call::Candidate => {
+                let candidate = state.candidate.as_ref().ok_or_else(|| invalid("hypa-v2-candidate"))?;
+                (Dependency::Tokenizer, lift(self.tokenizer.count(TokenInput::Message(candidate), budget)?, Reply::Count))
+            }
+            Call::Summarize(input) => (Dependency::Summary, lift(self.summary.summarize(input, budget)?, Reply::Summary)),
+            Call::Prepare(documents, charge) => {
+                let step = self.retrieval.prepare(documents, budget);
+                drop(charge);
+                (Dependency::Retrieval, lift(step?, Reply::Retrieval))
+            }
+            Call::Query(query) => (Dependency::Retrieval, lift(self.retrieval.query(query, budget)?, Reply::Retrieval)),
+        };
+        self.answered(state, dependency, step, budget)
+    }
+
+    fn answered(&self, state: &mut State, dependency: Dependency, step: Step<Reply>, budget: &Budget) -> Result<Turn, StageError> {
+        Ok(match step {
+            Step::NeedsHost(request) => Turn::Wait(dependency, request),
+            Step::Done(reply) => self.accept(state, reply, budget)?.map_or(Turn::Next, Turn::Finish),
+        })
+    }
+
+    fn settle(&mut self, state: Box<State>, turn: Result<Turn, StageError>, budget: &Budget)
+        -> Result<Result<Box<State>, Step<MemoryOutput>>, StageError> {
+        Ok(Err(match turn {
+            Ok(Turn::Next) => return Ok(Ok(state)),
+            Ok(Turn::Wait(dependency, request)) => {
+                self.suspended = Some((state, dependency));
+                Step::NeedsHost(request)
+            }
+            Ok(Turn::Finish(finish)) => self.finish(state, finish, budget)?,
+            Err(error) => self.stopped(state, error, budget)?,
+        }))
     }
 }
 
@@ -590,16 +618,11 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send> Memo
         let (mut state, dependency) = self.suspended.take().ok_or_else(|| invalid("hypa-v2-not-suspended"))?;
         budget.check()?;
         let step = match dependency {
-            Dependency::Tokenizer => lift(self.tokenizer.resume(reply, budget)?, Reply::Count),
-            Dependency::Summary => lift(self.summary.resume(reply, budget)?, Reply::Summary),
-            Dependency::Retrieval => lift(self.retrieval.resume(reply, budget)?, Reply::Retrieval),
+            Dependency::Tokenizer => self.tokenizer.resume(reply, budget).map(|step| lift(step, Reply::Count)),
+            Dependency::Summary => self.summary.resume(reply, budget).map(|step| lift(step, Reply::Summary)),
+            Dependency::Retrieval => self.retrieval.resume(reply, budget).map(|step| lift(step, Reply::Retrieval)),
         };
-        match step {
-            Step::NeedsHost(request) => return Ok(self.suspend(state, dependency, request)),
-            Step::Done(reply) => {
-                if let Some(finish) = self.accept(&mut state, reply, budget)? { return self.finish(state, finish, budget); }
-            }
-        }
-        self.drive(state, budget)
+        let turn = step.and_then(|step| self.answered(&mut state, dependency, step, budget));
+        match self.settle(state, turn, budget)? { Ok(state) => self.drive(state, budget), Err(step) => Ok(step) }
     }
 }
