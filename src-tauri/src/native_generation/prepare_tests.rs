@@ -144,6 +144,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"triggerscript":[request]}}), "triggers"),
         (json!({"root":{"useStreaming":true},"character":{"triggerscript":[cut]}}), "triggers"),
         (json!({"character":{"triggerscript":[cut]}}), "triggers"),
+        // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
+        (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"name":"synthetic-enabled-plugin","enabled":true,"version":"3.0"}]}}), "plugins"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","trigger":[request]}]}}), "triggers"),
         (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
@@ -226,7 +228,8 @@ fn prepare_case(case: &Value) -> Value {
 #[test]
 fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let data = database(&json!({}));
-    let (_directory, mut store, intent) = stored(&data);
+    let (_directory, mut store, mut intent) = stored(&data);
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"token":"synthetic"}));
     let root = store.read_root(None).unwrap().value;
     let preset = store.read_preset("preset-a", None).unwrap().unwrap().value;
     let character = store.read_character("character", None).unwrap().unwrap().value;
@@ -241,6 +244,13 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
     assert_eq!(prepared.last_memory, Some(Some(json!("NewChat"))));
+    // A page that reported its plugins needs no stored copy of them.
+    let mut host = lore_host();
+    host.plugins = Some(Default::default());
+    intent.host = Some(host);
+    let mut without_plugins = root.clone();
+    without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
+    assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     assert_eq!(store.read_root(None).unwrap().value, root);
     assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
@@ -439,11 +449,17 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}), "lua-host:alertInput"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
-        ]}]}}), "cbs"),
-        // The card script a reply reaches by name has the limits of one it runs itself.
-        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[{"type":"runtrigger","value":"edit"}]},
-            {"comment":"edit","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function edit(id) setChatRole(id, 0, 'user') end"}]}
-        ]}}), "lua-output"),
+        ]}]}}), "triggers"),
+        (json!({"character":{"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"extractRegex","value":"text","regex":"(","flags":"","result":"$0","inputVar":"out"}
+        ]}]}}), "triggers"),
+        (json!({"conversation":{"scriptstate":{"$gate":"{{screenwidth}}"}},"character":{"triggerscript":[
+            {"comment":"","type":"output","conditions":[{"type":"var","var":"gate","operator":"=","value":"800"}],
+             "effect":[{"type":"v2StopTrigger"}]}
+        ]}}), "triggers"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
+            {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
+        ]}]}}), "triggers"),
         (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
             "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
         (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
@@ -1288,7 +1304,7 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         assert_eq!(admitted(&snapshot), Ok(()), "{model} module, genTime {gen_time}");
     }
-    // A selected Lua listener and a declarative module start can run on Continue.
+    // A selected Lua listener can run on Continue, but a declarative module start still cannot.
     for declarative in [false, true] {
         let mut selected = module.clone();
         if declarative {
@@ -1302,7 +1318,8 @@ fn buffered_and_streamed_replies_admit_card_and_selected_module_output_listeners
         intent.host = Some(lore_host());
         intent.mode = SendMode::Continue { used_continue_tokens: 0 };
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(admitted(&snapshot), Ok(()), "Continue, declarative start {declarative}");
+        let expected = if declarative { Err(PreparationError::Unsupported("modules".into())) } else { Ok(()) };
+        assert_eq!(admitted(&snapshot), expected, "Continue, declarative start {declarative}");
     }
 }
 
@@ -2390,7 +2407,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
             "maxContext": prepared.max_context}), expected_turn, "{}", case["id"]);
         assert_eq!(json!(prepared.last_memory), result["lastMemory"], "{}", case["id"]);
     }
-    assert_eq!(refused, 3);
+    assert_eq!(refused, 4);
 }
 
 // The `multimodal-*` rows of the Send oracle (`benchmarks/rust-core-oracles/prompt.oracle.test.ts`): a start trigger's Lua
@@ -2598,7 +2615,7 @@ fn start_trigger_rows_run_natively_or_decline_the_reservation() {
             }
         }
     }
-    assert_eq!((native, declined), (51, 3));
+    assert_eq!((native, declined), (48, 4));
 }
 
 // The admission that reserves a send runs no Lua. The owned run serves the start trigger's Lua and keeps its writes, and
@@ -3021,6 +3038,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     for (patch, name) in [
         (json!({"root":{"dynamicAssets":true},"character":{"customscript":[rule("absent", "safe", "")],"additionalAssets":[["asset","synthetic-path","txt"]]}}), "memory-local-embedding"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatRole(id, 0, 'user') end"}]}]}}), "lua-output"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"plugins":[{"enabled":true,"version":"3.0","name":"synthetic"}]}}), "plugins"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -3811,9 +3829,10 @@ fn a_module_manual_target_is_screened_with_the_lua_callees_permissions_before_re
 fn selected_unsupported_module_contributions_refuse_before_reservation_and_unselected_records_stay_dormant() {
     use crate::native_generation::{prepare::admit_ollama, service::{self, GenerationError}};
     for (contribution, reason) in [
-        // The type of a trigger led by a script does not keep it out of the output run.
-        (json!({"trigger":[{"type":"start","effect":[{"type":"triggercode"},unsupported_output_cut()["effect"][0]]}]}), "triggers"),
-        (json!({"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"},{"type":"triggerlua","code":"_G['onStart'] = function(id) end"}]}]}), "lua-host:_G"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":""},{"type":"v2StopTrigger"}]}]}), "modules"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"},{"type":"triggerlua","code":""}]}]}), "modules"),
+        (json!({"trigger":[{"type":"input","effect":[
+            {"type":"v2SetVar","var":"late","value":"bad","operator":"="},{"type":"triggercode","code":"synthetic"}]}]}), "modules"),
         (json!({"trigger":[unsupported_output_cut()]}), "triggers"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
@@ -3827,6 +3846,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-host:_G"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
+        // `mcp.startsWith` throws on a truthy URL that is not text.
+        (json!({"mcp":{"url":5}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
@@ -3853,8 +3874,6 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         json!({"id":"selected","assets":[["synthetic","asset","bin"]]}),
         json!({"id":"selected","trigger":[],"assets":[],"customModuleToggle":false,"mcp":{}}),
         json!({"id":"selected","trigger":null,"assets":null,"customModuleToggle":null,"mcp":null}),
-        // Malformed entries read as a trigger without effects, an effect without a type and a module without a tool server.
-        json!({"id":"selected","trigger":[{},{"type":"start","effect":[{"type":7}]}],"mcp":{"url":5}}),
         // A send reads module toggles only for `promptInfo`.
         json!({"id":"selected","customModuleToggle":"synthetic-toggle"}),
     ] {

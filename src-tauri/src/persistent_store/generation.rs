@@ -1,4 +1,5 @@
-use super::{lww::UnitMutation, ConversationMutation, ConversationWindowQuery, PersistentStore, StoreError, StoreResult, WorkingSetCommit};
+use super::{lww::UnitMutation, named_fields::FieldRecord, ConversationMutation, ConversationWindowQuery, PersistentStore, StoreError, StoreResult,
+    WorkingSetCommit};
 use crate::asset_repository::{job_pins::{CasJobKind, CasJobOwner, CasObjectRole, CasReleaseOutcome, DurableCasJob}, PayloadCas};
 use crate::native_generation::operation::{first_prompt_row, history_id_vacant, runtime_session_id, ActiveGeneration, Checkpoint, FollowUp, Owner, Phase, Start, Status, StoredHistory, StoredWindow, Target, Ticket};
 use crate::native_generation::operation::{GenerationLease, ProjectionIdentity, OriginalIdState, OriginalRowWitness,
@@ -415,19 +416,46 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
     Ok(if mutations.is_empty() { EffectPlan::Settled } else { EffectPlan::Mutations(mutations) })
 }
 
-fn response_needs_root(record: &Record, plan: &PreparedVariablePlan) -> StoreResult<bool> {
+// The stored fields a guarded write compares, by record. The target's fence and reroll record are read with any of them.
+#[derive(Default)]
+struct GuardedFields { root: Vec<&'static str>, character: Vec<&'static str>, conversation: Vec<&'static str> }
+
+impl GuardedFields {
+    // What `variable_mutation` reads for this plan.
+    fn of(plan: &PreparedVariablePlan) -> Self {
+        let mut fields = Self::default();
+        for (name, written) in [("scriptstate", !plan.assignments.is_empty()), ("note", plan.note.is_some()),
+            ("lastMemory", plan.last_memory.is_some()), ("supaMemoryData", plan.supa_memory_data.is_some()),
+            ("hypaV2Data", plan.hypa_v2_data.is_some()), ("hypaV3Data", plan.hypa_v3_data.is_some())] {
+            if written { fields.conversation.push(name); }
+        }
+        for record in &plan.records {
+            match &record.unit {
+                RecordUnit::Character(field) => fields.character.push(field),
+                RecordUnit::LocalLore => fields.conversation.push("localLore"),
+                RecordUnit::Persona(_) => fields.root.extend(["selectedPersona", "personas"]),
+            }
+        }
+        fields
+    }
+
+    fn with_tool_calls(mut self, records: &[(String, Value)]) -> Self {
+        if !records.is_empty() { self.conversation.push("toolCalls"); }
+        self
+    }
+}
+
+fn response_fields(record: &Record, plan: &PreparedVariablePlan) -> StoreResult<GuardedFields> {
     if plan.last_memory.is_some() || plan.supa_memory_data.is_some() || plan.hypa_v2_data.is_some() || plan.hypa_v3_data.is_some() {
         return Err(invalid("variable-plan"));
     }
-    let mut persona = false;
     for write in &plan.records {
         let key = record_unit_key(&write.unit, &record.target.character_id, &record.target.conversation_id)?;
         if !record.preparation.as_ref().is_some_and(|value| value.output_record_units.iter().any(|unit| unit == key.as_str())) {
             return Err(invalid("record-unit"));
         }
-        persona |= matches!(write.unit, RecordUnit::Persona(_));
     }
-    Ok(persona)
+    Ok(GuardedFields::of(plan))
 }
 
 // A plugin may refresh a whole selected candidate, including a snapshot of a row outside the
@@ -2365,8 +2393,8 @@ impl PersistentStore {
     }
 
     fn generation_snapshot_limited(&mut self, target: &Target, history: bool, max_messages: i64, max_bytes: usize) -> StoreResult<(StoredHistory, Fence)> {
-        let history = if history { HistoryRead::Complete } else { HistoryRead::Metadata };
-        self.generation_read_history(target, history, max_messages, max_bytes)
+        if !history { return self.generation_history_on_lease(target, |store, lease| store.generation_fields_at_lease(target, &[], &[], lease)); }
+        self.generation_read_history(target, HistoryRead::Complete, max_messages, max_bytes)
     }
 
     fn generation_read_history(&mut self, target: &Target, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize) -> StoreResult<(StoredHistory, Fence)> {
@@ -2407,15 +2435,16 @@ impl PersistentStore {
         page.value.messages.into_iter().next().filter(Value::is_object).ok_or_else(|| invalid("missing-output"))
     }
 
-    fn generation_output_view(&mut self, record: &Record, read_row: bool, read_root: bool)
+    fn generation_output_view(&mut self, record: &Record, read_row: bool, fields: &GuardedFields)
         -> StoreResult<(StoredHistory, Fence, Option<Value>, Option<Value>)> {
         self.generation_history_on_lease(&record.target, |store, lease| {
-            let (history, fence) = store.generation_snapshot_at_lease(&record.target, HistoryRead::Metadata,
-                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, lease)?;
+            let (history, fence) = store.generation_fields_at_lease(&record.target, &fields.character, &fields.conversation, lease)?;
             let row = if read_row && fence == record.fence && reroll_matches(record, &history.conversation) {
                 Some(store.generation_output_row(&record.target, output_index(record), lease)?)
             } else { None };
-            let root = if read_root { Some(store.read_root(Some(lease))?.value) } else { None };
+            let root = if fields.root.is_empty() { None } else {
+                store.read_named_fields(FieldRecord::Root, &fields.root, Some(lease))?.map(Value::Object)
+            };
             Ok((history, fence, row, root))
         })
     }
@@ -2461,6 +2490,22 @@ impl PersistentStore {
         Ok(messages)
     }
 
+    // The target's current fence and reroll record with the named character and conversation fields, without rows.
+    fn generation_fields_at_lease(&self, target: &Target, character: &[&'static str], conversation: &[&'static str], lease: &str)
+        -> StoreResult<(StoredHistory, Fence)> {
+        let (db, read) = self.read_view(Some(lease))?;
+        if read.generation != target.library_identity { return Err(invalid("stale-target")); }
+        let names: Vec<_> = character.iter().copied().chain(["type"]).collect();
+        let card = self.read_named_fields(FieldRecord::Character(&target.character_id), &names, Some(lease))?.ok_or_else(|| invalid("missing-character"))?;
+        if card.get("type").and_then(Value::as_str) != Some("character") { return Err(invalid("unsupported-character")); }
+        let names: Vec<String> = conversation.iter().copied().chain(["rerollRecovery"]).map(str::to_owned).collect();
+        let selected = self.read_conversation_selection(&target.character_id, &target.conversation_id, &names, &[], Some(lease))?
+            .ok_or_else(|| invalid("missing-conversation"))?;
+        let fence = capture_fence(db, target, selected.total_messages)?;
+        Ok((StoredHistory { revision: read.revision, character: Value::Object(card), conversation: Value::Object(selected.fields),
+            messages: Vec::new(), window: None }, fence))
+    }
+
     fn generation_snapshot_at_lease(&self, target: &Target, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize, lease: &str) -> StoreResult<(StoredHistory, Fence)> {
         let (db, read) = self.read_view(Some(lease))?;
         if read.generation != target.library_identity { return Err(invalid("stale-target")); }
@@ -2469,13 +2514,20 @@ impl PersistentStore {
         let metadata = self.read_conversation_metadata(&target.character_id, &target.conversation_id, Some(lease))?
             .ok_or_else(|| invalid("missing-conversation"))?.value;
         let fence = capture_fence(db, target, metadata.total_messages)?;
+        let messages = self.generation_rows_at_lease(target, history, &fence, max_messages, max_bytes, lease)?;
+        Ok((StoredHistory { revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
+    }
+
+    // The rows `history` names, for records read on the same lease under `fence`.
+    fn generation_rows_at_lease(&self, target: &Target, history: HistoryRead<'_>, fence: &Fence, max_messages: i64, max_bytes: usize, lease: &str)
+        -> StoreResult<Vec<Value>> {
         let mut messages = Vec::new();
         // A concurrent edit can move the absolute window past EOF or over its cap.
         // Return the changed fence to the caller before interpreting that obsolete range.
         if !matches!(history, HistoryRead::Metadata)
-            && !matches!(history, HistoryRead::Suffix(_, expected) if *expected != fence)
-            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != fence) {
-            let total = usize::try_from(metadata.total_messages).map_err(|_| invalid("history-gap"))?;
+            && !matches!(history, HistoryRead::Suffix(_, expected) if expected != fence)
+            && !matches!(history, HistoryRead::AfterReply(record) if record.fence != *fence) {
+            let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
             let start = history.window().map_or(0, |window| window.start);
             // The owned output has its own byte limit. Keep the original caps on every preceding row.
             let end = match history {
@@ -2502,7 +2554,7 @@ impl PersistentStore {
                 messages.push(row);
             }
         }
-        Ok((StoredHistory { revision: read.revision, character, conversation: metadata.conversation, messages, window: history.window() }, fence))
+        Ok(messages)
     }
 
     pub(crate) fn generation_preparation_snapshot(&mut self, intent: &OllamaIntent) -> StoreResult<PreparationSnapshot> {
@@ -2570,13 +2622,12 @@ impl PersistentStore {
                     store.generation_hypa_v3_boundary(&intent.target, lease, total, &mut snapshot)?
                 } else { None };
                 let read = snapshot.history.window.map_or(HistoryRead::Complete, |window| HistoryRead::Suffix(window, &fence));
-                snapshot.history = store.generation_snapshot_at_lease(&intent.target, read, max_messages, max_bytes, lease)?.0;
+                snapshot.history.messages = store.generation_rows_at_lease(&intent.target, read, &fence, max_messages, max_bytes, lease)?;
                 if snapshot.history.total() != total { return Err(invalid("history-gap").into()); }
                 return Ok((snapshot, fence, boundary));
             };
             let Some((mut selector, counter, settings)) = history_window_selector(&snapshot, total, request.multiplier)? else {
-                let (history, _) = store.generation_snapshot_at_lease(&intent.target, HistoryRead::Complete, max_messages, max_bytes, lease)?;
-                snapshot.history = history;
+                snapshot.history.messages = store.generation_rows_at_lease(&intent.target, HistoryRead::Complete, &fence, max_messages, max_bytes, lease)?;
                 return Ok((snapshot, fence, None));
             };
             let hypa_v3_window = if let Some(settings) = settings {
@@ -2704,7 +2755,7 @@ impl PersistentStore {
     }
 
     fn generation_bound_provider_records(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<(Value, Value)> {
-        let root = self.read_root(Some(lease))?.value;
+        let root = self.generation_root_for_intent(intent, lease)?;
         let preset = self.read_preset(&intent.effective_preset_id, Some(lease))?
             .ok_or_else(|| invalid("missing-preset"))?.value;
         Ok((root, preset))
@@ -2712,11 +2763,11 @@ impl PersistentStore {
 
     // A reply is processed with the settings of its moment, as on the page. A send that used the GUI selection follows
     // it, and a deleted preset leaves the selected one, so no settings change can drop the reply.
-    fn generation_response_records(&self, captured: &str, followed: Option<&str>, lease: &str) -> StoreResult<(Value, Value)> {
-        let root = self.read_root(Some(lease))?.value;
+    fn generation_response_records(&self, intent: &OllamaIntent, followed: Option<&str>, lease: &str) -> StoreResult<(Value, Value)> {
+        let root = self.generation_root_for_intent(intent, lease)?;
         let selected = self.generation_selected_preset_at_lease(&root, lease)?;
         let live = followed.and(selected.as_deref()).filter(|id| Some(*id) != followed);
-        for id in [live, Some(captured), selected.as_deref()].into_iter().flatten() {
+        for id in [live, Some(intent.effective_preset_id.as_str()), selected.as_deref()].into_iter().flatten() {
             if let Some(preset) = self.read_preset(id, Some(lease))? { return Ok((root, preset.value)); }
         }
         Err(invalid("missing-preset"))
@@ -2734,6 +2785,22 @@ impl PersistentStore {
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None, record_units: None }, fence))
+    }
+
+    fn generation_root_for_intent(&self, intent: &OllamaIntent, lease: &str) -> StoreResult<Value> {
+        self.generation_root_at_lease(intent.host.as_ref().is_none_or(|host| host.plugins.is_none()), lease)
+    }
+
+    /// The root for a preparation. Prompts, scripts and providers read most of its settings by name, so only the stored
+    /// plugins with their code are left out, unless no page reported its own.
+    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
+        let (db, read) = self.read_view(Some(lease))?;
+        let fields = super::root_store::read_fields(db, &read.generation)?;
+        // A root kept as one text has no field rows.
+        if plugins || fields.is_empty() { return Ok(self.read_root(Some(lease))?.value); }
+        // `read_root` never returns `account` either.
+        let names: Vec<_> = fields.iter().map(|field| field.name.as_str()).filter(|name| !matches!(*name, "account" | "plugins")).collect();
+        Ok(Value::Object(super::query::read_root_fields(db, &read.generation, &names)?))
     }
 
     pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
@@ -3153,7 +3220,7 @@ impl PersistentStore {
             let (target, count) = (previous.target.clone(), previous.fence.count);
             let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
             self.generation_commit_effect(owner, previous, SendEffect::Variables, end, completion.as_ref(), selection, true, external_hard,
-                &plan.prepared_inlays, &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
+                &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?
         };
         Ok(status(&owner.ticket, &self.generation_finish_preparing_record(&owner.ticket, &record, false)?))
     }
@@ -3329,13 +3396,14 @@ impl PersistentStore {
             } else { HistoryRead::recorded(record) };
             // A new card rule can require the recorded window. Check the card on the same lease as its rows.
             let initial = if history_for_card.is_some() { HistoryRead::Metadata } else { history };
-            let (root, preset) = if preparation.ready { self.generation_response_records(&preparation.preset_id, followed, &lease)? }
+            let (root, preset) = if preparation.ready { self.generation_response_records(&intent, followed, &lease)? }
                 else { self.generation_bound_provider_records(&intent, &lease)? };
             let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
                 MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, root, preset)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
-                snapshot.history = self.generation_snapshot_at_lease(&intent.target, history,
-                    MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?.0;
+                snapshot.history.messages = self.generation_rows_at_lease(&intent.target, history, &fence,
+                    MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?;
+                snapshot.history.window = history.window();
             }
             // The route was reserved with the checks for this delivery mode. Later setting edits apply to the next send.
             snapshot.streaming = Some(preparation.stream_preference.unwrap_or(preparation.streaming));
@@ -3412,19 +3480,20 @@ impl PersistentStore {
         Ok(Ok(snapshot))
     }
 
-    // The root, character and conversation metadata at one current revision, without history.
-    fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>, hypa_v3_window: Option<&HypaV3WindowRecord>)
+    // The named fields of the root, character and conversation at one current revision, without history.
+    fn generation_effect_view(&mut self, target: &Target, preset_id: Option<&str>, hypa_v3_window: Option<&HypaV3WindowRecord>, fields: &GuardedFields)
         -> StoreResult<(StoredHistory, Value, Fence, Option<String>)>
     {
         let lease = self.generation_current_lease(target)?;
-        let result = self.generation_snapshot_at_lease(target, HistoryRead::Metadata, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)
+        let result = self.generation_fields_at_lease(target, &fields.character, &fields.conversation, &lease)
             .and_then(|(history, fence)| {
                 if let Some(window) = hypa_v3_window {
                     if self.generation_hypa_v3_summary_fence(target, &lease)? != window.summary { return Err(invalid("stale-target")); }
                 }
-                let root = self.read_root(Some(&lease))?.value;
+                let names: Vec<_> = fields.root.iter().copied().chain(preset_id.map(|_| "botPresetsId")).collect();
+                let root = Value::Object(self.read_named_fields(FieldRecord::Root, &names, Some(&lease))?.unwrap_or_default());
                 let selected = if let Some(preset_id) = preset_id {
-                    self.read_preset(preset_id, Some(&lease))?.ok_or_else(|| invalid("missing-preset"))?;
+                    self.read_named_fields(FieldRecord::Preset(preset_id), &[], Some(&lease))?.ok_or_else(|| invalid("missing-preset"))?;
                     self.generation_selected_preset_at_lease(&root, &lease)?
                 } else { None };
                 Ok((history, root, fence, selected))
@@ -3438,7 +3507,8 @@ impl PersistentStore {
     // its end in the same replacement as the attempt; only this live call may retry its retained plan.
     fn generation_commit_effect(&mut self, owner: &Owner, mut previous: Record, effect: SendEffect,
         end: Option<PreparationEnd>, completion: Option<&PreparingCompletion>, expected_selection: Option<Option<&str>>, settles_memory: bool, external_hard: Option<&AtomicBool>,
-        prepared_inlays: &[String], plan: &mut dyn FnMut(&StoredHistory, &Value) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> {
+        prepared_inlays: &[String], fields: &GuardedFields,
+        plan: &mut dyn FnMut(&StoredHistory, &Value) -> Result<EffectPlan, GenerationError>) -> Result<Record, GenerationError> {
         let mut retries = 0;
         loop {
             if previous.preparing.as_ref().is_some_and(|value| value.hard_cancel) {
@@ -3448,7 +3518,7 @@ impl PersistentStore {
                 .transpose()?.map(|preparation| preparation.preset_id.as_str());
             let hypa_v3_window = previous.preparation.as_ref().and_then(|preparation| preparation.hypa_v3_window.as_ref())
                 .filter(|_| effect == SendEffect::Variables);
-            let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset, hypa_v3_window) {
+            let (history, root, fence, selected) = match self.generation_effect_view(&previous.target, preset, hypa_v3_window, fields) {
                 Ok(view) => view,
                 Err(StoreError::Validation { .. }) => return Ok(self.generation_stale_record(&owner.ticket, &previous)?),
                 Err(error) => return Err(error.into()),
@@ -3546,7 +3616,8 @@ impl PersistentStore {
     fn generation_send_interaction(&mut self, owner: &Owner, previous: Record, external_hard: Option<&AtomicBool>) -> Result<Record, GenerationError> {
         let now = now_millis()?;
         let keys = send_effect_unit_keys(&previous.target)?;
-        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, &[], &mut |_, root| {
+        let fields = GuardedFields { root: vec!["statics"], ..Default::default() };
+        self.generation_commit_effect(owner, previous, SendEffect::Interaction, None, None, None, false, external_hard, &[], &fields, &mut |_, root| {
             let value = next_statics(root)?;
             Ok(EffectPlan::Mutations(vec![UnitMutation::Set { key: keys.statics.clone(), value },
                 UnitMutation::Set { key: keys.interaction.clone(), value: json!(now) }]))
@@ -3573,7 +3644,7 @@ impl PersistentStore {
         let selection = (!plan.is_empty()).then_some(plan.selected_preset_id.as_deref());
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, None, None, selection, plan.last_memory.is_some(), None,
-            &plan.prepared_inlays, &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &record))
     }
 
@@ -3608,7 +3679,7 @@ impl PersistentStore {
         let keys = send_effect_unit_keys(&previous.target)?;
         let (target, count) = (previous.target.clone(), previous.fence.count);
         let record = self.generation_commit_effect(owner, previous, SendEffect::Variables, Some(end), None, Some(plan.selected_preset_id.as_deref()), plan.last_memory.is_some(), None,
-            &plan.prepared_inlays, &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
+            &plan.prepared_inlays, &GuardedFields::of(plan), &mut |history, root| variable_mutation(history, Some(root), plan, &keys, &target, count).map_err(Into::into)).map_err(effect_error)?;
         Ok(status(&owner.ticket, &self.generation_finish_preparation_end(&owner.ticket, &record)?))
     }
 
@@ -3629,7 +3700,8 @@ impl PersistentStore {
         }
         if !effect_settled(&previous, SendEffect::Variables) { return Err(invalid("effects-pending")); }
         let key = send_effect_unit_keys(&previous.target)?.memory;
-        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, &[], &mut |history, _| {
+        let fields = GuardedFields { conversation: vec!["lastMemory"], ..Default::default() };
+        let record = self.generation_commit_effect(owner, previous, SendEffect::Memory, None, None, None, false, None, &[], &fields, &mut |history, _| {
             let mutation = last_memory.and_then(|value| memory_mutation(&key, history.conversation.get("lastMemory"), value));
             Ok(mutation.map_or(EffectPlan::Settled, |mutation| EffectPlan::Mutations(vec![mutation])))
         }).map_err(effect_error)?;
@@ -3742,7 +3814,7 @@ impl PersistentStore {
             return Err(invalid("output-evidence-unavailable"));
         }
         let reroll = previous.preparation.as_ref().is_some_and(|value| value.reroll_attempt.is_some());
-        let (snapshot, fence, row, _) = self.generation_output_view(&previous, reroll, false)?;
+        let (snapshot, fence, row, _) = self.generation_output_view(&previous, reroll, &GuardedFields::default())?;
         if fence != previous.fence || !reroll_matches(&previous, &snapshot.conversation)
             || (reroll && !row.as_ref().is_some_and(|row| send_mode::tracked_reroll_predecessor(
                 &snapshot.conversation["rerollRecovery"], row, output_index(&previous)))) {
@@ -4452,8 +4524,7 @@ impl PersistentStore {
         if let Some(revision) = self.generation_request_patch_replay(&previous, &commit)? { return Ok(revision); }
         let mut delta = ScriptDelta::default();
         let prepared = self.generation_history_on_lease(&previous.target, |store, lease| {
-            let mut snapshot = match store.generation_snapshot_at_lease(&previous.target, HistoryRead::Metadata,
-                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, lease) {
+            let mut snapshot = match store.generation_fields_at_lease(&previous.target, &[], &["scriptstate"], lease) {
                 Ok((snapshot, fence)) if fence == previous.fence && reroll_matches(&previous, &snapshot.conversation) => snapshot,
                 Ok(_) | Err(StoreError::Validation { .. }) => return Ok(None),
                 Err(error) => return Err(error),
@@ -4546,8 +4617,8 @@ impl PersistentStore {
         let editing_tail = continues(&previous) && plan.messages.as_ref().is_some_and(|edits|
             !edits.rows.is_empty() && edits.start + edits.delete_count == edits.base_count);
         let keys = send_effect_unit_keys(&previous.target)?;
-        let read_root = response_needs_root(&previous, plan)?;
-        let resolved = self.generation_commit_rowless(owner, previous, editing_tail, read_root, false, |store, record, mut snapshot, tail, root| {
+        let fields = response_fields(&previous, plan)?.with_tool_calls(records);
+        let resolved = self.generation_commit_rowless(owner, previous, editing_tail, &fields, false, |store, record, mut snapshot, tail, root| {
             let mut written = BTreeSet::new();
             let (mut units, mut messages) = match response_mutation(&store.connection, &snapshot, root, plan, &keys, &record.target, before_count)? {
                 EffectPlan::Stale => return Ok(None),
@@ -4685,14 +4756,15 @@ impl PersistentStore {
                 return Err(invalid("output-evidence-unavailable"));
             }
         }
-        let read_root = effects.map(|plan| response_needs_root(&previous, plan)).transpose()?.unwrap_or(false);
+        let fields = effects.map(|plan| response_fields(&previous, plan)).transpose()?.unwrap_or_default()
+            .with_tool_calls(info.map_or(&[], |info| &info.tool_calls));
         let mut retries = 0;
         let keys = send_effect_unit_keys(&previous.target)?;
         loop {
             let index = output_index(&previous);
             let continuing = continues(&previous);
             let replacing = continuing || previous.checkpoint > 0;
-            let (mut snapshot, fence, existing, root) = match self.generation_output_view(&previous, replacing, read_root) {
+            let (mut snapshot, fence, existing, root) = match self.generation_output_view(&previous, replacing, &fields) {
                 Ok(snapshot) => snapshot,
                 Err(StoreError::Validation { .. }) => return self.checkpoint_stale(owner, &previous, closing),
                 Err(error) => return Err(error),
@@ -5268,7 +5340,7 @@ impl PersistentStore {
 
     #[cfg(test)]
     pub(crate) fn generation_claim_dispatch(&mut self, owner: &Owner, lifecycle_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::First, None, |_| {})
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::First, None, None)
     }
 
     #[cfg(test)]
@@ -5278,33 +5350,34 @@ impl PersistentStore {
     }
 
     // Pin delivery in the same replacement as the dispatch. A fallback is a retry of the last acknowledged request.
+    // `check` sees only the card's `triggerscript`.
     pub(crate) fn generation_claim_target_with_card(&mut self, owner: &Owner, lifecycle_id: &str, previous: Option<&str>,
         streaming: bool, batch: bool, check: fn(&Value) -> bool) -> StoreResult<(DispatchClaim, bool)> {
         let claim = previous.map_or(AttemptClaim::First, AttemptClaim::Retry);
         let mut matched = false;
-        let claim = self.generation_claim_attempt(owner, lifecycle_id, claim, Some((streaming, batch)), |card| matched = check(card))?;
+        let claim = self.generation_claim_attempt(owner, lifecycle_id, claim, Some((streaming, batch)), Some(&mut |card| matched = check(card)))?;
         Ok((claim, matched))
     }
 
     // A plugin chooses its delivery when it replies. Opening the stream does not issue another request.
     pub(crate) fn generation_mark_stream(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<bool> {
-        let opened = self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::OpenStream(dispatch_id), Some((true, false)), |_| {})?;
+        let opened = self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::OpenStream(dispatch_id), Some((true, false)), None)?;
         Ok(matches!(opened, DispatchClaim::Issued { .. }))
     }
 
     // The failed dispatch is the compare operand. A repeated or unacknowledged claim cannot issue another attempt.
     pub(crate) fn generation_claim_retry(&mut self, owner: &Owner, lifecycle_id: &str, failed_dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::Retry(failed_dispatch_id), None, |_| {})
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::Retry(failed_dispatch_id), None, None)
     }
 
     // A tool round's follow-up request inside the attempt of `dispatch_id`, which is the compare operand: it neither
     // counts as an attempt nor needs the attempt to be without output.
     pub(crate) fn generation_claim_follow_up(&mut self, owner: &Owner, lifecycle_id: &str, dispatch_id: &str) -> StoreResult<DispatchClaim> {
-        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::FollowUp(dispatch_id), None, |_| {})
+        self.generation_claim_attempt(owner, lifecycle_id, AttemptClaim::FollowUp(dispatch_id), None, None)
     }
 
     fn generation_claim_attempt(&mut self, owner: &Owner, lifecycle_id: &str, claim: AttemptClaim<'_>,
-        delivery: Option<(bool, bool)>, inspect: impl FnOnce(&Value)) -> StoreResult<DispatchClaim> {
+        delivery: Option<(bool, bool)>, inspect: Option<&mut dyn FnMut(&Value)>) -> StoreResult<DispatchClaim> {
         let retry_of = match claim {
             AttemptClaim::First => None,
             AttemptClaim::Retry(id) | AttemptClaim::FollowUp(id) | AttemptClaim::OpenStream(id) => Some(id),
@@ -5340,7 +5413,8 @@ impl PersistentStore {
             return Err(invalid("preparation-pending"));
         }
         if [SendEffect::Interaction, SendEffect::Variables, SendEffect::Memory].into_iter().any(|effect| !effect_settled(&previous, effect)) { return Err(invalid("effects-pending")); }
-        let continued_message_id = match self.generation_output_view(&previous, continues(&previous), false) {
+        let fields = GuardedFields { character: inspect.iter().map(|_| "triggerscript").collect(), ..Default::default() };
+        let continued_message_id = match self.generation_output_view(&previous, continues(&previous), &fields) {
             Ok((current, fence, row, _)) if fence == previous.fence && reroll_matches(&previous, &current.conversation) => {
                 let pinned = previous.preparation.as_ref().and_then(|preparation| preparation.continued_message_id.as_deref());
                 let actual = row.as_ref().and_then(|row| row["chatId"].as_str()).filter(|id| !id.is_empty() && id.len() <= 512);
@@ -5352,7 +5426,7 @@ impl PersistentStore {
                         && !row.as_ref().is_some_and(|row| send_mode::tracked_reroll_predecessor(&current.conversation["rerollRecovery"], row, index))) {
                     return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?));
                 }
-                inspect(&current.character);
+                if let Some(inspect) = inspect { inspect(&current.character); }
                 actual.map(str::to_owned)
             }
             Ok(_) | Err(StoreError::Validation { .. }) => return Ok(DispatchClaim::Refused(self.generation_stale(&owner.ticket, &previous)?)),
@@ -5479,7 +5553,8 @@ impl PersistentStore {
         variables: Option<&PreparedVariablePlan>) -> StoreResult<Record> {
         let device = self.device_store()?.connection();
         let variables = variables.filter(|plan| !previous.applied_tool_graph() && !retired_graph(device, &owner.ticket, &previous, plan));
-        self.generation_commit_rowless(owner, previous, false, false, variables.is_some(), |store, record, mut snapshot, _, _| {
+        let fields = variables.map(GuardedFields::of).unwrap_or_default().with_tool_calls(records);
+        self.generation_commit_rowless(owner, previous, false, &fields, variables.is_some(), |store, record, mut snapshot, _, _| {
             let mut mutations = Vec::new();
             if let Some(plan) = variables {
                 let target = &record.target;
@@ -5563,12 +5638,12 @@ impl PersistentStore {
     }
 
     // Only an unapplied revision conflict can retry these owner-prepared writes.
-    fn generation_commit_rowless(&mut self, owner: &Owner, mut previous: Record, read_tail: bool, read_root: bool, tool_variables: bool,
+    fn generation_commit_rowless(&mut self, owner: &Owner, mut previous: Record, read_tail: bool, fields: &GuardedFields, tool_variables: bool,
         prepare: impl Fn(&Self, &Record, StoredHistory, Option<Value>, Option<&Value>) -> StoreResult<Option<RowlessWrite>>)
         -> StoreResult<Record> {
         let mut retries = 0;
         loop {
-            let (snapshot, tail, root) = match self.generation_output_view(&previous, read_tail, read_root) {
+            let (snapshot, tail, root) = match self.generation_output_view(&previous, read_tail, fields) {
                 Ok((snapshot, fence, row, root)) if fence == previous.fence && reroll_matches(&previous, &snapshot.conversation) => (snapshot, row, root),
                 Ok(_) | Err(StoreError::Validation { .. }) => return self.generation_stale_record(&owner.ticket, &previous),
                 Err(error) => return Err(error),
@@ -5735,8 +5810,7 @@ impl PersistentStore {
         next.phase = phase;
         if next.phase != Phase::Interrupted {
             let current = self.generation_history_on_lease(&previous.target, |store, lease| {
-                let (snapshot, fence) = store.generation_snapshot_at_lease(&previous.target, HistoryRead::Metadata,
-                    MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, lease)?;
+                let (snapshot, fence) = store.generation_fields_at_lease(&previous.target, &[], &[], lease)?;
                 // Only Completed above verified the Normal decision and its exact receipt. Keep a failed proof
                 // distinct from a stale target so recovery never discards an ambiguous paid reply.
                 let proof = if document.is_some() && next.phase == Phase::Completed && fence == previous.fence

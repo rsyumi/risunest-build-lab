@@ -589,8 +589,8 @@ impl Response {
         let draws = self.draws();
         // Only a multiline reply can add variants.
         let multiline = matches!(reply, Reply::Multiline(_));
-        let has_module_triggers = evaluation.output_modules();
-        let output_lua = evaluation.output_lua(&snapshot.history.character);
+        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
+        let has_module_triggers = has_module_lua || evaluation.module_output;
         let has_output_trigger = has_module_triggers || super::triggers::has_card_output(&snapshot.history.character);
         let module_triggers = if has_module_triggers {
             super::modules::copy_triggers(&evaluation.modules, budget).map_err(stage_error)?
@@ -618,10 +618,11 @@ impl Response {
             }
             scripts.enable_lua_output();
         }
-        let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
+        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character)))
+            .then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
-                evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
+                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -845,8 +846,7 @@ impl Response {
                     if listener_passes == 0 && next.is_ok() { drop(std::mem::take(&mut records)); }
                     next
                 }
-                // A trigger the output run calls by name runs as a manual one.
-                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output | TriggerMode::Manual), .. } => {
+                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => {
                     drop(std::mem::take(&mut records));
                     if let Some(slot) = trigger_seed.take() {
                         let seed = slot.get().ok_or_else(|| stage_error(StageError::Invalid("lua-output-records".into())))?;

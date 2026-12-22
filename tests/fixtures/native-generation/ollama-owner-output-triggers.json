@@ -63,11 +63,13 @@
       }
     },
     {
-      "id": "output-trigger-refresh",
+      "id": "output-trigger-unavailable-effect",
       "oracleScope": "owner-output",
       "route": "success",
       "content": "Synthetic trigger reply.",
       "output": "Synthetic trigger reply.",
+      "nativeUnsupported": "triggers",
+      "excludedFromNativeAdmission": true,
       "character": {
         "triggerscript":[{"comment":"Refresh after reading the reply","type":"output","conditions":[],"effect":[
           {"type":"v2GetLastMessage","outputVar":"uiSaw","indent":0},
@@ -399,91 +401,6 @@
             {"type":"v2SetCharacterDesc","valueType":"value","value":"Final description.","indent":0},
             {"type":"v2SetPersonaDesc","valueType":"value","value":"Selected prompt.","indent":0}
           ]}
-        ]
-      }
-    },
-    {
-      "id": "output-trigger-any-mode",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Any mode reply.",
-      "output": "Any mode reply. seed>code>after lead>module code>module after>code>lead>after lead>before>beside>module code>module lead>module after>module before>module beside",
-      "earlyOutput": "Any mode reply.",
-      "conversation": {"scriptstate":{"$mood":"bright","$order":"seed","preserve":"value"}},
-      "root": {
-        "enabledModules": ["any-mode-module"],
-        "modules": [{"id":"any-mode-module","name":"Any mode","description":"","trigger":[
-          {"comment":"","type":"display","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"},{"type":"setvar","var":"order","value":"{{getvar::order}}>module code","operator":"="}]},
-          {"comment":"","type":"input","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module lead\") end\n"},{"type":"setvar","var":"order","value":"{{getvar::order}}>module after","operator":"="}]},
-          {"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>module before","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module beside\") end\n"},{"type":"v2GetLastMessage","outputVar":"reply","indent":0},{"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"{{getvar::reply}} {{getvar::order}}","valueType":"value","indent":0}]}
-        ]}]
-      },
-      "character": {
-        "triggerscript": [
-          {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"},{"type":"setvar","var":"order","value":"{{getvar::order}}>code","operator":"="}]},
-          {"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">lead\") end\n"},{"type":"setvar","var":"order","value":"{{getvar::order}}>after lead","operator":"="}]},
-          {"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>before","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">beside\") end\n"}]},
-          {"comment":"","type":"manual","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>unselected","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">unselected script\") end\n"}]}
-        ]
-      }
-    },
-    {
-      "id": "output-trigger-pure-operations",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Pure reply works.",
-      "output": "Pure reply works. 1-2-3 PURE local works 1 PURE",
-      "earlyOutput": "Pure reply works.",
-      "conversation": {"scriptstate":{"$mood":"bright","$door":"open","$gate":"{{getvar::door}}","$needle":"reply.+s","$pattern":"reply (\\w+)","preserve":"value"}},
-      "character": {
-        "triggerscript": [{"comment":"Compute over the reply","type":"output","conditions":[
-          {"type":"var","var":"gate","value":"open","operator":"="},
-          {"type":"exists","value":"{{getvar::needle}}","type2":"regex","depth":1}
-        ],"effect":[
-          {"type":"v2GetLastMessage","outputVar":"reply","indent":0},
-          {"type":"v2SetVar","operator":"=","var":"count","valueType":"value","value":"0","indent":0},
-          {"type":"v2MakeArrayVar","var":"list","indent":0},
-          {"type":"v2LoopNTimes","value":"3","valueType":"value","indent":0},
-          {"type":"v2SetVar","operator":"+=","var":"count","valueType":"value","value":"1","indent":1},
-          {"type":"v2PushArrayVar","var":"list","value":"count","valueType":"var","indent":1},
-          {"type":"v2EndIndent","endOfLoop":true,"indent":1},
-          {"type":"v2JoinArrayVar","var":"list","varType":"var","delimiter":"-","delimiterType":"value","outputVar":"joined","indent":0},
-          {"type":"v2MakeDictVar","var":"dict","indent":0},
-          {"type":"v2SetDictVar","var":"dict","varType":"var","key":"a","keyType":"value","value":"joined","valueType":"var","indent":0},
-          {"type":"v2GetDictVar","var":"dict","varType":"var","key":"a","keyType":"value","outputVar":"held","indent":0},
-          {"type":"v2ToUpperCase","source":"reply","sourceType":"var","outputVar":"upper","indent":0},
-          {"type":"v2SplitString","source":"upper","sourceType":"var","delimiter":" ","delimiterType":"value","outputVar":"words","indent":0},
-          {"type":"v2GetArrayVar","var":"words","varType":"var","index":"0","indexType":"value","outputVar":"word","indent":0},
-          {"type":"v2DeclareLocalVar","var":"scoped","value":"local","valueType":"value","indent":0},
-          {"type":"v2ExtractRegex","value":"reply","valueType":"var","regex":"pattern","regexType":"var","flags":"","flagsType":"value","result":"$1","resultType":"value","outputVar":"tail","indent":0},
-          {"type":"v2QuickSearchChat","value":"works","valueType":"value","condition":"loose","depth":"1","depthType":"value","outputVar":"found","indent":0},
-          {"type":"v2SystemPrompt","location":"start","value":"No later prompt reads this.","valueType":"value","indent":0},
-          {"type":"v2StopPromptSending","indent":0},
-          {"type":"v2UpdateGUI","indent":0},
-          {"type":"v2Command","value":"/getvar key=word | /setvar key=seen","valueType":"value","indent":0},
-          {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","valueType":"value","value":"{{getvar::reply}} {{getvar::held}} {{getvar::word}} {{getvar::scoped}} {{getvar::tail}} {{getvar::found}} {{getvar::seen}}","indent":0}
-        ]}]
-      }
-    },
-    {
-      "id": "output-trigger-nested-calls",
-      "oracleScope": "owner-output",
-      "route": "success",
-      "content": "Nested reply.",
-      "output": "Nested reply.!! seed>card>lua>module>card>lua",
-      "earlyOutput": "Nested reply.",
-      "conversation": {"scriptstate":{"$mood":"bright","$order":"seed","preserve":"value"}},
-      "root": {
-        "enabledModules": ["nested-module"],
-        "modules": [{"id":"nested-module","name":"Nested calls","description":"","trigger":[
-          {"comment":"moduleStep","type":"manual","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>module","operator":"="},{"type":"v2RunTrigger","target":"cardStep","indent":0}]}
-        ]}]
-      },
-      "character": {
-        "triggerscript": [
-          {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2RunTrigger","target":"cardStep","indent":0},{"type":"runtrigger","value":"moduleStep"},{"type":"v2GetLastMessage","outputVar":"reply","indent":0},{"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"{{getvar::reply}} {{getvar::order}}","valueType":"value","indent":0}]},
-          {"comment":"cardStep","type":"manual","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>card","operator":"="},{"type":"triggerlua","code":"cardStep = async(function(id)\n  sleep(id, 1):await()\n  setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">lua\")\n  setChat(id, -1, getChat(id, -1).data .. \"!\")\nend)\n"}]},
-          {"comment":"never","type":"manual","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>never","operator":"="}]}
         ]
       }
     }

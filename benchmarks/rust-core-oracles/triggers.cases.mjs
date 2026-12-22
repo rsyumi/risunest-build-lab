@@ -1137,9 +1137,6 @@ add('command-length-and-notices', {
         command('/pass kept | /len {} | /setvar key=still'),
     ])],
 })
-for (const mode of ['input', 'output', 'manual']) {
-    add(`command-${mode}`, { mode, triggers: [T('', mode, [command('/getvar key=name | /setvar key=seen'), set('after', '{{getvar::seen}}')])] })
-}
 
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
