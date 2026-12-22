@@ -3,8 +3,7 @@ import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
 import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
-import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
-import { openDisplayHistory } from '../parser/displayHistory'
+import { nativeDisplayContext, renderDisplayNatively } from '../parser/nativeDisplayRender'
 import { DeferredInlayMarkerRegistry } from './files/inlayRenderSource'
 import { DisplayReadRecord } from './scriptVariableReads'
 import { LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
@@ -35,8 +34,6 @@ import {
     cloneConversationMetadata,
     ConversationSessionStaleError,
 } from '../storage/activeConversationSession'
-import { createMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
-import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 
 const mocks = vi.hoisted(() => {
     const state = {
@@ -59,8 +56,6 @@ const mocks = vi.hoisted(() => {
         nativeInput: null as string | null,
         currentChat: null as Chat | null,
         session: null as ActiveConversationSession | null,
-        /** Stands in for the runtime while only some messages are loaded. */
-        runtime: null as unknown,
         selectedCharIndex: 0,
         onHypaAddText: null as null | (() => void),
     }
@@ -116,7 +111,6 @@ vi.mock('src/ts/storage/database.svelte', () => ({
     getCurrentChat: vi.fn(() => mocks.state.currentChat),
 }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
-    getPersistentDataRuntime: () => mocks.state.runtime,
     peekActiveConversationSession: () => mocks.state.session,
 }))
 vi.mock('src/ts/globalApi.svelte', () => ({ downloadFile: vi.fn() }))
@@ -1450,16 +1444,13 @@ describe('live display script ordering', () => {
             )
             mocks.pluginV2.editdisplay.clear()
         }
-        return { chat, char, session, run, plugin, release, cleanup }
+        return { chat, char, session, run, plugin, release, cleanup, revision: 1 as number | null }
     }
 
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
         const row = f.chat.message[index]
-        const context = nativeDisplayContext(f.char, index, {}, { chatRole: 'char' }, f.char, () => 'preset', (characterId, conversationId) => openDisplayHistory({
-            captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-            peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
-        }, characterId, conversationId))
-        expect(context).toMatchObject({ conversationId: f.chat.id, chatId: row.chatId, index })
+        const context = nativeDisplayContext(f.char, index, {}, { chatRole: 'char' }, f.char, () => 'preset', () => f.session, () => f.revision)
+        expect(context).toMatchObject({ conversationId: f.chat.id, chatId: row.chatId, index, totalMessages: f.chat.message.length })
         return renderDisplayNatively({
             context, text: row.data, mode: 'normal', hideAllImages: false, imageReservation: false, thoughtMode: 'off',
             character: { chaId: f.char.chaId, chatId: index, assetWidth: null, characterImage: null, userImage: null, sourcesThrow: false },
@@ -1483,74 +1474,63 @@ describe('live display script ordering', () => {
         })
     }
 
-    /** What the page answered to the app core's requests. */
-    const replies = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'render_display_resume')
-        .map(([, args]) => (args as { reply: Record<string, unknown> }).reply)
-    const scriptStep = (session: number, value: unknown) => ({ session, step: { kind: 'scriptStep', value } })
-    const finished = (text: string, result: object = {}) => ({ kind: 'done', text, edits: [], emotions: [], reads: [], untracked: false, ...result })
-
-    /** The app core: hands each row's text to the scripts, which `scripts` runs, and shows their result. */
-    function serveDisplay(scripts: (reply: Record<string, unknown>, session: number) => unknown) {
-        let sessions = 0
-        vi.mocked(invoke).mockImplementation(async (command, args) => {
-            if (command === 'render_display_epoch') return 17
-            if (command === 'render_display_start') {
-                return { session: ++sessions, step: { kind: 'scripts', text: (args as { request: { text: string } }).request.text } }
-            }
-            if (command !== 'render_display_resume') return null
-            const { session, reply } = args as { session: number, reply: Record<string, unknown> }
-            if (reply.kind !== 'scripts') return await scripts(reply, session)
-            return { session: null, step: { kind: 'done', html: reply.text, registrations: [], trim: true, styleHistory: false } }
-        })
-    }
-
     it.each(['completed', 'lost'] as const)('applies live edits once across a %s native display session', async outcome => {
         const f = fixture()
         const reads = new DisplayReadRecord()
         const observed: string[] = []
-        const events: (boolean | undefined)[] = []
-        f.session.subscribe(event => { if (event) events.push(event.displayVariableUpdate) })
         mocks.pluginV2.editdisplay.clear()
         mocks.pluginV2.editdisplay.add(async text => {
-            observed.push(text, String(f.chat.scriptstate?.$scratch), ...f.session.activePinReasons)
+            observed.push(text, ...f.session.activePinReasons)
             return text + '!'
         })
-        serveDisplay((reply, session) => reply.kind === 'runScripts'
-            ? scriptStep(session, { kind: 'plugin', text: 'triggered', variables: [{ name: 'scratch', value: 'listener' }] })
-            : outcome === 'lost' ? { declined: 'display-session' } : scriptStep(session, finished('rendered', {
-                edits: [{ index: 0, data: 'injected' }], emotions: [['happy', 'happy.png']], reads: ['mood'],
-                variables: [{ name: 'scratch', value: 'listener' }, { name: 'later', value: 'trigger' }],
-            })))
+        const step = (value: unknown) => ({ session: 4, step: { kind: 'scriptStep', value } })
+        const tape = [
+            { session: 4, step: { kind: 'scripts', text: 'x' } },
+            step({ kind: 'lua', text: 'x' }),
+            step({ kind: 'plugin', text: 'triggered' }),
+            outcome === 'lost' ? { declined: 'display-session' } : step({
+                kind: 'done', text: 'rendered', edits: [{ index: 0, data: 'injected' }],
+                emotions: [['happy', 'happy.png']], reads: ['mood'], untracked: false,
+            }),
+            { session: null, step: { kind: 'done', html: '<p>rendered</p>', registrations: [], trim: true, styleHistory: false } },
+        ]
+        const replies: unknown[] = []
+        vi.mocked(invoke).mockImplementation(async (command, args) => {
+            if (command === 'render_display_epoch') return 17
+            if (command === 'render_display_cancel') return null
+            if (command === 'render_display_resume') replies.push((args as { reply: unknown }).reply)
+            return tape.shift()
+        })
         try {
-            const rendered = await renderRow(f, 0, reads)
+            const render = renderRow(f, 0, reads)
             if (outcome === 'lost') {
-                expect(rendered).toMatchObject({ kind: 'declined', reason: 'display-session', scripted: { data: 'x' } })
+                await expect(render).rejects.toThrow('display-session')
                 expect(f.chat.message[0].data).toBe('x')
-                expect(f.chat.scriptstate).toEqual({ $scratch: 'listener' })
             } else {
-                expect(rendered).toMatchObject({ kind: 'done', html: 'rendered' })
+                expect(await render).toMatchObject({ kind: 'done', html: '<p>rendered</p>' })
+                expect(replies[3]).toEqual({ kind: 'scripts', text: 'rendered' })
                 expect(f.chat.message[0].data).toBe('injected')
                 expect(mocks.state.emotions[f.char.chaId].at(-1)).toEqual(['happy', 'happy.png', expect.any(Number)])
                 expect(reads.keys.has('mood')).toBe(true)
-                expect(f.chat.scriptstate).toEqual({ $scratch: 'listener', $later: 'trigger' })
-                // Each variable write is a display write, which neither ends a send nor renders the rows again.
-                expect(events.slice(0, 2)).toEqual([true, true])
-                expect(events).toHaveLength(3)
             }
-            const [run, answer] = replies()
-            expect(run).toMatchObject({ kind: 'runScripts', live: true, scripts: { pluginEditDisplay: 1 }, history: { revision: 1, edits: [] } })
-            expect(answer).toEqual({ kind: 'scriptReply', value: { kind: 'plugin', text: 'triggered!', variables: [] } })
+            expect(replies.slice(0, 3)).toEqual([
+                expect.objectContaining({ kind: 'runScripts', live: true, scripts: expect.objectContaining({ pluginEditDisplay: 1 }) }),
+                { kind: 'scriptReply', value: { kind: 'lua', text: 'x', variables: [['scratch', 'x']] } },
+                { kind: 'scriptReply', value: { kind: 'plugin', text: 'triggered!', variables: [] } },
+            ])
             const date = new Date(f.chat.message[0].time!)
-            expect(run).toMatchObject({ host: {
-                messageTime: { timestamp: date.getTime(), date: date.toLocaleDateString(), time: date.toLocaleTimeString() },
-                pluginModel: { id: 'pluginmodel:::synthetic', internalID: 'row-model' },
-            } })
-            expect(run).not.toHaveProperty('host.pluginModel.endpoint')
-            const { host } = run as unknown as { host: { timeZone: { transitions: [number, number][] } } }
-            expect(host.timeZone.transitions[0][0]).toBeLessThanOrEqual(0)
+            expect(replies[0]).toMatchObject({ host: { messageTime: {
+                timestamp: date.getTime(), date: date.toLocaleDateString(), time: date.toLocaleTimeString(),
+            } } })
             const start = vi.mocked(invoke).mock.calls.findLast(([command]) => command === 'render_display_start')?.[1]
             expect(start).toMatchObject({ request: { context: { assetMaxDifference: -1, legacyMediaFindings: true } } })
-            expect(observed).toEqual(['triggered', 'listener', 'compatibility'])
+            expect(start).not.toHaveProperty('request.context.liveVersion')
+            expect(replies[0]).toMatchObject({ host: { pluginModel: { id: 'pluginmodel:::synthetic', internalID: 'row-model' } } })
+            expect(replies[0]).not.toHaveProperty('host.pluginModel.endpoint')
+            const { host } = replies[0] as { host: { timeZone: { transitions: [number, number][] } } }
+            expect(host.timeZone.transitions[0][0]).toBeLessThanOrEqual(0)
+            expect(f.chat.scriptstate).toEqual({ $scratch: 'x' })
+            expect(observed).toEqual(['triggered', 'compatibility'])
             expect(reads.untracked).toBe(true)
             expect(f.session.activePinReasons).toEqual([])
         } finally {
@@ -1559,31 +1539,48 @@ describe('live display script ordering', () => {
         }
     })
 
-    it.each(['waiting', 'saved while waiting'] as const)(
-        'runs a row over the @@inject of an earlier row when it is %s', async phase => {
+    function serveStoredDisplay(text: string, stored: string, onStart?: () => void) {
+        vi.mocked(invoke).mockImplementation(async (command, args) => {
+            if (command === 'render_display_epoch') return 17
+            if (command === 'render_display_start') {
+                onStart?.()
+                return { session: 4, step: { kind: 'scripts', text } }
+            }
+            if (command !== 'render_display_resume') return null
+            const { reply } = args as { reply: { kind: string, text: string } }
+            if (reply.kind === 'runScripts') return { session: 4, step: { kind: 'scriptStep', value: {
+                kind: 'done', text: stored, edits: [], emotions: [], reads: [], untracked: false,
+            } } }
+            return { session: null, step: { kind: 'done', html: reply.text, registrations: [], trim: true, styleHistory: false } }
+        })
+    }
+
+    it.each(['waiting', 'saved while waiting', 'saved after capture'] as const)(
+        'reads an earlier same-ID @@inject from the live history when %s', async phase => {
             const f = fixture(true)
-            serveDisplay((reply, session) => {
-                if (reply.kind === 'runScripts' && session === 1) return scriptStep(session, { kind: 'plugin', text: 'first' })
-                return scriptStep(session, finished('shown', session === 1 ? { edits: [{ index: 0, data: 'itemEdited' }] } : {}))
-            })
+            f.char.firstMessage = ''
+            f.char.customscript = [
+                { ...makeScript('^itemEdited$', '@@inject'), type: 'editdisplay' },
+                { ...makeScript('item\\w+', '@@repeat_back end'), type: 'editdisplay' },
+            ]
+            mocks.pluginV2.editdisplay.add(async value => value === 'first' ? 'itemEdited' : value)
+            const save = () => f.session.acknowledgePersisted(f.session.sessionToken, f.session.version, 2)
+            serveStoredDisplay('next', 'next', phase === 'saved after capture' ? save : undefined)
             try {
-                const first = renderRow(f, 0, new DisplayReadRecord())
+                const first = processScriptFull(f.char, 'first', 'editdisplay', 0, {}, {
+                    cache: 'bypass', regexWorker: false,
+                    onConversationCommit: phase === 'saved while waiting' ? save : undefined,
+                })
                 await vi.waitFor(() => expect(f.plugin).toHaveBeenCalledOnce())
-                const next = renderRow(f, 1, new DisplayReadRecord())
-                await vi.waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === 'render_display_start')).toHaveLength(2))
-                if (phase === 'saved while waiting') {
-                    const saved = f.session.subscribe(() => {
-                        saved()
-                        f.session.acknowledgePersisted(f.session.sessionToken, f.session.version, 2)
-                    })
+                if (phase === 'saved after capture') {
+                    f.release()
+                    await first
                 }
-                f.release()
-                expect((await Promise.all([first, next])).map(({ kind }) => kind)).toEqual(['done', 'done'])
+                const next = renderRow(f, 1, new DisplayReadRecord(), f.release)
+                const [, rendered] = await Promise.all([first, next])
                 expect(f.chat.message[0]).toMatchObject({ chatId: 'row', data: 'itemEdited' })
-                const [, run] = replies().filter(({ kind }) => kind === 'runScripts')
-                expect(run.history).toMatchObject(phase === 'waiting'
-                    ? { revision: 1, edits: [{ start: 0, deleteCount: 1, messages: [{ chatId: 'row', data: 'itemEdited' }] }] }
-                    : { revision: 2, edits: [] })
+                expect(rendered).toMatchObject({ kind: 'done', html: 'nextitemEdited' })
+                expect(f.chat.scriptstate).toEqual({ $scratch: 'next' })
             } finally {
                 vi.mocked(invoke).mockReset()
                 f.cleanup()
@@ -1591,90 +1588,16 @@ describe('live display script ordering', () => {
         },
     )
 
-    it('leaves the scripts of a row that the app core declines undone instead of running them here', async () => {
+    it('uses the unsaved display rule once before the conversation changes', async () => {
         const f = fixture()
-        f.char.customscript = [{ ...makeScript('x', 'edited'), type: 'editdisplay' }]
-        vi.mocked(scriptingsMocks.runLuaEditTrigger).mockClear()
-        serveDisplay(() => ({ declined: 'script-regex' }))
         try {
-            expect(await renderRow(f, 0, new DisplayReadRecord())).toEqual({ kind: 'declined', reason: 'script-regex', scripted: null })
-            expect(scriptingsMocks.runLuaEditTrigger).not.toHaveBeenCalled()
-            expect(f.plugin).not.toHaveBeenCalled()
-            expect(f.chat.scriptstate).toBeUndefined()
-        } finally {
-            vi.mocked(invoke).mockReset()
-            f.cleanup()
-        }
-    })
-
-    it('keeps a message that the user edits while its @@inject is prepared', async () => {
-        const f = fixture()
-        serveDisplay((reply, session) => reply.kind === 'runScripts' ? scriptStep(session, { kind: 'plugin', text: 'first' })
-            : scriptStep(session, finished('shown', { edits: [{ index: 0, data: 'injected' }] })))
-        try {
-            const rendered = renderRow(f, 0, new DisplayReadRecord())
-            await vi.waitFor(() => expect(f.plugin).toHaveBeenCalledOnce())
-            f.session.edit(f.session.locate(0), { ...f.chat.message[0], data: 'typed' })
-            f.release()
-            expect(await rendered).toMatchObject({ kind: 'done' })
-            expect(f.chat.message[0].data).toBe('typed')
-        } finally {
-            vi.mocked(invoke).mockReset()
-            f.cleanup()
-        }
-    })
-
-    it.each([['stored', 'injected'], ['typed', 'typed']])('puts an @@inject into a message the page has not loaded, over %s text', async (shown, expected) => {
-        const f = fixture()
-        const row = { ...f.chat.message[0] }
-        let text = shown === 'stored' ? row.data : shown
-        const release = vi.fn()
-        f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
-        mocks.state.currentChat = f.char.chats[0]
-        mocks.state.session = null
-        mocks.state.runtime = {
-            captureSelectedConversationTarget: () => ({ characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 }) as never,
-            getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: { ...row, data: text } }) }) }) as never,
-            captureWindowedMessageMutation: async () => ({
-                bindTarget: () => ({ replace: (next: { data: string }) => { text = next.data } }), release,
-            }) as never,
-        } satisfies Partial<PersistentDataRuntime>
-        try {
-            const history = { revision: 1, totalMessages: 1, edits: [] }
-            const pass = { history, read() {} }
-            const run = Object.assign(async () => ({
-                text: 'shown', edits: [{ index: 0, data: 'injected' }], emotions: [], reads: [], untracked: false,
-                variables: [{ name: 'scratch', value: 'listener' }],
-            }) satisfies Awaited<ReturnType<NativeDisplayRunner>>, {
-                characterId: f.char.chaId, conversationId: f.chat.id!, index: 0, message: row,
-                history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
-            })
-            expect((await processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { nativeDisplay: run })).data).toBe('shown')
-            expect(text).toBe(expected)
-            expect(f.char.chats[0].scriptstate).toEqual({ $scratch: 'listener' })
-            expect(release).toHaveBeenCalledTimes(shown === 'stored' ? 1 : 0)
-        } finally {
-            mocks.state.runtime = null
-            f.cleanup()
-        }
-    })
-
-    it('drops what a row wrote once another conversation is open', async () => {
-        const f = fixture()
-        serveDisplay((reply, session) => reply.kind === 'runScripts' ? scriptStep(session, { kind: 'plugin', text: 'first' })
-            : scriptStep(session, finished('shown', { edits: [{ index: 0, data: 'injected' }], variables: [{ name: 'scratch', value: 'late' }] })))
-        try {
-            const rendered = renderRow(f, 0, new DisplayReadRecord())
-            await vi.waitFor(() => expect(f.plugin).toHaveBeenCalledOnce())
-            f.char.chats.push({ id: 'other', message: [], fmIndex: -1 } as unknown as Chat)
-            f.char.chatPage = 1
-            mocks.state.currentChat = f.char.chats[1]
-            mocks.state.session = null
-            f.release()
-            await expect(rendered).rejects.toThrow()
-            expect(f.chat.message[0].data).toBe('x')
-            expect(f.chat.scriptstate).toBeUndefined()
-            expect(f.char.chats[1]).toEqual({ id: 'other', message: [], fmIndex: -1 })
+            f.char.customscript = [{ ...makeScript('x', 'edited'), type: 'editdisplay' }]
+            f.revision = null
+            serveStoredDisplay('x', 'stored')
+            const rendered = await renderRow(f, 0, new DisplayReadRecord())
+            expect(rendered).toMatchObject({ kind: 'done', html: 'edited' })
+            expect(f.chat.scriptstate).toEqual({ $scratch: 'x' })
+            expect(f.plugin.mock.calls.map(([text]) => text)).toEqual(['x'])
         } finally {
             vi.mocked(invoke).mockReset()
             f.cleanup()
@@ -1691,13 +1614,35 @@ describe('live display script ordering', () => {
             const before = await processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { cache: 'normal' })
             expect(before.data).toBe('{{img::profile}}')
 
-            serveDisplay((_reply, session) => scriptStep(session, finished('{{img::portrait}}', { dynamicAssets: true })))
-            expect(await renderRow(f, 0, new DisplayReadRecord())).toMatchObject({ kind: 'done', html: '{{img::profile}}' })
             f.char.additionalAssets.push(['portrait', 'portrait.png', 'png'])
-            expect(await renderRow(f, 0, new DisplayReadRecord())).toMatchObject({ kind: 'done', html: '{{img::portrait}}' })
+            f.revision = null
+            serveStoredDisplay('x', 'stored')
+            const rendered = await renderRow(f, 0, new DisplayReadRecord())
+            expect(rendered).toMatchObject({ kind: 'done', html: '{{img::portrait}}' })
         } finally {
             mocks.database.dynamicAssets = false
             mocks.database.dynamicAssetsEditDisplay = false
+            vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
+
+    it('declines before any stale effects after a save while waiting', async () => {
+        const f = fixture(true, '{{img::portrait}}')
+        scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
+        serveStoredDisplay('resolved-previous', 'stored')
+        try {
+            const first = f.run('first')
+            await vi.waitFor(() => expect(f.plugin).toHaveBeenCalledOnce())
+            const next = renderRow(f, 1, new DisplayReadRecord(), () => {
+                f.char.additionalAssets = [['portrait', 'edited.png', 'png']]
+                f.revision = 2
+                f.release()
+            })
+            const [, rendered] = await Promise.all([first, next])
+            expect(rendered).toMatchObject({ kind: 'declined', reason: 'display-records-changed', scripted: null })
+            expect(f.plugin.mock.calls.map(([text]) => text)).toEqual(['first'])
+        } finally {
             vi.mocked(invoke).mockReset()
             f.cleanup()
         }

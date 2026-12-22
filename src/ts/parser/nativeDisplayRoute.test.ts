@@ -6,9 +6,7 @@ import { toStore, writable } from 'svelte/store'
 
 const selection = vi.hoisted(() => {
     const selected = { chaId: 'route-character', image: '', chatPage: 0, chats: [{ id: 'route-chat' }] }
-    // The open conversation, and the revision whose records match the screen.
-    const session = { isActive: true, characterId: 'route-character', conversationId: 'route-chat', storeRevision: 1, totalMessages: 1, contentVersion: 0, persistedVersion: 0 }
-    return { selected, session, revision: 1 as number | null, current: selected as typeof selected | undefined, runtime: 'tauri' as 'tauri' | 'web' }
+    return { selected, revision: 1 as number | null, current: selected as typeof selected | undefined, runtime: 'tauri' as 'tauri' | 'web' }
 })
 
 vi.mock('localforage', async () => (await import('src/ts/plugins/localforage.testSupport')).localforageModule(new Map()))
@@ -58,25 +56,16 @@ vi.mock(import('../process/modules'), () => ({
     getModules: () => [],
 }))
 
-vi.mock(import('../storage/persistentDataRuntime.svelte'), async (original) => ({
-    ...await original(),
-    flushPendingDataLocally: async () => { selection.revision = ++selection.session.storeRevision },
-    peekActiveConversationSession: () => selection.session as never,
-    peekDisplayRecordRevision: () => selection.revision,
-    peekSelectedConversationAuthority: () => null,
-}))
-
 vi.mock(import('../process/scripts'), () => ({
+    peekActiveConversationSession: () => null,
+    peekDisplayRecordRevision: () => selection.revision,
     processScriptFull: vi.fn(async (_char: unknown, data: string) => ({ data: data.replace('first', '**scripted**'), emoChanged: false })),
 } as unknown as typeof import('../process/scripts')))
 
 import { invoke } from '@tauri-apps/api/core'
 import ChatBody from '../../lib/ChatScreens/ChatBody.svelte'
 import { DBState, selIdState } from '../stores.svelte'
-import { createCbsHistoryAccess } from '../cbsHistoryAccess'
-import type { BoundedLiveChatParserProjection } from '../selectedConversationLiveParserProjection'
-import { pinnedDisplayHistory } from './displayHistory'
-import { ParseMarkdown, prepareNativeDisplaySource, resetAssetsCache, type simpleCharacterArgument } from './parser.svelte'
+import { ParseMarkdown, resetAssetsCache, type simpleCharacterArgument } from './parser.svelte'
 import { processScriptFull } from '../process/scripts'
 import { DisplayReadRecord } from '../process/scriptVariableReads'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
@@ -204,7 +193,7 @@ it.each(['tauri', 'web'] as const)('renders without a native command on %s with 
     expect(commands()).toEqual([])
 })
 
-it('uses the edited asset before scripts once an edited character is saved', async () => {
+it('uses the edited asset before scripts on an unsaved row', async () => {
     const text = '{{img::portrait}}'
     const original = DBState.db.characters
     const selectedIndex = selIdState.selId
@@ -239,10 +228,10 @@ it('uses the edited asset before scripts once an edited character is saved', asy
         char.additionalAssets![0][1] = 'edited.png'
         selection.revision = null
         const dirty = await render()
-        expect(dirty.start).toMatchObject({ request: { context: { revision: 2 } } })
+        expect(dirty.start).toMatchObject({ request: { context: undefined } })
         expect(dirty.assets).toMatchObject({ reply: { found: [{ srcPaths: ['edited.png'] }] } })
     } finally {
-        selection.revision = selection.session.storeRevision = 1
+        selection.revision = 1
         selection.current = selection.selected
         DBState.db.characters = original
         selIdState.selId = selectedIndex
@@ -278,59 +267,6 @@ it('goes on in TS from the script result after a decline, without running the sc
     serve([{ declined: 'markdown-x' }])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toBe(expected)
     expect(vi.mocked(processScriptFull)).toHaveBeenCalledTimes(1)
-})
-
-/** The last of eight messages, of which the page holds only this one. */
-function lastRow(data: string) {
-    const message = { role: 'char' as const, data, chatId: 'row' }
-    const chat = { id: 'route-chat', message: [message], fmIndex: -1 }
-    const owner = { ...selection.selected, type: 'character', name: 'Synthetic', chats: [chat], customscript: [], additionalAssets: [], emotionImages: [], globalLore: [] }
-    const prepareHistory = vi.fn(async () => { throw new Error('The page must not read the other messages') })
-    const projection = {
-        kind: 'bounded', characterId: owner.chaId, conversationId: chat.id, revision: 1, totalMessages: 8, chatID: 7, projectedChatID: 0,
-        historyOffset: 7, messages: [message],
-        context: { presetRegex: [], moduleRegexScripts: [], moduleAssets: [], dynamicAssets: false, dynamicAssetsEditDisplay: false, parserContext: {
-            database: { characters: [owner], globalChatVariables: {} }, character: owner, selectedCharID: 0, userName: 'User', personaPrompt: '',
-            modules: [], moduleLorebooks: [], chatVariables: { mood: 'calm' }, globalChatVariables: {}, currentTime: 1, historyOffset: 7,
-            historyAccess: createCbsHistoryAccess({ length: 8, rows: new Map([[7, message]]) }), prepareHistory,
-            displayHistory: pinnedDisplayHistory({ revision: 1, totalMessages: 8, edits: [] }),
-        } },
-    } as unknown as BoundedLiveChatParserProjection
-    return { owner, projection, prepareHistory }
-}
-
-it('shows a row the app core declines over the messages the page holds, without the scripts', async () => {
-    const source = 'first {{lastmessageid}}<style>p{color:red}</style><style>.whole{content:"{{history}}"}</style>'
-    const { owner, projection, prepareHistory } = lastRow(source)
-    const rendered = () => ParseMarkdown(source, owner as never, 'normal', 7, { chatRole: 'char' }, {
-        scriptContext: projection.context, parserProjection: projection, projectedChatID: 0, returnCSSError: false,
-    })
-    serve([{ declined: 'markdown-x' }])
-    const html = await rendered()
-    expect(html).toContain('first')
-    expect(html).toContain('.chattext p{color:red;}')
-    expect(html).not.toContain('whole')
-    expect(vi.mocked(processScriptFull)).not.toHaveBeenCalled()
-
-    // From the scripts on, the page goes on with what they made.
-    serve([{ session: 4, step: { kind: 'scripts', text: 'first' } }, { declined: 'markdown-x' }])
-    expect(await rendered()).toContain('<strong>scripted</strong>')
-    expect(vi.mocked(processScriptFull)).toHaveBeenCalledOnce()
-    expect(prepareHistory).not.toHaveBeenCalled()
-})
-
-it('runs CBS over the whole conversation in the app core, and shows the source where it cannot', async () => {
-    const { projection, prepareHistory } = lastRow('row')
-    const prepare = async (source: string, answer: unknown) => {
-        serve([answer])
-        const { text, reads } = await prepareNativeDisplaySource(projection, source, true)
-        return { text, untracked: reads.untracked, keys: [...reads.keys] }
-    }
-    expect(await prepare('{{history}}', { text: 'eight messages', reads: ['mood'], untracked: false }))
-        .toEqual({ text: 'eight messages', untracked: false, keys: ['mood'] })
-    expect(await prepare('{{getvar::mood}}', { declined: 'cbs-x' })).toMatchObject({ text: 'calm', untracked: true })
-    expect(await prepare('{{history}}', { declined: 'cbs-x' })).toMatchObject({ text: '{{history}}', untracked: true })
-    expect(prepareHistory).not.toHaveBeenCalled()
 })
 
 it('tells the app core where TS throws on a source tag, so its decline leaves TS to throw', async () => {
