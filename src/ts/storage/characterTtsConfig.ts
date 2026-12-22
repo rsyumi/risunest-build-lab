@@ -1,8 +1,8 @@
 import type { CharacterDetail } from './persistentDataStore'
-import { canonicalFieldJson } from './saveCoordinatorHelpers'
+import { canonicalValuesEqual } from './saveCoordinatorHelpers'
 
-export function missingCharacterTtsConfig(chara: CharacterDetail) {
-    switch (chara.ttsMode) {
+export function missingCharacterTtsConfig(chara: CharacterDetail, mode = chara.ttsMode) {
+    switch (mode) {
         case 'novelai':
             if (chara.naittsConfig === undefined) return {
                 field: 'naittsConfig', value: { customvoice: false, voice: 'Aini', version: 'v2' },
@@ -34,11 +34,9 @@ export function missingCharacterTtsConfig(chara: CharacterDetail) {
     return null
 }
 
-// The basic and lore editors initialize an absent config on mount. Editing it still requires the speech tab.
+// The character editor initializes an absent config when it mounts and when the speech provider changes.
 export function windowedTtsDefault(before: CharacterDetail, live: CharacterDetail) {
-    if (before.ttsMode !== live.ttsMode || (live.type !== undefined && live.type !== 'character') ||
-        (before.type !== undefined && before.type !== 'character')) return null
-    const config = missingCharacterTtsConfig(before)
+    const config = missingCharacterTtsConfig(before, live.ttsMode)
     if (!config || live[config.field] === undefined) return null
-    return canonicalFieldJson(live[config.field]) === canonicalFieldJson(config.value) ? config : null
+    return canonicalValuesEqual(live[config.field], config.value) ? config : null
 }

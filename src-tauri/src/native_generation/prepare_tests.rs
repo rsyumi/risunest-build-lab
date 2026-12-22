@@ -354,7 +354,7 @@ fn preparation_lease_keeps_root_preset_character_and_history_from_one_revision()
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
             messages: vec![json!({"role":"user","data":"Changed history.","chatId":"message-a"})],
-            conversation: None, configured_index: None,
+            conversation: None, configured_index: None, patch: None,
         }]), ..Default::default() }).unwrap();
     let pinned = store.generation_preparation_at_lease(&intent, &lease).unwrap();
     assert_eq!(pinned.root, before.root); assert_eq!(pinned.preset, before.preset);
@@ -461,6 +461,11 @@ fn response_features_decline_before_the_reservation() {
             "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
         }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
+        (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
+        (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
+            "jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}}), "cbs"),
+        (json!({"root":{"claudeAPIKey":"synthetic","useStreaming":false},"preset":{"aiModel":"claude-sonnet-4-6","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}}), "cbs"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
@@ -502,9 +507,27 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}),
         // The WebView speaks and translates the adopted reply.
         json!({"root":{"ttsAutoSpeech":true,"autoTranslate":true}}),
+        // A schema text that is off, literal or unused by the model is never rendered.
+        json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","extractJson":"{{axmodel}}"}}),
+        json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}"}}),
+        json!({"preset":{"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}),
     ] {
         let (_directory, mut store, intent) = stored(&database(&patch));
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+    }
+
+    // A preview has no reply to extract, and only its body renders the schema.
+    use crate::native_generation::prepare::admit_preview;
+    let refused = Err(PreparationError::Unsupported("cbs".into()));
+    for (schema, body, expected) in [
+        (json!({"extractJson":"{{axmodel}}"}), true, Ok(())),
+        (json!({"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}"}), false, Ok(())),
+        (json!({"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}"}), true, refused),
+    ] {
+        let preset = merge(&json!({"aiModel":"gpt4o","jsonSchemaEnabled":true}), &schema);
+        let (_directory, mut store, intent) = stored(&database(&json!({"root":{"openAIKey":"synthetic"},"preset":preset})));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admit_preview(&snapshot, body).map(|_| ()), expected, "{schema} {body}");
     }
 }
 
@@ -2720,7 +2743,7 @@ fn a_dropped_lua_chat_variable_leaves_the_stored_variables() {
     let card = lua_card("setChatVar(id, 'value', function() end) stopChat(id)", json!({"$a": "1", "$value": "old", "$z": "2"}));
     let state = stored_state_after_stop(&card);
     assert_eq!(state.as_object().unwrap().iter().collect::<Vec<_>>(),
-        [(&"$a".to_owned(), &json!("1")), (&"$before".to_owned(), &json!("kept")), (&"$z".to_owned(), &json!("2"))]);
+        [(&"$a".to_owned(), &json!("1")), (&"$z".to_owned(), &json!("2")), (&"$before".to_owned(), &json!("kept"))]);
 }
 
 // What TS throws inside a Lua host call raises inside the handler: a protected call goes on, and an unprotected one ends

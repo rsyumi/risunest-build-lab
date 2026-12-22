@@ -1,7 +1,9 @@
 import { get } from 'svelte/store'
+import { alertError } from '../alert'
 import { alertMd, alertStore } from '../alertQueue'
 import { risuUnescape } from '../parser/parser.svelte'
 import { getPersistentNavigationGeneration } from '../storage/persistentDataRuntime.svelte'
+import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { doingChat, previewBody, previewFormated, sendChat, type OpenAIChat } from './index.svelte'
 
@@ -31,8 +33,9 @@ export async function showChatPreview(formatPrompt?: (messages: OpenAIChat[]) =>
             }
             alertMd('### Prompt\n```' + format + '\n' + body.replaceAll('```', '\\`\\`\\`') + '\n```\n')
         }
-    } catch {
+    } catch (error) {
         doingChat.set(false)
+        if (!(error instanceof PersistentMutationFencedError) && error?.name !== 'AbortError') alertError(error)
     } finally {
         if (get(alertStore) === wait) alertStore.clearStatus()
     }

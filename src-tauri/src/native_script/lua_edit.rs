@@ -345,12 +345,16 @@ pub(crate) struct NestedCall {
     pub handler: std::sync::Weak<()>,
 }
 
-/// Bound both the job's queue of detached calls across listeners and the handler's outstanding promises.
-pub(crate) const MAX_PENDING: usize = 32;
+/// The job's queue of calls the owner has not taken yet. A full queue holds the script until there is room.
+pub(crate) const CALL_QUEUE: usize = 256;
+/// A script that keeps starting calls without awaiting them must end. No handler has this many results to use.
+const MAX_PROMISES: usize = 1 << 16;
 pub(crate) type HostCalls = mpsc::SyncSender<NestedCall>;
 
 /// How often a wait for the owner looks for a hard stop of the send or a shutdown.
 const WAIT_POLL: Duration = Duration::from_millis(20);
+/// The owner empties its queue quickly, so a script waits for room in short steps.
+const ROOM_POLL: Duration = Duration::from_millis(1);
 
 /// What a run's waits for the owner need: the channel, the shutdown and the send's budget, whose hard stop ends them.
 struct Bridge {
@@ -395,21 +399,8 @@ fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<Hos
 }
 
 fn send_and_wait(current: &Bridge, call: HostCall) -> Option<HostAnswer> {
-    let Bridge { calls, handler, shutdown, budget, .. } = current;
-    let (answer, answered) = mpsc::channel();
-    // Detached notices can fill the queue even when no promise is pending. Preserve shutdown while waiting for room.
-    let mut request = NestedCall { call, answer, handler: Arc::downgrade(handler) };
-    loop {
-        if shutdown.is_cancelled() || budget.check().is_err() { return None; }
-        match calls.try_send(request) {
-            Ok(()) => break,
-            Err(mpsc::TrySendError::Disconnected(_)) => return None,
-            Err(mpsc::TrySendError::Full(unsent)) => {
-                request = unsent;
-                std::thread::park_timeout(WAIT_POLL);
-            }
-        }
-    }
+    let answered = current.send(call)?;
+    let Bridge { shutdown, budget, .. } = current;
     loop {
         match answered.recv_timeout(WAIT_POLL) {
             Ok(answer) => return Some(answer),
@@ -430,6 +421,23 @@ fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
 }
 
 impl Bridge {
+    /// Queues `call` once the owner has room. `None` when the send ended first.
+    fn send(&self, call: HostCall) -> Option<mpsc::Receiver<HostAnswer>> {
+        let (answer, answered) = mpsc::channel();
+        let mut request = NestedCall { call, answer, handler: Arc::downgrade(&self.handler) };
+        loop {
+            if self.shutdown.is_cancelled() || self.budget.check().is_err() { return None; }
+            match self.calls.try_send(request) {
+                Ok(()) => return Some(answered),
+                Err(mpsc::TrySendError::Disconnected(_)) => return None,
+                Err(mpsc::TrySendError::Full(unsent)) => {
+                    request = unsent;
+                    std::thread::park_timeout(ROOM_POLL);
+                }
+            }
+        }
+    }
+
     fn output_effects(&mut self, timer: bool) -> Result<Vec<Effect>, IrError> {
         let Some(output) = &mut self.output else { return Ok(Vec::new()); };
         // The normal Lua reply still carries these edits for subsequent trigger reads.
@@ -475,7 +483,7 @@ impl Bridge {
         if self.shutdown.is_cancelled() { return Ok(Interaction::Cancelled); }
         self.budget.check()?;
         let notice = matches!(name, "alertNormal" | "alertError");
-        if !notice && self.pending.len() >= MAX_PENDING { return Ok(Interaction::Limit); }
+        if self.pending.len() >= MAX_PROMISES { return Ok(Interaction::Limit); }
         let text = |arg: &GateArgument| host_text(arg, &self.budget);
         let message = || text(&args[1]).map(Value::Text);
         let call = match name {
@@ -507,13 +515,8 @@ impl Bridge {
                 | PageCall::Confirm(_) | PageCall::GetMainImage { .. }) => self.output_wait(call)?,
             other => other,
         };
-        let (answer, answered) = mpsc::channel();
-        match self.calls.try_send(NestedCall { call, answer, handler: Arc::downgrade(&self.handler) }) {
-            Err(mpsc::TrySendError::Full(_)) => return Ok(Interaction::Limit),
-            Err(mpsc::TrySendError::Disconnected(_)) => return Ok(Interaction::Cancelled),
-            Ok(()) if notice => return Ok(Interaction::Done),
-            Ok(()) => {}
-        }
+        let Some(answered) = self.send(call) else { return Ok(Interaction::Cancelled); };
+        if notice { return Ok(Interaction::Done); }
         let id = sequence.get().wrapping_add(1);
         sequence.set(id);
         self.pending.push((id, answered));
@@ -1364,7 +1367,6 @@ impl Engine {
                 let bridge = lore_bridge.borrow();
                 let Some(owner) = bridge.as_ref().filter(|owner| owner.interactions) else { return AsyncText::Declined; };
                 if owner.shutdown.is_cancelled() { return AsyncText::Cancelled; }
-                if owner.pending.len() >= MAX_PENDING { return AsyncText::Declined; }
             }
             match load_lore(current, &arguments[1], &lore_bridge, &lore_journal, &lore_edits) {
                 Ok(text) => AsyncText::Resolved(units(&text)),

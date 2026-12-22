@@ -441,7 +441,9 @@ fn the_host_table_follows_every_lua_declaration() {
         let check = if head.contains("if(!ScriptingSafeIds.has(id) && !ScriptingEditDisplayIds.has(id))") { "safe-or-display" }
             else if head.contains("if(!ScriptingSafeIds.has(id))") { "safe" }
             else if head.contains("if(!ScriptingLowLevelIds.has(id))") && head.contains("JSON.parse(promptStr)") { "parsed-low-level" }
-            else if head.contains("if(!ScriptingLowLevelIds.has(id))") { "low-level" }
+            // `request` also requires the engine that holds the access, as it can resume after another run.
+            else if head.contains("if(!ScriptingLowLevelIds.has(id))")
+                || head.contains("if(ScriptingLowLevelIds.get(id) !== ScriptingEngineState)") { "low-level" }
             else { "none" };
         // A later declaration replaces the global; both must agree.
         match declared.iter().find(|entry| entry.0 == name) {
@@ -2224,7 +2226,7 @@ fn persona_history_tracks_peer_message_fences_between_calls() {
     store.borrow_mut().commit(&crate::persistent_store::WorkingSetCommit { expected_revision: revision,
         conversations: Some(vec![crate::persistent_store::ConversationMutation::ReplaceRange {
             character_id: "char-b".into(), conversation_id: "conv-beta".into(), start: 0, delete_count: 1,
-            messages: vec![row], conversation: None, configured_index: None,
+            messages: vec![row], conversation: None, configured_index: None, patch: None,
         }]), ..Default::default() }).unwrap();
     let current = budget();
     let second = host.call(Call { owner: "char-b", code, entry: "start", low_level: false, deadline: LuaDeadline::Listener,

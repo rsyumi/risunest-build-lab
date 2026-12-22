@@ -481,6 +481,14 @@ fn hydration_rejects_stale_authority_or_cancellation_before_opening_any_body() {
     let work=take_body_io(); assert!(work.complete()); assert!(work.domains.is_empty());
     let result=super::commands::hydrate_binding_assets(&store,&super::lww_tests::header(&store),Arc::new(AtomicBool::new(true)),None,||panic!("cancelled hydration completed"));
     assert_eq!(result.unwrap_err().code,"cancelled");
+    let selection=store.external_selection().unwrap();
+    let server=crate::persistent_store::sync_selection::SyncTarget::Server("server".into());
+    let selected=store.external_select(&selection.epoch,&server).unwrap();
+    store.external_set_paused(&selected.epoch,true).unwrap();
+    let request=super::lww_tests::header(&store);
+    let result=super::commands::hydrate_binding_assets(&store,&request,Arc::new(AtomicBool::new(false)),None,||panic!("paused hydration completed"));
+    assert_eq!(result.unwrap_err().code,"cancelled");
+    assert_eq!(core.receive_page(&mut store,&request).err().unwrap().code,"cancelled");
     let work=take_body_io(); assert!(work.complete()); assert!(work.domains.is_empty());
 }
 
@@ -502,6 +510,19 @@ fn selected_character_assets_finish_before_uncapped_catalog_hydration() {
     let cas = PayloadCas::new(store.repository_root()).unwrap();
     assert_eq!(store.selected_character_asset_hashes("selected-priority").unwrap(), [hashes[128].clone(),hashes[129].clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     assert!(store.selected_character_asset_hashes("missing-character").unwrap().is_empty());
+    // A field above the extraction size and a chat variable are stored apart from the record body.
+    store.commit(&WorkingSetCommit {
+        expected_revision: store.revision().unwrap(),
+        add_character: Some(serde_json::json!({"chaId":"selected-split","type":"character","name":"Synthetic",
+            "extensions":{"padding":"x".repeat(16 * 1024),"portrait":"assets/priority-0.png"},
+            "chats":[{"id":"selected-split-chat","name":"Chat","message":[],"scriptstate":{"$portrait":"assets/priority-1.png"}}]})),
+        ..Default::default()
+    }).unwrap();
+    let database = rusqlite::Connection::open(store.repository_root().join("persistent").join(crate::persistent_store::DATABASE_FILE)).unwrap();
+    let extracted = database.prepare("SELECT family || ':' || field FROM record_fields WHERE key1='selected-split' ORDER BY family, field").unwrap()
+        .query_map([], |row| row.get::<_,String>(0)).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+    assert_eq!(extracted, ["character:extensions", "conversation:scriptstate"]);
+    assert_eq!(store.selected_character_asset_hashes("selected-split").unwrap(), [hashes[0].clone(),hashes[1].clone()].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
     let visits = std::cell::Cell::new(0);
     store.hydrate_registered_remote_assets_prioritized(None, Some("selected-priority"), || Ok(()), || {
         visits.set(visits.get()+1);

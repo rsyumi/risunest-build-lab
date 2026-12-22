@@ -476,7 +476,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
         const current = await acquireCurrentRevisionWithRetry(
             revision => store.acquireRevision(revision),
-            () => store.readRevision ? store.readRevision() : store.readRoot().then(value => value.revision),
+            () => store.readRevision(),
         )
         try {
             return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {

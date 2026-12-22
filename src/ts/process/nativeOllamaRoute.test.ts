@@ -14,6 +14,7 @@ import type {
 } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
+import { conversationPatchKeys } from '../storage/displayedDataChanges'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
@@ -313,7 +314,10 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const { expectedRevision, unitMutations, conversations } = args.patch
                 const { revision } = await current.raw.commit({ expectedRevision, unitMutations, conversations })
                 for (const unit of unitMutations) requestPatchKeys.add(unit.key)
-                if (conversations.length) requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                for (const key of conversationPatchKeys(conversations)) requestPatchKeys.add(key)
+                if (conversations.some(range => range.type === 'replace-range' && (range.deleteCount || range.messages.length))) {
+                    requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
+                }
                 status = { ...status, committedRevision: revision }
                 options.onRequestPatchCommitted?.()
                 return revision
@@ -1862,7 +1866,12 @@ describe('ordinary native Send', () => {
         'omits the HypaV3 summary count when using %s', async reason => {
             const h = await fixture({ messageCount: 6, hypaV3: true, hypaV3Summary: true })
             if (reason === 'history-dependent depth prompt') {
-                h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
+                // A direct edit of the selected character saves through its complete conversation.
+                const lease = await h.runtime.acquireCompleteConversation('test-depth-prompt')
+                try {
+                    h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
+                    await h.runtime.flushPendingDataLocally('test-depth-prompt')
+                } finally { lease.release() }
                 const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
                 expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
             }
@@ -4672,6 +4681,8 @@ describe('ordinary native Send', () => {
         const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
         const { Command } = await import('@tauri-apps/plugin-shell')
         const { getMCPMeta, MCPs } = await import('./mcp/mcp')
+        const { createLocalDeviceMarkers, installDeviceMarkers } = await import('../storage/deviceMarkers')
+        installDeviceMarkers(createLocalDeviceMarkers(localStorage))
         const entry = 'stdio:{"command":"node","args":["previous-page.js"]}'
         const info = { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Page', version: '1' } }
         let stdout!: (line: string) => void
@@ -4724,6 +4735,7 @@ describe('ordinary native Send', () => {
             if (h.status().phase === 'running') await h.finish()
             MCPs[entry]?.destroy()
             await opening.catch(() => {})
+            installDeviceMarkers(null)
         }
     })
 
@@ -5892,6 +5904,8 @@ describe('ordinary native Send', () => {
             expect(editor!.applyRange(0, 1, [{ ...base, generationInfo }], 'edit')).toBe(true)
         } finally { editor?.release() }
         await h.runtime.flushPendingDataLocally('continue-request-info')
+        const device = await import('../storage/deviceSettings')
+        device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
         Object.assign(h.database, { theme: '', requestInfoInsideChat: true, useSayNothing: false,
             useStreaming: true, streamingDeferDisplayProcessing: true })
         vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -5929,7 +5943,7 @@ describe('ordinary native Send', () => {
     })
 
     it('streams manual and automatic Continue in the same user row and keeps the partial on Stop', async () => {
-        const h = await fixture({ messageCount: 3, realChat: true })
+        const h = await fixture({ messageCount: 2, realChat: true })
         h.database.useSayNothing = false
         h.database.username = 'Synthetic speaker'
         h.database.useStreaming = true
@@ -5943,8 +5957,13 @@ describe('ordinary native Send', () => {
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        const base = await h.lastStoredMessage()
-        const first = base.data + ' continued'
+        // The menu continues a user row only when it also submits the draft that creates the row.
+        const draft = 'Synthetic Continue input'
+        const input = target.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+        input.value = draft
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        let base!: Message
+        const first = draft + ' continued'
         const partial = first + ' again'
         const raw = partial + ' {{random::today::tomorrow}}'
         const prepared = partial + ' today'
@@ -6008,6 +6027,8 @@ describe('ordinary native Send', () => {
             })
             await clickContinue(target)
             await h.pending()
+            base = await h.lastStoredMessage()
+            expect(base).toMatchObject({ role: 'user', data: draft })
             await displayed(first)
             expect(frames[0]).toMatchObject({ context: delivery('1'), live: false, result: { kind: 'scripts' } })
             expect(frames[0].context).not.toHaveProperty('transient')
@@ -6239,6 +6260,7 @@ describe('ordinary native Send', () => {
             })
             if (hideAtCheckpoint) {
                 const commit = h.runtime.store.commit.bind(h.runtime.store)
+                const checkpointed = deferred<void>()
                 let hidden = false
                 vi.spyOn(h.runtime.store, 'commit').mockImplementation(async request => {
                     const receipt = await commit(request)
@@ -6246,11 +6268,12 @@ describe('ordinary native Send', () => {
                     if (!hidden && stored?.value.conversation.rerollRecovery?.phase === 'prepared') {
                         hidden = true
                         transition('pagehide')
+                        checkpointed.resolve()
                     }
                     return receipt
                 })
                 reroll.click()
-                await vi.waitFor(() => expect(hidden).toBe(true))
+                await checkpointed.promise
                 await vi.waitFor(() => expect(!get(doingChat) || h.reserveRequests.length > 0).toBe(true))
                 expect(h.reserveRequests).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
@@ -6431,7 +6454,10 @@ describe('ordinary native Send', () => {
                 }]))
                 await vi.waitFor(() => expect(carrier()?.querySelector(`[aria-label="${language.responseCandidates}"]`)?.textContent).toBe('1/2'))
                 carrier()!.querySelector<HTMLButtonElement>(`button[title="${language.nextResponseCandidate}"]`)!.click()
-                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(saved.message.slice(1)))
+                // Leaving a candidate stores the rows it showed, and the last shown row carries the group's ID.
+                const revisited = structuredClone(saved.message.slice(1))
+                revisited.at(-1)!.responseVariants!.candidates[1].messages.at(-1)!.chatId = variants.groupId
+                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(revisited))
                 expect(h.reserveRequests).toHaveLength(resend ? 3 : tsChild ? 2 : 1)
                 expect(provider).toHaveBeenCalledTimes(tsChild ? 1 : 0)
                 expect(records).toHaveLength(1)
@@ -6650,6 +6676,17 @@ describe('ordinary native Send', () => {
         await showChatPreview()
         expect(h.current.database.getDatabase().statics.messages).toBe(before)
         expect(get(h.current.stores.alertStore).type).toBe('none')
+    })
+
+    it('shows the error of a preview that fails', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({
+            failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preview failure' },
+        })
+        const { showChatPreview } = await import('./chatPreview')
+        await showChatPreview()
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic preview failure') })
+        expect(get((await import('./index.svelte')).doingChat)).toBe(false)
     })
 
     it('clears the preview dialog on target loss before publication', async () => {
@@ -6945,7 +6982,7 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
@@ -8383,22 +8420,24 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
     async function openDevToolAction(h: Harness, name: string) {
         const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
+        const { DevToolConversationLease } = await import('../../lib/SideBars/devToolLease')
+        const acquisitions = vi.spyOn(DevToolConversationLease.prototype, 'acquire').mock.results
         const panel = document.createElement('div')
         document.body.append(panel)
         mounted = h.current.svelte.mount(DevTool, { target: panel })
-        const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
-        const toggle = await vi.waitFor(() => {
-            const found = button(name)
-            expect(found).toBeDefined()
+        h.current.svelte.flushSync()
+        // The panel shows its actions once it holds the complete conversation. Loading that conversation acquires it again.
+        let ready = false
+        for (let index = 0; index < acquisitions.length; index++) ready = await acquisitions[index].value
+        expect(ready, 'the panel holds the conversation').toBe(true)
+        const button = async (text: string) => {
+            await h.current.svelte.tick()
+            const found = [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
+            expect(found, text).toBeDefined()
             return found!
-        })
-        toggle.click()
-        const run = await vi.waitFor(() => {
-            const found = button('Run')
-            expect(found).toBeDefined()
-            return found!
-        })
-        return { panel, run }
+        }
+        ;(await button(name)).click()
+        return { panel, run: await button('Run') }
     }
 
     it('shows the DevTool prompt only for a completed preset chain preview', async () => {
@@ -8421,10 +8460,11 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(h.database.presetChain).toBe('')
     })
 
-    it('clears only the hotkey preview wait on failed preset draws and shows the next request', async () => {
+    it('clears only the hotkey preview wait, shows a failed preset draw and shows the next request', async () => {
         const h = await fixture({ messageCount: 2 })
         const { alertStore } = h.current.stores
         const { initHotkey } = await import('../hotkey')
+        vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'windows' })
         let keydown!: (event: KeyboardEvent) => Promise<void>
         const listener = vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
             if (type === 'keydown') keydown = handler as unknown as typeof keydown
@@ -8436,7 +8476,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         h.database.presetChain = 'Other'
         h.options.chainRandom = () => { throw new Error('Synthetic draw failure') }
         await preview()
-        expect(get(alertStore).type).toBe('none')
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic draw failure') })
+        alertStore.set({ type: 'none', msg: '' })
 
         const replacement = { type: 'wait', msg: 'Loading...' } as const
         h.options.chainRandom = () => {

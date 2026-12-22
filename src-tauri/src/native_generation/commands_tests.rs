@@ -226,6 +226,29 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     assert_eq!(server.requests(), 0);
 }
 
+#[tokio::test]
+async fn auxiliary_retries_end_with_the_page_that_asked() {
+    // A reply in an excluded script is asked again without a limit. The second attempt gets no reply.
+    let server = serve("200 OK", &reply(json!("Latin")), true).await;
+    server.release_through(1);
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","banCharacterset":["Latin"]}), None);
+    let request = serde_json::from_value(json!({
+        "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
+        "options":{"banCharacterset":["Latin"]},
+        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
+        "messages":[{"role":"user","content":"Suggest a reply."}], "host":page_host(false)
+    })).unwrap();
+    let (answer, ()) = bounded(async {
+        tokio::join!(commands::auxiliary(harness.handle(), request), async {
+            server.requested(2).await;
+            harness.state().reset_renderer_session().unwrap();
+        })
+    }).await;
+    assert_eq!(json!(answer.unwrap()), json!({"type":"fail","result":"Aborted"}));
+    server.closed_by_client(1).await;
+    assert_eq!(server.requests(), 2);
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }
@@ -4185,10 +4208,12 @@ async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() 
         };
         let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true,"value":"{{inlayed::persona.png}}"}"#});
         assert!(matches!(exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap(), HostExchange::Closed));
-        let _ = bounded(execute).await.unwrap();
+        let executed = bounded(execute).await.unwrap();
         let status = harness.settled(&ticket).await;
         if preparing {
-            assert_eq!((status.phase, server.requests()), (Phase::Failed, 0));
+            // The rejected Start write ends the send before any request, as any other failed preparation write does.
+            assert!(matches!(&executed, Err(error) if format!("{error:?}").contains("missing-inlay")), "{executed:?}");
+            assert_eq!((status.phase, server.requests()), (Phase::Interrupted, 0));
             assert_eq!(harness.conversation(), before);
             continue;
         }

@@ -50,7 +50,11 @@ vi.mock('src/ts/process/scripts', async () => ({
     importRegex: (await import('src/ts/process/regexImport')).importRegex,
 }))
 vi.mock('src/ts/interchangeability', () => ({}))
-vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({ mutatePersistentCharacterDetail: mocks.mutate, getPersistentDataRuntime: mocks.runtime }))
+vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
+    mutateCharacterDetailFields: mocks.mutate,
+    getPersistentDataRuntime: mocks.runtime,
+    getPersistentStorageAuthorityEpoch: () => 0,
+}))
 vi.mock('./LoreBook/LoreBookSetting.svelte', () => ({ default: () => {} }))
 vi.mock('./Scripts/RegexList.svelte', () => ({ default: () => {} }))
 vi.mock('./Scripts/TriggerList.svelte', () => ({ default: () => {} }))

@@ -399,7 +399,7 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
         let integer = |value: usize| i64::try_from(value).map_err(|_| invalid("variable-plan"));
         if integer(edits.base_count)? != count || edits.start + edits.delete_count > edits.base_count { return Err(invalid("variable-plan")); }
         let messages = ConversationMutation::ReplaceRange { character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-            start: integer(edits.start)?, delete_count: integer(edits.delete_count)?, messages: edits.rows.clone(), conversation: None, configured_index: None };
+            start: integer(edits.start)?, delete_count: integer(edits.delete_count)?, messages: edits.rows.clone(), conversation: None, configured_index: None, patch: None };
         return Ok(EffectPlan::Edits { units: mutations, messages, count: integer(edits.count())? });
     }
     Ok(if mutations.is_empty() { EffectPlan::Settled } else { EffectPlan::Mutations(mutations) })
@@ -1570,6 +1570,29 @@ fn read_journal(db: &Connection) -> StoreResult<Option<Journal>> {
     read_journal_limited(db, MAX_PROTECTION_JOURNAL_BYTES)
 }
 
+/// Every text the journal holds, which includes the request IDs its records still verify, whatever
+/// build wrote it. A body that is not JSON names none, and one over the byte cap gives `None`.
+pub(super) fn journal_names(db: &Connection) -> StoreResult<Option<std::collections::HashSet<String>>> {
+    fn collect(value: Value, names: &mut std::collections::HashSet<String>) {
+        match value {
+            Value::String(text) => { names.insert(text); }
+            Value::Array(values) => values.into_iter().for_each(|value| collect(value, names)),
+            Value::Object(values) => values.into_iter().for_each(|(_, value)| collect(value, names)),
+            _ => {}
+        }
+    }
+    let body: Option<Option<Vec<u8>>> = db.query_row(
+        "SELECT CASE WHEN length(CAST(value AS BLOB))<=?2 THEN CAST(value AS BLOB) END FROM device_settings WHERE key=?1",
+        params![JOURNAL_KEY, MAX_PROTECTION_JOURNAL_BYTES as i64], |row| row.get(0)).optional()?;
+    let mut names = std::collections::HashSet::new();
+    match body {
+        None => {}
+        Some(None) => return Ok(None),
+        Some(Some(body)) => if let Ok(value) = serde_json::from_slice(&body) { collect(value, &mut names); },
+    }
+    Ok(Some(names))
+}
+
 // The runs this build owns: a later build's journal holds none of them.
 fn read_owned_journal(db: &Connection, max_bytes: usize) -> StoreResult<Option<Journal>> {
     match read_journal_limited(db, max_bytes) {
@@ -1931,7 +1954,7 @@ fn normalization_commit(record: &Record, mut messages: Vec<Value>, assignments: 
         expected_revision, request_id: Some(request_id.into()), binding_authority: Some(target.binding_authority),
         conversations: Some(ranges.into_iter().map(|(start, messages)| ConversationMutation::ReplaceRange {
             character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-            start: start as i64, delete_count: messages.len() as i64, messages, conversation: None, configured_index: None,
+            start: start as i64, delete_count: messages.len() as i64, messages, conversation: None, configured_index: None, patch: None,
         }).collect()), ..Default::default()
     })
 }
@@ -4216,7 +4239,7 @@ impl PersistentStore {
         let gate = segment_gate(ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
+        let tx = self.device_store.as_mut().map_err(|error| error.clone())?.transaction()?;
         let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
         if ticket.epoch != journal.epoch { return Ok(false); }
         let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
@@ -4657,7 +4680,7 @@ impl PersistentStore {
             let mut ranges = Vec::new();
             let range = |start, delete_count, messages| ConversationMutation::ReplaceRange {
                 character_id: previous.target.character_id.clone(), conversation_id: previous.target.conversation_id.clone(),
-                start, delete_count, messages, conversation: None, configured_index: None,
+                start, delete_count, messages, conversation: None, configured_index: None, patch: None,
             };
             let mut units = None;
             if let Some(effects) = effects {
@@ -5041,7 +5064,7 @@ impl PersistentStore {
     fn generation_drop_unresolvable_attempt(&mut self, sequence: u64, previous: &Record) -> StoreResult<bool> {
         let Some(attempt) = &previous.attempt else { return Ok(false) };
         let library = &self.connection;
-        let tx = self.device_store.as_mut().map_err(|error| super::unavailable_device_store(error))?.transaction()?;
+        let tx = self.device_store.as_mut().map_err(|error| error.clone())?.transaction()?;
         let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
         let intent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1)",
             [&attempt.request_id], |row| row.get(0))?;

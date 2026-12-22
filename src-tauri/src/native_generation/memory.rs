@@ -20,7 +20,7 @@ use risunest_memory::{
     hypa_v2::{HypaV2, HypaV2Config, SummaryOutput, SummaryService},
     hypa_v3::{HypaV3, HypaV3Config, HypaV3PreparedHistory},
     summary::Summary,
-    supa::{SupaMemory, SupaMemoryConfig},
+    supa::{SupaMemory, SupaMemoryConfig, LEGACY_QUERY_MEMO},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_providers::embeddings::CapturedConfig;
@@ -373,8 +373,25 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for SupaStage<T, R
     }
 }
 
+/// The chat's saved memory does not have the shape its mode stores.
+const UNREADABLE_RECORD: &str = "memory-record";
+/// The shapes TypeScript throws on too. It gets past some of the others, so those stay unsupported.
+const UNREADABLE_SHAPES: [&str; 5] = ["supaMemoryData.json", "hypaV2Data", "hypaV3Data", "hypaV3Data.summaries",
+    "hypaV3Data.summaries.chatMemos"];
+
+/// What the user reads when the memory policy itself cannot continue.
+pub(super) fn diagnostic(name: &str) -> Option<&'static str> {
+    Some(match name {
+        LEGACY_QUERY_MEMO => "Legacy Hypa could not form the embedding query because a chat ID was not text.",
+        UNREADABLE_RECORD => "The saved memory of this chat could not be read.",
+        "supa-memory-no-progress" => "SupaMemory cannot summarize a system message that is larger than its chunk size.",
+        _ => return None,
+    })
+}
+
 fn policy_error(error: StageError) -> StageError {
     match error {
+        StageError::Unsupported(name) if UNREADABLE_SHAPES.contains(&&*name) => invalid(UNREADABLE_RECORD),
         StageError::Unsupported(name) if name.starts_with("supaMemoryData") || name.starts_with("hypaV2Data") || name.starts_with("hypaV3Data")
             || name.starts_with("hypa-v3-") => decline("memory"),
         error => error,
@@ -401,7 +418,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send> V3Stage<T, R> {
 }
 
 impl<T: TokenCounter + Send, R: Retrieval + Send> MemoryStage for V3Stage<T, R> {
-    fn uses_summary_boundary(&self) -> bool { self.policy.uses_summary_boundary() }
+    fn summary_boundary(&self) -> Option<usize> { self.policy.summary_boundary() }
 
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Ir)>, history_start_index: usize, budget: &Budget)
         -> Result<Step<MemoryOutput>, StageError> {
@@ -676,13 +693,10 @@ pub(super) fn stage<T: TokenCounter + Send + 'static>(snapshot: &PreparationSnap
         let retrieval = route_retrieval(db, local_embedding_ready(snapshot, db, LocalEmbedding::InterruptOnStop), cut.clone(),
             Dependency::HypaV3Embedding, cache, similar_memory_ratio <= 0.0, budget)?;
         let use_experimental_impl = preset.boolean("useExperimentalImpl");
-        let mut max_chats_per_summary = preset.number("maxChatsPerSummary", 6.0);
-        let mut query_chat_count = preset.query_chat_count();
-        if use_experimental_impl {
-            // The experimental loop compares integer counts against the batch limit and length minus the query count.
-            if max_chats_per_summary > 0.0 { max_chats_per_summary = max_chats_per_summary.ceil(); }
-            if query_chat_count > 0.0 { query_chat_count = query_chat_count.floor(); }
-        }
+        // Both loops compare whole message counts with these settings, so a fraction completes the message it reaches in
+        // a batch and drops out of the minimum. A batch needs at least one message to make progress.
+        let max_chats_per_summary = preset.number("maxChatsPerSummary", 6.0).ceil().max(1.0);
+        let query_chat_count = preset.query_chat_count().floor().max(0.0);
         let config = HypaV3Config {
             max_response: stored_scalar(&db["maxResponse"], budget)?.stored_number(budget)?
                 .filter(|value| value.is_finite()).unwrap_or(500.0),

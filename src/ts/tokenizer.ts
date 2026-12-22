@@ -4,6 +4,8 @@ import {  type character, type Chat, type Database, getCurrentCharacter, getData
 import type { MultiModal, OpenAIChat } from "./process/index.svelte";
 import { supportsInlayImage } from "./process/files/inlays";
 import { risuChatParser } from "./parser/parser.svelte";
+import type { CbsHistoryAccess } from "./cbsHistoryAccess";
+import { hasCbsSyntax, unescapeBiasText } from "./parser/cbsSyntax";
 import { tokenizeTransformers } from "./process/transformers";
 import { globalFetch } from "./globalApi.svelte";
 import { getModelInfo, LLMTokenizer, type LLMModel } from "./model/modellist";
@@ -750,16 +752,17 @@ export async function tokenize(data:string, db?:Database) {
     return (await encodeCounts([data], db))[0]
 }
 
-export async function tokenizeAccurate(data:string, consistantChar?:boolean, db?:Database) {
-    return (await tokenizeAccurateList([data], consistantChar, db))[0]
+export async function tokenizeAccurate(data:string, consistantChar?:boolean, db?:Database, historyAccess?:CbsHistoryAccess) {
+    return (await tokenizeAccurateList([data], consistantChar, db, historyAccess))[0]
 }
 
 // tokenizeAccurate for each text, as one batch where counts run natively.
-export async function tokenizeAccurateList(texts:string[], consistantChar?:boolean, db?:Database):Promise<number[]> {
+export async function tokenizeAccurateList(texts:string[], consistantChar?:boolean, db?:Database, historyAccess?:CbsHistoryAccess):Promise<number[]> {
     return await encodeCounts(texts.map((data) => risuChatParser(data.replace('{{slot}}',''), {
         tokenizeAccurate: true,
         consistantChar: consistantChar,
         db,
+        historyAccess,
     })), db)
 }
 
@@ -955,6 +958,17 @@ export class ChatTokenizer {
 export async function tokenizeNum(data:string) {
     const encoded = await encode(data)
     return encoded
+}
+
+/**
+ * Removes the result `strongBan` keeps for a bias row that is removed or changed. A row with CBS
+ * bans a different text in each chat, so its results cannot be found from the row.
+ */
+export function forgetStrongBan(text:string) {
+    const data = unescapeBiasText(text)
+    if(!hasCbsSyntax(data)){
+        localStorage.removeItem('strongBan_' + data)
+    }
 }
 
 export async function strongBan(data:string, bias:{[key:number]:number}) {

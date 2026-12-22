@@ -327,7 +327,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
         if (active?.id === 'output-trigger-select-image' && url === 'https://synthetic-image.invalid/sdapi/v1/txt2img'
             && init?.method === 'POST' && typeof init.body === 'string') {
             const { prompt, negative_prompt: negative } = JSON.parse(init.body)
-            observation.capture('trigger:image', { prompt, negative })
+            observation.capture('trigger:image', { prompt, negative, scriptstate: getDatabase().characters[0].chats[0].scriptstate })
             return new Response('{"error":"Synthetic image unavailable"}', { status: 503, headers: { 'Content-Type': 'application/json' } })
         }
         if (!active || url !== 'http://synthetic-ollama.invalid:80/api/chat' || init?.method !== 'POST'
@@ -470,7 +470,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             const unsubscribe = pageTrigger ? alertStore.subscribe(({ type, msg }) => {
                 if (type === 'select') {
                     const answer = '1'
-                    observation.capture('trigger:select', { msg, answer })
+                    observation.capture('trigger:select', { msg, answer, scriptstate: getDatabase().characters[0].chats[0].scriptstate })
                     alertStore.set({ type: 'none', msg: answer })
                 } else if (type === 'error') alertStore.set({ type: 'none', msg: '' })
             }) : undefined
@@ -811,10 +811,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(events('trigger:image')).toHaveLength(1)
                     expect(first('current-chat:return')).toBeLessThan(first('trigger:select'))
                     expect(first('trigger:select')).toBeLessThan(first('trigger:image'))
-                    const selection = events('trigger:select')[0].value as { msg: string; answer: string }
+                    const selection = events('trigger:select')[0].value as { msg: string; answer: string; scriptstate: Data }
                     expect(selection.msg).toBe('__DISPLAY__Paint the lake.||Dawn||Dusk')
                     const [display, ...msg] = selection.msg.slice('__DISPLAY__'.length).split('||')
-                    const { prompt, negative } = events('trigger:image')[0].value as Data
+                    const { prompt, negative, scriptstate } = events('trigger:image')[0].value as Data
                     expect({ prompt, negative }).toEqual({ prompt: 'Paint the lake. Light 1', negative: 'fog' })
                     const reopened = createPersistentDataStore()
                     await reopened.open()
@@ -825,8 +825,8 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect(storedOutput).toBe('Paint the lake. Light 1, picture null.')
                     const { chaId, image } = effective.characters[0]
                     result.observations.outputHosts = [
-                        { call: { kind: 'dialog', type: 'select', display, msg }, value: selection.answer },
-                        { call: { kind: 'image', prompt, negative, v2: true, character: { chaId, image } }, value: saved.scriptstate?.$picture },
+                        { call: { kind: 'dialog', type: 'select', display, msg }, value: selection.answer, scriptstate: selection.scriptstate },
+                        { call: { kind: 'image', prompt, negative, v2: true, character: { chaId, image } }, value: saved.scriptstate?.$picture, scriptstate },
                     ]
                 }
                 if (entry.id === 'output-trigger-unavailable-effect') {
