@@ -45,14 +45,20 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
     let check = || -> Result<(Evaluation, bool), PreparationError> {
         let db = effective_settings(snapshot)?;
         let chara = &snapshot.history.character;
+        let streaming = snapshot.streaming.unwrap_or_else(|| issued.requested_streaming());
         // Revalidate response hosts and effects only.
         if active_triggers(&chara["triggerscript"], false) { return Err(unsupported("triggers")); }
-        super::lua_admission::screen_output(chara)?;
+        super::lua_admission::screen_output(chara, streaming)?;
+        if super::lua_admission::has_output_listener(chara) || super::lua_admission::has_output_trigger(chara) {
+            super::lua_admission::screen_history(&snapshot.history)?;
+            super::lua_admission::require_thread(chara, false)?;
+        }
         plugin_participation(&db, snapshot.host.as_ref())?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
         admit_module_output(snapshot, &evaluation)?;
+        if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
         Ok((evaluation, trigger_page))
@@ -82,10 +88,6 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     if trigger_page && !page { return Err(StageError::Unsupported("triggers".into())); }
     if admit_lua_hosts(snapshot, &snapshot.root, &lua, page)? && !embedding {
         return Err(StageError::Unsupported("memory-local-embedding".into()));
-    }
-    if !lua.models.is_empty() {
-        let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;
-        super::lua_models::admit_output(&lua.models, snapshot, &budget).map_err(output_script_error)?;
     }
     if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
     if evaluation.dynamic_assets {

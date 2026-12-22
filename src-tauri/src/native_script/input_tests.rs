@@ -446,7 +446,7 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
         ("trigger-effect-v2RunLLM", true, stored_trigger(json!([value("v2RunLLM")]))),
         ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
-        ("lua-host:alertNormal", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "alertNormal('x')"}]))),
+        ("lua-std:collectgarbage", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "collectgarbage('count')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
         // A `triggercode`-first trigger runs for input whatever its type.
         ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
@@ -578,13 +578,13 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
 
     // Lua precedes the handlers too. Even an unsupported listener installed by a handler belongs to the next submit.
     let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "alertNormal('x')"}]))]);
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "collectgarbage('count')"}]))]);
     });
     let request = with_handlers(&store, "hello", InputPhase::Chained);
     assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
     assert_eq!(rows(&store)[3]["data"], "hello");
     let next = with_handlers(&store, "again", InputPhase::Trigger);
-    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-host:alertNormal"));
+    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-std:collectgarbage"));
 }
 
 #[test]

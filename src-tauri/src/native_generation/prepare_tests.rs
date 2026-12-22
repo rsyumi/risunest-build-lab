@@ -459,8 +459,6 @@ fn response_features_decline_before_the_reservation() {
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2DeclareLocalVar","var":"constructor","value":"x","valueType":"value","indent":0}
         ]}]}}), "triggers"),
-        (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
-            "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
         (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
             "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
             "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
@@ -1577,10 +1575,7 @@ fn responses_search_follows_send_settings_and_accepts_schema() {
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             let case = format!("{model} {target:?} {tools} streaming={streaming}");
             assert_eq!(admitted(&snapshot), Ok(()), "{case}");
-            if search || tools == "websearch" || tools.is_object() {
-                assert!(matches!(store.generation_preview_snapshot(&intent, true),
-                    Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tools"), "{case}");
-            }
+            assert!(store.generation_preview_snapshot(&intent, true).is_ok(), "{case}");
             if model == "ollama-hosted" { continue; }
             let body = openai_request_body(&snapshot, &effect_budget());
             if search {
@@ -1882,12 +1877,12 @@ fn editprocess_scripts_run_natively_or_decline() {
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
     // Names built at run time include boolean options, host refusals and pattern-engine limits.
-    // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
-    // label of their own.
+    // `lua-host` and `lua-std` stand for the `lua-host:<name>` and `lua-std:<name>` declines of the Lua screen; `lua-host`
+    // also for the Lua host's failures without a label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 11] = [
+    const BUILT: [&str; 12] = [
         "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form",
+        "regex-compiled-bytes", "unicode_sets", "regex_nesting_depth", "lua-host", "lua-std", "header-name-non-ascii", "max-tokens-form",
         "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
@@ -1929,7 +1924,7 @@ fn every_admission_refusal_is_in_the_ledger() {
             found.extend(pattern.captures_iter(production).map(|captures| {
                 let name = &captures[1];
                 match name.split_once(':') {
-                    Some(("lua-host", _)) => "lua-host".to_owned(),
+                    Some((family @ ("lua-host" | "lua-std"), _)) => family.to_owned(),
                     _ => name.to_owned(),
                 }
             }));
@@ -2774,15 +2769,21 @@ fn a_lua_error_ts_raises_inside_the_handler_keeps_the_send() {
 // Each screen decline reaches the reservation by its name and leaves the store as it was.
 #[test]
 fn a_screened_lua_source_declines_the_reservation() {
-    use crate::native_generation::service::{self, GenerationError};
+    use crate::native_generation::{lua_admission::WITHOUT_THREAD, service::{self, GenerationError}};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let lua = |code: &str| json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
         {"type":"triggerlua","code":code}]}]}});
-    for (card, name) in [
-        (lua("function onStart(id) _G['get' .. 'Tokens'](id, 'x') end"), "lua-host:_G"),
+    let long = "-".repeat(risunest_native_lua_experimental::Limits::default().source_bytes + 1);
+    for (card, name, without_thread) in [
+        (lua("function onStart(id) os.time() end"), "lua-std:os", false),
+        (lua("function onStart(id) _G['get' .. 'Tokens'](id, 'x') end"), "lua-host:_G", false),
+        (lua(&long), "lua-host:source-bytes", false),
+        (lua("function onStart(id) end"), "lua-host:thread", true),
     ] {
         let (_directory, mut store, intent) = stored(&database(&card));
+        WITHOUT_THREAD.set(without_thread);
         let reserved = service::reserve_ollama(&mut store, &intent);
+        WITHOUT_THREAD.set(false);
         assert!(matches!(&reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(refused))) if refused == name),
             "{name}: {:?}", reserved.map(|_| ()));
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{name}");
@@ -2837,23 +2838,26 @@ fn an_edit_request_fits_after_normal_token_trimming() {
     assert!(prepared.messages.iter().all(|message| !message.content.contains("Older notes")));
 }
 
-// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the send fails.
+// A long chat: at the host's node limit a reader of the whole history prepares, and one row past it the send declines
+// before reservation.
 #[test]
-fn a_whole_history_reader_fails_the_send_one_row_past_the_host_limit() {
-    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+fn a_whole_history_reader_declines_one_row_past_the_host_limit() {
+    use crate::native_generation::{prepare::admit_ollama, service::{self, GenerationError}};
     let card = |count: usize| {
         let mut card = lua_card("setChatVar(id, 'rows', #getFullChat(id))", json!({}));
         card["messages"] = (0..count).map(|index| json!({"role": if index % 2 == 0 { "user" } else { "char" }, "data": "m",
             "chatId": format!("m{index}")})).collect();
         card
     };
-    // A row is nine nodes and the list one more, under the 16,384 nodes of the test chain's engines.
+    // A row is nine nodes and the list one more, under 16,384 nodes.
     let (state, _) = lua_send(&card(1820));
     assert_eq!(state["$rows"], json!(1820));
     let (_directory, mut store, intent) = stored(&database(&card(1821)));
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    assert_eq!(admit_ollama(&snapshot).map(|_| ()), Ok(()));
-    assert_eq!(prepare_ollama_owned(&snapshot).result.err(), Some(PreparationError::Unsupported("lua-host-limit".into())));
+    let refusal = PreparationError::Unsupported("lua-host:history-limit".into());
+    assert_eq!(admit_ollama(&snapshot).map(|_| ()), Err(refusal.clone()));
+    assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+    assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
 }
 
 // A function inside a table is left out of an object and written as null in an array, and a later read in the same
@@ -3833,6 +3837,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
             "lua-edit-request"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
             "lua-host:_G"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"triggerlua","code":"onStart = async(function(id) LLM(id, {{role='user',content='hi'}}) end)"}]}]}), "lua-host:LLMMain"),
         // `mcp.startsWith` throws on a truthy URL that is not text.
         (json!({"mcp":{"url":5}}), "modules"),
     ] {
@@ -3903,27 +3909,27 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
 }
 
 #[test]
-fn selected_tools_require_a_supported_delivery_mode() {
+fn selected_tools_reserve_sends_and_decline_previews() {
     use crate::native_generation::service::{self, GenerationError};
-    for (model, format, streaming, escape, supported) in [
-        ("gpt-5.5", 0, false, false, true),
-        ("gpt-5.5", 0, true, false, true),
-        ("gpt-5.5", 0, true, true, true),
-        ("gpt-5.5-response-api", 0, false, false, true),
-        ("gpt-5.5-response-api", 0, true, false, true),
-        ("claude-sonnet-4-6", 0, false, false, true),
-        ("claude-sonnet-4-6", 0, true, false, false),
-        ("gemini-flash-latest", 0, false, false, true),
-        ("gemini-flash-latest", 0, true, false, true),
-        ("gemini-2.5-flash-image", 0, true, false, true),
-        ("mistral-small-latest", 0, false, false, false),
-        ("ollama-cloud", 0, false, false, true),
-        ("ollama-cloud", 0, true, false, true),
-        ("ollama-cloud", 18, false, false, true),
-        ("ollama-cloud", 18, true, false, true),
-        ("ollama-cloud", 2, false, false, true),
-        ("ollama-cloud", 2, true, false, false),
-        ("ollama-cloud", 15, false, false, false),
+    for (model, format, streaming, escape) in [
+        ("gpt-5.5", 0, false, false),
+        ("gpt-5.5", 0, true, false),
+        ("gpt-5.5", 0, true, true),
+        ("gpt-5.5-response-api", 0, false, false),
+        ("gpt-5.5-response-api", 0, true, false),
+        ("claude-sonnet-4-6", 0, false, false),
+        ("claude-sonnet-4-6", 0, true, false),
+        ("gemini-flash-latest", 0, false, false),
+        ("gemini-flash-latest", 0, true, false),
+        ("gemini-2.5-flash-image", 0, true, false),
+        ("mistral-small-latest", 0, false, false),
+        ("ollama-cloud", 0, false, false),
+        ("ollama-cloud", 0, true, false),
+        ("ollama-cloud", 18, false, false),
+        ("ollama-cloud", 18, true, false),
+        ("ollama-cloud", 2, false, false),
+        ("ollama-cloud", 2, true, false),
+        ("ollama-cloud", 15, false, false),
     ] {
         // A multiple-choice conflict depends on the tools actually listed after reservation.
         let card = database(&json!({
@@ -3939,16 +3945,11 @@ fn selected_tools_require_a_supported_delivery_mode() {
         assert!(matches!(store.generation_preview_snapshot(&intent, true), Err(GenerationError::Preparation(error)) if error == refusal),
             "preview must decline: {case}");
         let reserved = service::reserve_ollama(&mut store, &intent);
-        if supported {
-            assert!(reserved.is_ok(), "send: {case} {reserved:?}");
-        } else {
-            assert!(matches!(reserved, Err(GenerationError::Preparation(error)) if error == refusal), "{case}");
-            assert!(service::active_generations(&store).unwrap().is_empty(), "{case}");
-        }
+        assert!(reserved.is_ok(), "send: {case} {reserved:?}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{case}");
     }
 
-    // Only the buffered Claude fallback needs implicit RisuAccess when no tool is selected.
+    // With no tool selected, only the buffered Claude fallback needs implicit RisuAccess.
     for (streaming, listed) in [(false, false), (true, false), (true, true)] {
         let mut card = database(&json!({
             "root":{"useStreaming":streaming,"openAIKey":"synthetic-openai-key","claudeAPIKey":"synthetic-claude-key"},
@@ -3962,15 +3963,8 @@ fn selected_tools_require_a_supported_delivery_mode() {
         let mut host = lore_host();
         host.page_calls = true;
         intent.host = Some(host);
-        let reserved = store.generation_reserve_ollama(&intent, None);
-        if listed {
-            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "tools.loop"),
-                "streamed Claude fallback must decline selected tools");
-            assert!(service::active_generations(&store).unwrap().is_empty());
-        } else {
-            let (_, _, _, page_calls, ..) = reserved.unwrap();
-            assert_eq!(page_calls, !streaming, "implicit RisuAccess for Claude fallback, streaming={streaming}");
-        }
+        let (_, _, _, page_calls, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
+        assert_eq!(page_calls, listed || !streaming, "implicit RisuAccess for Claude fallback, streaming={streaming} listed={listed}");
     }
 }
 
@@ -4008,18 +4002,18 @@ fn each_selected_tool_entry_kind_refuses_under_its_name_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
     let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
     for (url, plugins, refusal) in [
-        (json!("https://mcp.example.invalid/mcp"), None, Some("tools.loop")),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, Some("tools.loop")),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
-        (json!("stdio:not json"), None, Some(if cfg!(mobile) { "tools.stdio" } else { "tools.loop" })),
+        (json!("https://mcp.example.invalid/mcp"), None, None),
+        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, None),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, cfg!(mobile).then_some("tools.stdio")),
+        (json!("stdio:not json"), None, cfg!(mobile).then_some("tools.stdio")),
         (json!("plugin:synthetic"), report("plugin:synthetic"), Some("tools.plugin")),
         (json!("plugin:synthetic"), None, Some("tools.plugin")),
         (json!("internal:fs"), None, Some("tools.fs")),
         (json!("internal:risuai"), None, Some("tools.risuai")),
         (json!("internal:aiaccess"), None, Some("tools.aiaccess")),
-        (json!("internal:googlesearch"), None, Some("tools.loop")),
+        (json!("internal:googlesearch"), None, None),
         (json!("internal:graphmem"), None, Some("tools.graphmem")),
-        (json!("internal:dice"), None, Some("tools.loop")),
+        (json!("internal:dice"), None, None),
         (json!("internal:synthetic"), None, Some("tools.internal")),
         // Entries `initializeMCPs` skips without an effect.
         (json!("plugin:synthetic"), report("plugin:other"), None),
