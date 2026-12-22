@@ -130,12 +130,7 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
                 .unwrap()
         };
         register();
-        let state = platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "status",
-        )
-        .unwrap();
+        let state = platform::startup(root.path(), &executable, "status").unwrap();
         assert!(state.registered && state.enabled && state.action_matches);
         action
             .SetArguments(&BSTR::from(arguments.to_uppercase()))
@@ -147,35 +142,23 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
             .unwrap();
         register();
         assert!(
-            platform::startup(
-                &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-                &executable,
-                "status"
-            )
-            .unwrap()
-            .action_matches
+            platform::startup(root.path(), &executable, "status")
+                .unwrap()
+                .action_matches
         );
         action
             .SetArguments(&BSTR::from("serve --data-dir wrong-root"))
             .unwrap();
         register();
         assert!(
-            !platform::startup(
-                &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-                &executable,
-                "status"
-            )
-            .unwrap()
-            .action_matches
+            !platform::startup(root.path(), &executable, "status")
+                .unwrap()
+                .action_matches
         );
         assert!(
-            platform::startup(
-                &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-                &executable,
-                "install"
-            )
-            .unwrap()
-            .action_matches
+            platform::startup(root.path(), &executable, "install")
+                .unwrap()
+                .action_matches
         );
         definition
             .RegistrationInfo()
@@ -183,13 +166,9 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
             .SetDescription(&BSTR::from("Foreign fixture"))
             .unwrap();
         register();
-        assert!(platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "remove"
-        )
-        .unwrap_err()
-        .contains(":ownership:"));
+        assert!(platform::startup(root.path(), &executable, "remove")
+            .unwrap_err()
+            .contains(":ownership:"));
         assert!(folder.GetTask(&name).is_ok());
         definition
             .RegistrationInfo()
@@ -207,22 +186,14 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
             .SetPath(&BSTR::from(executable.to_string_lossy().as_ref()))
             .unwrap();
         register();
-        assert!(platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "install"
-        )
-        .unwrap_err()
-        .contains(":ownership:"));
+        assert!(platform::startup(root.path(), &executable, "install")
+            .unwrap_err()
+            .contains(":ownership:"));
         folder.DeleteTask(&name, 0).unwrap();
         assert!(
-            !platform::startup(
-                &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-                &executable,
-                "remove"
-            )
-            .unwrap()
-            .registered
+            !platform::startup(root.path(), &executable, "remove")
+                .unwrap()
+                .registered
         );
         let manager = root.path().join("manager.exe");
         // Registration is tested without an executable that could perform an update.
@@ -232,7 +203,7 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
         )
         .unwrap();
         let state = platform::update_schedule(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
+            root.path(),
             &manager,
             &executable,
             UpdatePolicy::Automatic,
@@ -241,7 +212,7 @@ fn existing_task_ownership_and_update_schedule_remain_compatible() {
         .unwrap();
         assert!(state.registered && state.enabled && state.action_matches);
         let state = platform::update_schedule(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
+            root.path(),
             &manager,
             &executable,
             UpdatePolicy::Off,
@@ -260,23 +231,12 @@ fn gui_autostart_preserves_the_command_and_existing_value_semantics() {
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _ = platform::gui::setting(
-                &risunest_sync_manager::data_dir::DataDir::plain(&self.0),
-                Some(false),
-            );
+            let _ = platform::gui::setting(&self.0, Some(false));
         }
     }
     let _cleanup = Cleanup(root.clone());
-    assert!(!platform::gui::setting(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        None
-    )
-    .unwrap());
-    assert!(platform::gui::setting(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        Some(true)
-    )
-    .unwrap());
+    assert!(!platform::gui::setting(&root, None).unwrap());
+    assert!(platform::gui::setting(&root, Some(true)).unwrap());
     let name: Vec<_> = format!("{}-gui", platform::instance_name(&root))
         .encode_utf16()
         .chain(Some(0))
@@ -317,21 +277,9 @@ fn gui_autostart_preserves_the_command_and_existing_value_semantics() {
             )
         );
     }
-    assert!(platform::gui::setting(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        None
-    )
-    .unwrap());
-    assert!(!platform::gui::setting(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        Some(false)
-    )
-    .unwrap());
-    assert!(!platform::gui::setting(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        Some(false)
-    )
-    .unwrap());
+    assert!(platform::gui::setting(&root, None).unwrap());
+    assert!(!platform::gui::setting(&root, Some(false)).unwrap());
+    assert!(!platform::gui::setting(&root, Some(false)).unwrap());
 }
 
 #[test]
@@ -344,12 +292,7 @@ fn gui_relaunch_worker() {
     let probe = PathBuf::from(std::env::var_os("RISUNEST_TEST_GUI_PROBE").unwrap());
     fs::write(root.join("worker-ready"), b"ready").unwrap();
     wait_file(&root.join("worker-go"));
-    platform::gui::relaunch(
-        &risunest_sync_manager::data_dir::DataDir::plain(&root),
-        &probe,
-        true,
-    )
-    .unwrap();
+    platform::gui::relaunch(&root, &probe, true).unwrap();
     fs::write(root.join("worker-launched"), b"launched").unwrap();
     wait_file(&root.join("worker-stop"));
 }

@@ -10,7 +10,7 @@ export interface PinnedConversationPosition {
 }
 
 export interface PinnedConversationPositionSource {
-    store: Pick<PersistentDataStore, 'open' | 'acquireRevision' | 'readRevision'>
+    store: Pick<PersistentDataStore, 'open' | 'acquireRevision' | 'readRoot' | 'readRevision'>
     flushPendingData(reason: string): Promise<void>
 }
 

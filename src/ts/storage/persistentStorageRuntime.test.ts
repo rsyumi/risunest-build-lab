@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => {
     let coordinatorRevision = 4
     let nextAssetPutFailure: unknown
     let nextAssetPostReadFailure: unknown
-    let pendingRevisionReadFailure: unknown
+    let pendingRootReadFailure: unknown
     let assetPrepareHook: ((key: string, data: Uint8Array) => Promise<void>) | null = null
     const adoptedRevisions: number[] = []
     const lockOrder: string[] = []
@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
             if (nextAssetPutFailure !== undefined) {
                 const failure = nextAssetPutFailure
                 nextAssetPutFailure = undefined
-                pendingRevisionReadFailure = nextAssetPostReadFailure
+                pendingRootReadFailure = nextAssetPostReadFailure
                 nextAssetPostReadFailure = undefined
                 throw failure
             }
@@ -58,7 +58,7 @@ const mocks = vi.hoisted(() => {
             if (nextAssetPutFailure !== undefined) {
                 const failure = nextAssetPutFailure
                 nextAssetPutFailure = undefined
-                pendingRevisionReadFailure = nextAssetPostReadFailure
+                pendingRootReadFailure = nextAssetPostReadFailure
                 nextAssetPostReadFailure = undefined
                 throw failure
             }
@@ -112,14 +112,14 @@ const mocks = vi.hoisted(() => {
     })
     const rawStore = {
         open: vi.fn(async () => undefined),
-        readRevision: vi.fn(async () => {
-            lockOrder.push('revision:read')
-            if (pendingRevisionReadFailure !== undefined) {
-                const failure = pendingRevisionReadFailure
-                pendingRevisionReadFailure = undefined
+        readRoot: vi.fn(async () => {
+            lockOrder.push('root:read')
+            if (pendingRootReadFailure !== undefined) {
+                const failure = pendingRootReadFailure
+                pendingRootReadFailure = undefined
                 throw failure
             }
-            return rootRevision
+            return { revision: rootRevision, value: {} }
         }),
     }
     const gate = {
@@ -228,19 +228,19 @@ describe('persistent storage runtime routing', () => {
             'prepare:end:assets/avatar.png:1',
             'coordinator',
             'gate:assets/avatar.png',
-            'revision:read',
+            'root:read',
             'activate:assets/avatar.png:1',
-            'revision:read',
+            'root:read',
             'coordinator',
             'gate:inlay-image',
-            'revision:read',
+            'root:read',
             'activate:inlay-image:3',
-            'revision:read',
+            'root:read',
             'coordinator',
             'gate:assets/avatar.png',
-            'revision:read',
+            'root:read',
             'remove',
-            'revision:read',
+            'root:read',
         ])
         await expect(mocks.flushPendingData()).resolves.toBeUndefined()
     })

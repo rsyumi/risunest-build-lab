@@ -11,7 +11,6 @@ import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } fro
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
 import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
-import { unescapeBiasText } from "../parser/cbsSyntax";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
 import { parseChatML } from "../parser/chatML";
@@ -2976,7 +2975,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
     }
 
     let biases:[string,number][] = DBState.db.bias.concat(currentChar.bias).map((v) => {
-        return [risuChatParser(unescapeBiasText(v[0]), {chara: currentChar}),v[1]]
+        return [risuChatParser(v[0].replaceAll("\\n","\n").replaceAll("\\r","\r").replaceAll("\\\\","\\"), {chara: currentChar}),v[1]]
     })
 
     let memories:OpenAIChat[] = []

@@ -1,5 +1,4 @@
 import 'fake-indexeddb/auto'
-import { safeStructuredClone } from '../../safeStructuredClone'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Database, Message } from '../database.svelte'
 import { IndexedDbPersistentDataStore } from '../indexedDbPersistentDataStore'
@@ -61,7 +60,7 @@ function makeAdapter(database: Database): PersistentDataRuntimeStateAdapter & { 
         captureRoot: () => capturePersistentRoot(workingCopy),
         capturePresets: () => capturePersistentPresets(workingCopy),
         capturePluginStorage: () => workingCopy.pluginCustomStorage ?? {},
-        captureSelectedCharacter: () => safeStructuredClone(workingCopy.characters[0] ?? null),
+        captureSelectedCharacter: () => structuredClone(workingCopy.characters[0] ?? null),
         captureCharacter: (id) => workingCopy.characters.find((item) => item.chaId === id) ?? null,
         getSelectedCharacterId: () => workingCopy.characters[0]?.chaId,
         replaceDatabase: (replacement) => { workingCopy = structuredClone(replacement) },
@@ -79,7 +78,7 @@ function makeAdapter(database: Database): PersistentDataRuntimeStateAdapter & { 
         publishConversation: (characterId, conversation) => {
             const character = workingCopy.characters.find((item) => item.chaId === characterId)!
             const index = character.chats.findIndex((chat) => chat.id === conversation.id)
-            character.chats[index] = safeStructuredClone(conversation)
+            character.chats[index] = structuredClone(conversation)
             character.chatPage = index
         },
         publishConversationReplacement: (result) => {

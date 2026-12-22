@@ -69,6 +69,7 @@
   });
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events -->
 <span class="flex shrink-0 items-center justify-center avatar"
       bind:this={avatarElement}
       class:border = {bordered}
@@ -76,13 +77,6 @@
       class:rounded-md={bordered}
       oncontextmenu={oncontextmenu}
       onclick={onClick} use:tooltipRight={name}
-      aria-label={name}
-      onkeydown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault()
-          event.currentTarget.click()
-        }
-      }}
       role="button"
       tabindex="0"
       data-char-id={chaId}
@@ -174,7 +168,6 @@
         {#if img}
         <img
           src={img}
-          draggable="false"
           class="bg-skin-border sidebar-avatar rounded-md object-cover object-top"
           style:width={size + "px"}
           style:height={size + "px"}

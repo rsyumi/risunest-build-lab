@@ -1,8 +1,6 @@
 import { get } from 'svelte/store'
 import type { Loadout } from '../loadout'
 import { defineOwnEnumerableProperty } from '../storage/ownEnumerableProperty'
-import type { PersistentRoot } from '../storage/persistentDataStore'
-import { readRootSelection, type ScopedPersistentDataStore } from '../storage/storeSelectors'
 import {
     isPlainJsonObject,
     jsonKindOf,
@@ -164,11 +162,10 @@ async function appModules() {
     return { stores, runtime, database, getPersistentDataStore }
 }
 
-async function readStoredRootFields<F extends keyof PersistentRoot>(reason: string, fields: readonly F[]) {
+async function readStoredRoot(reason: string) {
     const { runtime, getPersistentDataStore } = await appModules()
     await runtime.flushPendingData(reason)
-    const store: ScopedPersistentDataStore = getPersistentDataStore()
-    return (await store.readRootSelection({ fields })).fields
+    return (await getPersistentDataStore().readRoot()).value
 }
 
 // Writes from every plugin run one at a time, so a failed write restores the values the
@@ -214,7 +211,7 @@ async function writeSharedGlobalVariables(entries: [string, string | null][]) {
 
 const productionGlobalDataStore: RisunestGlobalDataStore = {
     async readGlobalVariables() {
-        const root = await readStoredRootFields('plugin-read-global-variables', ['explicitGlobalChatVariables', 'globalChatVariables'])
+        const root = await readStoredRoot('plugin-read-global-variables')
         return root.explicitGlobalChatVariables ?? root.globalChatVariables ?? {}
     },
     writeGlobalVariables(entries) {
@@ -223,7 +220,7 @@ const productionGlobalDataStore: RisunestGlobalDataStore = {
         return write
     },
     async readLoadouts() {
-        return (await readStoredRootFields('plugin-read-loadouts', ['loadouts'])).loadouts ?? []
+        return (await readStoredRoot('plugin-read-loadouts')).loadouts ?? []
     },
     async createDefaultLoadout(name) {
         await appModules()
@@ -235,7 +232,7 @@ const productionGlobalDataStore: RisunestGlobalDataStore = {
         const { diffRecordCollection } = await import('../storage/persistentUnitCapture')
         let changed = false
         await runtime.commitPreparedUnitIntent(reason, async (reader) => {
-            const before = (await readRootSelection(reader, { fields: ['loadouts'] })).fields.loadouts ?? []
+            const before = (await reader.readRoot()).value.loadouts ?? []
             const after = change(before)
             changed = after !== null
             return after && { unitMutations: diffRecordCollection('loadouts', before, after), conversations: [] }

@@ -118,8 +118,7 @@ export async function projectPinnedCompatibilityDatabase(
 ): Promise<Database> {
     const rootRecord = await reader.readRoot()
     assertPinnedRevision(reader.revision, rootRecord.revision, 'Root')
-    // Each read returns a value of its own, so owner heads are applied to it in place.
-    const root = rootRecord.value
+    const root = structuredClone(rootRecord.value)
     for (const module of root.modules ?? []) {
         await applyOwnerHead(
             reader,
@@ -142,7 +141,7 @@ export async function projectPinnedCompatibilityDatabase(
 
     const characters: Database['characters'] = []
     for await (const record of iteratePinnedCharacters(reader)) {
-        const detail = record.detail
+        const detail = structuredClone(record.detail)
         await applyOwnerHead(
             reader,
             repository,

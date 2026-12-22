@@ -14,17 +14,9 @@
     // The stop's own label and text, not the local save failure that takes the status button first.
     const display = $derived((DBState.db.risunestSyncStatusUi ?? true) && $syncStatus && syncStatusDisplay($syncStatus, strings, false))
     const renewal = $derived(externalRenewalTarget($syncStatus))
+    // Closing holds until the cause changes or a sync succeeds; retries between two reports of one stop keep it.
     let dismissed = $state<{ key: string; lastSuccessAt?: number }>()
-    const visible = $derived(!!display?.stopKey && dismissed?.key !== display.stopKey)
-
-    $effect(() => {
-        if (!display || !dismissed) return
-        // External failures clear per operation. The server clears its error before a retry succeeds.
-        const reset = $syncStatus?.target === 'external'
-            ? display.stopKey !== dismissed.key
-            : display.lastSuccessAt !== dismissed.lastSuccessAt
-        if (reset) dismissed = undefined
-    })
+    const visible = $derived(!!display?.stopKey && (dismissed?.key !== display.stopKey || dismissed.lastSuccessAt !== display.lastSuccessAt))
 
     function settings() {
         openRisuNestSettingsTab('sync')

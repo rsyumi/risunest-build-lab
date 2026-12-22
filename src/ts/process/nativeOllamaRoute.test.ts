@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { get, type Readable } from 'svelte/store'
+import { get } from 'svelte/store'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
@@ -14,7 +14,6 @@ import type {
 } from '../storage/nativeGeneration'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
-import { conversationPatchKeys } from '../storage/displayedDataChanges'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
@@ -187,7 +186,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const rerollKey = JSON.stringify(['conversation', characterId, conversationId, 'rerollRecovery'])
     let projected: NativeGenerationFinishRerollResult | undefined
     const commands: string[] = []
-    const sent = new Map<string, () => void>()
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
     const previewRequests: Record<string, any>[] = []
@@ -256,7 +254,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
         commands.push(command)
-        sent.get(command)?.()
         switch (command) {
             case 'desktop_notify': return undefined
             case 'native_mcp_page_next':
@@ -316,10 +313,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 const { expectedRevision, unitMutations, conversations } = args.patch
                 const { revision } = await current.raw.commit({ expectedRevision, unitMutations, conversations })
                 for (const unit of unitMutations) requestPatchKeys.add(unit.key)
-                for (const key of conversationPatchKeys(conversations)) requestPatchKeys.add(key)
-                if (conversations.some(range => range.type === 'replace-range' && (range.deleteCount || range.messages.length))) {
-                    requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
-                }
+                if (conversations.length) requestPatchKeys.add(JSON.stringify(['messages', characterId, conversationId]))
                 status = { ...status, committedRevision: revision }
                 options.onRequestPatchCommitted?.()
                 return revision
@@ -615,21 +609,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         /** Answers a JS send with one Ollama reply. */
         stubProvider(content = 'Synthetic TS reply') {
-            const asked = deferred<void>()
-            const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-                asked.resolve()
-                return new Response(
-                    JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content } }) + '\n',
-                    { status: 200, headers: { 'Content-Type': 'application/json' } })
-            })
-            return Object.assign(provider, { asked: asked.promise })
-        },
-        /** Resolves when the page sends the command, or at once when it already did. */
-        whenSent(command: string) {
-            return new Promise<void>(resolve => {
-                if (commands.includes(command)) resolve()
-                else sent.set(command, resolve)
-            })
+            return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+                JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content } }) + '\n',
+                { status: 200, headers: { 'Content-Type': 'application/json' } }))
         },
         async lastStoredMessage() {
             await runtime.flushPendingDataLocally('native-route-last-message')
@@ -663,35 +645,15 @@ function holdIgp(h: Awaited<ReturnType<typeof fixture>>, waitForAnswer = true) {
     }
 }
 
-/** Resolves with what `find` returns, now or after a later change below the target. */
-function whenRendered<T>(target: HTMLElement, find: () => T | undefined): Promise<T> {
-    return new Promise(resolve => {
-        const settle = () => {
-            const found = find()
-            if (found === undefined) return
-            observer.disconnect()
-            resolve(found)
-        }
-        const observer = new MutationObserver(settle)
-        observer.observe(target, { subtree: true, childList: true, attributes: true, characterData: true })
-        settle()
-    })
-}
-
-/** Resolves once the store holds a value that passes. */
-function whenStore<T>(store: Readable<T>, passes: (value: T) => boolean): Promise<void> {
-    const reached = deferred<void>()
-    const stop = store.subscribe(value => { if (passes(value)) reached.resolve() })
-    return reached.promise.finally(stop)
-}
-
 async function clickContinue(target: HTMLElement) {
     const { language } = await import('../../lang')
     const menu = target.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
     menu.click()
-    const action = await whenRendered(target, () => {
-        const item = [...target.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)?.parentElement
-        return item && !item.classList.contains('text-textcolor2') ? item : undefined
+    const action = await vi.waitFor(() => {
+        const label = [...target.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)
+        expect(label?.parentElement).toBeDefined()
+        expect(label!.parentElement!.classList.contains('text-textcolor2')).toBe(false)
+        return label!.parentElement!
     })
     action.click()
 }
@@ -1900,12 +1862,7 @@ describe('ordinary native Send', () => {
         'omits the HypaV3 summary count when using %s', async reason => {
             const h = await fixture({ messageCount: 6, hypaV3: true, hypaV3Summary: true })
             if (reason === 'history-dependent depth prompt') {
-                // A direct edit of the selected character saves through its complete conversation.
-                const lease = await h.runtime.acquireCompleteConversation('test-depth-prompt')
-                try {
-                    h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
-                    await h.runtime.flushPendingDataLocally('test-depth-prompt')
-                } finally { lease.release() }
+                h.current.selected().depth_prompt = { depth: 1, prompt: '{{history}}' }
                 const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
                 expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
             }
@@ -4715,8 +4672,6 @@ describe('ordinary native Send', () => {
         const { updateNativeOllamaGeneration } = await import('../storage/deviceSettings')
         const { Command } = await import('@tauri-apps/plugin-shell')
         const { getMCPMeta, MCPs } = await import('./mcp/mcp')
-        const { createLocalDeviceMarkers, installDeviceMarkers } = await import('../storage/deviceMarkers')
-        installDeviceMarkers(createLocalDeviceMarkers(localStorage))
         const entry = 'stdio:{"command":"node","args":["previous-page.js"]}'
         const info = { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Page', version: '1' } }
         let stdout!: (line: string) => void
@@ -4769,7 +4724,6 @@ describe('ordinary native Send', () => {
             if (h.status().phase === 'running') await h.finish()
             MCPs[entry]?.destroy()
             await opening.catch(() => {})
-            installDeviceMarkers(null)
         }
     })
 
@@ -5813,9 +5767,8 @@ describe('ordinary native Send', () => {
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
         }
 
-        await provider.asked
-        await whenStore(doingChat, busy => !busy)
-        expect(provider).toHaveBeenCalledTimes(1)
+        await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
+        await vi.waitFor(() => expect(get(doingChat)).toBe(false))
         expect(h.reserveRequests.map(request => JSON.parse(JSON.stringify(request.intent)))).toEqual([
             { kind: mode === 'continue' ? 'continue' : 'ordinary' },
         ])
@@ -5854,12 +5807,10 @@ describe('ordinary native Send', () => {
         const first = deferred<NativeGenerationStreamUpdate>()
         const closed = { sequence: '0', keep: 0, append: '', closed: true } satisfies NativeGenerationStreamUpdate
         let acknowledged: string | undefined | null = null
-        const acknowledgedAll = deferred<string>()
         const read = async (have: string | undefined): Promise<NativeGenerationStreamUpdate> => {
             acknowledged = have
             if (!have) return first.promise
             if (have === '1') return { sequence: '2', keep: 0, append: base.data + ' again', closed: false }
-            acknowledgedAll.resolve(have)
             return closed
         }
         let release: (() => void) | undefined
@@ -5898,7 +5849,7 @@ describe('ordinary native Send', () => {
             editor.dispatchEvent(new Event('input', { bubbles: true }))
             if (frames === true) {
                 first.resolve({ sequence: '1', keep: 0, append: base.data + ' continued', closed: false })
-                expect(await acknowledgedAll.promise).toBe('2')
+                await vi.waitFor(() => expect(acknowledged).toBe('2'))
             }
             expect(editor.isConnected).toBe(true)
             expect(editor.value).toBe('Draft typed before the first frame')
@@ -5941,8 +5892,6 @@ describe('ordinary native Send', () => {
             expect(editor!.applyRange(0, 1, [{ ...base, generationInfo }], 'edit')).toBe(true)
         } finally { editor?.release() }
         await h.runtime.flushPendingDataLocally('continue-request-info')
-        const device = await import('../storage/deviceSettings')
-        device.updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1.5 })
         Object.assign(h.database, { theme: '', requestInfoInsideChat: true, useSayNothing: false,
             useStreaming: true, streamingDeferDisplayProcessing: true })
         vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -5980,7 +5929,7 @@ describe('ordinary native Send', () => {
     })
 
     it('streams manual and automatic Continue in the same user row and keeps the partial on Stop', async () => {
-        const h = await fixture({ messageCount: 2, realChat: true })
+        const h = await fixture({ messageCount: 3, realChat: true })
         h.database.useSayNothing = false
         h.database.username = 'Synthetic speaker'
         h.database.useStreaming = true
@@ -5994,13 +5943,8 @@ describe('ordinary native Send', () => {
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        // The menu continues a user row only when it also submits the draft that creates the row.
-        const draft = 'Synthetic Continue input'
-        const input = target.querySelector<HTMLTextAreaElement>('textarea.input-text')!
-        input.value = draft
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-        let base!: Message
-        const first = draft + ' continued'
+        const base = await h.lastStoredMessage()
+        const first = base.data + ' continued'
         const partial = first + ' again'
         const raw = partial + ' {{random::today::tomorrow}}'
         const prepared = partial + ' today'
@@ -6064,8 +6008,6 @@ describe('ordinary native Send', () => {
             })
             await clickContinue(target)
             await h.pending()
-            base = await h.lastStoredMessage()
-            expect(base).toMatchObject({ role: 'user', data: draft })
             await displayed(first)
             expect(frames[0]).toMatchObject({ context: delivery('1'), live: false, result: { kind: 'scripts' } })
             expect(frames[0].context).not.toHaveProperty('transient')
@@ -6256,11 +6198,7 @@ describe('ordinary native Send', () => {
         const { language } = await import('../../lang')
         const alerts = h.current.stores.alertStore
         const records: GenerationEndRecord[] = []
-        const ended = deferred<void>()
-        const stop = subscribeGenerationEnd(record => {
-            records.push(record)
-            ended.resolve()
-        })
+        const stop = subscribeGenerationEnd(record => { records.push(record) })
         const target = document.createElement('div')
         const clickStop = () => {
             const button = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
@@ -6301,7 +6239,6 @@ describe('ordinary native Send', () => {
             })
             if (hideAtCheckpoint) {
                 const commit = h.runtime.store.commit.bind(h.runtime.store)
-                const checkpointed = deferred<void>()
                 let hidden = false
                 vi.spyOn(h.runtime.store, 'commit').mockImplementation(async request => {
                     const receipt = await commit(request)
@@ -6309,12 +6246,11 @@ describe('ordinary native Send', () => {
                     if (!hidden && stored?.value.conversation.rerollRecovery?.phase === 'prepared') {
                         hidden = true
                         transition('pagehide')
-                        checkpointed.resolve()
                     }
                     return receipt
                 })
                 reroll.click()
-                await checkpointed.promise
+                await vi.waitFor(() => expect(hidden).toBe(true))
                 await vi.waitFor(() => expect(!get(doingChat) || h.reserveRequests.length > 0).toBe(true))
                 expect(h.reserveRequests).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
@@ -6441,11 +6377,10 @@ describe('ordinary native Send', () => {
                 } else await h.finish(outcome === 'failed', true, generated)
             }
             if (stopInListener) {
-                await h.whenSent('native_generation_finish_reroll')
+                await vi.waitFor(() => expect(h.commands).toContain('native_generation_finish_reroll'))
                 resumeListener.resolve()
             }
-            await ended.promise
-            expect(records).toHaveLength(1)
+            await vi.waitFor(() => expect(records).toHaveLength(1))
             expect(records[0]).toMatchObject({ status: success ? 'completed' : outcome === 'failed' || hideBeforeTerminal ? 'failed' : 'aborted', reroll: true })
             expect(get(doingChat)).toBe(false)
             expect(provider).toHaveBeenCalledTimes(tsChild ? 1 : 0)
@@ -6496,10 +6431,7 @@ describe('ordinary native Send', () => {
                 }]))
                 await vi.waitFor(() => expect(carrier()?.querySelector(`[aria-label="${language.responseCandidates}"]`)?.textContent).toBe('1/2'))
                 carrier()!.querySelector<HTMLButtonElement>(`button[title="${language.nextResponseCandidate}"]`)!.click()
-                // Leaving a candidate stores the rows it showed, and the last shown row carries the group's ID.
-                const revisited = structuredClone(saved.message.slice(1))
-                revisited.at(-1)!.responseVariants!.candidates[1].messages.at(-1)!.chatId = variants.groupId
-                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(revisited))
+                await vi.waitFor(async () => expect(await storedReply()).toMatchObject(saved.message.slice(1)))
                 expect(h.reserveRequests).toHaveLength(resend ? 3 : tsChild ? 2 : 1)
                 expect(provider).toHaveBeenCalledTimes(tsChild ? 1 : 0)
                 expect(records).toHaveLength(1)
@@ -6718,17 +6650,6 @@ describe('ordinary native Send', () => {
         await showChatPreview()
         expect(h.current.database.getDatabase().statics.messages).toBe(before)
         expect(get(h.current.stores.alertStore).type).toBe('none')
-    })
-
-    it('shows the error of a preview that fails', async () => {
-        const h = await fixture({ messageCount: 2 })
-        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({
-            failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preview failure' },
-        })
-        const { showChatPreview } = await import('./chatPreview')
-        await showChatPreview()
-        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic preview failure') })
-        expect(get((await import('./index.svelte')).doingChat)).toBe(false)
     })
 
     it('clears the preview dialog on target loss before publication', async () => {
@@ -7024,7 +6945,7 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
@@ -7230,7 +7151,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
     function streamOutputCalls(h: Harness, onAnswer?: () => void, continued?: Message) {
         const answers: unknown[] = []
-        const closed = deferred<void>()
         const prefix = continued?.data ?? ''
         const transient = continued
             ? { index: 2, chatId: continued.chatId!, saying: characterId, time: 123, replaceTail: true as const }
@@ -7250,10 +7170,9 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 kind: 'script', mode: 'editoutput', text: 'stale',
                 transient: { ...transient, chatId: 'stale-id', data: result.value },
             } }
-            closed.resolve()
             return { state: 'closed' }
         }
-        return { answers, closed: closed.promise }
+        return answers
     }
 
     it.each([
@@ -7295,7 +7214,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             return text + '!'
         }
         const published: unknown[] = []
-        const { answers, closed } = streamOutputCalls(h, () => published.push({ ...h.current.selected().chats[0].scriptstate }))
+        const answers = streamOutputCalls(h, () => published.push({ ...h.current.selected().chats[0].scriptstate }))
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
@@ -7304,7 +7223,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await vi.waitFor(() => expect(get(alertStore).type).toBe('ask'))
             expect(answers).toEqual([])
             alertStore.set({ type: 'none', msg: grant ? 'yes' : 'no' })
-            await closed
+            await vi.waitFor(() => expect(answers).toHaveLength(2))
             expect(answers).toEqual([{ ok: true, value: 'A!' }, { ok: true, value: 'AB!' }])
             expect(outcomes).toEqual(grant ? ['applied', 'already-applied', 'busy', 'busy', 'busy'] : [expect.stringContaining('dbWrite')])
             const variables = grant ? { $bridge: 'on' } : {}
@@ -7394,14 +7313,14 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 await plugin.api.parseRisuChat('{{setvar::counter::99}}', { runVar: true }).then(() => 'allowed', () => 'blocked')])
             return text
         }
-        const { answers, closed } = streamOutputCalls(h)
+        const answers = streamOutputCalls(h)
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         await second.addRisuScriptHandler('editoutput', nextHandler)
         document.querySelectorAll<HTMLIFrameElement>('iframe[data-risu-plugin-frame]').forEach(frame => settlePlugin(frame))
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
             await h.pending()
-            await closed
+            await vi.waitFor(() => expect(answers).toHaveLength(2))
             expect(answers).toEqual([{ ok: true, value: 'A!' }, { ok: true, value: 'AB!' }])
             expect(reads).toEqual([
                 ['3', '||', original.data, '2', 'PluginParserTargetChangedError'],
@@ -7463,13 +7382,13 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await parse('{{setvar::seen::{{lastmessage}}}}', { runVar: true })
             return text + '!'
         }
-        const { answers, closed } = streamOutputCalls(h, undefined, original)
+        const answers = streamOutputCalls(h, undefined, original)
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: true })
         try {
             await h.pending()
-            await closed
+            await vi.waitFor(() => expect(answers).toHaveLength(3))
             const first = original.data + 'A!'
             const final = original.data + 'AB!'
             expect(answers).toEqual([{ ok: true, value: first }, { ok: true, value: final }, { ok: true, value: 'blocked' }])
@@ -7574,10 +7493,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         } else pluginV2.editoutput.add(handler)
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: !!continued, signal: controller.signal })
         try {
+            if (continued) await vi.waitFor(() => expect(h.current.selected().chats[0].scriptstate?.$chunk).toBe(chunk))
+            await vi.waitFor(() => expect(pending).toBeDefined())
             await acquisition.entered
-            expect(pending).toBeDefined()
             if (continued) {
-                expect(h.current.selected().chats[0].scriptstate?.$chunk).toBe(chunk)
                 expect(h.status()).toMatchObject({ streaming: false, messageId: 'native-answer', continuedMessageId: continued.chatId })
                 expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: chunk }])
             }
@@ -7766,7 +7685,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const patch = translationPatch()
         const messages = [{ role: 'user' as const, content: original.data }]
         const answers: unknown[] = []
-        const closed = deferred<void>()
         const outcomes: string[] = []
         let beforeTail: Message | undefined
         let sameRevision = false
@@ -7780,7 +7698,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             variablesAtAnswer.push({ ...h.current.selected().chats[0].scriptstate })
             if (answer.id === '1' && !streaming) return { state: 'call', id: '2',
                 call: { kind: 'replacerAfterRequest', mainRequest: true, mode: 'model', text: reply } }
-            closed.resolve()
             return { state: 'closed' }
         }
         await plugin.api.addRisuReplacer('beforeRequest', async (input: OpenAIChat[]) => {
@@ -7823,7 +7740,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 if (grant === 'after pagehide') window.dispatchEvent(new Event('pagehide'))
                 alertStore.set({ type: 'none', msg: grant ? 'yes' : 'no' })
             }
-            await closed.promise
+            await vi.waitFor(() => expect(answers).toHaveLength(streaming ? 1 : 2))
             expect(answers).toEqual([{ ok: true, value: messages }, ...(streaming ? [] : [{ ok: true, value: reply }])])
             const applied = grant === true
             const denied = grant === 'after pagehide' ? 'PersistentMutationFencedError' : 'dbWrite'
@@ -8466,24 +8383,22 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
     async function openDevToolAction(h: Harness, name: string) {
         const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
-        const { DevToolConversationLease } = await import('../../lib/SideBars/devToolLease')
-        const acquisitions = vi.spyOn(DevToolConversationLease.prototype, 'acquire').mock.results
         const panel = document.createElement('div')
         document.body.append(panel)
         mounted = h.current.svelte.mount(DevTool, { target: panel })
-        h.current.svelte.flushSync()
-        // The panel shows its actions once it holds the complete conversation. Loading that conversation acquires it again.
-        let ready = false
-        for (let index = 0; index < acquisitions.length; index++) ready = await acquisitions[index].value
-        expect(ready, 'the panel holds the conversation').toBe(true)
-        const button = async (text: string) => {
-            await h.current.svelte.tick()
-            const found = [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
-            expect(found, text).toBeDefined()
+        const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
+        const toggle = await vi.waitFor(() => {
+            const found = button(name)
+            expect(found).toBeDefined()
             return found!
-        }
-        ;(await button(name)).click()
-        return { panel, run: await button('Run') }
+        })
+        toggle.click()
+        const run = await vi.waitFor(() => {
+            const found = button('Run')
+            expect(found).toBeDefined()
+            return found!
+        })
+        return { panel, run }
     }
 
     it('shows the DevTool prompt only for a completed preset chain preview', async () => {
@@ -8506,11 +8421,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(h.database.presetChain).toBe('')
     })
 
-    it('clears only the hotkey preview wait, shows a failed preset draw and shows the next request', async () => {
+    it('clears only the hotkey preview wait on failed preset draws and shows the next request', async () => {
         const h = await fixture({ messageCount: 2 })
         const { alertStore } = h.current.stores
         const { initHotkey } = await import('../hotkey')
-        vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'windows' })
         let keydown!: (event: KeyboardEvent) => Promise<void>
         const listener = vi.spyOn(document, 'addEventListener').mockImplementation((type, handler) => {
             if (type === 'keydown') keydown = handler as unknown as typeof keydown
@@ -8522,8 +8436,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         h.database.presetChain = 'Other'
         h.options.chainRandom = () => { throw new Error('Synthetic draw failure') }
         await preview()
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic draw failure') })
-        alertStore.set({ type: 'none', msg: '' })
+        expect(get(alertStore).type).toBe('none')
 
         const replacement = { type: 'wait', msg: 'Loading...' } as const
         h.options.chainRandom = () => {

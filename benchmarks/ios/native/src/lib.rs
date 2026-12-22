@@ -3,9 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Manager;
 mod network_probe;
 mod legacy_restore_memory;
-mod schema_upgrade;
-#[cfg(target_os = "ios")]
-mod sidebar_exit_departures;
 
 #[tauri::command]
 async fn ios_bench_network_probe() -> Result<serde_json::Value, &'static str> {
@@ -51,21 +48,6 @@ async fn ios_bench_authenticate(
 #[tauri::command]
 fn ios_bench_phase() -> String {
     std::env::var("RISUNEST_IOS_PHASE").expect("verification phase")
-}
-
-#[tauri::command]
-fn ios_bench_sidebar_exit_departures() -> Result<usize, &'static str> {
-    if ios_bench_phase() != "sidebar-exit-restart" {
-        return Err("Sidebar exit restart phase required");
-    }
-    let run = std::env::var("RISUNEST_IOS_EXIT_RUN").map_err(|_| "Sidebar exit run required")?;
-    #[cfg(target_os = "ios")]
-    return Ok(sidebar_exit_departures::count(&run));
-    #[cfg(not(target_os = "ios"))]
-    {
-        let _ = run;
-        Err("iOS runtime required")
-    }
 }
 
 #[tauri::command]
@@ -152,11 +134,8 @@ fn ios_bench_external_input() -> Result<serde_json::Value, &'static str> {
 fn benchmark_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         ios_bench_phase,
-        schema_upgrade::ios_bench_schema_fixture,
-        schema_upgrade::ios_bench_schema_check,
         legacy_restore_memory::ios_bench_peak_rss,
         ios_bench_report,
-        ios_bench_sidebar_exit_departures,
         ios_bench_stream_url,
         ios_bench_cloud_key,
         ios_bench_sync_input,
@@ -193,12 +172,6 @@ fn ios_bench_report(
 #[no_mangle]
 pub extern "C" fn ios_bench_start() {
     let result = std::panic::catch_unwind(|| {
-        #[cfg(target_os = "ios")]
-        if std::env::var("RISUNEST_IOS_PHASE").as_deref() == Ok("sidebar-exit") {
-            if let Ok(run) = std::env::var("RISUNEST_IOS_EXIT_RUN") {
-                sidebar_exit_departures::record(run);
-            }
-        }
         let product = risunest_lib::invoke_handler();
         let benchmark = benchmark_handler();
         let readback_received = AtomicU64::new(0);

@@ -868,8 +868,6 @@ export class NativeFileJobError extends Error {
 
 const isSyncUnavailable = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-unavailable'
-const isSyncPaused = (error: unknown): boolean =>
-    typeof error === 'object' && error !== null && 'code' in error && error.code === 'sync-paused'
 
 /** The restore committed its data, but some asset bodies are still missing. */
 export const PORTABLE_BODIES_INCOMPLETE = 'portable-bodies-incomplete'
@@ -2154,7 +2152,7 @@ async function runNativeReplacementRestore(
                         ? undefined : error instanceof NativeFileJobError
                             ? error
                             : new NativeFileJobError(
-                                  error instanceof NativeRestoreControlTimeout ? error.code : isSyncUnavailable(error) ? 'sync-unavailable' : isSyncPaused(error) ? 'sync-paused' : 'revision-conflict',
+                                  error instanceof NativeRestoreControlTimeout ? error.code : isSyncUnavailable(error) ? 'sync-unavailable' : 'revision-conflict',
                                   error instanceof Error
                                       ? error.message
                                       : String(error),
@@ -3442,42 +3440,21 @@ export async function runNativeArchiveExport(
         ? await dependencies.reserveAndroidDestination?.(destination.suggestedName, 'risuSave', options.signal)
         : undefined
     if (destination.type === 'androidSaf' && !reservation) throw new NativeFileJobError('unsupported', 'Android SAF destination reservation is unavailable')
-    const { onDestinationChosen, confirmSourcePreservation, ...jobOptions } = options
-    try {
-        return await withAndroidSafDestination(reservation, () => {
-            onDestinationChosen?.()
-            return withPausedNativeExport(runtime, 'native-portable-export', jobOptions,
-                (revision, observed) => runNativeArchiveExportAtRevision(revision, destination, selection, observed, dependencies, reservation))
-        })
-    } catch (error) {
-        if (!(error instanceof NativeFileJobError) || selection.allowSourcePreservation || !confirmSourcePreservation) throw error
-        const ownerTooLarge = error.code === 'payload-too-large' && error.itemKind === 'owner-manifest'
-        if (error.code !== 'source-preservation-confirmation-required' && !ownerTooLarge) throw error
-
-        // Each attempt owns its capture revision and Android binds a destination to one job.
-        try {
-            if (options.signal?.aborted) throw abortError()
-            const confirmed = await confirmSourcePreservation(ownerTooLarge ? 'owner-manifest' : undefined)
-            if (options.signal?.aborted || !confirmed) throw abortError()
-            const result = await runNativeArchiveExport(runtime, destination,
-                { ...selection, allowSourcePreservation: true }, options, dependencies)
-            return { ...result, warningCodes: mergeWarningCodes(error.warningCodes, result.warningCodes) }
-        } catch (retryError) {
-            // Releasing the first destination can leave a partial file even if the retry is cancelled.
-            if (error.warningCodes.length && retryError && typeof retryError === 'object') {
-                const previous = 'warningCodes' in retryError && Array.isArray(retryError.warningCodes) ? retryError.warningCodes : []
-                Object.assign(retryError, { warningCodes: mergeWarningCodes(error.warningCodes, previous) })
-            }
-            throw retryError
-        }
-    }
+    options.onDestinationChosen?.()
+    return withAndroidSafDestination(reservation, () =>
+        withPausedNativeExport(runtime, 'native-portable-export', options,
+            (revision, observed) => runNativeArchiveExportAtRevision(runtime, revision, destination, selection, {...options, ...observed}, dependencies, reservation)))
 }
 
 async function runNativeArchiveExportAtRevision(
+    runtime: NativeBlockRestoreRuntime & {
+        readonly revision: number
+        flushPendingData(reason: string): Promise<void>
+    },
     expectedRevision: number,
     destination: NativeBackupDestination,
     selection: NativePortableSelection,
-    options: NativeFileJobOptions,
+    options: NativeFileJobOptions & { confirmSourcePreservation?(reason?: 'owner-manifest'): Promise<boolean> } = {},
     dependencies: NativeBackupExportDependencies = productionBackupExportDependencies,
     reservation?: AndroidSafDestinationReservation,
 ): Promise<NativeFileJobResult> {
@@ -3553,6 +3530,16 @@ async function runNativeArchiveExportAtRevision(
                 if (!pending.some((job) => job.jobId === startedId))
                     intent.clear(startedId)
             } catch {}
+        }
+        const ownerTooLarge = error instanceof NativeFileJobError && error.code === 'payload-too-large' && error.itemKind === 'owner-manifest'
+        if (error instanceof NativeFileJobError &&
+            (error.code === 'source-preservation-confirmation-required' || ownerTooLarge) &&
+            !selection.allowSourcePreservation && options.confirmSourcePreservation) {
+            if (options.signal?.aborted) throw abortError()
+            const confirmed = await options.confirmSourcePreservation(ownerTooLarge ? 'owner-manifest' : undefined)
+            if (options.signal?.aborted || !confirmed) throw abortError()
+            return runNativeArchiveExport(runtime, destination,
+                { ...selection, allowSourcePreservation: true }, options, dependencies)
         }
         throw error
     } finally {

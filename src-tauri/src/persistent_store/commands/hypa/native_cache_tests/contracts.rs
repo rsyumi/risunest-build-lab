@@ -35,9 +35,7 @@ impl Drop for Fixture { fn drop(&mut self) { self.state.close_for_test(); } }
 impl Fixture {
     pub fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let store = PersistentStore::open(directory.path()).unwrap();
-        store.seed_previous_binding();
-        let state = Arc::new(PersistentStoreState::with_test_store(store));
+        let state = Arc::new(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
         let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let notifications = Arc::new(AtomicUsize::new(0));
         let count = notifications.clone();
@@ -417,7 +415,7 @@ fn read_and_write_work_limits_reach_vector_conversion_and_remain_terminal() {
     for _ in 0..dimensions { bits.push(1f32.to_bits()).unwrap(); }
     let entries = [CacheWrite { key: Some(key(2)), bits }];
     let (model, endpoint) = target.identity();
-    let prefix = 2 + 4 * model.as_unicode().unwrap().len() + 4 * endpoint.as_unicode().unwrap().len() + 64 + 2 * target.producer().len();
+    let prefix = 2 + 4 * model.as_unicode().unwrap().len() + 4 * endpoint.as_unicode().unwrap().len() + 64 + b"hypa-v1-text".len();
     let low = budget(32 << 20, prefix + dimensions * 4 - 1, Arc::new(AtomicBool::new(false)));
     assert!(matches!(fixture.cache().write_batch(&target, &entries, &low), Err(CacheError::Terminal(StageError::Limit(kind))) if kind == "work"));
     assert_eq!(low.owned_bytes(), Budget::context_bytes());
