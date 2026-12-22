@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/prompt-info.oracle.test.ts",
+  "fixtureSha256": "ac08da5c1b8ec2ba65658762ba94b40965c0d7bcaa17b5c59cc57bc65d42cd23",
+  "tsSourceSha256": {
+    "src/ts/process/index.svelte.ts": "02387a3abac8415980e5607b4a71ab4696173a0c6475965087e7300ce9c4659b",
+    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
+    "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
+    "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
+    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "template",
+      "result": {
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptText": [
+            {
+              "content": "Header Synthetic character.",
+              "role": "system"
+            },
+            {
+              "content": "Persona: {{slot}}",
+              "role": "system"
+            }
+          ],
+          "promptToggles": []
+        },
+        "messages": [
+          {
+            "role": "system",
+            "content": "Header Synthetic character."
+          },
+          {
+            "role": "system",
+            "content": "Persona: Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "Global."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-template",
+      "result": {
+        "promptInfo": {
+          "promptName": "Synthetic preset",
+          "promptText": [],
+          "promptToggles": []
+        },
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          }
+        ]
+      }
+    }
+  ]
+}

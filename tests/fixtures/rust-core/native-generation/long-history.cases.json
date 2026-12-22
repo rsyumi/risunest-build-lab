@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "plain",
+      "rows": 50
+    },
+    {
+      "id": "missing-ids",
+      "rows": 50,
+      "edits": {
+        "5": {
+          "chatId": null
+        },
+        "46": {
+          "chatId": null
+        },
+        "49": {
+          "chatId": null
+        }
+      }
+    },
+    {
+      "id": "disabled-rows",
+      "rows": 50,
+      "edits": {
+        "20": {
+          "disabled": true
+        },
+        "44": {
+          "disabled": true
+        },
+        "45": {
+          "disabled": true
+        }
+      }
+    },
+    {
+      "id": "all-before-in-window",
+      "rows": 50,
+      "edits": {
+        "43": {
+          "disabled": "allBefore"
+        }
+      }
+    },
+    {
+      "id": "all-before-far",
+      "rows": 50,
+      "edits": {
+        "4": {
+          "disabled": "allBefore"
+        }
+      }
+    },
+    {
+      "id": "lore-near",
+      "rows": 50,
+      "edits": {
+        "4": {
+          "data": "Old row with the amber key."
+        },
+        "44": {
+          "data": "Recent row with the cobalt key."
+        }
+      },
+      "character": {
+        "globalLore": [
+          {
+            "key": "amber",
+            "secondkey": "",
+            "insertorder": 100,
+            "comment": "amber",
+            "content": "Amber lore.",
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          },
+          {
+            "key": "cobalt",
+            "secondkey": "",
+            "insertorder": 100,
+            "comment": "cobalt",
+            "content": "Cobalt lore.",
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ],
+        "loreSettings": {
+          "tokenBudget": 500,
+          "scanDepth": 10,
+          "recursiveScanning": false
+        }
+      }
+    },
+    {
+      "id": "lore-own-depth",
+      "rows": 50,
+      "edits": {
+        "8": {
+          "data": "Old row with the amber key."
+        }
+      },
+      "character": {
+        "globalLore": [
+          {
+            "key": "amber",
+            "secondkey": "",
+            "insertorder": 100,
+            "comment": "amber",
+            "content": "@@scan_depth 45\nAmber lore.",
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          },
+          {
+            "key": "cobalt",
+            "secondkey": "",
+            "insertorder": 100,
+            "comment": "cobalt",
+            "content": "Cobalt lore.",
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ],
+        "loreSettings": {
+          "tokenBudget": 500,
+          "scanDepth": 10,
+          "recursiveScanning": false
+        }
+      }
+    },
+    {
+      "id": "cbs-positions",
+      "rows": 50,
+      "preset": {
+        "mainPrompt": "Main {{lastmessageid}} {{lastmessage}} {{previous_chat_log::48}}."
+      }
+    },
+    {
+      "id": "cbs-old-row",
+      "rows": 50,
+      "preset": {
+        "mainPrompt": "Main {{previous_chat_log::3}}."
+      }
+    },
+    {
+      "id": "regex-index",
+      "rows": 50,
+      "character": {
+        "customscript": [
+          {
+            "comment": "index",
+            "in": "Row (\\d+)",
+            "out": "Row $1 at {{chat_index}}",
+            "type": "editprocess",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "start-trigger-count",
+      "rows": 50,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "history",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "operator": "=",
+                "var": "seen",
+                "value": "{{lastmessageid}}"
+              }
+            ]
+          }
+        ],
+        "customscript": [
+          {
+            "comment": "seen",
+            "in": "Row (\\d+)",
+            "out": "Row $1 of {{getvar::seen}}",
+            "type": "editprocess",
+            "flag": "g",
+            "ableFlag": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "continue",
+      "rows": 50,
+      "mode": "continue"
+    },
+    {
+      "id": "automatic-continue",
+      "rows": 51,
+      "auto": true,
+      "replies": [
+        "The boat drifted",
+        " across the river."
+      ]
+    }
+  ]
+}
