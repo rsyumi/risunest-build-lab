@@ -7,17 +7,17 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
     !evaluation.module_lua.as_slice().is_empty() || super::lua_admission::has_output_listener(&snapshot.history.character)
 }
 
-fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation)
+fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.module_lua.as_slice(),
-        snapshot.mode.is_ordinary())
+        snapshot.mode.is_ordinary(), needs_live_display(snapshot, streaming))
 }
 
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     if evaluation.module_start && !snapshot.mode.is_ordinary() { return Err(unsupported("modules")); }
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
-    admit_module_output(snapshot, evaluation)?;
+    admit_module_output(snapshot, evaluation, streaming)?;
     super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice())
 }
@@ -53,11 +53,11 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
             super::lua_admission::screen_history(&snapshot.history)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
-        admit_module_output(snapshot, &evaluation)?;
+        admit_module_output(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
@@ -96,13 +96,18 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
         }
         if !cache { return Err(StageError::Unsupported("regex.dynamicAssets".into())); }
     }
+    // A reachable v2Tokenize already validated the same local counter against the refreshed settings.
+    if lua.tokens && evaluation.output_tokens.is_none() {
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::default())?;
+        lua_counter(snapshot, &budget).map_err(output_script_error)?;
+    }
     Ok(())
 }
 
 fn output_script_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
-        PreparationError::Invalid(name) | PreparationError::Tokenizer(name) => StageError::Invalid(Cow::Owned(name)),
+        PreparationError::Invalid(name) => StageError::Invalid(Cow::Owned(name)),
         _ => invalid("output-scripts"),
     }
 }
@@ -150,6 +155,12 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         Ok(requirements)
     };
     let (trigger_page, tokenize, fields) = run().map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    // The Google result count runs after output triggers. It cannot resume a trigger waiting for a count.
+    if tokenize && profile::google_count(snapshot, db, budget)?.is_some() {
+        // On reload the missing local counter must not discard a paid reply.
+        let reason = if matches!(scope, OutputScope::Response) { "tokenizer" } else { "triggers" };
+        return Err(unsupported(reason));
+    }
     if matches!(scope, OutputScope::EditOnly) { return Ok((trigger_page, tokenize, Vec::new())); }
     let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara)))?;
     if let Some(reserved) = &snapshot.record_units {

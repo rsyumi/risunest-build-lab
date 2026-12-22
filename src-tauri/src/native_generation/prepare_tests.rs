@@ -134,6 +134,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
             "outputVar":"parts","indent":0}
     ]});
     vec![
+        (json!({"preset":{"aiModel":"xcustom:::missing"}}), "model"),
+        (json!({"preset":{"aiModel":"xcustom:::other"},"root":{"customModels":[{"id":"xcustom:::other","format":17}]}}), "model"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
@@ -149,8 +151,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
-        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"hf:::synthetic/page-model"}}}), "model"),
-        (json!({"preset":{"fallbackModels":{"model":["hf:::synthetic/page-model"]}}}), "model"),
+        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
+        (json!({"preset":{"fallbackModels":{"model":["unwired-target"]}}}), "model"),
         (json!({"root":{"banCharacterset":["NotAScript"]}}), "banCharacterset"),
 
     ]
@@ -164,7 +166,7 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
 // Refusals the admission makes from the stored records, with the refusal name.
 fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"preset":{"fallbackModels":{"model":["","hf:::synthetic/page-model"]}}}), "model"),
+        (json!({"preset":{"fallbackModels":{"model":["","unwired-target"]}}}), "model"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
     ]
 }
@@ -282,7 +284,7 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     assert_eq!(prepared.max_context.as_u64(), Some(4000));
     assert_eq!(prepared.messages[0].content, "Synthetic main.");
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
-    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["hf:::synthetic/page-model"]}});
+    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["active-protected-fallback"]}});
     assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("model".into()));
 }
 
@@ -475,12 +477,12 @@ fn response_features_decline_before_the_reservation() {
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
-        (json!({"root":{"subModel":"hf:::synthetic/page-model"},
+        (json!({"root":{"subModel":"xcustom:::missing"},
             "character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}), "model"),
         (json!({"host":legacy,"root":{"sdProvider":"webui","subModel":"ollama-hosted"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
         (json!({"host":merge(&image_host, &json!({"pageCalls":false})),"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
-        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"hf:::synthetic/page-model"},
+        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"xcustom:::missing"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "model"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -1200,7 +1202,7 @@ fn assert_claude_model_availability(data: &Value) {
         with_generation_assets(assets, || {
             let (_directory, mut store, intent) = stored(data);
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            let expected = PreparationError::Tokenizer("tokenizerModel".into());
+            let expected = PreparationError::Unsupported("tokenizerModel".into());
             assert_eq!(admitted(&snapshot), Err(expected.clone()));
             assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected));
             assert!(service::active_generations(&store).unwrap().is_empty());
@@ -1218,6 +1220,7 @@ fn assert_claude_model_availability(data: &Value) {
 fn buffered_openai_refuses_unserved_settings_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
+        ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
         ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
     ];
     for (field, case) in cases {
@@ -1238,6 +1241,12 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
         assert_eq!(store.read_root(None).unwrap().value["statics"], root["statics"], "{field}");
     }
+
+    let mut card = database(&json!({"root":{"aiModel":"reverse_proxy"}, "preset":{"aiModel":null}}));
+    card["botPresets"][0].as_object_mut().unwrap().remove("aiModel");
+    let (_directory, mut store, intent) = stored(&card);
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "model"));
 }
 
 #[test]
@@ -1246,6 +1255,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
     for (model, settings, field) in [
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
         ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
+        ("gpt-unregistered-response-api", json!({}), "model"),
     ] {
         let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
         let (_directory, mut store, intent) = stored(&card);
@@ -1368,11 +1378,31 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
         patch
     };
+    for (model, patch, field) in [
+        // The Custom API in the Gemini format falls under the same static declines.
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
+        // The count API prints the stored key into its URL.
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
+        ("gemini-unregistered-flash", json!({}), "model"),
+        ("gemini-2.5-flash-image-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[1]}}), "model"),
+        ("gemini-flash-latest-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[3]}}), "model"),
+    ] {
+        let mut card = database(&patch);
+        if card["google"].is_null() { card["google"] = json!({"accessToken":"synthetic"}); }
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{model}: {field}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
     // Output triggers count with the main model even when another model receives the request.
-    for (base, target, use_api) in [
-        ("gemini-flash-latest", "ollama-hosted", true),
-        ("gemini-flash-latest", "ollama-hosted", false),
-        ("ollama-hosted", "gemini-flash-latest", true),
+    for (base, target, use_api, remote) in [
+        ("gemini-flash-latest", "ollama-hosted", true, true),
+        ("gemini-flash-latest", "ollama-hosted", false, false),
+        ("ollama-hosted", "gemini-flash-latest", true, false),
     ] {
         let card = database(&json!({
             "root":{"google":{"accessToken":"synthetic"},"googleClaudeTokenizing":use_api},
@@ -1384,7 +1414,14 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         let (_directory, mut store, intent) = stored(&card);
         let preview = store.generation_preview_snapshot(&intent, true);
         let reserved = service::reserve_ollama(&mut store, &intent);
-        assert!(preview.is_ok() && reserved.is_ok(), "{base} to {target}");
+        if remote {
+            assert!(matches!(preview, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+            assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        } else {
+            assert!(preview.is_ok() && reserved.is_ok(), "{base} to {target}");
+        }
     }
     let image = "gemini-2.5-flash-image";
     let text = "gemini-flash-lite-latest";
@@ -1580,7 +1617,9 @@ fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
 
     let cases = [
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":17}})),
         ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
     ];
     for (name, patch) in cases {
@@ -2078,7 +2117,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
     assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["subModel"] = json!("hf:::synthetic/page-model");
+    snapshot.root["subModel"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -2086,7 +2125,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("hf:::synthetic/page-model");
+    snapshot.preset["seperateModels"]["memory"] = json!("unsupported-summary");
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
     assert_eq!(admitted(&snapshot), refuse("memory-model"));
@@ -2174,7 +2213,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks are checked whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.preset["subModel"] = json!("hf:::synthetic/page-model");
+            snapshot.preset["subModel"] = json!("unsupported-summary");
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
             assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
@@ -3248,7 +3287,7 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let ordinary = prepare_ollama_owned(&snapshot);
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
-    refused.preset["aiModel"] = json!("hf:::synthetic/page-model");
+    refused.preset["aiModel"] = json!("unsupported-model");
     let attempt = prepare_ollama_owned(&refused);
     assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("model".into()));
     assert!(attempt.variables.assignments.is_empty());
@@ -3795,6 +3834,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"trigger":[{"type":"input","effect":[
             {"type":"v2SetVar","var":"late","value":"bad","operator":"="},{"type":"triggercode","code":"synthetic"}]}]}), "modules"),
         (json!({"trigger":[unsupported_output_cut()]}), "triggers"),
+        (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
         (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"}]}]}),
             "lua-output"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) setFullChat(id, {}) end"}]}]}),

@@ -32,9 +32,10 @@ pub(super) fn active_triggers(value: &Value, block_output: bool) -> bool {
     })
 }
 
-pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool) -> Result<(), PreparationError> {
+pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>, uses_body_interceptors: bool, live_display: bool) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
         Some(report) if !report.settled => Err(unsupported("plugins.starting")),
+        Some(report) if live_display && report.edit_display != 0 => Err(unsupported("plugins.editDisplay")),
         Some(report) if uses_body_interceptors && report.body_intercepters != 0 => Err(unsupported("plugins")),
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(unsupported("plugins")),
@@ -68,12 +69,26 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
             profile::send_targets(issued)?;
             profile::send_targets(snapshot)?;
         }
+        for send in std::iter::once(snapshot).chain(issued) {
+            // A separate request target can use a different provider from the base tokenizer.
+            if let Some(base) = send.preset["aiModel"].as_str().filter(|id| profile::is_plugin_model(id)) {
+                if !send.host.as_ref().and_then(HostCapture::provider)
+                    .is_some_and(|provider| provider.matches_model(base, &send.preset, &send.root)) {
+                    return Err(unsupported("tokenizer"));
+                }
+            }
+        }
         // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
         if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
             return Err(unsupported("autoContinue.reroll"));
         }
     }
     Ok(())
+}
+
+pub(super) fn needs_live_display(snapshot: &PreparationSnapshot, streaming: bool) -> bool {
+    streaming && !snapshot.streaming_display_deferred()
+        && !snapshot.host.as_ref().is_some_and(|host| host.display_recovery)
 }
 
 #[derive(Clone, Copy)]
@@ -87,6 +102,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());
+    let live_display = needs_live_display(snapshot, streaming);
     let scripts = edit_process_scripts(snapshot, db)?;
     let block_output = streaming && matches!(stage, AdmissionStage::Preview);
     if active_triggers(&chara["triggerscript"], block_output) { return Err(unsupported("triggers")); }
@@ -94,12 +110,13 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::lua_admission::screen_output(chara, streaming)?;
     super::lua_admission::screen_history(&snapshot.history)?;
     let interceptors = targets.iter().any(|target| target.profile.uses_body_interceptors());
-    plugin_participation(db, snapshot.host.as_ref(), interceptors)?;
+    plugin_participation(db, snapshot.host.as_ref(), interceptors, live_display)?;
+    if live_display { super::lua_admission::screen_live_display(chara)?; }
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
     if matches!(stage, AdmissionStage::Preview)
-        && targets.iter().any(|target| target.uses_responses(snapshot)) {
+        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
         super::tool_entries::admit_model_tools(db)?;
     }
     let banned = BannedScripts::compile(db)?;
@@ -189,7 +206,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
     let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
     names(snapshot, &db, &budget)?;
-    let (output_page, _, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    let (output_page, tokenize, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     // Prompt and Body previews have no response to rewrite.
     let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
         && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
@@ -199,6 +216,7 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
     if preview && lua.request { return Err(unsupported("lua-host:request")); }
     let local_lua = admit_lua_hosts(snapshot, &db, &lua, page_calls(snapshot))
         .map_err(|error| preparation_error(error, &TokenizerFailure::default()))?;
+    if lua.tokens || tokenize { profile::script_tokenizer_provider(snapshot)?; }
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, preview, &budget)?;

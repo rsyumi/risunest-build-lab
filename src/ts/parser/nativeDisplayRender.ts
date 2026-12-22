@@ -327,7 +327,7 @@ async function renderCommand<T>(command: string, args: Record<string, unknown>, 
 let zone: { year: number, name: string, offsets: ReturnType<typeof displayTimeZone> } | undefined
 
 function pluginModelInfo(model?: LLMModel) {
-    if (!model) return
+    if (!model?.id.startsWith('pluginmodel:::')) return
     const { id, name, shortName, internalID, format, provider, tokenizer, flags } = model
     return { id, name, shortName, internalID, format, provider, tokenizer, flags }
 }
@@ -531,12 +531,6 @@ async function renderOnce(
     const firstSlot = host.registry.nextSlot
     let scripted: { firstParsed: string, data: string } | null = null
     let session: number | null = null
-    // Ends a pass that is still running, also while a listener holds it.
-    const cancel = () => {
-        if (session !== null) cancelSession(session)
-        session = null
-    }
-    host.signal?.addEventListener('abort', cancel, { once: true })
     const declined = (reason: string): NativeDisplayResult => ({ kind: 'declined', reason, scripted })
     const call = async (command: string, args: Record<string, unknown>): Promise<Response | null> => {
         const response = await renderCommand<Response>(command, args, host.signal).catch(() => null)
@@ -651,7 +645,6 @@ async function renderOnce(
             response = await call('render_display_resume', { session, reply })
         }
     } finally {
-        host.signal?.removeEventListener('abort', cancel)
-        cancel()
+        if (session !== null) cancelSession(session)
     }
 }

@@ -29,8 +29,6 @@ mod emotion;
 
 #[path = "plugin_provider_tests.rs"]
 mod plugin_provider;
-#[path = "live_display_tests.rs"]
-mod live_display;
 
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
@@ -1241,7 +1239,7 @@ async fn preset_chain_uses_applied_profile_for_preview_and_send() {
         presets[1]["name"] = json!("Chosen");
         presets[1]["mainPrompt"] = json!("Chosen main.");
         // Only one of the two profiles can send. Resolving against the GUI selection reverses both outcomes.
-        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("hf:::synthetic/page-model");
+        presets[if supported { 0 } else { 1 }]["aiModel"] = json!("xcustom:::missing");
         let catalog = presets.iter().map(|preset| json!({"id":preset["id"],"name":preset["name"]})).collect::<Vec<_>>();
         let choice = commands::native_generation_preset_chain(root["presetChain"].as_str().unwrap().into(),
             serde_json::from_value(json!(catalog)).unwrap()).await.unwrap();
@@ -1329,19 +1327,18 @@ async fn custom_api_command_uses_the_bound_numeric_format_and_persists_the_reply
         preset["forceReplaceUrl"] = json!(format!("{}/fixture", server.origin));
         let harness = setup_database(root, preset, character.clone());
         let before = harness.messages().len();
+        let revision = harness.revision();
         let reservation = harness.reservation().await;
         assert_eq!(server.requests(), 0, "{format}");
-        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{format} did not reserve: {reservation:?}") };
-        let _ = harness.execute(&ticket).await;
-        let status = harness.settled(&ticket).await;
         if format != 2 {
-            // No provider takes a format that the setting does not offer.
-            let failure = status.failure.as_ref().unwrap();
-            assert_eq!((status.phase, &failure.category[..], failure.field.as_deref()), (Phase::Failed, "decode", Some("unknown-model")), "{format}");
-            assert_eq!(server.requests(), 0, "{format}");
-            assert_eq!(harness.messages().len(), before, "{format}");
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "model".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(harness.revision(), revision);
             continue;
         }
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("numeric Anthropic format did not reserve: {reservation:?}") };
+        let _ = harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
         assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
         let messages = harness.messages();
         assert_eq!(messages.len(), before + 1);
@@ -2305,24 +2302,34 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn display_listeners_leave_an_ordinary_send_native() {
+async fn only_live_display_callbacks_decline_an_ordinary_stream() {
     let body = reply(json!("Synthetic stream reply.")) + "\n";
-    for (streaming, deferred, code) in [
-        (true, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, false, "editDisplayFuncs[1] = function(id, value) return value end"),
-        (true, false, "listenEdit('editInput', function(id, value) return value end)"),
-        (false, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, true, "listenEdit('editDisplay', function(id, value) return value end)"),
+    for (streaming, deferred, recovered, plugin, lua, refusal) in [
+        (true, false, false, 1, None, Some("plugins.editDisplay")),
+        (true, false, false, 0, Some("listenEdit('editDisplay', function(id, value) return value end)"), Some("lua-display")),
+        (true, false, false, 0, Some("editDisplayFuncs[1] = function(id, value) return value end"), Some("lua-display")),
+        (true, false, false, 0, Some("listenEdit('editInput', function(id, value) return value end)"), None),
+        (false, false, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, false, true, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, true, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
     ] {
         let server = serve("200 OK", &body, true).await;
-        let character = json!({"triggerscript":[
+        let character = lua.map_or_else(|| json!({}), |code| json!({"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
-        ]});
+        ]}));
         let harness = setup_character(&server.origin, json!({"useStreaming":streaming,"streamingDeferDisplayProcessing":deferred}), None, character);
+        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"displayRecovery":recovered,
+            "plugins":{"settled":true,"editProcess":0,"editOutput":0,"editDisplay":plugin,"replacerBeforeRequest":0,
+                "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
         let revision = harness.revision();
-        let reserved = harness.reservation_with_host(page_host(false)).await;
+        let reserved = harness.reservation_with_host(host).await;
         assert_eq!(harness.revision(), revision);
         assert_eq!(server.requests(), 0);
+        if let Some(unsupported) = refusal {
+            assert_eq!(reserved, Reservation::Unsupported { unsupported: unsupported.into() });
+            assert!(harness.active().await.is_empty());
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reserved else { panic!("expected reservation: {reserved:?}"); };
         if !deferred {
             commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
@@ -2355,7 +2362,7 @@ async fn display_listeners_leave_an_ordinary_send_native() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_module_display_leaves_the_stored_reply() {
+async fn selected_module_display_runs_only_on_stored_rows() {
     use crate::render_display_regex::tests::{on_stack, stored_module_display};
     use Delivery::*;
     #[derive(Clone, Copy, Debug)]
@@ -2379,8 +2386,15 @@ async fn selected_module_display_leaves_the_stored_reply() {
         let harness = setup(&server.origin, root, continuing.then(|| capture["messages"].clone()));
         let mut request = harness.reserve_request();
         request["host"] = page_host(false);
+        request["host"]["displayRecovery"] = json!(recovery);
         if continuing { request["intent"] = json!({"kind":"continue"}); }
         let reservation = harness.reserve_request_value(request).await.unwrap();
+        if matches!(delivery, Live) {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "lua-display".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{delivery:?}: {reservation:?}"); };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
@@ -3291,7 +3305,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     let listener = json!({"id":"module","trigger":[{"type":"start","effect":[
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
     for (settings, host, reason) in [
-        (json!({"subModel":"hf:::synthetic/page-model"}), page_host(false), "model"),
+        (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
         (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
         (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
@@ -3302,7 +3316,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert_eq!(harness.revision(), revision);
     }
     card["lowLevelAccess"] = json!(false);
-    let harness = setup_character(&server.origin, json!({"subModel":"hf:::synthetic/page-model"}), None, card);
+    let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
 }
 

@@ -147,7 +147,7 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
             "seperateModels":{"model":"ollama-hosted"}}}));
     let (_directory, mut store, mut intent) = stored(&card);
     // A custom plugin tokenizer without a callback counts the whole reply as one token.
-    let provider = PluginProvider { name: "fixture".into(), registered: true,
+    let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false,
         tokenizer: Some("custom".into()), model: None };
     let mut host = HostCapture::new(Vec::new(), 0);
     host.plugins = Some(PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
@@ -891,10 +891,6 @@ impl Response {
                     });
                     image_failed = image && matches!(next, Err(StageError::Host(_)));
                     next
-                }
-                HostRequest::Http(request) if trigger => {
-                    let count = |cancel| super::output_count::answer_trigger(request, self.lua_transport, cancel, #[cfg(test)] self.count_origin.clone());
-                    hosts.ok_or(StageError::Cancelled).and_then(|(_, cancel)| count(cancel)).and_then(|reply| stage.resume(reply, budget))
                 }
                 // RepeatBackSource is handled by the stage itself.
                 request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),

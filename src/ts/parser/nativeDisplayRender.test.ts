@@ -160,26 +160,6 @@ it('stops at an abort between requests and drops the session', async () => {
     expect(calls.map(([command]) => command)).toEqual(['render_display_start', 'render_display_cancel'])
 })
 
-it('ends a pass at an abort while a listener still runs in it', async () => {
-    const controller = new AbortController()
-    let answer!: (response: unknown) => void
-    const calls = serve([step({ kind: 'scripts', text: 'first' }), new Promise(resolve => { answer = resolve })])
-    const rendered = renderDisplayNatively({ ...request, context: row(openHistory([saved], null, 'ordered').source) }, host({
-        signal: controller.signal,
-        scripts: async (_text, run) => {
-            await run!({ live: true, scripts: { regexExcluded: false, displayRecovery: false, pluginEditDisplay: 0 },
-                commit() {}, avatar: async () => '', plugin: async text => ({ text, variables: [] }) })
-            return ''
-        },
-    }))
-    await vi.waitFor(() => expect(calls.map(([command]) => command)).toEqual(['render_display_start', 'render_display_resume']))
-    controller.abort()
-    expect(calls.at(-1)).toEqual(['render_display_cancel', { session: 7 }])
-    answer({ failed: 'cancelled' })
-    await expect(rendered).rejects.toMatchObject({ name: 'AbortError' })
-    expect(calls).toHaveLength(3)
-})
-
 it('declines when the slots are not the ones the registry hands out, and registers none of them', async () => {
     const registry = new DeferredInlayMarkerRegistry()
     serve([

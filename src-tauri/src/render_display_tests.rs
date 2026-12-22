@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 
 #[path = "render_display_listeners_tests.rs"]
 mod listeners;
-pub(crate) use listeners::DeliveredPage;
 
 fn request(text: Value, mode: &str) -> RenderDisplayRequest {
     request_with_character(text, mode, Value::Null)

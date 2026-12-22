@@ -23,7 +23,7 @@ fn setup_plugin_card(streaming: bool, overrides: Value, mut data: Value) -> (Har
     let harness = setup_database(data["root"].take(), data["preset"].take(), data["character"].take());
     let host = json!({"timeZone":{"transitions":[[0, 0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
         "plugins":{"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":1,
-            "chatOutput":0,"bodyIntercepters":0,"provider":{"name":"fixture","registered":true,
+            "chatOutput":0,"bodyIntercepters":0,"provider":{"name":"fixture","registered":true,"tokenizerFunction":false,
                 "model":{"id":model,"name":"Fixture","shortName":"Fixture","fullName":"Fixture","internalID":model,
                     "provider":4,"format":12,"flags":[6],"parameters":["temperature"],"tokenizer":0}}}});
     (harness, host)
@@ -700,7 +700,10 @@ async fn plugin_provider_continues_the_user_row_without_retrying_an_implicit_str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn plugin_provider_checks_both_modes_and_reports_parameter_failure_without_dispatching_a_callback() {
-    let (harness, host) = setup_plugin(false, json!({"seperateParametersEnabled":true,"seperateParameters":{}}));
+    let (harness, mut host) = setup_plugin(false, json!({"seperateParametersEnabled":true,"seperateParameters":{}}));
+    host["plugins"]["editDisplay"] = json!(1);
+    assert_eq!(harness.reservation_with_host(host.clone()).await, Reservation::Unsupported { unsupported:"plugins.editDisplay".into() });
+    host["plugins"]["editDisplay"] = json!(0);
     let ticket = reserve(&harness, host).await;
     let execute = spawn_execute(&harness, &ticket);
     let reply = commands::host_exchange(harness.handle(), ticket.clone(), uuid::Uuid::new_v4().to_string(), true, None, None, Some(25_000)).await.unwrap();

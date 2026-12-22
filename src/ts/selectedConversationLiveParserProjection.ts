@@ -182,120 +182,103 @@ export async function prepareNativeSources(
 export function createSelectedConversationLiveParserProjectionResolver(
     dependencies: SelectedConversationLiveParserProjectionDependencies,
 ): LiveChatParserProjectionResolver {
-    async function prepareTransientTail(
-        target: SelectedConversationTarget,
-        { message, storedTotalMessages, replaceTail, signal, onStale }: LiveChatParserTransientTailRequest,
-    ): Promise<BoundedLiveChatParserProjection> {
-        const current = captureExactCurrent(dependencies, target)
-        const source = dependencies.runtime.getActiveConversationViewportSource?.()
-        const snapshot = source?.snapshot()
-        const totalMessages = replaceTail ? storedTotalMessages : storedTotalMessages + 1
-        const chatID = totalMessages - 1
-        const storedTail = (latest: typeof snapshot) => {
-            const tail = latest ? latest.rowAt(chatID)?.message : current.conversation.message[chatID]
-            if (!message.chatId || tail?.chatId !== message.chatId) throw new ChatParserHistoryProjectionStaleError()
-            return tail
-        }
-        const projectedMessage = replaceTail ? { ...storedTail(snapshot), data: message.data } : { ...message }
-        const historyDependencies = new CbsHistoryDependencies()
-        const checkCurrent = () => {
-            signal.throwIfAborted()
-            const latest = source?.snapshot()
-            if (replaceTail) storedTail(latest)
-            if (
-                (latest?.totalMessages ?? current.conversation.message.length) !== storedTotalMessages ||
-                dependencies.runtime.getActiveConversationViewportSource?.() !== source ||
-                latest?.version !== snapshot?.version ||
-                (latest && hasCbsHistoryChanges(latest, snapshot?.historyVersion, historyDependencies))
-            ) throw new ChatParserHistoryProjectionStaleError()
-            captureExactCurrent(dependencies, target)
-        }
-        const windowReader = source?.captureProjectedReader?.(dependencies.runtime.store) ?? dependencies.runtime.store
-        const reader: CbsHistoryReader = {
-            revision: target.storeRevision,
-            readResidentMessage: (index) => index === chatID ? projectedMessage
-                : snapshot ? snapshot.rowAt(index)?.message : current.conversation.message[index],
-            readConversationWindow: async (query) => {
-                const result = await windowReader.readConversationWindow(query)
-                return result ? { ...result, value: { ...result.value, totalMessages,
-                    hasMoreAfter: result.value.endIndex < totalMessages } } : null
-            },
-        }
-        const parserIndirections = dependencies.parserIndirections?.(current)
-        const unsafeDependencies = dependencies.unsafeDependencies(current)
-        const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
-        const native = routesDisplayNatively('')
-        const needed = planChatParserHistory({
-            source: [projectedMessage, dependencies.parserSource(current)],
-            indirections: parserIndirections,
-            unsafeDependencies,
-        })
-        const plan = native ? { ...needed, requiresFullHistory: false } : needed
-        const prepare = (plan: ReturnType<typeof planChatParserHistory>, index: number) => prepareCbsHistory({
-            dependencies: historyDependencies,
-            characterId: target.characterId,
-            conversationId: target.conversationId,
-            totalMessages,
-            chatID: index,
-            plan,
-            reader,
-            signal,
-            assertCurrent: checkCurrent,
-        })
-        checkCurrent()
-        context.transientReply = true
-        const history = await prepare(plan, chatID)
-        checkCurrent()
-        const historyOffset = plan.requiresFullHistory ? 0 : chatID
-        const messages = plan.requiresFullHistory ? [...history.all().slice(0, -1), projectedMessage] : [projectedMessage]
-        const parser = context.parserContext
-        const character = parser.character
-        character.chats[character.chatPage].message = messages
-        parser.database.characters[parser.selectedCharID] = character
-        parser.historyOffset = historyOffset
-        parser.historyAccess = history
-        parser.prepareHistory = async (value, index, complete) => {
-            try {
-                return await prepare(planChatParserHistory({
-                    source: value,
-                    indirections: parserIndirections,
-                    unsafeDependencies: complete ? ['regex-reparse'] : [],
-                }), index)
-            } catch (error) {
-                if (!signal.aborted && error instanceof ChatParserHistoryProjectionStaleError) queueMicrotask(onStale)
-                throw error
-            }
-        }
-        const projection: BoundedLiveChatParserProjection = {
-            kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
-            revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID - historyOffset,
-            historyOffset, messages, context,
-        }
-        if (!native) return projection
-        // Listeners run on each text of the reply, and what they write to the chat variables stays.
-        const listens = unsafeDependencies.some((dependency) => dependency === 'lua' || dependency === 'plugin-v2')
-        parser.displayHistory = openDisplayHistory(dependencies.runtime, target.characterId, target.conversationId, {
-            pass: listens ? 'ordered' : 'detached', dependencies: historyDependencies, snapshot: () => source?.snapshot(), onStale,
-        })
-        const prepared = await prepareNativeSources(projection, undefined, signal)
-        checkCurrent()
-        return prepared
-    }
-
     return {
-        async resolveTransientTail(input) {
-            for (;;) {
-                input.signal.throwIfAborted()
-                const target = dependencies.runtime.captureSelectedConversationTarget()
-                if (!target) throw new ChatParserHistoryProjectionStaleError()
-                const revisionAdvanced = captureRevisionAdvance(dependencies.runtime, target)
+        async resolveTransientTail({ message, storedTotalMessages, replaceTail, signal, onStale }) {
+            signal.throwIfAborted()
+            const target = dependencies.runtime.captureSelectedConversationTarget()
+            if (!target) throw new ChatParserHistoryProjectionStaleError()
+            const current = captureExactCurrent(dependencies, target)
+            const source = dependencies.runtime.getActiveConversationViewportSource?.()
+            const snapshot = source?.snapshot()
+            const totalMessages = replaceTail ? storedTotalMessages : storedTotalMessages + 1
+            const chatID = totalMessages - 1
+            const storedTail = (latest: typeof snapshot) => {
+                const tail = latest ? latest.rowAt(chatID)?.message : current.conversation.message[chatID]
+                if (!message.chatId || tail?.chatId !== message.chatId) throw new ChatParserHistoryProjectionStaleError()
+                return tail
+            }
+            const projectedMessage = replaceTail ? { ...storedTail(snapshot), data: message.data } : { ...message }
+            const historyDependencies = new CbsHistoryDependencies()
+            const checkCurrent = () => {
+                signal.throwIfAborted()
+                const latest = source?.snapshot()
+                if (replaceTail) storedTail(latest)
+                if (
+                    (latest?.totalMessages ?? current.conversation.message.length) !== storedTotalMessages ||
+                    dependencies.runtime.getActiveConversationViewportSource?.() !== source ||
+                    latest?.version !== snapshot?.version ||
+                    (latest && hasCbsHistoryChanges(latest, snapshot?.historyVersion, historyDependencies))
+                ) throw new ChatParserHistoryProjectionStaleError()
+                captureExactCurrent(dependencies, target)
+            }
+            const windowReader = source?.captureProjectedReader?.(dependencies.runtime.store) ?? dependencies.runtime.store
+            const reader: CbsHistoryReader = {
+                revision: target.storeRevision,
+                readResidentMessage: (index) => index === chatID ? projectedMessage
+                    : snapshot ? snapshot.rowAt(index)?.message : current.conversation.message[index],
+                readConversationWindow: async (query) => {
+                    const result = await windowReader.readConversationWindow(query)
+                    return result ? { ...result, value: { ...result.value, totalMessages,
+                        hasMoreAfter: result.value.endIndex < totalMessages } } : null
+                },
+            }
+            const parserIndirections = dependencies.parserIndirections?.(current)
+            const unsafeDependencies = dependencies.unsafeDependencies(current)
+            const context = forkChatParserContext(dependencies.createBoundedContextSeed(current))
+            const native = routesDisplayNatively('')
+            const needed = planChatParserHistory({
+                source: [projectedMessage, dependencies.parserSource(current)],
+                indirections: parserIndirections,
+                unsafeDependencies,
+            })
+            const plan = native ? { ...needed, requiresFullHistory: false } : needed
+            const prepare = (plan: ReturnType<typeof planChatParserHistory>, index: number) => prepareCbsHistory({
+                dependencies: historyDependencies,
+                characterId: target.characterId,
+                conversationId: target.conversationId,
+                totalMessages,
+                chatID: index,
+                plan,
+                reader,
+                signal,
+                assertCurrent: checkCurrent,
+            })
+            checkCurrent()
+            context.transientReply = true
+            const history = await prepare(plan, chatID)
+            checkCurrent()
+            const historyOffset = plan.requiresFullHistory ? 0 : chatID
+            const messages = plan.requiresFullHistory ? [...history.all().slice(0, -1), projectedMessage] : [projectedMessage]
+            const parser = context.parserContext
+            const character = parser.character
+            character.chats[character.chatPage].message = messages
+            parser.database.characters[parser.selectedCharID] = character
+            parser.historyOffset = historyOffset
+            parser.historyAccess = history
+            parser.prepareHistory = async (value, index, complete) => {
                 try {
-                    return await prepareTransientTail(target, input)
+                    return await prepare(planChatParserHistory({
+                        source: value,
+                        indirections: parserIndirections,
+                        unsafeDependencies: complete ? ['regex-reparse'] : [],
+                    }), index)
                 } catch (error) {
-                    // A save during the preparation, such as one of the chat variables, must not leave this text out.
-                    if (!(error instanceof ChatParserHistoryProjectionStaleError) || !revisionAdvanced()) throw error
+                    if (!signal.aborted && error instanceof ChatParserHistoryProjectionStaleError) queueMicrotask(onStale)
+                    throw error
                 }
             }
+            const projection: BoundedLiveChatParserProjection = {
+                kind: 'bounded', characterId: target.characterId, conversationId: target.conversationId,
+                revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID - historyOffset,
+                historyOffset, messages, context,
+            }
+            if (!native) return projection
+            parser.displayHistory = openDisplayHistory(dependencies.runtime, target.characterId, target.conversationId, {
+                pass: 'detached', dependencies: historyDependencies, snapshot: () => source?.snapshot(), onStale,
+            })
+            const prepared = await prepareNativeSources(projection, undefined, signal)
+            checkCurrent()
+            return prepared
         },
         async acquireConversationStart(input) {
             assertConversationStartCurrent(input)

@@ -53,7 +53,7 @@ pub struct TextHost {
     /// `Date.now()`, or the time a caller fixed for several evaluations.
     current_time: f64,
     time_zone: DisplayZone,
-    /// The record of a selected model only the page lists: a plugin's, or one its model registry found.
+    /// The model record of the selected plugin provider, which only the page has.
     plugin_model: Option<serde_json::Value>,
     trigger_id: Option<WireText>,
 }
@@ -178,4 +178,4 @@ pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Resul
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
