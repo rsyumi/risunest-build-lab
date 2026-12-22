@@ -4,7 +4,7 @@ use super::{
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::{HostCall, HostPort},
-    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    inputs::{array, budget_error, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
     ollama_decode::Cancellation,
@@ -55,11 +55,13 @@ use std::{
 use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
 
 mod resolve;
+mod view;
 mod screen;
 mod run;
 mod standalone;
 
 pub(super) use resolve::*;
+pub(super) use view::*;
 pub(super) use screen::*;
 pub(super) use run::*;
 pub(crate) use standalone::*;

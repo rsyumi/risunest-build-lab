@@ -93,7 +93,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
 }
 
 // The request bodies keep JavaScript numbers as f64, so fixture integers compare in that form.
-pub(crate) fn numbers_as_f64(value: &Json) -> Json {
+fn numbers_as_f64(value: &Json) -> Json {
     match value {
         Json::Number(number) => serde_json::Number::from_f64(number.as_f64().unwrap()).map_or(Json::Null, Json::Number),
         Json::Array(values) => values.iter().map(numbers_as_f64).collect(),
@@ -441,7 +441,7 @@ fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
     let image = json!({"type":"image","base64":"data:image/png;base64,AAAA"});
     messages[0]["multimodals"] = json!([image, image]);
     let request = page_request("large-image", intent.target.expected_revision, "translate", &messages, &json!({"noMultiGen":true}));
-    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"requestBudget"})))] {
+    for (max_json_bytes, refusal) in [(56, None), (48, Some(json!({"unsupported":"limit:json-bytes"})))] {
         let limits = risunest_ir::Limits { max_json_bytes, ..super::PREPARATION_LIMITS };
         let budget = Budget::new(limits, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(request.screen_media(&budget).err().map(|error| json!(super::Response::refused(error))), refusal, "{max_json_bytes}");

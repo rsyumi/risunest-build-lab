@@ -22,7 +22,7 @@ import { deferred } from '../storage/saveCoordinator.testSupport'
 import { projectCompleteScalableWorkingSet } from '../storage/workingSetCatalog'
 import { processMultiCommand } from './command'
 import { reserveGeneration } from './generationState'
-import { runChatInteraction, runInputInteraction, type NativeInteractionReply } from './nativeInteraction'
+import { runChatInteraction, type NativeInteractionReply } from './nativeInteraction'
 
 // Module-level effects read the database, so they start once the store graph is initialized.
 vi.hoisted(() => vi.useFakeTimers({ toFake: ['queueMicrotask'] }))
@@ -305,25 +305,6 @@ describe('runChatInteraction', () => {
         expect(get(ReloadChatPointer)).toMatchObject({ 1: expect.any(Number) })
     })
     let after = () => {}
-})
-
-describe('runInputInteraction', () => {
-    it('stores what the input scripts wrote, reports a failed listener and returns their text', async () => {
-        const run = native([[{ variables: { $a: '1' } }, { end: { text: 'Edited {{user}}', listenerFailed: true } }], [{ end: {} }]])
-        const reservation = reserveGeneration()!
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Edited {{user}}' })
-        expect(live().scriptstate).toEqual({ $a: '1' })
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: language.risuNest.luaInputError })
-        expect(run.requests[0].step.action).toEqual({ kind: 'input', text: 'Hello' })
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'ended', text: 'Hello' })
-        reservation.release()
-    })
-
-    it('runs nothing in TypeScript when the native engine declines', async () => {
-        native([{ kind: 'declined', name: 'lua-std:collectgarbage' }])
-        await expect(runInputInteraction('Hello')).resolves.toEqual({ kind: 'declined', name: 'lua-std:collectgarbage' })
-        expect(live().scriptstate ?? {}).toEqual({})
-    })
 })
 
 describe('/trigger in the composer', () => {

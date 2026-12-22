@@ -167,7 +167,7 @@ impl CapturedPlan {
         let settings = CapturedSettings::for_target(snapshot, target, records)?;
         let format = if matches!(settings, CapturedSettings::Ollama(_)) {
             let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                .map_err(super::inputs::budget_error)?;
             super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
         } else { None };
         Ok((settings, format))
@@ -526,7 +526,7 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
             hosted_seen = true;
             if index != 0 {
                 let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                    .map_err(super::inputs::budget_error)?;
                 super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
                     .map_err(|_| super::inputs::unsupported("requestBuild"))?;
             }
@@ -1024,14 +1024,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_search = super::lua_admission::interactions(card, Default::default(), &[]).similarity;
-    // A module's output batch or triggers can reach the card's scripts too.
-    let output_search = card_search
+    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
+    // A module's output batch visits the card's first-effect Lua scripts too.
+    let output_search = (card_search && super::lua_admission::has_output_trigger(card))
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
             let low_level = super::inputs::truth(&module["lowLevelAccess"]);
-            low_level && super::inputs::array(&module["trigger"]).iter()
+            (card_search || low_level) && super::inputs::array(&module["trigger"]).iter()
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
-                    && effect["code"].as_str().is_some_and(|source| source.contains("similarity")))
+                    && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
         });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)

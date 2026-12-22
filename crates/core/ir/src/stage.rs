@@ -336,8 +336,6 @@ pub enum PageCall {
     Confirm(Value),
     /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
-    /// `sayTTS(character, text)` of the selected character, answered once the speech started.
-    Speak(Text),
     /// Copy the invocation character's or live persona's avatar to an inlay.
     GetMainImage { persona: bool },
 }

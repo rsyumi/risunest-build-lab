@@ -97,19 +97,6 @@ impl HostCapture {
             || self.has_body_intercepters() || self.has_request_provider()
     }
 
-    /// Whether an emotion or image view can reach a plugin. The image request is resolved only once the page asks for it.
-    pub(in crate::native_generation) fn needs_view_exchange(&self) -> bool {
-        self.has_before_request() || self.has_after_request(false) || self.has_body_intercepters()
-            || self.plugins.as_ref().is_some_and(|report| report.settled && !report.view_providers.is_empty())
-    }
-
-    /// The same capture with the providers of the views in place of the memory summary's.
-    pub(in crate::native_generation) fn for_views(&self) -> Self {
-        let mut host = self.clone();
-        if let Some(report) = &mut host.plugins { report.aux_providers = report.view_providers.clone(); }
-        host
-    }
-
     /// `editoutput` handlers the reply runs: once on a buffered reply, and on a stream for each processed snapshot.
     pub(in crate::native_generation) fn has_edit_output(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_output != 0)
@@ -149,9 +136,6 @@ pub(crate) struct PluginCapture {
     /// Start triggers can choose model or submodel independently of the memory request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) script_providers: Vec<PluginProvider>,
-    /// The emotion and image views and IGP request their own models after the reply.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) view_providers: Vec<PluginProvider>,
 }
 
 /// A legacy `custom` model has no V3 descriptor.

@@ -4355,7 +4355,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' | 'continueReroll' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4370,6 +4370,7 @@ describe('ordinary native Send', () => {
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
         { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'a Continue of an unfinished reroll', reservation: 'invalid:continue-reroll', message: 'continueReroll' },
         { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
     ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
@@ -6799,7 +6800,7 @@ describe('ordinary native Send', () => {
 
     it('stores the auxiliary IGP reply after native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         h.database.igpPrompt = '<|im_start|>user<|im_sep|>Synthetic auxiliary prompt<|im_end|>'
         h.database.subModel = 'ollama-hosted'
         const primary = 'Synthetic primary reply'
@@ -6817,9 +6818,9 @@ describe('ordinary native Send', () => {
         expect(await h.lastStoredMessage()).toMatchObject({ role: 'char', data: primary + auxiliary })
     })
 
-    it('sends on the TypeScript route when native history exceeds the reservation limit', async () => {
+    it('sends on the TypeScript route after a native refusal', async () => {
         const h = await fixture({ messageCount: 2 })
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         const provider = h.stubProvider()
         const end = await import('./generationEnd')
         const { generatingConversations } = await import('../storage/generatingConversationRegistry')
@@ -7554,56 +7555,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
-    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
-        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
-        const name = 'synthetic-view'
-        const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
-        const watcher = deferred<NativeHostExchange>()
-        const answered = deferred<unknown>()
-        const ports: unknown[] = []
-        if (kind === 'replacer') await plugin!.api.addRisuReplacer('beforeRequest', (input: OpenAIChat[]) => [...input, { role: 'user', content: 'added' }])
-        if (kind === 'provider') {
-            plugin!.api.addProvider(name, async () => ({ success: true, content: 'happy' }))
-            h.database.seperateModelsForAxModels = true
-            h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
-        }
-        if (plugin) settlePlugin()
-        h.options.onEmotion = async () => {
-            if (plugin) await answered.promise
-            return { name: 'happy' }
-        }
-        h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
-            if (!emotion) return serve ? { state: 'closed' } : watcher.promise
-            if (!serve) return watcher.promise
-            if (answer) {
-                answered.resolve(JSON.parse(answer.text))
-                return { state: 'closed' }
-            }
-            ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
-            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
-                ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
-                : { kind: 'provider', name, argument: {
-                    prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
-                    presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
-                } }) } }
-        }
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
-            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
-                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
-            expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
-        } finally {
-            answered.resolve(undefined)
-            watcher.resolve({ state: 'closed' })
-            await sending.catch(() => {})
-            await plugin?.unload()
-        }
-    })
-
     it('keeps a complete history edit between a V3 request patch commit and its acknowledgement', async () => {
         const h = await fixture({ messageCount: 3 })
         h.database.useStreaming = false
@@ -8273,7 +8224,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const stale = new SelectedConversationPromotionStaleError()
         const plugin = await loadSendChatPlugin()
         const provider = h.stubProvider()
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         h.options.onReserve = () => {
             h.current.completeLeases.mockImplementationOnce(async () => {
                 if (navigate) h.runtime.fenceNavigation()
@@ -8299,7 +8250,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             preset.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted'] }
         })
         h.current.selected().chats[0].promptPresetId = bound
-        h.options.unsupported = 'historyReadLimit'
+        h.options.unsupported = 'memory'
         const plugin = await loadSendChatPlugin('sendChatWithProvider')
         const provider = h.stubProvider()
         try {

@@ -2,7 +2,6 @@ use super::*;
 use crate::native_generation::host_port::HostExchange;
 use crate::native_generation::ollama_transport_tests::generation::loopback;
 use crate::native_generation::operation::{Owner, Start, Target as GenerationTarget};
-use crate::native_script::input::{input_in, InputHost, InputPhase, InputPlugins, InputReply, InputRequest, Zone};
 use crate::native_script::input_host::{exchange, shared, HostEnd};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde_json::json;
@@ -227,7 +226,6 @@ fn action(value: &Value) -> Action {
         "trigger" | "command" => Action::Trigger { name: text("name").unwrap(), id: text("id") },
         "button" => Action::Button { data: text("data").unwrap() },
         "form" => Action::Form { data: text("data").unwrap(), meta: value["meta"].to_string() },
-        "input" => Action::Input { text: text("text").unwrap() },
         other => panic!("unknown action {other}"),
     }
 }
@@ -243,18 +241,6 @@ fn outcome(end: &End) -> Value {
     if let Some(name) = &end.failed { return json!({ "failed": name }); }
     if let Some(error) = &end.error { return json!({ "error": error }); }
     json!(if end.stopped { "stopped" } else if end.ran { "ran" } else { "nothing" })
-}
-
-/// The rest of a composer send's input stage over the text its scripts left, as the page asks for it.
-fn send_input(store: &mut PersistentStore, text: &str) -> InputReply {
-    let target = target(store);
-    let request = InputRequest { request_id: uuid::Uuid::new_v4().to_string(), character_id: target.character_id, conversation_id: target.conversation_id,
-        expected_revision: store.revision().unwrap(), library_identity: target.library_identity, binding_authority: target.binding_authority,
-        effective_preset_id: "preset-a".into(), text: text.into(), history_window: None, phase: InputPhase::Chained,
-        host: InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 8_640_000_000_000_000 }, cbs: None, regex_excluded: false,
-            plugins: InputPlugins { settled: true, edit_input: 0 } } };
-    input_in(store, &request, OsEntropy, Arc::new(risunest_ir::clock::Fixed(1_765_000_000_123.0)), &mut || uuid::Uuid::new_v4().to_string(),
-        Arc::new(AtomicBool::new(false))).unwrap()
 }
 
 /// The redraws of a run, as the oracle records them.
@@ -358,12 +344,7 @@ async fn every_press_does_what_the_typescript_press_did() {
         let (character_before, before) = read(&lock(&store));
         let (page, action, capture) = page(&store, case);
         let reply = page.press(&action, capture).await;
-        let mut store = lock(&store);
-        if let InteractionReply::Done { end } | InteractionReply::Committed { end: Some(end), .. } = &reply {
-            if let Some(text) = end.text.as_ref().filter(|_| case["during"] != "stop") {
-                assert!(matches!(send_input(&mut store, text), InputReply::Committed { .. }), "{id}");
-            }
-        }
+        let store = lock(&store);
         let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
         let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
@@ -391,11 +372,6 @@ async fn every_press_does_what_the_typescript_press_did() {
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
             "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
         let mut result = result.clone();
-        if id == "input-during-append" {
-            // TypeScript drops the send when another writer changed the conversation meanwhile. The native one goes on.
-            let sent = json!({ "role": "user", "data": "Hello", "time": 1_765_000_000_123_i64, "name": null, "chatId": { "new": true } });
-            result["rows"].as_array_mut().unwrap().push(sent);
-        }
         // V8 words the reason after a pattern, and other engines word it differently.
         let pattern = result["outcome"]["error"].as_str().filter(|error| error.starts_with("Invalid regular expression: "))
             .and_then(|error| error.rsplit_once(": ")).map(|(error, _)| error.to_owned());
@@ -456,26 +432,6 @@ async fn a_new_document_ends_a_run_with_only_what_it_stored_before_the_dialog() 
     let asked = result["events"].as_array().unwrap().iter().find(|event| event["type"] == "input").unwrap();
     assert_eq!(seen(&lock(&store)), asked["stored"]);
     assert_eq!(page.call(InteractionStep::Commit { segment: 2 }).unwrap(), stale("operation"));
-}
-
-/// A listener that fails or runs too long leaves the text to the next one, and the page learns of it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let (case, result) = oracle.find("input-dialogs");
-    let mut database = oracle.database(result);
-    let script = |code: &str| json!({ "comment": "", "type": "start", "conditions": [], "effect": [{ "type": "triggerlua", "code": code }] });
-    database["characters"][0]["triggerscript"] = json!([
-        script("listenEdit('editInput', function(id, text) alertNormal(id, text) error('edit boom') end)"),
-        script("listenEdit('editInput', function(id, text) return text .. ' [next]' end)"),
-    ]);
-    let (_directory, store) = stored_database(database);
-    let (page, _, capture) = page(&store, case);
-    let reply = page.press(&Action::Input { text: "Hello".into() }, capture).await;
-    let end = ended(&reply);
-    assert_eq!((end.text.as_deref(), end.listener_failed, end.timed_out, end.stopped), (Some("Hello [next]"), true, false, false));
-    assert_eq!(json!(*page.events.lock().unwrap()), json!([{ "kind": "dialog", "type": "normal", "msg": "Hello" }]));
 }
 
 /// Answers a case's model requests in order, a null reply as an Ollama error, which `requestChatData` throws.
