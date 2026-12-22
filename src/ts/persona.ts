@@ -1,13 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
-import { withLibraryFileSelection } from './storage/libraryFileOperation'
-import { isTauri, isTauriMobile } from './platform'
-import { MAX_NATIVE_MEDIA_TRANSFER_BYTES, consumeBoundedNativeMediaOutput, invokeWithBoundedNativeMediaInput } from './storage/nativeMediaIpc'
-import { getImageType } from './media/imageType'
-import { MAX_NATIVE_REQUEST_BYTES } from './storage/nativePersistenceValue'
 import { imageAliases } from './media/imageFormats'
-import { saveImage, flushEffectivePersonaEdits, deriveEffectivePersonaMirrors } from "./storage/database.svelte"
-import { fileAccept, selectFileByDom, selectSingleFile, sleep } from "./util"
-import { alertError, alertNormal, alertWait, alertClear } from "./alert"
+import { getDatabase, saveImage, flushEffectivePersonaEdits, deriveEffectivePersonaMirrors } from "./storage/database.svelte"
+import { selectSingleFile, sleep } from "./util"
+import { alertClear, alertError, alertNormal, alertStore } from "./alert"
 import { AppendableBuffer, downloadFile, readImage } from "./globalApi.svelte"
 import { language } from "src/lang"
 import { reencodeImage } from "./process/files/inlays"
@@ -54,124 +48,92 @@ interface PersonaCard {
     note?: string
 }
 
-async function nativePersonaPng(data: Uint8Array, card: PersonaCard | null, defaultIcon = false) {
-    const prefix = card ? new TextEncoder().encode(JSON.stringify(card)) : undefined
-    if (prefix && prefix.length > MAX_NATIVE_REQUEST_BYTES) {
-        throw new RangeError('Persona exceeds the maximum transfer size')
-    }
-    const response = await invokeWithBoundedNativeMediaInput(invoke, {
-        data, prefix, owned: true,
-        directCommand: 'native_media_persona_png',
-        streamedFinishCommand: 'native_media_persona_png_finish',
-        args: { cardBytes: prefix?.length ?? null, defaultIcon },
-    })
-    const output = await consumeBoundedNativeMediaOutput(invoke, response, value => {
-        if (value !== null) throw new TypeError('Invalid native persona response')
-    }, undefined, card ? MAX_NATIVE_MEDIA_TRANSFER_BYTES : MAX_NATIVE_REQUEST_BYTES)
-    if (card && getImageType(output.data) !== 'PNG') throw new TypeError('Invalid native persona PNG')
-    return output.data
-}
-
-async function readNativePersona(image: Uint8Array): Promise<PersonaCard | null> {
-    const bytes = await nativePersonaPng(image, null)
-    const entry = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as PersonaCard | null
-    if (entry !== null && (typeof entry?.name !== 'string' || typeof entry.personaPrompt !== 'string'
-        || (entry.note !== undefined && typeof entry.note !== 'string'))) {
-        throw new TypeError('Invalid native persona data')
-    }
-    return entry
-}
-
-function defaultPersonaIcon() {
-    const canvas = document.createElement('canvas')
-    canvas.width = 256
-    canvas.height = 256
-    const ctx = canvas.getContext('2d')
-    ctx.fillStyle = 'rgb(100, 116, 139)'
-    ctx.fillRect(0, 0, 256, 256)
-    return new Uint8Array(Buffer.from(canvas.toDataURL('image/png').split(',')[1], 'base64'))
-}
-
 export async function exportUserPersona() {
-    const { username: name, personaPrompt, userNote: note, userIcon } = DBState.db
-    if (!name || !personaPrompt) {
+    let db = getDatabase({ snapshot: true })
+    if ((!db.username) || (!db.personaPrompt)) {
         alertError("username or persona prompt is empty")
         return
     }
-    try {
-        const card = { name, personaPrompt, note }
-        const icon = userIcon ? await readImage(userIcon) : null
-        if (userIcon && !icon?.byteLength) throw new Error('Persona image is unavailable')
-        alertWait('Loading... (Writing Exif)')
-        await sleep(10)
 
-        const img = isTauri
-            ? await nativePersonaPng(icon ? await reencodeImage(icon) : new Uint8Array(), card, !userIcon)
-            : await PngChunk.write(await reencodeImage(icon ?? defaultPersonaIcon()), {
-                persona: Buffer.from(JSON.stringify(card)).toString('base64')
-            }) as Uint8Array
-
-        alertWait('Loading... (Writing)')
-        await sleep(10)
-        const saved = await downloadFile(`${name.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.png`, img)
-        if (saved) alertNormal(language.successExport)
-        else alertClear()
-    } catch (error) {
-        alertError(error)
+    let img: Uint8Array
+    if (!db.userIcon) {
+        const canvas = document.createElement('canvas')
+        canvas.width = 256
+        canvas.height = 256
+        const ctx = canvas.getContext('2d')
+        ctx.fillStyle = 'rgb(100, 116, 139)'
+        ctx.fillRect(0, 0, 256, 256)
+        const dataUrl = canvas.toDataURL('image/png')
+        const base64 = dataUrl.split(',')[1]
+        img = new Uint8Array(Buffer.from(base64, 'base64'))
+    } else {
+        img = await readImage(db.userIcon)
     }
-}
 
-async function readWebPersona(image: Uint8Array): Promise<PersonaCard | null> {
-    for await (const chunk of PngChunk.readGenerator(image)) {
-        if (chunk && !(chunk instanceof AppendableBuffer) && chunk.key === 'persona') {
-            return chunk.value ? JSON.parse(Buffer.from(chunk.value, 'base64').toString('utf-8')) : null
-        }
-    }
-    return null
-}
-
-async function selectNativePersonaFile() {
-    const checkSize = (bytes: number) => {
-        if (bytes > MAX_NATIVE_MEDIA_TRANSFER_BYTES) {
-            throw new RangeError('Native media input exceeds the maximum transfer size')
-        }
-    }
-    return withLibraryFileSelection(async () => {
-        if (isTauriMobile) {
-            const { withNativeSelectedPath } = await import('./storage/nativeFileSelection')
-            return withNativeSelectedPath({ accept: fileAccept(['png']) }, async (file, read) => {
-                checkSize(file.bytes)
-                return { data: await read() }
-            })
-        }
-        const [file] = await selectFileByDom(['png'])
-        if (!file) return null
-        checkSize(file.size)
-        return { data: new Uint8Array(await file.arrayBuffer()) }
+    let card: PersonaCard = safeStructuredClone({
+        name: db.username,
+        personaPrompt: db.personaPrompt,
+        note: db.userNote,
     })
+
+    alertStore.set({
+        type: 'wait',
+        msg: 'Loading... (Writing Exif)'
+    })
+
+    await sleep(10)
+
+    img = (await PngChunk.write(await reencodeImage(img), {
+        "persona": Buffer.from(JSON.stringify(card)).toString('base64')
+    })) as Uint8Array
+
+    alertStore.set({
+        type: 'wait',
+        msg: 'Loading... (Writing)'
+    })
+
+    await sleep(10)
+    const saved = await downloadFile(`${db.username.replace(/[<>:"/\\|?*\.\,]/g, "")}_export.png`, img)
+
+    if (saved) alertNormal(language.successExport)
+    else alertClear()
 }
 
 export async function importUserPersona() {
     try {
-        const file = isTauri ? await selectNativePersonaFile() : await selectSingleFile(['png'])
-        if (!file) return
-        const data = isTauri
-            ? await readNativePersona(file.data)
-            : await readWebPersona(file.data)
-        if (!data?.name || !data.personaPrompt) {
+        const v = await selectSingleFile(['png'])
+        if (!v) {
+            return
+        }
+        const readGenerator = PngChunk.readGenerator(v.data)
+        let decoded: string | undefined;
+
+        for await (const chunk of readGenerator) {
+            if (chunk && !(chunk instanceof AppendableBuffer) && chunk.key === 'persona') {
+                decoded = chunk.value
+                break
+            }
+        }
+
+        if (!decoded) {
             alertError(language.errors.noData)
             return
         }
-        const icon = await saveImage(isTauri ? file.data : await reencodeImage(file.data))
-        DBState.db.personas.push({
-            name: data.name,
-            icon,
-            personaPrompt: data.personaPrompt,
-            note: data.note,
-            id: v4()
-        })
-        alertNormal(language.successImport)
+        const data: PersonaCard = JSON.parse(Buffer.from(decoded, 'base64').toString('utf-8'))
+        if (data.name && data.personaPrompt) {
+            DBState.db.personas.push({
+                name: data.name,
+                icon: await saveImage(await reencodeImage(v.data)),
+                personaPrompt: data.personaPrompt,
+                note: data.note,
+                id: v4()
+            })
+            alertNormal(language.successImport)
+        } else {
+            alertError(language.errors.noData)
+        }
     } catch (error) {
         alertError(error)
+        return
     }
 }
