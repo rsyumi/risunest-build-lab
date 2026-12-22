@@ -18,6 +18,7 @@ use super::{
     novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
     owner_response::{self, descriptor, Previewed, Refusal, ReplyProgress, StreamPreview},
+    paid_memory::PaidMemory,
     preparation_effects::PreparedVariablePlan,
     prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
     tool_driver::{FollowUps, ToolCallRecords, ToolLoopSettings, ToolSession},
@@ -180,6 +181,8 @@ impl OwnerHost {
         self.redraw = Some(sink);
         self
     }
+
+    pub(super) fn regex_notice(&self) -> Option<Arc<dyn Fn() + Send + Sync>> { self.regex_notice.clone() }
 
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
@@ -367,6 +370,8 @@ struct Entry {
     stream_pending: bool,
     // Kept until the output is proved or a rowless settlement succeeds, including a deferred settlement.
     tool_calls: Option<Arc<ToolCallRecords>>,
+    // Kept for a preparation that is settled after its driver is gone.
+    paid_memory: Option<Arc<PaidMemory>>,
     requested_hard: Option<CancelReason>,
     pending: Option<Pending>,
 }
@@ -487,15 +492,21 @@ impl Lifecycle {
         let id = uuid::Uuid::new_v4().to_string();
         registry.entries.push(Entry { scope: scope.clone(), owner: owner.clone(), lifecycle_id: id.clone(), live: Arc::downgrade(&live),
             cancel: cancel.clone(), hard_cancel: hard_cancel.clone(), reason: None, phase, output_lua: false, watch_bans: true,
-            stream: None, stream_pending: false, tool_calls: None, requested_hard: None, pending: None });
+            stream: None, stream_pending: false, tool_calls: None, paid_memory: None, requested_hard: None, pending: None });
         Ok(Self { scope, ticket: owner.ticket.clone(), id, live: Some(live), cancel, hard_cancel })
     }
     pub(super) fn observe_execution(&self, store: &PersistentStore) -> StoreResult<bool> {
         let owned = store.generation_execution(&self.ticket)?.is_some_and(|execution| execution.lifecycle_id == self.id);
         if owned {
-            if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.phase = LifecyclePhase::Ready; }
+            if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) {
+                entry.phase = LifecyclePhase::Ready;
+                entry.paid_memory = None;
+            }
         }
         Ok(owned)
+    }
+    pub(super) fn retain_paid_memory(&self, paid: Arc<PaidMemory>) {
+        if let Some(entry) = registry().entries.iter_mut().find(|entry| self.owns(entry)) { entry.paid_memory = Some(paid); }
     }
     pub(super) fn flush_preparing(&self, store: &mut PersistentStore) -> StoreResult<Option<crate::persistent_store::generation::PreparingOwnership>> {
         flush_preparing(store, &self.scope, &self.ticket, &self.id)
@@ -815,6 +826,9 @@ pub(crate) fn resolve_owner(store: &mut PersistentStore, ticket: &Ticket) -> Sto
         } else {
             if live { return store.generation_status(ticket); }
             flush_preparing(store, &scope, ticket, &id)?;
+            let paid = registry().entries.iter().find(|entry| entry.scope == scope && &entry.owner.ticket == ticket && entry.lifecycle_id == id)
+                .and_then(|entry| entry.paid_memory.clone());
+            if let Some(paid) = paid { super::paid_memory::store_paid(store, &owner, &id, &paid, true)?; }
             let settled = if matches!(&pending, Some(Pending::PreparingHard)) {
                 store.generation_settle_preparing_hard(&owner, &id)
             } else { store.generation_settle_preparing_lost(&owner, &id) };

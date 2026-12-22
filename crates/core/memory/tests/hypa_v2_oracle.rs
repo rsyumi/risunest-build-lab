@@ -410,7 +410,8 @@ fn replay(case: &Ir, expected: &J, id: &str, mode: Mode, yields: u8, mutated: &m
         let chats = unpack(field(input, "chats", &b).unwrap(), &b);
         let chats: Vec<PromptMessage> = match chats { Ir::Array(mut values) => values.as_mut_slice().iter_mut()
             .map(|value| PromptMessage::from_value(std::mem::replace(value, Ir::Undefined), &b).unwrap()).collect(), _ => panic!() };
-        let tape: Tape = Arc::new(Mutex::new(observed["events"].as_array().unwrap().iter()
+        let events = observed["events"].as_array().unwrap();
+        let tape: Tape = Arc::new(Mutex::new(events.iter()
             .filter(|event| mode.kinds().contains(&event["kind"].as_str().unwrap())).cloned().collect()));
         let memory_input = MemoryInput { chats, current_tokens: number(&unpack(field(invocation, "currentTokens", &b).unwrap(), &b)),
             max_context_tokens: number(&unpack(field(invocation, "maxContextTokens", &b).unwrap(), &b)) };
@@ -447,6 +448,21 @@ fn replay(case: &Ir, expected: &J, id: &str, mode: Mode, yields: u8, mutated: &m
             }
             Err(error) => panic!("{context}: {error:?}"),
             Ok(output) => {
+                let paid = events.iter().filter_map(|event| match event["kind"].as_str() {
+                    Some("summarizer") => event["reply"].as_str(),
+                    _ => event["reply"]["result"].as_str().filter(|_| event["reply"]["type"] == "success"),
+                }).collect::<Vec<_>>();
+                if output.error.is_some() && !paid.is_empty() {
+                    // TS throws the summaries it received away with the error. Native stores them.
+                    let message = outcome["thrown"].get("message").unwrap_or(&outcome["returned"]["error"]);
+                    assert_eq!(output.error.as_ref().map(pack_text).as_ref(), Some(message), "{context}");
+                    let [Effect::ChatField { field, value }] = output.effects.as_slice() else { panic!("{context}: the paid summaries stay") };
+                    assert_eq!(field.as_unicode(), Some("hypaV2Data"));
+                    let stored = pack(value).to_string();
+                    for text in paid { assert!(stored.contains(text), "{context}: {text} is stored"); }
+                    if !same_js_value(&observed["roomBefore"], &observed["roomAfter"]) { mutated.push((id.to_owned(), true)); }
+                    continue;
+                }
                 let returned = &outcome["returned"];
                 assert!(returned.is_object(), "{context}: TS threw {}", outcome["thrown"]);
                 let chats = J::Array(output.chats.iter().map(|chat| pack_message(chat, &b)).collect());

@@ -50,7 +50,7 @@ use crate::js::{
 };
 use crate::script::{self, bracketed, Alert, Body, Command, CommandKind, Condition, Cut, Left, Location, Op, Program, Selector, Src, VarType};
 use crate::vars::{identical, Locals, Var, Variables};
-use risunest_cbs_experimental::cbs::{self, processor::Calculator};
+use risunest_cbs_experimental::cbs::processor::Calculator;
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
@@ -125,6 +125,7 @@ pub struct TriggerRun<P, C, E, R, I> {
     console: Vec<Value>,
     refreshes: Vec<Option<Value>>,
     refresh: Option<RefreshSink>,
+    sends: Vec<Text>,
     rejected: Option<(Text, Text)>,
     stop: Option<Arc<AtomicBool>>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
@@ -224,7 +225,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
-            refreshes: Vec::new(), refresh: None, rejected: None, stop: None,
+            refreshes: Vec::new(), refresh: None, sends: Vec::new(), rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None, records: false, page: false }
     }
@@ -302,6 +303,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     /// `v2UpdateGUI`. The page makes them.
     pub fn take_refreshes(&mut self) -> Vec<Option<Value>> { std::mem::take(&mut self.refreshes) }
 
+    /// The arguments of the `/multisend` commands a manual or input run reached, in order. The conversation is still this
+    /// run's, so its owner sends them once the run has ended. Any other run belongs to a generation, which only adds the
+    /// messages.
+    pub fn take_sends(&mut self) -> Vec<Text> { std::mem::take(&mut self.sends) }
+
     /// The source and flags of the last pattern the RegExp constructor rejects, which names them in its error.
     pub fn rejected_pattern(&self) -> Option<&(Text, Text)> { self.rejected.as_ref() }
 
@@ -323,7 +329,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         }
         match result {
             Ok(Step::NeedsHost(request)) => {
-                let flush_variables = matches!(&request, HostRequest::Wait { .. }
+                let searching = matches!(self.running.as_ref().and_then(|running| running.waiting.as_ref()), Some(Waiting::Similarity { .. }));
+                let flush_variables = searching || matches!(&request, HostRequest::Wait { .. } | HostRequest::Llm(_)
                     | HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. } | PageCall::Image { .. }));
                 self.phase = Phase::Host { flush_variables };
                 self.committed |= request.kind().commits();
@@ -393,7 +400,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             program, top, mode: *mode, manual_name: manual_name.as_ref(), input: &self.input, chat, vars, system,
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
-            console: &mut self.console, refreshes: &mut self.refreshes, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: None, site: None, waiting: None,
+            console: &mut self.console, refreshes: &mut self.refreshes, sends: &mut self.sends, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: None, site: None, waiting: None,
             buffered_output: self.buffered_output, record_writes: self.records, shown, returned: false, stored,
         };
         if let Some(answer) = answer {
@@ -599,89 +606,12 @@ pub fn visit_llm_requests(input: &TriggerInput, request: &TriggerRequest, budget
     Ok(())
 }
 
-fn literal_pattern<'a>(regex: &'a Src, flags: &'a Src, budget: &Budget) -> Result<Option<(&'a Text, &'a Text)>, StageError> {
-    let (Src::Value(regex), Src::Value(flags)) = (regex, flags) else { return Ok(None) };
-    for field in [regex, flags] {
-        budget.work(field.len_units())?;
-        let _charge = budget.reserve_owned(field.len_units().saturating_mul(2))?;
-        if cbs::parser::has_cbs_syntax(&units(field)) { return Ok(None); }
-    }
-    Ok(Some((regex, flags)))
-}
-
-/// Compiles the literal patterns before any effect, so that one the engine does not support declines. A pattern JS
-/// rejects, and one a variable or CBS supplies, belongs to the run.
-fn screen_patterns(program: &Program, patterns: &mut impl PatternEngine, budget: &Budget) -> Result<(), StageError> {
-    for effect in program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
-        let literal = match &effect.op {
-            Op::LegacyExtract { regex, flags, .. } => Some((regex, flags)),
-            Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } =>
-                literal_pattern(regex, flags, budget)?,
-            Op::Split { delimiter: Src::Value(delimiter), regex: true, .. } if !cbs::parser::has_cbs_syntax(&units(delimiter)) => {
-                let (regex, flags) = split_pattern(delimiter, budget)?;
-                let _ = caught(patterns.compile(&regex, &flags, budget))?;
-                None
-            }
-            _ => None,
-        };
-        if let Some((regex, flags)) = literal { let _ = caught(patterns.compile(regex, flags, budget))?; }
-    }
-    Ok(())
-}
-
-/// Screens a request trigger before any effect.
-pub fn admit_request(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
-    -> Result<(), StageError> {
-    let Some(admitted) = admission(input, request, Dependencies::default(), false, budget)? else { return Ok(()) };
-    screen_patterns(&admitted.program, patterns, budget)
-}
-
-/// Visits the stored text of every trigger a run of `request` can reach, nested calls included, without its Lua and
-/// without the effects the event skips.
-pub fn visit_texts(input: &TriggerInput, request: &TriggerRequest, budget: &Budget,
-    visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
-    fn walk(value: &Value, visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
-        match value {
-            Value::Text(text) => visit(text),
-            Value::Array(values) => values.as_slice().iter().try_for_each(|value| walk(value, visit)),
-            Value::Object(fields) => fields.as_slice().iter().try_for_each(|(_, value)| walk(value, visit)),
-            _ => Ok(()),
-        }
-    }
-    let Some(compiled) = compile(input, request, budget)? else { return Ok(()) };
-    let stored = input.lists.iter().flat_map(|list| list.triggers.stored_list());
-    for (stored, _) in stored.zip(&compiled.program.triggers).filter(|(_, trigger)| trigger.body.is_some()) {
-        if let Some(conditions) = stored.get(b"conditions", budget)? { walk(conditions, visit)?; }
-        for effect in stored.get(b"effect", budget)?.map_or(&[][..], Value::stored_list) {
-            let runs = match effect.get(b"type", budget)? {
-                Some(Value::Text(kind)) => !equals(kind, "triggerlua") && (!compiled.display || script::display_mode_allows(kind, request.mode)),
-                _ => false,
-            };
-            if runs { walk(effect, visit)?; }
-        }
-    }
-    Ok(())
-}
-
-/// Screens the output program before the buffered Send owner issues any request.
-/// Returns whether a reachable dialog or image needs the page.
-pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool,
-    page: bool, budget: &Budget) -> Result<bool, StageError> {
-    screen_output(input, request, patterns, lua, page, false, budget)
-}
-
-/// Screens the output program for an owner that also stores its record writes with [`TriggerRun::with_records`].
-pub fn admit_buffered_output_with_records(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool,
-    page: bool, budget: &Budget) -> Result<bool, StageError> {
-    screen_output(input, request, patterns, lua, page, true, budget)
-}
-
-fn screen_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, page: bool,
-    records: bool, budget: &Budget) -> Result<bool, StageError> {
-    let dependencies = Dependencies { lua, page, records, stop_sending: false, ..Dependencies::default() };
-    let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(false) };
-    screen_patterns(&admitted.program, patterns, budget)?;
-    Ok(reachable(&admitted.program, |op| page_call(op).is_some()))
+/// Screens the output program before the buffered Send owner issues any request, with what that owner answers. It has
+/// nothing left to stop. Returns whether a reachable dialog or image needs the page.
+pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, dependencies: Dependencies, budget: &Budget)
+    -> Result<bool, StageError> {
+    let admitted = admission(input, request, Dependencies { stop_sending: false, ..dependencies }, true, budget)?;
+    Ok(admitted.is_some_and(|admitted| reachable(&admitted.program, |op| page_call(op).is_some())))
 }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can count tokens: a trigger it can reach, through `v2RunTrigger`
@@ -772,6 +702,23 @@ fn page_call(op: &Op) -> Option<&'static str> {
 pub fn reaches_page_calls(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
     Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| page_call(op).is_some())))
 }
+
+/// Whether [`TriggerRun::take_sends`] can hold something after `runTrigger(char, mode, arg)` over `input`. A command text
+/// that only the run can read counts.
+pub fn reaches_sends(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    let sends = |op: &Op| matches!(op, Op::Command { stored, .. }
+        if stored.as_ref().is_none_or(|commands| commands.iter().any(|command| command.kind == CommandKind::MultiSend)));
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| sends_apart(compiled.mode) && reachable(&compiled.program, sends)))
+}
+
+/// Whether `runTrigger(char, mode, arg)` over `input` can reach a `checkSimilarity` or `v2CheckSimilarity`, so that its
+/// owner has to hold a search.
+pub fn reaches_similarity(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<bool, StageError> {
+    Ok(compile(input, request, budget)?.is_some_and(|compiled| reachable(&compiled.program, |op| matches!(op, Op::CheckSimilarity { .. }))))
+}
+
+/// The modes that run before a generation begins, where `/multisend` starts one for each message.
+fn sends_apart(mode: &str) -> bool { matches!(mode, "manual" | "input") }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can reach a `v2Tokenize`, whose count the run stores, as
 /// [`reaches_counts`] reads the program; the system prompts it also counts are left out. `Ok(false)` when no trigger
@@ -1117,6 +1064,7 @@ struct Interp<'a, P, C, E, R, I> {
     ids: &'a mut I,
     console: &'a mut Vec<Value>,
     refreshes: &'a mut Vec<Option<Value>>,
+    sends: &'a mut Vec<Text>,
     rejected: &'a mut Option<(Text, Text)>,
     stop: Option<&'a AtomicBool>,
     /// `CurrentTriggerIdStore` during the run.
@@ -1570,7 +1518,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     /// `processMultiCommand` parses arguments after substituting the previous result. The selected chat
     /// already includes this run's writes, and a command never reads or assigns the trigger's locals.
-    fn commands(&mut self, run: &mut Pipeline, reason: &'static str) -> Result<(), StageError> {
+    fn commands(&mut self, run: &mut Pipeline) -> Result<(), StageError> {
         let budget = self.budget;
         while let Some(cmd) = run.commands.get(run.next) {
             run.next += 1;
@@ -1579,7 +1527,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             let key = cmd.key.as_ref().map(|key| self.parse_conversation(key)).transpose()?;
             let labels = cmd.labels.as_ref().map(|labels| self.parse_conversation(labels)).transpose()?;
             let kind = cmd.kind;
-            if script::declined_command(kind, self.mode == "manual") { return Err(unsupported(reason)); }
             let (waiting, call) = match kind {
                 CommandKind::Notice => (Waiting::Page, PageCall::Normal(Value::Text(arg))),
                 CommandKind::Speak => (Waiting::Page, PageCall::Speak(arg)),
@@ -1617,10 +1564,15 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 // `/trigger` returns nothing, which the next command reads as the text `undefined`.
                 CommandKind::Trigger => {
                     let target = if arg.len_units() == 0 { Selector::Mode("manual") } else { Selector::Name(arg) };
-                    if self.program.triggers.iter().any(|trigger| trigger.selected(&target) && trigger.body.is_none()) { return Err(unsupported(reason)); }
+                    if self.program.triggers.iter().any(|trigger| trigger.selected(&target) && trigger.body.is_none()) { return Err(invalid("trigger-command-call")); }
                     run.pipe = literal("undefined", budget)?;
                     self.called = Some(Called::Command(target));
                     return Ok(());
+                }
+                CommandKind::MultiSend if sends_apart(self.mode) => {
+                    self.sends.push(arg);
+                    run.pipe = literal("", budget)?;
+                    continue;
                 }
                 _ => {
                     self.edit_by_command(kind, arg)?;
@@ -2338,7 +2290,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         match &effects[index].op {
             Op::Noop => {}
             Op::Return => self.returned = true,
-            Op::Command { source, reason, .. } => {
+            Op::Command { source, .. } => {
                 let mut pipeline = match frame.pipeline.take() {
                     Some(saved) => saved,
                     None => {
@@ -2349,7 +2301,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 };
                 // command.ts parses piped arguments with currentChar, even inside a cloned trigger invocation.
                 if let Some(desc) = &self.stored.command_desc { self.processor.apply(desc, budget)?; }
-                self.commands(&mut pipeline, reason)?;
+                self.commands(&mut pipeline)?;
                 let suspended = self.waiting.is_some() || self.called.is_some();
                 if suspended && pipeline.next < pipeline.commands.len() { frame.pipeline = Some(pipeline); }
                 if self.stored.command_desc.is_some() {

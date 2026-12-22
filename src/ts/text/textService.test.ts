@@ -29,6 +29,7 @@ vi.mock('svelte/internal/client', async (original) => ({
 vi.unmock('katex')
 vi.mock('../tokenizer', async () => (await import('../process/tests/sendChatTestHarness')).tokenizerModule({ tokenize: async (text: string) => text.length }))
 
+import { LLMFlags, LLMModels } from '../model/modellist'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import { setDatabaseLite, type Database, type Message } from '../storage/database.svelte'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
@@ -115,6 +116,23 @@ describe('the records of a request', () => {
         await lore()
         expect(unsaved(request).settings.modules.map(({ id }: { id: string }) => id)).toEqual(['everywhere', 'named', 'of-chat'])
         expect(unsaved(await sent()).settings).not.toHaveProperty('modules')
+    })
+
+    it('sends the record of a model only this page lists', async () => {
+        const model = { ...LLMModels[0], id: 'dynamic_synthetic', name: 'Synthetic', internalID: 'synthetic', flags: [LLMFlags.hasPrefill] }
+        LLMModels.push(model)
+        try {
+            for (const [aiModel, expected] of [
+                ['dynamic_synthetic', { id: model.id, name: 'Synthetic', internalID: 'synthetic', format: model.format, flags: [LLMFlags.hasImageInput] }],
+                [LLMModels[0].id, undefined], ['dynamic_removed', undefined], ['hf:::synthetic', undefined],
+            ] as const) {
+                const request = await sent(() => evaluateText('x', { target: selectedTextTarget({
+                    ...DBState.db, aiModel, enableCustomFlags: true, customFlags: [LLMFlags.hasImageInput],
+                }) }))
+                if (expected) expect(request.host.pluginModel, aiModel).toMatchObject(expected)
+                else expect(request.host.pluginModel, aiModel).toBeUndefined()
+            }
+        } finally { LLMModels.pop() }
     })
 
     it('sends no character when none is selected', async () => {
