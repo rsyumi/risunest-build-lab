@@ -36,6 +36,10 @@ cbs('index-and-role', [{ text: names, index: 1 }, { text: names, index: 2, role:
 cbs('conditions', [{ text: names, conditions: { firstmsg: true, chatRole: 'char' } }, { text: names, conditions: { chatRole: 'user' } }])
 cbs('consistent-char', '{{user}}|{{char}}|{{persona}}', { options: { consistantChar: true } })
 cbs('tokenize-accurate', ['{{user}}|{{char}}|{{blank}}|{{unixtime}}', '{{getvar::mood}}'], { options: { tokenizeAccurate: true } })
+cbs('tokenize-accurate-consistent', '{{user}}|{{char}}|{{persona}}|{{getvar::mood}}', { options: { tokenizeAccurate: true, consistantChar: true } })
+cbs('tokenize-accurate-constants', ['{{random::a,b,c}}|{{pick::a,b,c}}|{{roll::6}}', '{{time}}|{{date}}|{{isotime}}|{{isodate}}|{{messagetime}}|{{messagedate}}|{{idleduration}}|{{messageidleduration}}',
+    '{{lastmessage}}|{{lastmessageid}}|{{previouscharchat}}|{{previoususerchat}}|{{role}}|{{history}}'], { options: { tokenizeAccurate: true }, random: [0.9, 0.9, 0.9] })
+cbs('tokenize-accurate-no-character', [names, '{{mainprompt}}|{{jb}}|{{model}}'], { selected: false, options: { tokenizeAccurate: true } })
 cbs('rm-var', [{ text: 'a{{setvar::mood::x}}b{{getvar::mood}}{{addvar::count::1}}', rmVar: true }])
 cbs('run-var', [{ text: '{{setvar::mood::x}}{{addvar::count::2}}{{setdefaultvar::fresh::v}}{{setdefaultvar::color::red}}[{{getvar::mood}}|{{getvar::count}}]', runVar: true },
     '{{getvar::mood}}|{{getvar::count}}|{{getvar::fresh}}|{{getvar::color}}'])
@@ -146,6 +150,11 @@ lore('lore-none', [])
 lore('lore-keys', [L('Harbor lore for {{user}}.', { key: 'harbor', comment: 'Harbor' }), L('Never.', { key: 'griffin' }), L('Always {{char}}.', { alwaysActive: true, insertorder: 5 })])
 lore('lore-sources', [L('Global.', { key: 'harbor' })], { root: { enabledModules: ['module-a'], modules: [{ ...base.root.modules[0], lorebook: [L('Module.', { key: 'quiet' })] }] },
     conversation: { localLore: [L('Local.', { key: 'traveler' })] } })
+const loreModule = (id, fields = {}) => ({ ...base.root.modules[1], id, namespace: `${id}-space`, lorebook: [L(`${id}.`, { alwaysActive: true })], ...fields })
+lore('lore-module-scopes', [], { root: { enabledModules: ['everywhere'],
+    modules: ['off', 'everywhere', 'of-character', 'of-chat', 'of-preset'].map((id) => loreModule(id)).concat(loreModule('everywhere', { lorebook: [L('Repeated.', { alwaysActive: true })] })),
+    personas: [{ ...base.root.personas[1], embeddedModule: loreModule('of-persona') }] },
+    character: { modules: ['of-character-space'] }, conversation: { modules: ['of-chat'], bindedPersona: 'persona-b' }, preset: { moduleIntergration: 'of-preset' } })
 lore('lore-decorators', [L('@@depth 2\n@@role assistant\n@@priority 7\nDeep.', { key: 'harbor' }), L('@@inject_lore Harbor\nInjected.', { key: 'harbor' }),
     L('Base.', { key: 'harbor', comment: 'Harbor' }), L('@@activate_only_after 2\nAfter.', { alwaysActive: true }), L('@@depth x\nBad.', { alwaysActive: true })])
 lore('lore-keep-after-match', [L('@@keep_activate_after_match\nKept.', { key: 'harbor', id: 'kept' }), L('@@dont_activate_after_match\nOnce.', { key: 'harbor', id: 'once' })])

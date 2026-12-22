@@ -272,6 +272,7 @@ describe('Chats complete parser source handoff', () => {
                         } as any,
                         captureSelectedConversationTarget: () =>
                             ({ ...selection }) as any,
+                        getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocally: async () => {},
                         captureSelectedConversationAuthority: () =>
                             windowed
                                 ? ({ ...selection, totalMessages } as any)
@@ -493,6 +494,7 @@ describe('Chats complete parser source handoff', () => {
                         } as any,
                         captureSelectedConversationTarget: () =>
                             ({ ...selection }) as any,
+                        getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocally: async () => {},
                         captureSelectedConversationAuthority: () =>
                             windowed
                                 ? ({

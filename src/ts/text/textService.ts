@@ -4,12 +4,13 @@ import { get } from 'svelte/store'
 import { language } from '../../lang'
 import { getModelInfo } from '../model/modellist'
 import {
-    displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext, type NativeDisplayRunner,
-    type WireText,
+    answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
+    type NativeDisplayRunner, type NativeScriptStep, type WireText,
 } from '../parser/nativeDisplayRender'
 import type { LLMModel } from '../model/types'
 import type { CbsConditions, risuChatParser } from '../parser/parser.svelte'
 import { isTauri } from '../platform'
+import { selectConversationModules } from '../process/moduleSelection'
 import type { ChatVariableReadRecorder } from '../process/scriptVariableReads'
 import { getEffectivePresetId, type character, type Chat, type Database, type Message } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
@@ -87,12 +88,12 @@ export interface ActivatedLore {
     depth: number
     pos: string
     prompt: string
-    role: string
+    role: 'system' | 'user' | 'assistant'
     order: number
     tokens: number
     priority: number
     source: string
-    inject: { operation: string, location: string, param: string, lore: boolean } | null
+    inject: { operation: 'append' | 'prepend' | 'replace', location: string, param: string, lore: boolean } | null
 }
 
 export interface LoreActivation {
@@ -217,34 +218,42 @@ async function runScripts(target: TextTarget, text: string, request: Record<stri
 
 /**
  * The `nativeDisplay` option that makes `processScriptFull` run the `editdisplay` scripts on `text`, which belongs to the
- * message of `context` but is not its display, such as one translated part of it. Only the app has it.
+ * message of `context` but is not its display, such as one translated part of it. Only the app has it. It returns null, and
+ * the text stays as it is, when the core cannot run the scripts.
  */
 export function displayScriptRunner(text: string, context: NativeDisplayContext, pluginModel?: LLMModel, signal?: AbortSignal): NativeDisplayRunner {
-    const run = async ({ live, scripts, previousId, scriptstate, ...listeners }: Parameters<NativeDisplayRunner>[0]) => {
-        let reply = await command<DisplayReply>('text_display', {
-            context: wireContext(context), host: displayHost(context.currentTime, context.messageTimestamp, pluginModel),
-            text: wire(text), live, scripts, previousId: wireOrNull(previousId), scriptstate,
-        })
-        for (;;) {
-            signal?.throwIfAborted()
-            const { session, step } = reply
-            if (step.kind === 'done') {
-                return {
-                    text: read(step.text), edits: step.edits.map(({ index, data }) => ({ index, data: read(data) })),
-                    emotions: step.emotions.map(([name, image]): [string, string] => [read(name), read(image)]),
-                    reads: step.reads.map(read), untracked: step.untracked,
+    const { characterId, conversationId, index, message, history } = context
+    const run = async (input: Parameters<NativeDisplayRunner>[0]) => {
+        const { live, scripts, previousId, scriptstate, requestedAt } = input
+        for (let attempt = 0; ; attempt++) {
+            const captured = history.capture() ?? await history.settle(signal)
+            if (!captured) return null
+            let session: number | null = null
+            let started = false
+            const advance = async (reply: Promise<DisplayReply>) => {
+                const { session: waiting, step } = await reply
+                session = waiting
+                if (step.kind !== 'done') started = true
+                return step
+            }
+            try {
+                const step = await advance(command('text_display', {
+                    context: wireContext(context, captured.history), text: wire(text), live, scripts, previousId: wireOrNull(previousId),
+                    host: displayHost(context.currentTime, context.messageTimestamp, pluginModel), scriptstate, requestedAt,
+                }))
+                return await answerScriptSteps(step, input, captured, (reply) => advance(call('text_display_resume', { session, reply })), signal)
+            } catch (error) {
+                signal?.throwIfAborted()
+                if (!(error instanceof TextServiceError)) throw error
+                // A pass whose page scripts ran does not run again.
+                if (started || !await asksAgain(error.code === 'stale' ? 'display-stale' : error.detail ?? '', attempt, signal)) {
+                    captured.read({ all: true })
+                    return null
                 }
             }
-            const answer = await listeners[step.kind](read(step.text))
-            signal?.throwIfAborted()
-            reply = await call<DisplayReply>('text_display_resume', { session, reply: {
-                kind: step.kind, text: wire(answer.text),
-                variables: answer.variables.map(([name, value]) => [wire(name), wireOrNull(value)]),
-            } })
         }
     }
-    const { characterId, conversationId, chatId, index, liveVersion, recordsCurrent } = context
-    return Object.assign(run, { characterId, conversationId, chatId, index, liveVersion, recordsCurrent })
+    return Object.assign(run, { characterId, conversationId, index, message, history })
 }
 
 /**
@@ -264,17 +273,18 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         })
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
-    })
+    }, true)
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
         for (const [name, value] of writes) setSelectedChatVariable(name, value ?? '')
     }
     return {
-        actives: lore.actives.map(({ pos, prompt, source, inject, depth, order, priority, ...active }) => ({
-            ...active, depth: depth ?? NaN, order: order ?? NaN, priority: priority ?? NaN,
-            pos: read(pos), prompt: read(prompt), source: read(source),
-            inject: inject && { ...inject, location: read(inject.location), param: read(inject.param) },
+        // In the order of the TypeScript function, which `/test_lorebook` prints.
+        actives: lore.actives.map(({ depth, pos, prompt, role, order, tokens, priority, source, inject }) => ({
+            depth: depth ?? NaN, pos: read(pos), prompt: read(prompt), role, order: order ?? NaN, tokens, priority: priority ?? NaN,
+            source: read(source),
+            inject: inject && { operation: inject.operation, location: read(inject.location), param: read(inject.param), lore: inject.lore },
         })),
         matchLog: lore.matchLog.map(({ prompt, source, activated }) => ({ prompt: read(prompt), source: read(source), activated: read(activated) })),
     }
@@ -331,15 +341,10 @@ type CbsReply = { revision: number, texts: { text: WireText, writes: WireWrites,
 type ScriptsReply = {
     revision: number, text: WireText, edits: [number, WireText][], emotions: [WireText, WireText][], skipped: boolean
 } | MessageTimesReply
-type DisplayReply = {
-    session: number | null
-    step: { kind: 'lua' | 'plugin', text: WireText } | {
-        kind: 'done', text: WireText, edits: { index: number, data: WireText }[], emotions: [WireText, WireText][], reads: WireText[], untracked: boolean
-    }
-}
+type DisplayReply = { session: number | null, step: NativeScriptStep }
 type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'depth' | 'order' | 'priority'> & {
     pos: WireText, prompt: WireText, source: WireText, depth: number | null, order: number | null, priority: number | null
-    inject: { operation: string, location: WireText, param: WireText, lore: boolean } | null
+    inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
     revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
@@ -401,8 +406,11 @@ function unsavedMessages(characterId: string, chat: Chat): { revision: number, m
     return messages.length ? { revision: authority.overlay.revision, messages } : null
 }
 
-/** The records of a request, and whether they fix a revision the caller did not ask for. */
-function captureRecords(target: TextTarget) {
+/**
+ * The records of a request, and whether they fix a revision the caller did not ask for. `withModules` also sends the unsaved
+ * modules of the conversation, which hold its lore and can be large.
+ */
+function captureRecords(target: TextTarget, withModules: boolean) {
     const { database, characterId, conversationId, presetId, overrides } = target
     const character = characterId ? database.characters.find((candidate) => candidate.chaId === characterId) : undefined
     const chat = character?.chats?.find((candidate) => candidate.id === conversationId)
@@ -410,7 +418,11 @@ function captureRecords(target: TextTarget) {
         && peekDisplayRecordRevision(characterId, conversationId) !== null
     const messages = overrides?.messages || !characterId || !chat ? null : unsavedMessages(characterId, chat)
     const unsaved = JSON.stringify({
-        settings: saved ? pick(database, ['globalChatVariables']) : pick(database, UNSAVED_SETTINGS),
+        settings: saved ? pick(database, ['globalChatVariables']) : {
+            ...pick(database, UNSAVED_SETTINGS),
+            // The core selects them again, with the module a bound persona embeds.
+            ...(withModules && { modules: selectConversationModules(database, chat?.modules, character?.modules, null) }),
+        },
         character: saved || !character ? undefined : pick(character, UNSAVED_CHARACTER),
         conversation: chat && {
             ...pick(chat, saved ? ['GLGlobalVariables'] : ['GLGlobalVariables', 'fmIndex', 'note', 'localLore', 'modules', 'bindedPersona', 'authorNotePreset']),
@@ -429,9 +441,10 @@ function captureRecords(target: TextTarget) {
 /** Captures the page's records without tracking them, and again when a save overtakes unsaved messages. */
 async function withRecords<T>(
     target: TextTarget, run: (records: ReturnType<typeof captureRecords>['records'], host: ReturnType<typeof textHost>) => Promise<T>,
+    withModules = false,
 ): Promise<T> {
     for (let left = 3; ; left--) {
-        const [{ records, retry }, host] = untrack(() => [captureRecords(target), textHost(target)] as const)
+        const [{ records, retry }, host] = untrack(() => [captureRecords(target, withModules), textHost(target)] as const)
         try {
             return await run(records, host)
         } catch (error) {
