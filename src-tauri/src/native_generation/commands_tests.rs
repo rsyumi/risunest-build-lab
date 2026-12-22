@@ -1155,11 +1155,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
     let server = serve("200 OK", "", false).await;
     let remote = format!("{}/mcp", server.origin);
     let wrapped = format!("stdio:{}", json!({"url":remote}));
-    let stdio_refusal = cfg!(mobile).then_some("tools.stdio");
     for (entries, format, streaming, page, refusal, remote_page) in [
         (vec!["internal:dice"], 0, false, false, None, false),
-        (vec![r#"stdio:{"command":"node","args":["synthetic.js"]}"#], 0, false, false, stdio_refusal, !cfg!(mobile)),
-        (vec!["stdio:not json"], 0, false, false, stdio_refusal, false),
+        (vec![r#"stdio:{"command":"node","args":["synthetic.js"]}"#], 0, false, false, None, true),
+        // The page tells the user of an entry that no client can use.
+        (vec!["stdio:not json"], 0, false, false, None, true),
+        (vec!["stdio:not json"], 4, false, false, None, true),
         (vec!["internal:googlesearch"], 0, false, false, None, true),
         (vec![remote.as_str()], 0, false, false, None, true),
         (vec!["internal:dice", wrapped.as_str()], 0, false, false, None, true),
@@ -1169,9 +1170,9 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 4, false, false, None, true),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
-        (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
-        (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, None, false),
+        (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, true),
+        (vec!["internal:fs"], 18, false, true, None, true),
+        (vec!["internal:fs"], 4, false, true, None, true),
         (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
@@ -1747,19 +1748,34 @@ async fn reserve_choices_for_card(server: &loopback::Server, streamed: bool, plu
     (harness, ticket)
 }
 
+/// The answer to a [`rowless`] send.
+const ROWLESS_REPLY: &str = r#"{"data":[""]}"#;
+
+/// Select NovelList with a reply that holds no line. It drops a trailing speaker name, here the whole prefix it gives
+/// the empty reply.
+fn rowless(card: &mut Value) {
+    card["preset"]["aiModel"] = json!("novellist");
+    card["root"]["novellistAPI"] = json!("synthetic-novellist-key");
+    card["root"]["personas"][0]["name"] = json!(format!("{} 「", card["character"]["name"].as_str().unwrap()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn empty_choices_commit_output_trigger_resend_without_a_reply() {
+async fn a_reply_without_a_line_commits_the_resend_of_the_output_trigger() {
     for messages in [json!([{"role":"user","chatId":"prior","data":"Question."}]), json!([])] {
-        let server = serve("200 OK", r#"{"choices":[]}"#, false).await;
+        let server = serve("200 OK", ROWLESS_REPLY, false).await;
         let mut card = fixture();
-        card["messages"] = messages.clone();
+        rowless(&mut card);
         card["root"]["ttsAutoSpeech"] = json!(true);
         card["character"]["lowLevelAccess"] = json!(true);
         card["character"]["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[
             {"type":"setvar","operator":"=","var":"seen","value":"yes"},
             {"type":"sendAIprompt"}
         ]}]);
-        let (harness, ticket) = reserve_choices_for_card(&server, false, false, card).await;
+        card["conversation"]["message"] = messages.clone();
+        card["character"]["chats"] = json!([card["conversation"]]);
+        let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+        harness.app.manage(commands::NovelListTestOrigin(server.origin.clone()));
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(page_host(false)).await else { panic!("not reserved") };
         harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase.clone(), status.output), (Phase::Completed, RouteOutput::EmptyChoices), "{status:?}");

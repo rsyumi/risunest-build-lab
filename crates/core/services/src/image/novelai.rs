@@ -478,7 +478,7 @@ impl Generation {
                 self.waiting = Waiting::NovelAi(Box::new(Progress::Letterbox(draft, image)));
                 Ok(Flow::Need(Need::Letterbox { image: bytes, side: REFERENCE_SIDE }))
             }
-            // Nothing loads from the URL, where TypeScript never settles.
+            // Nothing loads from the URL, which keeps the image as a failed draw does.
             _ => self.referenced(session, draft, image, budget),
         }
     }

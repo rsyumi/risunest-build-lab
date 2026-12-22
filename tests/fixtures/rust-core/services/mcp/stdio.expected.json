@@ -1,12 +1,12 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/services-mcp.oracle.test.ts",
-  "fixtureSha256": "e75fca5262543ec9e446931b75eb6b8f38da3d8706ad67c4533cf0c0108a5e3b",
+  "fixtureSha256": "36317967b6e309a6728d4206ddc4a67cecf1c6ee4bc2d9db50ae2b7fe4fe6332",
   "tsSourceSha256": {
-    "src/ts/process/mcp/mcplib.ts": "7943e6f280f628e20b478ec82a6d0873c3d9994aa57448dd89e83d3e37e29ff6",
-    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
+    "src/ts/process/mcp/mcplib.ts": "211429452257f5957d3abe9b6614f26b2a2c7bcdf5a1e71bbeadbc45b90880fe",
+    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01",
     "src/ts/process/mcp/stdio.ts": "eef5863e2b83afc43e21f63fc94d425c19b1f84379f3fb7054f87aec14414128",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/network/tauriHttpStream.ts": "4733e3138406501526ecf908111544f621f74afbcbb1962b81f111350b853b49"
   },
   "node": "v24.12.0",
@@ -28,7 +28,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -77,7 +76,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -146,7 +144,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -236,12 +233,12 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000004-0000-4000-8000-000000000004\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
             ]
           },
+          {},
           {
             "settled": [
               {
@@ -272,7 +269,7 @@
       }
     },
     {
-      "id": "stdio-no-pong",
+      "id": "stdio-slow-start-pings-less-often",
       "result": {
         "steps": [
           {
@@ -386,17 +383,58 @@
             ]
           },
           {
+            "timers": [
+              {
+                "timer": 11,
+                "ms": 10000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000012-0000-4000-8000-000000000012\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "timers": [
+              {
+                "timer": 12,
+                "ms": 10000
+              }
+            ],
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000013-0000-4000-8000-000000000013\",\"method\":\"ping\"}\n"
+            ]
+          },
+          {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000014-0000-4000-8000-000000000014\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
+            ]
+          },
+          {
             "settled": [
               {
                 "op": "c",
-                "thrown": "Error: Failed to initialize stdio MCP: Error: MCP did not respond"
+                "value": {
+                  "protocolVersion": "2025-03-26",
+                  "capabilities": {
+                    "tools": {
+                      "listChanged": true
+                    }
+                  },
+                  "serverInfo": {
+                    "name": "Synthetic MCP",
+                    "version": "1.0.0"
+                  },
+                  "instructions": "Synthetic instructions."
+                }
               }
             ],
-            "kills": 1
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n"
+            ]
           }
         ],
         "pending": [],
-        "uuids": 11
+        "uuids": 15
       }
     },
     {
@@ -414,7 +452,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -513,7 +550,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -580,7 +616,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -648,7 +683,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -716,7 +750,6 @@
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"method\":\"ping\"}\n"
             ]
           },
-          {},
           {
             "writes": [
               "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"RS-MCP-CLIENT\",\"version\":\"1.0.0\"}}}\n"
@@ -751,20 +784,36 @@
             ]
           },
           {
+            "writes": [
+              "{\"jsonrpc\":\"2.0\",\"id\":\"00000006-0000-4000-8000-000000000006\",\"method\":\"tools/list\",\"params\":{}}\n"
+            ]
+          },
+          {
             "settled": [
               {
                 "op": "x",
                 "undefined": true
+              },
+              {
+                "op": "t",
+                "value": [
+                  {
+                    "type": "text",
+                    "text": "Error calling echo: Error: MCP client stopped"
+                  }
+                ]
+              },
+              {
+                "op": "l",
+                "thrown": "Error: MCP client stopped"
               }
             ],
             "kills": 1
           },
           {}
         ],
-        "pending": [
-          "t"
-        ],
-        "uuids": 5
+        "pending": [],
+        "uuids": 6
       }
     }
   ]

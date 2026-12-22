@@ -1,5 +1,5 @@
 //! The contract paths the oracle cannot show: what a step that stops the client hands back, `serverInfo`, the protocol
-//! errors, and a failed write in the stdio start.
+//! errors, and what a stdio call does when a write fails or the client is closed while it starts.
 
 use super::replay::{budget, numbered, run, text, Numbered};
 use super::{Action, Call, Client, Event, Outcome, Stopped};
@@ -83,6 +83,7 @@ fn discovery(authorize: &str, token: &str, register: &str) -> String {
 /// Connect on a new client, answered with `401`: the refresh lookup comes next.
 fn unauthorized(rng: Box<dyn Rng + Send>, b: &Budget) -> Client {
     let mut client = http(rng, b);
+    client.set_may_login(true);
     let actions = run(&mut client, vec![Event::Start { op: 1, call: Call::Connect }, head(1, 401, Some("text/plain"))], b);
     assert!(matches!(actions.last(), Some(Action::LoadRefresh { load: 1 })), "{actions:?}");
     client
@@ -156,32 +157,38 @@ fn a_call_that_stops_the_client_stays_pending() {
     assert_eq!(client.pending(), [2]);
 }
 
-// `serverInfo` is set as soon as an `initialize` answer with one arrives, replaced by a later one, and kept by
-// `destroy()` and by a handshake whose answer has none.
+// `serverInfo` is set as soon as an `initialize` answer with one arrives, replaced by a later one, and kept by a
+// handshake whose answer has none and by `destroy()`.
 #[test]
 fn server_info_follows_the_latest_handshake() {
     let b = budget();
     let info = |client: &Client| encoded(&client.server_info(&b).unwrap(), &b);
     let mut client = http(numbered(), &b);
     assert_eq!(info(&client), "undefined");
+    let in_session = |request| Event::Head {
+        request, status: 200, status_text: String::new(),
+        headers: vec![("Content-Type".to_owned(), "application/json".to_owned()), ("Mcp-Session-Id".to_owned(), "session".to_owned())],
+    };
+    let call = |op| Event::Start { op, call: Call::CallTool { name: text("echo", &b), arguments: None } };
+    let answer = |request, body: String| vec![in_session(request), Event::Chunk { request, bytes: body.into_bytes() }, Event::End { request }];
     let mut events = vec![Event::Start { op: 1, call: Call::Connect }];
-    events.extend(json_answer(1, &result(2, INFO)));
+    events.extend(answer(1, result(2, INFO)));
     run(&mut client, events, &b);
     assert_eq!(info(&client), INFO, "before the notification is answered");
-    let actions = run(&mut client, vec![head(2, 202, None), Event::Start { op: 2, call: Call::Close }], &b);
-    assert_eq!(settled(&actions, &b), [format!("1 returned {INFO}"), "2 returned undefined".to_owned()]);
-    assert_eq!(info(&client), INFO);
+    let actions = run(&mut client, vec![head(2, 202, None)], &b);
+    assert_eq!(settled(&actions, &b), [format!("1 returned {INFO}")]);
+    // The server forgot the session of the call, so the client connects again.
     let second = INFO.replace("Synthetic MCP", "Second");
-    let mut events = vec![Event::Start { op: 3, call: Call::Connect }];
-    events.extend(json_answer(3, &result(4, &second)));
-    events.push(head(4, 202, None));
-    let actions = run(&mut client, events, &b);
-    assert_eq!(settled(&actions, &b), [format!("3 returned {second}")]);
+    let mut events = vec![call(2), head(3, 404, None)];
+    events.extend(answer(4, result(5, &second)));
+    run(&mut client, events, &b);
     assert_eq!(info(&client), second);
-    let mut events = vec![Event::Start { op: 4, call: Call::Close }, Event::Start { op: 5, call: Call::Connect }];
-    events.extend(json_answer(5, &result(6, r#"{"protocolVersion":"2025-03-26","capabilities":{}}"#)));
+    run(&mut client, vec![head(5, 202, None), head(6, 200, None)], &b);
+    let mut events = vec![call(3), head(7, 404, None)];
+    events.extend(answer(8, result(9, r#"{"protocolVersion":"2025-03-26","capabilities":{}}"#)));
     let actions = run(&mut client, events, &b);
-    assert_eq!(settled(&actions, &b), ["4 returned undefined", "5 threw MCP Handshake Failed"]);
+    assert_eq!(settled(&actions, &b), [r#"3 returned [{"type":"text","text":"Error calling echo: {\"code\":500,\"message\":\"Internal Error\"}"}]"#]);
+    run(&mut client, vec![Event::Start { op: 4, call: Call::Close }], &b);
     assert_eq!(info(&client), second);
 }
 
@@ -222,4 +229,34 @@ fn stdio_start_write_failure_is_wrapped() {
     let actions = run(&mut client, vec![Event::Written { write: 1, error: Some(text("Error: EPIPE", &b)) }], &b);
     assert_eq!(settled(&actions, &b), ["1 threw Error: Failed to initialize stdio MCP: Error: EPIPE"]);
     assert!(client.pending().is_empty());
+}
+
+// A server that is closed before it answered ends the start at once, also while the pipe to it is full.
+#[test]
+fn closing_ends_a_stdio_start() {
+    let b = budget();
+    for written in [vec![], vec![Event::Written { write: 1, error: None }]] {
+        let mut client = Client::stdio(numbered(), &b).unwrap();
+        run(&mut client, vec![Event::Start { op: 1, call: Call::Connect }], &b);
+        run(&mut client, written, &b);
+        let actions = run(&mut client, vec![Event::Start { op: 2, call: Call::Close }], &b);
+        assert_eq!(settled(&actions, &b), ["2 returned undefined", "1 threw Error: Failed to initialize stdio MCP: Error: MCP client stopped"]);
+        assert_eq!(actions.iter().filter(|action| matches!(action, Action::Kill)).count(), 1, "{actions:?}");
+    }
+}
+
+// The message of a call that could not be written ends the call, and an answer to it is ignored.
+#[test]
+fn a_failed_write_ends_its_stdio_call() {
+    let b = budget();
+    let mut client = Client::stdio(numbered(), &b).unwrap();
+    run(&mut client, vec![
+        Event::Start { op: 1, call: Call::Connect }, Event::Written { write: 1, error: None },
+        Event::Stdout { bytes: format!("{}\n", result(2, "{}")).into_bytes() }, Event::Written { write: 2, error: None },
+        Event::Stdout { bytes: format!("{}\n", result(3, INFO)).into_bytes() }, Event::Written { write: 3, error: None },
+    ], &b);
+    let actions = run(&mut client, vec![Event::Start { op: 2, call: Call::ListTools }, Event::Written { write: 4, error: Some(text("Error: EPIPE", &b)) }], &b);
+    assert_eq!(settled(&actions, &b), ["2 threw Error: Failed to send stdio MCP request"]);
+    let actions = run(&mut client, vec![Event::Stdout { bytes: format!("{}\n", result(5, r#"{"tools":[]}"#)).into_bytes() }], &b);
+    assert!(actions.is_empty(), "{actions:?}");
 }

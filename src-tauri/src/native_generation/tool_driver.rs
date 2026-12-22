@@ -259,7 +259,6 @@ pub(super) fn tools_failure(error: ToolsError) -> Failure {
         ToolsError::Budget(error) => transport::at(Stage::Request, error),
         ToolsError::Thrown(message) => Failure::Sdk { stage: Stage::Request, message },
         ToolsError::Page(detail) => http::diagnostic("plugin", Stage::Request, Some(detail), None, None),
-        ToolsError::Declined(_) => http::diagnostic("unsupported", Stage::Request, Some("tools-remote-url"), None, None),
         ToolsError::Protocol(name) => http::diagnostic("compat", Stage::Request, Some(name), None, None),
     }
 }
