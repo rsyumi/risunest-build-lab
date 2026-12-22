@@ -6,7 +6,6 @@ use super::*;
 pub(in crate::native_generation) fn host_refusal(request: &HostRequest) -> &'static str {
     match request {
         HostRequest::Lua { .. } => "lua",
-        HostRequest::PluginHook { .. } | HostRequest::PluginTokenizer { .. } => "plugins",
         _ => "hostRequest",
     }
 }
