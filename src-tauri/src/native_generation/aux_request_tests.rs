@@ -351,17 +351,15 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
 }
 
 #[tokio::test]
-async fn image_translation_uses_the_literal_schema_and_current_extraction_key_with_stored_schema_off() {
+async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-manual").unwrap();
     let mut settings = fixture["defaults"].clone();
     settings["subModel"] = json!("gpt4om");
-    settings["jsonSchemaEnabled"] = json!(false);
-    settings["jsonSchema"] = json!("interface Ignored {\n    content: string;\n}");
-    settings["extractJson"] = json!("{{char}}");
-    let mut db = database(&records(&settings));
-    db["characters"][0]["name"] = json!("translation");
-    let (_directory, mut store, intent) = stored(&db);
+    settings["jsonSchemaEnabled"] = json!(true);
+    settings["jsonSchema"] = json!("interface Ignored {\n    {{axmodel}}: string;\n}");
+    settings["extractJson"] = json!("translation");
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let mut options = case["options"].clone();
     options["hasSchema"] = json!(true);
     let request = page_request("image-extract", intent.target.expected_revision, "translate", &case["messages"], &options);
@@ -377,7 +375,7 @@ async fn image_translation_uses_the_literal_schema_and_current_extraction_key_wi
     let [sent] = requests.as_slice() else { panic!("expected one image translation") };
     let body: Json = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["response_format"]["json_schema"]["schema"], serde_json::from_str::<Json>(options["schema"].as_str().unwrap()).unwrap());
-    assert_eq!(response["result"], result["translation"]);
+    assert_eq!(response["result"], json!(result.to_string()));
 }
 
 #[test]
@@ -522,6 +520,23 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable fallback interface", json!({"fallbackModels":{"submodel":["gemini-2.5-flash"]},"subModel":"cohere-command-r-plus-04-2024",
+            "cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}),
+            json!({}), json!({"replacerBeforeRequest":1}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
