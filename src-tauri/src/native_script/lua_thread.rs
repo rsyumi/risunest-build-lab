@@ -1,15 +1,14 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, LIMITS, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
-pub(crate) use super::lua_model_call::{ModelCall, ModelMessage, ModelReplyForm, AUXILIARY_MODES};
+pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, OWNER_API, RECORD_WRITE_API, REDRAW_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, REDRAW_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
-pub(crate) use super::lua_view::ConversationSnapshot;
+pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaDeadline, LuaTrigger};
 use risunest_ir::{Budget, Value};
 use risunest_native_lua_experimental::{Cancellation, Limits};

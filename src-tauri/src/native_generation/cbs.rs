@@ -1,6 +1,8 @@
 //! The route's CBS stage: the native CBS processor over the stored records `risuChatParser` reads during a send.
 
 use risunest_cbs_experimental::cbs::processor::{Calculator, LocalTime, Processor, Snapshot, Source, TimeZone};
+#[cfg(test)]
+use risunest_cbs_experimental::cbs::processor::MetadataScope;
 use risunest_ir::clock::Clock;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
@@ -9,6 +11,7 @@ use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{module_lorebooks, SelectedModules};
 use risunest_records::root::copy;
 use risunest_records::settings::Settings;
+use risunest_triggers::input::TriggerList;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::mem::size_of;
@@ -19,26 +22,83 @@ mod host_capture;
 mod model_record;
 
 pub(crate) use host_capture::*;
-pub(crate) use model_record::*;
+use model_record::*;
+
+// Only literal registrations are known before evaluating a stored prompt.
+pub(super) fn uses_unavailable_registration(prompt: &str, host: Option<&HostCapture>) -> bool {
+    let declined = crate::cbs_records::send_declines(host.and_then(|host| host.cbs.as_ref()));
+    prompt.split("{{").skip(1).any(|body| {
+        let Some((name, _)) = body.split_once([':', '}']) else { return false; };
+        risunest_cbs_experimental::cbs::parser::registered_function_id(&name.encode_utf16().collect::<Vec<_>>())
+            .is_some_and(|id| declined.contains(&id))
+    })
+}
+
+#[path = "output_admission.rs"]
+mod output_admission;
+
+pub(super) fn admit_trigger_sources(input: &PromptInput, host: Option<&HostCapture>, lists: &[TriggerList], mode: &str, budget: &Budget)
+    -> Result<Snapshot, StageError> {
+    use output_admission::Scope;
+    fn visit(snapshot: &Snapshot, value: &Value, scope: Scope, budget: &Budget) -> Result<(), StageError> {
+        match value {
+            Value::Text(text) => {
+                budget.work(text.len_units())?;
+                let _charge = budget.reserve_owned(text.len_units().saturating_mul(2))?;
+                let units = text.units().collect::<Vec<_>>();
+                if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
+                    output_admission::admit_source(snapshot, &units, scope, budget)?;
+                }
+            }
+            Value::Array(values) => for value in values.as_slice() { visit(snapshot, value, scope, budget)?; },
+            Value::Object(entries) => for (_, value) in entries.as_slice() { visit(snapshot, value, scope, budget)?; },
+            _ => {}
+        }
+        Ok(())
+    }
+    let snapshot = snapshot(input, budget, host)?;
+    let scope = if mode == "request" { Scope::RequestTrigger } else { Scope::OutputTrigger };
+    for trigger in lists.iter().flat_map(|list| list.triggers.array().unwrap_or_default()) {
+        // A Lua-led trigger also evaluates its conditions outside its declared phase.
+        let effects = trigger.get(b"effect", budget)?.and_then(Value::array).unwrap_or_default();
+        if !risunest_records::root::is_text(trigger.get(b"type", budget)?, mode) {
+            let Some(first) = effects.first() else { continue };
+            if !risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") { continue; }
+        }
+        if let Some(conditions) = trigger.get(b"conditions", budget)? { visit(&snapshot, conditions, scope, budget)?; }
+        for effect in effects {
+            let kind = effect.get(b"type", budget)?;
+            if mode == "request" && !matches!(kind, Some(Value::Text(name)) if risunest_triggers::runner::request_effect(name)) {
+                continue;
+            }
+            if !risunest_records::root::is_text(kind, "triggerlua") {
+                visit(&snapshot, effect, scope, budget)?;
+            }
+        }
+    }
+    Ok(snapshot)
+}
 
 /// The stored records and host state consumed by the send's CBS calls.
 pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
     let crate::cbs_records::Records { user, mut database } =
-        crate::cbs_records::read(input, true, budget, |settings, model|
-            send_model_info(settings, model, host.and_then(HostCapture::provider), host, budget))?;
+        crate::cbs_records::read(input, None, false, budget, |settings, model| send_model_info(settings, model, host, budget))?;
     database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
-    crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref()), budget)
+    Ok(crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref())))
 }
 
-// A form that reads the page's state keeps its route refusal name when the reservation holds no capture of it. The snapshot
-// serves every other form.
+// A host-dependent form keeps its route refusal name.
 fn refusal(error: StageError) -> StageError {
-    let StageError::Unsupported(reason) = error else { return error };
-    match &*reason {
+    let reason = match &error {
+        StageError::Unsupported(reason) => &**reason,
+        _ => return error,
+    };
+    match reason {
         "declined:screenwidth" => StageError::Unsupported(Cow::Borrowed("cbs.screenwidth")),
         "declined:screenheight" => StageError::Unsupported(Cow::Borrowed("cbs.screenheight")),
+        "declined:metadata" => StageError::Unsupported(Cow::Borrowed("cbs.metadata")),
         "local-time" | "time-zone-range" => StageError::Unsupported(Cow::Borrowed("cbs.local-time")),
-        _ => StageError::Invalid(format!("cbs-{reason}").into()),
+        _ => StageError::Unsupported(Cow::Borrowed("cbs")),
     }
 }
 
@@ -127,23 +187,30 @@ pub(crate) struct LuaSeed {
 impl LuaSeed {
     pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, rng: super::rng::SharedRng,
         clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>, budget: &Budget) -> Result<Self, StageError> {
-        Self::new(snapshot(input, budget, host)?, modules, rng, clock, budget)
+        Self::new(snapshot(input, budget, host)?, input, modules, rng, clock, budget)
     }
 
-    pub(crate) fn new<R: Rng + Send + Sync + Clone + 'static>(snapshot: Snapshot, modules: &SelectedModules, rng: R, clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<Self, StageError> {
-        let Source::Database(database) = &snapshot.source else { return Err(StageError::Invalid("lua-database".into())) };
+    pub(crate) fn new<R: Rng + Send + Sync + Clone + 'static>(mut snapshot: Snapshot, input: &PromptInput,
+        modules: &SelectedModules, rng: R, clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<Self, StageError> {
+        let Source::Database(database) = &mut snapshot.source else { return Err(StageError::Invalid("lua-database".into())) };
+        let card = database.character.as_mut().ok_or_else(|| StageError::Invalid("lua-character".into()))?;
+        card.global_lore = crate::cbs_records::values(input.character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
+        card.chat.local_lore = crate::cbs_records::values(input.conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
         let records = modules.records().iter().collect::<Vec<_>>();
         let entries = module_lorebooks(&records, budget)?;
         let units = snapshot.user.len().saturating_add(database.persona_prompt.len()).saturating_add(database.template_default_variables.len());
         budget.work(units)?;
         let charge = budget.reserve_owned(units.saturating_mul(3).saturating_add(entries.len().saturating_mul(size_of::<Value>())))?;
+        // The CBS host converts entries to its JSON representation. Lua's exact comment lookup needs the original fields.
+        database.module_lorebooks = entries.iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?;
         let username = String::from_utf16_lossy(&snapshot.user).into();
         let persona_prompt = String::from_utf16_lossy(&database.persona_prompt).into();
         let template_default_variables = String::from_utf16_lossy(&database.template_default_variables).into();
         let max_context = database.max_context;
         let lore_rng = super::lua_lore::LoreRng::new(rng.clone());
+        // Lua's TextScope supplies no manual trigger ID.
+        snapshot.declined.retain(|name| !matches!(*name, "lorebook" | "trigger_id"));
         let processor = Processor::with_clock(snapshot, rng, clock);
-        // The CBS host converts entries to its JSON representation. Lua's exact comment lookup needs the original fields.
         let module_lore = entries.into_iter().map(|entry| copy(entry, budget)).collect::<Result<Vec<_>, _>>()?;
         Ok(Self { module_lore: module_lore.into(), lore_rng, max_context, template_default_variables, username, persona_prompt,
             factory: Arc::new(processor), _charge: Arc::new(charge) })
@@ -161,6 +228,12 @@ impl LuaSeed {
 /// The CBS a start trigger evaluates against its own variables (`risuChatParser` inside `runTrigger`): the prompt's
 /// snapshot with its declines, drawing from the prompt's `Math.random()` and reading its clock.
 pub(super) struct ScopedText { text: Processor<super::rng::SharedRng> }
+
+impl ScopedText {
+    pub(super) fn from_snapshot(snapshot: Snapshot, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self { text: Processor::with_clock(snapshot, rng, clock) }
+    }
+}
 
 impl TextProcessor for ScopedText {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
@@ -181,8 +254,10 @@ impl ScopedTextProcessor for ScopedText {
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
         self.text.process_scoped(input, context, scope, budget).map_err(|error| match error {
             // A truthy value other than a string, such as a number or object a trigger wrote, reads as a `{text, var}`
-            // result: TS throws a TypeError reading its missing `var`. An object that holds one ends the same way here.
-            StageError::Unsupported(name) if name == "matcher-result-var" => StageError::Invalid(name),
+            // result: TS throws a TypeError reading its missing `var`, or reads the `var` it holds. The route leaves such
+            // a send to TS.
+            StageError::Invalid(name) if name == "matcher-result" => StageError::Unsupported(Cow::Borrowed("triggers")),
+            StageError::Unsupported(name) if name == "matcher-result-var" => StageError::Unsupported(Cow::Borrowed("triggers")),
             error => refusal(error),
         })
     }
@@ -190,13 +265,13 @@ impl ScopedTextProcessor for ScopedText {
 
 pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>,
     host: Option<&HostCapture>) -> Result<ScopedText, StageError> {
-    Ok(ScopedText { text: Processor::with_clock(snapshot(input, budget, host)?, rng, clock) })
+    Ok(ScopedText::from_snapshot(snapshot(input, budget, host)?, rng, clock))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use risunest_cbs_experimental::cbs::processor::{Character as Card, Chat, Database};
+    use risunest_cbs_experimental::cbs::processor::{AssetEntries, Character as Card, Chat, Database};
     use risunest_cbs_experimental::cbs::Units;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicBool;
@@ -228,8 +303,9 @@ mod tests {
         assert_eq!(output.text.as_unicode(), Some("null||root|root|local"));
     }
 
-    // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them.
-    fn describe(snapshot: Snapshot, budget: &Budget) -> String {
+    // The send snapshot field by field: maps sorted, values as `JSON.stringify` writes them, and the author note link by
+    // what it resolves the stored note to.
+    fn describe(snapshot: Snapshot, input: &PromptInput, budget: &Budget) -> String {
         use std::collections::BTreeMap;
         use std::fmt::Write as _;
         let text = |units: &[u16]| String::from_utf16_lossy(units);
@@ -238,6 +314,11 @@ mod tests {
             .map_or("<undefined>".to_owned(), |text| String::from_utf16_lossy(&text.units().collect::<Vec<_>>()));
         let list = |values: &[Value]| format!("[{}]", values.iter().map(json).collect::<Vec<_>>().join(","));
         let entries = |values: &Option<Vec<Value>>| values.as_deref().map_or("<undefined>".to_owned(), list);
+        let assets = |entries: &Option<AssetEntries>| match entries {
+            None => "<undefined>".to_owned(),
+            Some(AssetEntries::Loaded(entries)) => list(entries),
+            Some(AssetEntries::Stored(reader)) => format!("{reader:?}"),
+        };
         let map = |values: &HashMap<Units, Units>| {
             format!("{:?}", values.iter().map(|(key, value)| (text(key), text(value))).collect::<BTreeMap<_, _>>())
         };
@@ -245,7 +326,8 @@ mod tests {
         let Source::Database(database) = source else { panic!("a send snapshot without a database") };
         let Database { character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
             global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules, module_lorebooks,
-            model_info, language, platform, local_time } = *database;
+            model_info, metadata_scope, language, platform, local_time } = *database;
+        let model_metadata_only = metadata_scope == MetadataScope::ModelOnly;
         let mut out = String::new();
         writeln!(out, "user={:?} consistant_char={consistant_char} tokenize_accurate={tokenize_accurate} arg={arg:?}", text(&user)).unwrap();
         writeln!(out, "declined={declined:?}").unwrap();
@@ -257,9 +339,9 @@ mod tests {
         writeln!(out, "model={} sub_model={} jailbreak_toggle={jailbreak_toggle} max_context={max_context} trigger_id={}", opt(&model),
             opt(&sub_model), opt(&trigger_id)).unwrap();
         writeln!(out, "viewport={viewport:?} language={} platform={platform:?} local_time={local_time:?}", opt(&language)).unwrap();
-        let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), entries(&module.assets))).collect::<Vec<_>>();
+        let modules = modules.iter().map(|module| format!("{}:{}", json(&module.namespace), assets(&module.assets))).collect::<Vec<_>>();
         writeln!(out, "modules={modules:?} module_lorebooks={}", list(&module_lorebooks)).unwrap();
-        writeln!(out, "model_info={}", model_info.as_ref().map_or("<none>".to_owned(), json)).unwrap();
+        writeln!(out, "model_info={} model_metadata_only={model_metadata_only}", model_info.as_ref().map_or("<none>".to_owned(), json)).unwrap();
         let Some(Card { id, name, nickname, personality, description, scenario, example_message, first_message, alternate_greetings,
             default_variables, global_lore, emotion_images, additional_assets, prebuilt_asset_command, prebuilt_asset_exclude, chat }) = character
         else {
@@ -271,12 +353,15 @@ mod tests {
         writeln!(out, "first_message={} alternate_greetings={:?} default_variables={:?}", opt(&first_message),
             alternate_greetings.iter().map(|greeting| text(greeting)).collect::<Vec<_>>(), text(&default_variables)).unwrap();
         writeln!(out, "global_lore={} emotion_images={} additional_assets={} prebuilt_asset_command={prebuilt_asset_command} \
-            prebuilt_asset_exclude={}", list(&global_lore), entries(&emotion_images), entries(&additional_assets),
+            prebuilt_asset_exclude={}", list(&global_lore), assets(&emotion_images), assets(&additional_assets),
             entries(&prebuilt_asset_exclude)).unwrap();
-        let Chat { id, first_message_index, note, variables, unreadable_variables, local_variables, messages,
+        let Chat { id, first_message_index, note, author_note_binding, variables, unreadable_variables, local_variables, messages,
             local_lore, window_start } = chat;
-        writeln!(out, "chat id={} first_message_index={first_message_index} note={}", opt(&id),
-            note.as_ref().map_or("<undefined>".to_owned(), json)).unwrap();
+        let stored_note = input.conversation.get(b"note", budget).unwrap();
+        let linked = risunest_records::author_note::resolve(author_note_binding.as_ref(), stored_note, budget).unwrap();
+        writeln!(out, "chat id={} first_message_index={first_message_index} note={} binding={} resolves={}", opt(&id),
+            note.as_ref().map_or("<undefined>".to_owned(), json), author_note_binding.is_some(),
+            linked.map_or("<undefined>".to_owned(), json)).unwrap();
         writeln!(out, "variables={} unreadable_variables={:?} local_variables={}", map(&variables),
             unreadable_variables.iter().map(|key| text(key)).collect::<std::collections::BTreeSet<_>>(), map(&local_variables)).unwrap();
         writeln!(out, "messages={} local_lore={} window_start={window_start:?}", list(&messages), list(&local_lore)).unwrap();
@@ -326,11 +411,11 @@ mod tests {
         let host = HostCapture::new(vec![(0, 32_400_000)], 4_000_000_000_000);
         let mut out = String::new();
         out.push_str("## rich\n");
-        out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &budget));
+        out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &rich, &budget));
         out.push_str("## rich without host\n");
-        out.push_str(&describe(snapshot(&rich, &budget, None).unwrap(), &budget));
+        out.push_str(&describe(snapshot(&rich, &budget, None).unwrap(), &rich, &budget));
         out.push_str("## plain\n");
-        out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &budget));
+        out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &plain, &budget));
         for (model, extra) in [
             (r#""reverse_proxy""#, r#","customAPIFormat":2,"enableCustomFlags":true,"customFlags":[1,99]"#),
             (r#""openrouter""#, ""), (r#""nanogpt""#, ""), (r#""claude-sonnet-4-6""#, ""), (r#""gpt-5.5""#, ""),
@@ -397,10 +482,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let model = database.model_info.unwrap_or_else(|| panic!("{id}: CBS model info missing"));
         let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
         assert_eq!(name.as_unicode(), Some(expected_name));
-        let mut host = HostCapture::new(vec![(0, 0)], 1000);
-        host.cbs = Some(crate::cbs_records::CbsHost { screen_width: 1, screen_height: 1, app_version: "1".into(), language: "en".into(),
-            browser_language: "fr-CA".into(), trigger_id: None, locale_formats: None });
-        let mut cbs = processor(&input, &budget, &Draws::Fresh, Some(&host)).unwrap();
+        let mut cbs = processor(&input, &budget, &Draws::Fresh, None).unwrap();
         let metadata = concat!(
             "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
             "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}");
@@ -414,6 +496,7 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let expected = format!("Prefill=0. {expected_name} / {short_name} / {internal} / {format} / {provider} / {tokenizer}");
         assert_eq!(result.text.as_unicode(), Some(expected.as_str()));
         let browser = Text::from_str("{{metadata::browserlanguage}}", &budget).unwrap();
-        assert_eq!(cbs.process(&browser, &TextContext::default(), &budget).unwrap().text.as_unicode(), Some("fr-CA"));
+        assert_eq!(cbs.process(&browser, &TextContext::default(), &budget).unwrap_err(),
+            StageError::Unsupported(Cow::Borrowed("cbs.metadata")));
     }
 }

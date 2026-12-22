@@ -58,14 +58,14 @@ impl Env<'_> {
     pub fn chat_var(&mut self, key: Option<&[u16]>) -> Result<ChatVar, String> {
         match self.scope.as_deref_mut() {
             Some(scope) => scope.get(key),
-            None => Ok(ChatVar::Text(chat_var(self.context, key))),
+            None => chat_var(self.context, key).map(ChatVar::Text),
         }
     }
     pub fn chat_var_number(&mut self, key: Option<&[u16]>) -> Result<Option<f64>, String> {
         match self.scope.as_deref_mut() {
             Some(scope) => scope.number(key),
             None => {
-                let value = chat_var(self.context, key);
+                let value = chat_var(self.context, key)?;
                 scalar::number(Some(&value), Some(&mut *self.budget)).map(Some)
             }
         }
@@ -113,6 +113,12 @@ const RETURN: &str = "__return__";
 #[derive(Default)]
 pub(super) struct Temp(HashMap<Units, Option<Units>>);
 impl Temp {
+    fn key(key: &[u16]) -> Result<Units, String> {
+        if listed(OBJECT_PROTO, key) {
+            return Err("temp-prototype-key".into());
+        }
+        Ok(key.to_vec())
+    }
     // tempVar['__force_return__'] is truthy: the parser returns tempVar['__return__'] ?? 'null'.
     pub fn forced_return(&self) -> Option<Units> {
         match self.0.get(&units(FORCE_RETURN)) {
@@ -178,7 +184,7 @@ fn cat(parts: &[&[u16]]) -> Units {
 
 pub(super) fn parse_json(s: &[u16]) -> Result<Option<Json>, String> {
     if json_depth_exceeds(s, 64) {
-        return Err("budget".into());
+        return Err("json-depth".into());
     }
     Ok(json_parse(s))
 }
@@ -294,10 +300,11 @@ fn js_number(v: &Json, budget: &mut Budget) -> Result<Option<f64>, String> {
 // --- callbacks -------------------------------------------------------------
 
 fn tempvar(c: &mut Call) -> Result<Out, String> {
-    Ok(Out::Object(c.temp.0.get(&c.shown(0)).cloned().flatten().unwrap_or_default()))
+    let key = Temp::key(&c.shown(0))?;
+    Ok(Out::Object(c.temp.0.get(&key).cloned().flatten().unwrap_or_default()))
 }
 fn settempvar(c: &mut Call) -> Result<Out, String> {
-    let key = c.shown(0);
+    let key = Temp::key(&c.shown(0))?;
     let value = c.arg(1).cloned();
     c.temp.0.insert(key, value);
     Ok(Out::Object(Vec::new()))
@@ -401,7 +408,8 @@ fn dictelement(c: &mut Call) -> Result<Out, String> {
     }
     match lookup(&dict, &c.shown(1)) {
         Lookup::Value(v) => ok(element_text(&v)),
-        Lookup::Undefined | Lookup::Proto => s("null"),
+        Lookup::Undefined => s("null"),
+        Lookup::Proto => Err("prototype-property".into()),
     }
 }
 fn objectassert(c: &mut Call) -> Result<Out, String> {
@@ -427,9 +435,12 @@ fn objectassert(c: &mut Call) -> Result<Out, String> {
                 (None, None) => {}
             },
             Json::Arr(a) => {
+                if key == units("length") {
+                    return Err("objectassert-array-length".into());
+                }
                 if let Some(i) = index_key(&key) {
                     if i >= a.len() + 65_536 {
-                        return Err("output-limit".into());
+                        return Err("array-hole-limit".into());
                     }
                     if i >= a.len() {
                         a.resize(i + 1, Json::Null);
@@ -461,18 +472,23 @@ fn element(c: &mut Call) -> Result<Out, String> {
         }
         current = match lookup(&parsed, key) {
             Lookup::Value(v) => v,
-            Lookup::Undefined | Lookup::Proto => return s("null"),
+            Lookup::Undefined => return s("null"),
+            Lookup::Proto => return Err("prototype-property".into()),
         };
         if !truthy(&current) {
             return s("null");
         }
     }
-    ok(element_text(&current))
+    match current {
+        Json::Str(s) => ok(s),
+        // A non-string return reaches the {text, var} branch of the parser.
+        _ => Err("element-non-string".into()),
+    }
 }
 fn array_op(c: &mut Call, name: &str) -> Result<Out, String> {
     let Some(a) = c.arg(0) else { return Ok(Out::Preserve) };
     if json_depth_exceeds(a, 64) {
-        return Err("budget".into());
+        return Err("json-depth".into());
     }
     ok(array_ops::evaluate(name, c.args)?)
 }
@@ -483,7 +499,7 @@ fn arrayassert(c: &mut Call) -> Result<Out, String> {
     if index >= values.len() as f64 {
         if let Some(i) = index_key(&calc::js_string(index)) {
             if i >= values.len() + 65_536 {
-                return Err("output-limit".into());
+                return Err("array-hole-limit".into());
             }
             values.resize(i, Json::Null);
             values.push(c.arg(2).cloned().map_or(Json::Null, Json::Str));
@@ -744,10 +760,20 @@ fn erase(c: &mut Call) -> Result<Out, String> {
 
 // --- snapshot-served host reads -------------------------------------------
 
+fn snapshot_read(map: &HashMap<Units, Units>, key: &[u16]) -> Result<Units, String> {
+    if listed(OBJECT_PROTO, key) {
+        return Err("variable-prototype-key".into());
+    }
+    Ok(map.get(key).cloned().unwrap_or_else(|| units("null")))
+}
 // getChatVar(key): the stored value, else the first default naming the key, else 'null'. A missing key is the
-// property 'undefined', which no default line names, and no selected character reads 'null'.
-pub(super) fn chat_var(context: &Context, key: Option<&[u16]>) -> Units {
-    stored_chat_var(context, key).map_or_else(|| units("null"), <[u16]>::to_vec)
+// property 'undefined', which no default line names. Against a database the stored keys carry a '$' prefix, so no
+// key meets a prototype name, and no selected character reads 'null'.
+pub(super) fn chat_var(context: &Context, key: Option<&[u16]>) -> Result<Units, String> {
+    if context.host.is_none() && listed(OBJECT_PROTO, key.unwrap_or(UNDEFINED)) {
+        return Err("variable-prototype-key".into());
+    }
+    Ok(stored_chat_var(context, key).map_or_else(|| units("null"), <[u16]>::to_vec))
 }
 pub(super) fn stored_chat_var<'a>(context: &'a Context, key: Option<&[u16]>) -> Option<&'a [u16]> {
     if context.host.as_ref().is_some_and(|host| !host.has_character()) {
@@ -768,9 +794,9 @@ pub(super) fn observe_global(context: &Context) {
         observe(None);
     }
 }
-pub(super) fn global_var(context: &Context, key: &[u16]) -> Units {
+pub(super) fn global_var(context: &Context, key: &[u16]) -> Result<Units, String> {
     observe_global(context);
-    context.globals.get(key).cloned().unwrap_or_else(|| units("null"))
+    snapshot_read(&context.globals, key)
 }
 fn getvar(c: &mut Call) -> Result<Out, String> {
     match c.env.chat_var(c.args.first().map(Vec::as_slice))? {
@@ -784,7 +810,7 @@ fn getvar(c: &mut Call) -> Result<Out, String> {
     }
 }
 fn getglobalvar(c: &mut Call) -> Result<Out, String> {
-    ok(global_var(c.env.context, c.arg(0).map_or(UNDEFINED, Vec::as_slice)))
+    ok(global_var(c.env.context, c.arg(0).map_or(UNDEFINED, Vec::as_slice))?)
 }
 // Math.random from the injected source, or the verification LCG the oracle installs.
 fn draw(c: &mut Call) -> Result<f64, String> {
@@ -840,7 +866,7 @@ pub(super) fn pick_from(c: &mut Call, rand: f64) -> Result<Out, String> {
 }
 fn dice_loop(c: &mut Call, count: f64, sides: f64) -> Result<Out, String> {
     if count > 1_000_000.0 {
-        return Err("budget".into());
+        return Err("rng-loop-limit".into());
     }
     let mut total = 0.0;
     let mut i = 0.0;

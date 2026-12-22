@@ -69,16 +69,6 @@ pub(in crate::native_generation) async fn emotion<R: Runtime>(app: AppHandle<R>,
             if !pending.set_image_chat(&mut snapshot, chat, &settings) { return Ok(None); }
             Some((settings, target))
         } else { None };
-        if pending.defers_schema() {
-            let current = match store.generation_view_snapshot(&claim.ticket) {
-                Ok(snapshot) => Ok(snapshot),
-                Err(GenerationError::Preparation(error)) => Err(error),
-                // Another writer took the conversation away.
-                Err(GenerationError::Store(StoreError::Validation { .. })) => return Ok(None),
-                Err(GenerationError::Store(error)) => return Err(error),
-            };
-            pending.capture_schema(current, work.budget());
-        }
         Ok(Some((claim, pending, work, reset, port, recent, settings)))
     }).await?;
     let Some((claim, mut pending, work, reset, port, recent, settings)) = claimed else { return Ok(Outcome::cancelled()) };

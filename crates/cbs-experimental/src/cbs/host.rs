@@ -5,9 +5,9 @@
 use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
-use super::processor::{CallArgs, Database, HistoryRead, LocalTime, Platform};
+use super::processor::{AssetEntries, AssetReader, CallArgs, Database, HistoryRead, LocalTime, MetadataScope, Platform};
 use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
-use risunest_ir::clock::{Clock, LocalDate};
+use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{MessageEdit, StageError};
 use risunest_ir::{Budget as StageBudget, Charge, Text, Value};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 // A message row as JSON.stringify writes it. `role` is the stored role read as text, None for a nullish one; `data`
 // is the stored value, which a trigger or Lua edit need not make a string, `Json::Null` for a nullish one.
-struct Row {
+pub(super) struct Row {
     role: Option<Units>,
     data: Json,
     // `${time ?? 0}` of the time read as a number.
@@ -27,6 +27,20 @@ struct Row {
     fields: Vec<(Units, Json)>,
     writable: bool,
     _held: Option<Charge>,
+}
+
+// An asset list: its converted entries, or what reads them.
+enum Assets {
+    Loaded(Vec<Json>),
+    Stored(Arc<dyn AssetReader>),
+}
+impl From<AssetEntries> for Assets {
+    fn from(entries: AssetEntries) -> Self {
+        match entries {
+            AssetEntries::Loaded(values) => Self::Loaded(values.iter().map(json).collect()),
+            AssetEntries::Stored(reader) => Self::Stored(reader),
+        }
+    }
 }
 
 struct Character {
@@ -41,6 +55,7 @@ struct Character {
     first_message_index: f64,
     // `chat.note` as `authornote` reads it; see `note_text`.
     note: Units,
+    author_note_binding: Option<risunest_records::author_note::Binding>,
     // chaId + (chat.id ?? ''), the pickHashRand word.
     hash_word: Units,
     // chat.message.length.
@@ -49,8 +64,8 @@ struct Character {
     window_start: Option<usize>,
     // globalLore then localLore; None entries are undefined.
     lore: Vec<Option<Json>>,
-    emotion_images: Option<Vec<Json>>,
-    additional_assets: Option<Vec<Json>>,
+    emotion_images: Option<Assets>,
+    additional_assets: Option<Assets>,
     prebuilt_asset_command: bool,
     prebuilt_asset_exclude: Option<Vec<Option<Json>>>,
     // How many entries of `lore` are the character's own.
@@ -60,7 +75,7 @@ struct Character {
 struct Module {
     // None is undefined.
     namespace: Option<Json>,
-    assets: Option<Vec<Json>>,
+    assets: Option<Assets>,
 }
 
 struct Data {
@@ -79,6 +94,7 @@ struct Data {
     modules: Vec<Module>,
     module_lorebooks: Vec<Option<Json>>,
     model_info: Option<Value>,
+    metadata_scope: MetadataScope,
     language: Option<Units>,
     platform: Platform,
     local_time: Option<LocalTime>,
@@ -175,21 +191,6 @@ impl Host {
     }
 }
 
-impl Clock for Host {
-    fn now_ms(&self) -> f64 { self.clock.now_ms() }
-}
-
-impl LocalDate for Host {
-    fn offset(&self, instant: f64) -> Option<f64> {
-        self.data.local_time.as_ref().and_then(|local| local_time::nearest_offset(&local.zone, instant))
-    }
-    fn instant(&self, local: f64) -> Option<f64> {
-        let zone = &self.data.local_time.as_ref()?.zone;
-        let instant = local_time::local_to_utc(zone, local).ok().or_else(|| Some(local - local_time::nearest_offset(zone, local)?))?;
-        Some(time_clip(instant))
-    }
-}
-
 // Own properties in stored order; JSON.stringify leaves out undefined members and writes undefined elements as null.
 fn json(value: &Value) -> Json {
     match value {
@@ -211,7 +212,7 @@ fn defined(value: &Value) -> Option<Json> {
     (!matches!(value, Value::Undefined)).then(|| json(value))
 }
 // A stored message: a row that is not an object reads as one without fields.
-fn row(value: &Value) -> Arc<Row> {
+pub(super) fn row(value: &Value) -> Arc<Row> {
     row_from_fields(json_fields(value.stored_fields()), value.object().is_some(), None, None)
 }
 fn row_from_fields(fields: Vec<(Units, Json)>, writable: bool, time: Option<Units>, held: Option<Charge>) -> Arc<Row> {
@@ -264,7 +265,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let Database {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, template_default_variables,
         mut global_variables, model, sub_model, jailbreak_toggle, max_context, trigger_id, viewport, modules,
-        module_lorebooks, model_info, language, platform, local_time,
+        module_lorebooks, model_info, metadata_scope, language, platform, local_time,
     } = database;
     let mut variables = HashMap::new();
     let mut unreadable = HashSet::new();
@@ -284,7 +285,6 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
             unreadable = c.chat.unreadable_variables;
             let mut hash_word = c.id;
             hash_word.extend(c.chat.id.unwrap_or_default());
-            let entries = |values: Vec<Value>| values.iter().map(json).collect::<Vec<_>>();
             Some(Character {
                 name: c.name,
                 nickname: c.nickname,
@@ -296,13 +296,14 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 alternate_greetings: c.alternate_greetings,
                 first_message_index: c.chat.first_message_index,
                 note: note_text(c.chat.note.as_ref()),
+                author_note_binding: c.chat.author_note_binding,
                 hash_word,
                 count: c.chat.messages.len(),
                 rows: c.chat.messages.iter().map(row).collect(),
                 window_start: c.chat.window_start,
                 lore: c.global_lore.iter().chain(&c.chat.local_lore).map(defined).collect(),
-                emotion_images: c.emotion_images.map(entries),
-                additional_assets: c.additional_assets.map(entries),
+                emotion_images: c.emotion_images.map(Assets::from),
+                additional_assets: c.additional_assets.map(Assets::from),
                 prebuilt_asset_command: c.prebuilt_asset_command,
                 prebuilt_asset_exclude: c.prebuilt_asset_exclude.map(|values| values.iter().map(defined).collect()),
                 global_count: c.global_lore.len(),
@@ -311,12 +312,12 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     };
     let modules = modules
         .into_iter()
-        .map(|m| Module { namespace: defined(&m.namespace), assets: m.assets.map(|a| a.iter().map(json).collect()) })
+        .map(|m| Module { namespace: defined(&m.namespace), assets: m.assets.map(Assets::from) })
         .collect();
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
-        model_info, language, platform, local_time,
+        model_info, metadata_scope, language, platform, local_time,
     };
     let host = Host {
         data: Arc::new(data),
@@ -339,10 +340,10 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
     let CallArgs { projected_chat_id, history_offset, history_access, current_time, trigger_id } = call;
     let access = history_access.map(|h| {
         let rows = |values: &[Value]| -> Vec<Arc<Row>> { values.iter().map(row).collect() };
-        let complete = h.complete.as_deref().map(rows);
         let searches = h.searches.iter().map(|s| ((s.role.clone(), s.before, s.count), rows(&s.rows))).collect();
         let prepared = h.rows.iter().map(|(i, v)| (*i, row(v))).collect();
-        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete, searches, observer: host.history_observer.clone(), _held: None })
+        Arc::new(Access { length: h.length, absolute: true, rows: prepared, complete: h.complete.map(|rows| rows.0), searches,
+            observer: host.history_observer.clone(), _held: None })
     });
     if access.is_some() { host.history = None; }
     let access = access.or_else(|| host.history.clone());
@@ -350,6 +351,16 @@ pub(super) fn set_call(host: &mut Host, call: CallArgs) {
 }
 
 fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(name.into()) }
+// A stage error as an evaluation reason, which the processor reads back as the same error.
+fn reason(error: StageError) -> String {
+    match error {
+        StageError::Cancelled => "cancelled".into(),
+        StageError::Limit(name) => format!("limit:{name}"),
+        StageError::Invalid(name) => format!("invalid:{name}"),
+        StageError::Unsupported(name) => name.into_owned(),
+        other => format!("invalid:{other:?}"),
+    }
+}
 
 fn units_bytes(value: &[u16], budget: &StageBudget) -> Result<usize, StageError> {
     unit_count_bytes(value.len(), budget)
@@ -613,9 +624,10 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     Ok(())
 }
 
-/// A written note is the chat's own, whatever preset the chat read before.
 pub(super) fn apply_note(host: &mut Host, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
-    if host.data.character.is_none() { return Err(unsupported("character")); }
+    let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
+    let value = risunest_records::author_note::resolve(character.author_note_binding.as_ref(), Some(value), budget)?
+        .unwrap_or(&Value::Undefined);
     let reserve = |len: usize| budget.reserve_owned(size_of::<Note>().saturating_add(2 * size_of::<usize>())
         .saturating_add(len.saturating_mul(size_of::<u16>())));
     let (text, held) = match value {
@@ -1407,15 +1419,31 @@ fn element(entry: &Json, i: usize) -> Result<Option<Json>, ()> {
         Json::Num(_) | Json::Bool(_) => None,
     })
 }
-// makeArray(entries.map(f => f[0])), undefined names written as null.
-fn names(c: &mut Call, entries: &[Json]) -> Result<Out, String> {
-    let mut values = Vec::with_capacity(entries.len());
-    for entry in entries {
-        c.env.budget.tick()?;
-        let Ok(name) = element(entry, 0) else { return Ok(Out::Preserve) };
-        values.push(name.unwrap_or(Json::Null));
+// makeArray(entries.filter(shown).map(f => f[0])), undefined names written as null.
+fn names(c: &mut Call, entries: &Assets, shown: impl Fn(&Json) -> Result<bool, ()>) -> Result<Out, String> {
+    let mut values = Vec::new();
+    let mut take = |entry: &Json| -> Result<(), ()> {
+        if shown(entry)? { values.push(element(entry, 0)?.unwrap_or(Json::Null)); }
+        Ok(())
+    };
+    // The outer error ends the evaluation and the inner one is a TypeError.
+    let mut taken = Ok(Ok(()));
+    match entries {
+        Assets::Loaded(entries) => {
+            for entry in entries {
+                c.env.budget.tick()?;
+                if take(entry).is_err() { return Ok(Out::Preserve); }
+            }
+        }
+        Assets::Stored(reader) => reader.read(&mut |entry| {
+            taken = c.env.budget.tick().map(|()| take(&json(entry)));
+            matches!(taken, Ok(Ok(())))
+        }).map_err(reason)?,
     }
-    json_array(c, values)
+    match taken? {
+        Ok(()) => json_array(c, values),
+        Err(()) => Ok(Out::Preserve),
+    }
 }
 // SameValueZero over JSON values; distinct arrays and objects never match.
 fn same_value_zero(a: &Option<Json>, b: &Option<Json>) -> bool {
@@ -1459,16 +1487,16 @@ pub(super) fn moduleassetlist(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
     let Some(module) = data.modules.iter().find(|m| namespace_is(m, c.args.first())) else { return text(&[]) };
     match &module.assets {
-        Some(assets) => names(c, assets),
+        Some(assets) => names(c, assets, |_| Ok(true)),
         None => Ok(Out::Preserve),
     }
 }
 // makeArray of the entry names: '' without a selected character, and makeArray(undefined) throws.
-fn character_names(c: &mut Call, list: fn(&Character) -> Option<&Vec<Json>>) -> Result<Out, String> {
+fn character_names(c: &mut Call, list: fn(&Character) -> Option<&Assets>) -> Result<Out, String> {
     let data = data(c)?;
     let Some(character) = &data.character else { return text(&[]) };
     match list(character) {
-        Some(entries) => names(c, entries),
+        Some(entries) => names(c, entries, |_| Ok(true)),
         None => Ok(Out::Preserve),
     }
 }
@@ -1486,15 +1514,10 @@ pub(super) fn chardisplayasset(c: &mut Call) -> Result<Out, String> {
         return text(&units("[]"));
     }
     let excludes = character.prebuilt_asset_exclude.as_deref().unwrap_or_default();
-    let mut shown = Vec::new();
-    for entry in character.additional_assets.as_deref().unwrap_or_default() {
-        c.env.budget.tick()?;
-        let Ok(path) = element(entry, 1) else { return Ok(Out::Preserve) };
-        if !excludes.iter().any(|e| same_value_zero(e, &path)) {
-            shown.push(entry.clone());
-        }
-    }
-    names(c, &shown)
+    names(c, character.additional_assets.as_ref().unwrap_or(&Assets::Loaded(Vec::new())), |entry| {
+        let path = element(entry, 1)?;
+        Ok(!excludes.iter().any(|e| same_value_zero(e, &path)))
+    })
 }
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
     let Value::Object(fields) = value else { return None };
@@ -1520,7 +1543,7 @@ fn model_metadata(info: Option<&Value>, key: &str) -> Result<Option<Out>, String
         Some(v @ (Value::Number(_) | Value::Bool(_))) if stringify => Out::Text(to_string(&json(v))),
         Some(Value::Bool(false)) => Out::Preserve,
         Some(Value::Number(n)) if *n == 0.0 || n.is_nan() => Out::Preserve,
-        Some(v) => Out::Text(stored_text(Some(&json(v))).unwrap_or_default()),
+        Some(_) => return Err("model-info".into()),
     }))
 }
 // Anthropic and AnthropicLegacy models report the hasPrefill flag; other models a 'claude' id.
@@ -1532,7 +1555,7 @@ pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
         return match member(info, "flags") {
             None | Some(Value::Null) => Ok(Out::Preserve),
             Some(Value::Array(flags)) => bit(flags.as_slice().iter().any(|f| matches!(f, Value::Number(n) if *n == 4.0))),
-            Some(_) => bit(false),
+            Some(_) => Err("model-info".into()),
         };
     }
     match &data.model {
@@ -1557,20 +1580,44 @@ impl Platform {
     }
 }
 
+impl Database {
+    /// Send output admission requires resolved text, never a preserved macro.
+    pub fn captured_metadata(&self, key: &[u16]) -> Option<Units> {
+        if self.metadata_scope == MetadataScope::All { return None; }
+        match resolve_metadata(key, self.metadata_scope, &self.platform, &self.language, self.max_context, self.model_info.as_ref()) {
+            Ok(Out::Text(value)) => Some(value),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
-    let Some(key) = c.args.first() else { return Ok(Out::Preserve) };
+    let Some(key) = c.args.first() else {
+        return if data.metadata_scope == MetadataScope::All { Ok(Out::Preserve) } else { Err("declined:metadata".into()) };
+    };
+    resolve_metadata(key, data.metadata_scope, &data.platform, &data.language, data.max_context, data.model_info.as_ref())
+}
+
+fn resolve_metadata(key: &[u16], scope: MetadataScope, platform: &Platform, language: &Option<Units>,
+    max_context: f64, info: Option<&Value>) -> Result<Out, String> {
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
-    if let Some(value) = data.platform.metadata(&lowered, &data.language, data.max_context) {
-        return Ok(Out::Text(value));
+    if scope != MetadataScope::ModelOnly {
+        if let Some(value) = platform.metadata(&lowered, language, max_context) {
+            return Ok(Out::Text(value));
+        }
     }
-    if let Some(value) = model_metadata(data.model_info.as_ref(), &lowered)? {
+    if scope != MetadataScope::All && info.is_none() {
+        return Err("declined:metadata".into());
+    }
+    if let Some(value) = model_metadata(info, &lowered)? {
         return Ok(value);
     }
-    Ok(match lowered.as_str() {
-        "language" | "locale" | "lang" => Out::Preserve,
-        _ => Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat()),
-    })
+    match lowered.as_str() {
+        _ if scope != MetadataScope::All => Err("declined:metadata".into()),
+        "language" | "locale" | "lang" => Ok(Out::Preserve),
+        _ => Ok(Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat())),
+    }
 }
 
 // --- hash picks, display and declare -----------------------------------------
@@ -1594,7 +1641,7 @@ pub(super) fn rollp(c: &mut Call) -> Result<Out, String> {
         Err(out) => return Ok(out),
     };
     if count > 1_000_000.0 {
-        return Err("budget".into());
+        return Err("rng-loop-limit".into());
     }
     let (data, call) = (data(c)?, invocation(c)?);
     let (mut total, mut i) = (0.0, 0.0);
