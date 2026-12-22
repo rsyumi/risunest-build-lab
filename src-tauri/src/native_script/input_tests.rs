@@ -29,7 +29,7 @@ fn fixture() -> (tempfile::TempDir, PersistentStore) { fixture_with(|_| {}) }
 
 fn host() -> InputHost {
     InputHost { time_zone: Zone { transitions: vec![(-8_640_000_000_000_000, 0)], end: 8_640_000_000_000_000 },
-        cbs: None, regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0 } }
+        cbs: None, regex_excluded: false, plugins: InputPlugins { settled: true, edit_input: 0, provider: None } }
 }
 
 fn request(store: &PersistentStore, text: &str) -> InputRequest {
@@ -71,7 +71,7 @@ fn reads_the_request_the_webview_sends() {
         ("request", "char-b", "b-chat", 3, "synthetic-library", 1, "preset", "hello {{user}}"));
     assert_eq!(request.history_window.map(|window| window.multiplier), Some(2.0));
     assert_eq!(request.host, InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 1 }, regex_excluded: false,
-        cbs: None, plugins: InputPlugins { settled: true, edit_input: 0 } });
+        cbs: None, plugins: InputPlugins { settled: true, edit_input: 0, provider: None } });
     let request: InputRequest = serde_json::from_value(sent(Value::Null)).unwrap();
     assert!(request.history_window.is_none());
 }
@@ -332,8 +332,8 @@ fn a_bound_store_queues_the_appended_rows_for_publication() {
 fn a_failed_run_names_its_cause_and_writes_nothing() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
-    let plain = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
+    let plain = request(&store, "{{screenwidth}}");
+    assert_eq!(run(&mut store, &plain).unwrap(), InputReply::Failed { name: "cbs.screenwidth".into(), message: None, lua: Default::default() });
     assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3));
 
     // The input trigger's writes go with the user row or not at all.
@@ -344,8 +344,8 @@ fn a_failed_run_names_its_cause_and_writes_nothing() {
         ]))]);
     });
     let revision = store.revision().unwrap();
-    let triggered = request(&store, "{{lorebook}}");
-    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.lorebook".into(), message: None, lua: Default::default() });
+    let triggered = request(&store, "{{screenwidth}}");
+    assert_eq!(run(&mut store, &triggered).unwrap(), InputReply::Failed { name: "cbs.screenwidth".into(), message: None, lua: Default::default() });
     let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
     assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3));
     assert_eq!((conversation.get("scriptstate"), &conversation["note"]), (None, &json!("")));
@@ -367,16 +367,10 @@ fn input_trigger_and_user_row_read_the_captured_environment() {
         ]))]);
     });
     let sample = json!({"screenWidth":360,"screenHeight":640,"appVersion":"21.2.0","language":"ko","browserLanguage":"en-US","triggerId":"input-click"});
-    for key in ["modelname", "unknown"] {
-        let mut invalid = request(&store, &format!("{{{{metadata::{key}}}}}"));
-        invalid.host.cbs = Some(serde_json::from_value(sample.clone()).unwrap());
-        assert_eq!(run(&mut store, &invalid).unwrap(), failed("cbs.metadata"));
-        assert_eq!(store.revision().unwrap(), invalid.expected_revision);
-    }
-    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}} {{triggerid}}");
+    let mut said = request(&store, "{{getvar::viewport}} {{metadata::locale}} {{metadata::browserlang}} {{screenheight}} {{triggerid}} {{metadata::modelname}}");
     said.host.cbs = Some(serde_json::from_value(sample).unwrap());
     assert!(matches!(run(&mut store, &said).unwrap(), InputReply::Committed { .. }));
-    assert_eq!(rows(&store)[3]["data"], "360x640 21 null ko en-US 640 input-click");
+    assert_eq!(rows(&store)[3]["data"], "360x640 21 null ko en-US 640 input-click uncaptured");
 }
 
 #[test]
@@ -446,7 +440,7 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
         ("trigger-effect-v2RunLLM", true, stored_trigger(json!([value("v2RunLLM")]))),
         ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
-        ("lua-std:collectgarbage", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "collectgarbage('count')"}]))),
+        ("lua-host:alertNormal", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "alertNormal('x')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
         // A `triggercode`-first trigger runs for input whatever its type.
         ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
@@ -578,13 +572,13 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
 
     // Lua precedes the handlers too. Even an unsupported listener installed by a handler belongs to the next submit.
     let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "collectgarbage('count')"}]))]);
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "alertNormal('x')"}]))]);
     });
     let request = with_handlers(&store, "hello", InputPhase::Chained);
     assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
     assert_eq!(rows(&store)[3]["data"], "hello");
     let next = with_handlers(&store, "again", InputPhase::Trigger);
-    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-std:collectgarbage"));
+    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-host:alertNormal"));
 }
 
 #[test]

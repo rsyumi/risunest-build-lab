@@ -224,13 +224,15 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
-        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
-        "risu-access-not-offered",
+        "choices-chat", "choices-unchanged", "choices-responses", "choices-novellist", "claude-batch-text", "claude-batch-errored",
+        "claude-batch-canceled", "claude-batch-create-retry", "claude-batch-create-fail", "stream-fallback", "image-translation-kobold",
+        "risu-access-not-offered", "tools-declared-chat", "tools-declared-direct", "tools-undeclared-claude", "tools-responses-search",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -246,8 +248,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
                     let parts = frames.iter().map(|frame| format!("data: {frame}\n\n").into_bytes()).collect();
                     return respond("200 Fixture", &[("Content-Type", "text/event-stream")], parts, End::Finish);
                 }
-                respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")],
-                    vec![serde_json::to_vec(&reply["body"]).unwrap()], End::Finish)
+                let body = reply["text"].as_str().map_or_else(|| serde_json::to_vec(&reply["body"]).unwrap(), |text| text.as_bytes().to_vec());
+                respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")], vec![body], End::Finish)
             }).collect()
         }).await;
         if let Some(url) = settings.get_mut("koboldURL") {
@@ -268,13 +270,12 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         }
         let (_directory, mut store, intent) = stored(&db);
         let mut options = case["options"].clone();
-        if options["schema"].is_string() { options["hasSchema"] = json!(true); }
         if case["acceptStream"] == true { options["acceptStream"] = json!(true); }
         if case["risuAccess"] == true { options["risuAccess"] = json!(true); }
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
         if case["direct"] == true {
             options["direct"] = json!(true);
-            options["expectedGenTime"] = settings["genTime"].clone();
+            options["genTime"] = settings["genTime"].clone();
         } else if settings["banCharacterset"].is_array() { options["banCharacterset"] = settings["banCharacterset"].clone(); }
         let mode = case["mode"].as_str().unwrap();
         let mut request = page_request(id, intent.target.expected_revision, mode, &case["messages"], &options);
@@ -300,6 +301,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             match &mut target.attempt {
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if id.starts_with("tools-") || id == "choices-responses" =>
+                    config.set_direct_test_url(format!("{}{}", server.origin, sent[0]["path"].as_str().unwrap())),
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if case["direct"] == true => {
                     let [request] = sent.as_slice() else { panic!("{id}: expected one direct OpenAI request") };
                     // The transport checks both the original URL and the loopback path against the selected format.
@@ -308,6 +311,10 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
                 }
                 super::Attempt::Compatible(CompatibleProvider::Anthropic(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::Anthropic(config)) if config.is_batch() => {
+                    config.set_direct_test_url(format!("{}/v1/messages", server.origin));
+                    config.set_batch_test_timing(0, 0);
+                }
                 super::Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => {
                     let messages = copy_attempt_messages(&prepared.request.messages, &prepared.budget).unwrap();
                     let preview = config.preview(messages, &prepared.budget).unwrap();
@@ -352,7 +359,9 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         let captured = server.requests();
         assert_eq!(captured.len(), sent.len(), "{id}: request count");
         for (index, (actual, expected)) in captured.iter().zip(sent).enumerate() {
-            let body: Json = serde_json::from_slice(&actual.body).unwrap();
+            let mut body: Json = if actual.body.is_empty() { Json::Null } else { serde_json::from_slice(&actual.body).unwrap() };
+            // A batch names its only request with a random id.
+            if let Some(name) = body.pointer_mut("/requests/0/custom_id") { *name = json!("synthetic"); }
             assert_eq!(actual.method, expected["method"], "{id}: method {index}");
             assert_eq!(actual.path, expected["path"], "{id}: path {index}");
             assert_eq!(numbers_as_f64(&body), numbers_as_f64(&expected["body"]), "{id}: body {index}");
@@ -394,8 +403,7 @@ async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema()
     settings["jsonSchema"] = json!("interface Ignored {\n    {{axmodel}}: string;\n}");
     settings["extractJson"] = json!("translation");
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    let mut options = case["options"].clone();
-    options["hasSchema"] = json!(true);
+    let options = case["options"].clone();
     let request = page_request("image-extract", intent.target.expected_revision, "translate", &case["messages"], &options);
     let mut prepared = request.capture(&mut store, AGENT).unwrap()
         .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
@@ -413,21 +421,16 @@ async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema()
 }
 
 #[test]
-fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
+fn image_translation_refuses_media_the_page_does_not_hold_and_a_schema_that_is_no_object() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-auto").unwrap();
     let (_directory, mut store, intent) = stored(&database(&records(&fixture["defaults"])));
-    let mut options = case["options"].clone();
-    options["hasSchema"] = json!(true);
-    let mut request = page_request("direct-image", intent.target.expected_revision, "translate", &case["messages"], &options);
-    request.options.direct = true;
-    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("direct schema");
-    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    let options = case["options"].clone();
     let mut dynamic = options.clone();
     dynamic["schema"] = json!("interface Region {\n    {{char}}: string;\n}");
     let request = page_request("dynamic-schema", intent.target.expected_revision, "translate", &case["messages"], &dynamic);
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
-    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}));
     for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
         for options in [&options, &json!({"noMultiGen":true})] {
             let mut messages = case["messages"].clone();
@@ -625,92 +628,34 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         {"type":"v2SplitString","source":"one,two","sourceType":"value","delimiter":"/,/","delimiterType":"regex",
             "outputVar":"parts","indent":0}
     ]});
-    let proxy = json!({"subModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic",
-        "forceReplaceUrl":"https://proxy.invalid/v1/chat/completions","proxyKey":"synthetic",
-        "applyAdditionalParamsToAll":false,"additionalParams":[["n","5"]]});
-    let custom = json!({"applyAdditionalParamsToAll":true,"additionalParams":[["n","2"]],"customModels":[{
-        "id":"xcustom:::chat","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
-        "url":"https://custom.invalid/v1/chat/completions","key":"synthetic","params":"n=3\nn=5"}]});
     let cases = [
-        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
-        ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
-        ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
-        ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
-        ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
-        ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
-        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
-            json!({}), json!({}), json!({}), "cbs"),
-        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
-            json!({}), json!({}), json!({}), "cbs"),
-        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
-            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
-        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
-        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
-        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
-            json!({}), json!({}), json!({}), ""),
-        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
-            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
-        ("multiple choices", json!({"genTime":2}), json!({}), json!({}), json!({}), "multiGen"),
-        ("single choice override", json!({"genTime":2}), json!({"noMultiGen":true}), json!({}), json!({}), ""),
         ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
         ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
-        ("unwired model", json!({"subModel":"unsupported-summary"}), json!({}), json!({}), json!({}), "model"),
-        ("single-text NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
+        ("unwired model", json!({"subModel":"hf:::synthetic/page-model"}), json!({}), json!({}), json!({}), "model"),
+        ("NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), ""),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
-        ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
-            json!({}), json!({}), "model"),
-        ("live single choice", json!({"genTime":5}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":1}),
-            json!({}), json!({}), "multiGen"),
-        ("stored single choice", json!({"genTime":1}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":5}),
-            json!({}), json!({}), "multiGen"),
-        ("different choice counts", json!({"genTime":2}), json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":3}),
-            json!({}), json!({}), "multiGen"),
-        ("removed live n", json!({"genTime":2,"applyAdditionalParamsToAll":true,"additionalParams":[["n","5"]]}),
-            json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":2}), json!({}), json!({}), "multiGen"),
-        ("enabled live n", json!({"genTime":2,"applyAdditionalParamsToAll":false,"additionalParams":[["n","5"]]}),
-            json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":2,"expectedNOverrides":["5"]}), json!({}), json!({}), "multiGen"),
-        ("reordered n", json!({"genTime":2,"applyAdditionalParamsToAll":true,"additionalParams":[["n","2"],["n","5"]]}),
-            json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":2,"expectedNOverrides":["5","2"]}), json!({}), json!({}), "multiGen"),
-        ("matching n", json!({"genTime":2,"applyAdditionalParamsToAll":true,"additionalParams":[["n","2"],["temperature","0.3"],["n","5"]]}),
-            json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":2,"expectedNOverrides":["2","5"]}), json!({}), json!({}), ""),
-        ("removed proxy n", proxy.clone(), json!({"direct":true,"expectedModel":"reverse_proxy"}),
-            json!({}), json!({}), "multiGen"),
-        ("matching proxy n", proxy, json!({"direct":true,"expectedModel":"reverse_proxy","expectedNOverrides":["5"]}),
+        ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({}), json!({}), ""),
-        ("changed custom n", custom.clone(), json!({"direct":true,"staticModel":"xcustom:::chat","expectedNOverrides":["2"]}),
-            json!({}), json!({}), "multiGen"),
-        ("matching custom n", custom, json!({"direct":true,"staticModel":"xcustom:::chat","expectedNOverrides":["3","5"]}),
-            json!({}), json!({}), ""),
-        ("changed DeepSeek n", json!({"applyAdditionalParamsToAll":true,"additionalParams":[["n","5"]]}),
-            json!({"direct":true,"staticModel":"deepseek-chat","expectedNOverrides":["2"]}), json!({}), json!({}), "multiGen"),
-        ("missing live count", json!({"genTime":2}), json!({"direct":true,"staticModel":"gpt4o"}),
-            json!({}), json!({}), "multiGen"),
-        ("direct single choice override", json!({"genTime":5}),
-            json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":2,"noMultiGen":true}), json!({}), json!({}), ""),
-        ("Responses ignores choice count", json!({"genTime":5}),
-            json!({"direct":true,"staticModel":"gpt4o-response-api","expectedGenTime":2,"expectedNOverrides":["5"]}), json!({}), json!({}), ""),
-        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
+        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), ""),
         ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
             json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), ""),
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),
@@ -728,15 +673,6 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
     }
-
-    // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
-    let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
-        "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
-        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
-    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
-    let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
-    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");
-    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"cbs"}));
 }
 
 #[test]
@@ -746,7 +682,7 @@ fn page_schema_history_requires_the_selected_conversation_even_in_plugin_memory_
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     for (mode, options) in [
         ("submodel", json!({"hasCurrentChar":true,"noMultiGen":true})),
-        ("memory", json!({"direct":true,"expectedModel":"gpt4om","expectedGenTime":1,"blockPlugins":true})),
+        ("memory", json!({"direct":true,"expectedModel":"gpt4om","genTime":1,"blockPlugins":true})),
     ] {
         let mut request = page_request(mode, intent.target.expected_revision, mode, &json!([{"role":"user","content":"Hi"}]), &options);
         request.conversation_id = None;
@@ -905,41 +841,31 @@ fn plugin_primary_summaries_use_the_selected_cloud_format() {
 #[test]
 fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let (openai, anthropic) = (fixture("openai"), fixture("anthropic"));
-    let stamp: i64 = 1_700_000_000_000;
-    let host = |plugins: PluginCapture| {
-        let mut host = HostCapture::new(vec![(stamp, 0)], stamp + 86_400_000);
-        host.plugins = Some(PluginCapture { settled: true, ..plugins });
-        host
-    };
     let cases = [
-        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","unsupported-summary"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
-        ("unwired family", &openai, json!({"subModel":"unsupported-summary"}), None, "memory-model"),
+        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","hf:::synthetic/page-model"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), "memory-model"),
+        ("unwired family", &openai, json!({"subModel":"hf:::synthetic/page-model"}), "memory-model"),
         ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
-            "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
+            "seperateModels":{"memory":"hf:::synthetic/page-model","emotion":"","translate":"","otherAx":""}}), "memory-model"),
         ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
-            "ollamaApiKey":"synthetic\ninvalid"}), None, "ollamaApiKey"),
-        ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
-            "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
-            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
-        ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
-        ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
-            Some(host(plugin_capture("provider"))), "memory-model"),
-        ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
-        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
-        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
-        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
-        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
-        ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
-        ("dynamic fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},
-            "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
-        ("dynamic Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,
-            "jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
-        ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}),
-            None, "jsonSchema"),
-        ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
+            "ollamaApiKey":"synthetic\ninvalid"}), "ollamaApiKey"),
+        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), "outputImageModal"),
+        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), "outputImageModal"),
+        ("cipher chat", &openai, json!({"cipherChat":true}), "cipherChat"),
     ];
-    for (label, fixture, patch, host, expected) in cases {
-        assert_eq!(plan(&settings(fixture, &patch), host.as_ref()).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
+    for (label, fixture, patch, expected) in cases {
+        assert_eq!(plan(&settings(fixture, &patch), None).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
+    }
+    // Only a request that reads the schema waits for the conversation to render it.
+    let schema = "interface Summary {\n    answer: string; // {{char}}\n}";
+    for (label, fixture, patch, defers) in [
+        ("fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},"jsonSchemaEnabled":true,"jsonSchema":schema}), true),
+        ("Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,"jsonSchema":schema}), true),
+        ("Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}), true),
+        ("disabled schema", &openai, json!({"jsonSchemaEnabled":false,"jsonSchema":schema}), false),
+        ("JSON schema", &openai, json!({"jsonSchemaEnabled":true,"jsonSchema":r#"{"description":"{{char}}"}"#}), false),
+        ("Claude without a key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":schema}), false),
+    ] {
+        assert_eq!(plan(&settings(fixture, &patch), None).unwrap().defers_schema(), defers, "{label}");
     }
     // Without the patch each family resolves to its native request.
     for fixture in [&openai, &anthropic] {
@@ -1072,7 +998,8 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
         let settings = json!({
             "fallbackModels":{"memory":models}, "requestRetrys":1, "useStreaming":true,
             "textgenWebUIBlockingURL":format!("{}/api", server.origin), "mancerHeader":"synthetic-mancer",
-            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}", "localStopStrings":[], "maxResponse":321, "temperature":80,
+            "instructChatTemplate":"jinja", "JinjaTemplate":"{{ strftime_now('%b %B') }}",
+            "localStopStrings":["{{user}}:\\n","{{lastmessage}}","END"], "maxResponse":321, "temperature":80,
             "echoMessage":"Fallback summary.", "echoDelay":0
         });
         let (_directory, mut store, intent) = stored(&database(&records(&settings)));
@@ -1101,6 +1028,7 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
             assert_eq!(body["max_new_tokens"], 321);
             assert_eq!(body["truncation_length"], 94);
             assert_eq!(body["temperature"], 0.8);
+            assert_eq!(body["stopping_strings"], json!(["Synthetic user:\n"," Second question. ","END"]));
         }
         if fallback {
             assert_eq!(response, json!({"type":"success","model":"echo_model","result":"Fallback summary."}), "Mancer fallback");

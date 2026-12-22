@@ -12,7 +12,7 @@ use super::{
 use crate::native_tokenizer::{GenerationCountError, GenerationCounter};
 use risunest_ir::{
     chat::{PromptMessage, Role},
-    provider::{FailureCategory, ProviderFailure},
+    provider::{FailureCategory, OutputShape, ProviderFailure},
     rng::Rng,
     stage::{HostReply, HostRequest, StageError, SubRequest},
     Budget, Text, Value as Ir,
@@ -54,7 +54,6 @@ impl Plan {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn aux_mut(&mut self) -> &mut AuxPlan { &mut self.aux }
 
     pub(super) fn page_calls(&self) -> bool { self.aux.needs_plugin_port() }
@@ -71,6 +70,7 @@ impl Plan {
         let reply = aux_request::run(&mut self.aux, &request, context, cancel).await?;
         if cancel.is_cancelled() { return Err(StageError::Cancelled.into()); }
         match reply {
+            HostReply::Llm(Ok(output)) if output.shape != OutputShape::Text => Err(Failure::Returned("Unexpected response type".into())),
             HostReply::Llm(Ok(output)) => {
                 let text = emotion::answer_text(&output).ok_or_else(|| Failure::Returned("Unexpected response type".into()))?;
                 Ok(select(names, &saved_text(text)))

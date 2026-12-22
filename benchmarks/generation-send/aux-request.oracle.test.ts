@@ -29,7 +29,7 @@ vi.mock('svelte/internal/client', async original => {
 })
 
 type Args = Parameters<typeof requestChatData>
-type Reply = { status: number; body?: unknown; frames?: unknown[] }
+type Reply = { status: number; body?: unknown; frames?: unknown[]; text?: string }
 type Case = {
     id: string
     mode: Args[1]
@@ -49,7 +49,7 @@ type Case = {
     /** The caller offers the tools of the Risu Access client, as Iris does. */
     risuAccess?: true
     plugin?: SubrequestPlugin
-    context?: typeof requestContext
+    context?: { chat: typeof requestContext.chat; triggerscript: triggerscript[] }
 }
 type RequestRecord = { method: string; path: string; body: unknown; url?: string; headers?: Record<string, string> }
 
@@ -102,6 +102,21 @@ function iris(id: string, settings: Case['settings'], replies: Reply[]): Case {
     ] }
 }
 
+const unknown = { name: 'lookup', input: { query: 'synthetic' } }
+const unknownCall = { id: 'call_1', type: 'function', function: { name: unknown.name, arguments: JSON.stringify(unknown.input) } }
+const chatUnknown: Reply = { status: 200, body: { choices: [{ message: { role: 'assistant', content: 'Looking.', tool_calls: [unknownCall] } }] } }
+const claudeUnknown: Reply = { status: 200, body: { type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [
+    { type: 'text', text: 'Looking.' }, { type: 'tool_use', id: 'toolu_1', ...unknown },
+] } }
+const parameters = { type: 'object', properties: { query: { type: 'string' } } }
+
+/** A request whose model calls a tool that no client offers. An additional parameter can declare it. */
+function toolCall(id: string, settings: Case['settings'], replies: Reply[], declaration?: unknown, options: Partial<Case['options']> = {}): Case {
+    const additionalParams: [string, string][] = declaration ? [['tools', 'json::' + JSON.stringify([declaration])]] : []
+    return row('tools-' + id, 'submodel', { applyAdditionalParamsToAll: true, additionalParams, ...settings }, { noMultiGen: true, ...options }, replies)
+}
+const chatTool = { type: 'function', function: { name: unknown.name, parameters } }
+
 const kobold = {
     koboldURL: 'https://synthetic-kobold.invalid', maxContext: 4096, instructChatTemplate: 'jinja',
     JinjaTemplate: '{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}',
@@ -142,6 +157,12 @@ const requestContext = {
         { type: 'v2SetRequestState', index: '0', indexType: 'value', value: 'edited', valueType: 'var', indent: 0 },
     ] }] satisfies triggerscript[],
 }
+/** TypeScript runs an editRequest listener only for the main request. */
+const listenerContext = {
+    chat: requestContext.chat,
+    triggerscript: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua',
+        code: "listenEdit('editRequest', function(id, value) value[1].content = 'Changed.' return value end)" }] }] satisfies triggerscript[],
+}
 const dynamicSchema = {
     ...structured, subModel: 'gpt4om',
     jsonSchema: 'interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}',
@@ -174,6 +195,7 @@ const cases: Case[] = [
         requestRetrys: 1, fallbackModels: { ...fallback(), translate: ['gpt4o', 'gpt41-nano'] },
     }, {}, [failure, failure, answer('Recovered')]), messages: [{ role: 'user', content: '\uE9B8hello\uE9B9' }],
         context: requestContext, plugin: 'replacers' },
+    { ...row('request-listener', 'submodel', {}), context: listenerContext },
     imageTranslation('auto', 'auto', { subModel: 'gpt4om', gptVisionQuality: 'high' }, answer(regions)),
     imageTranslation('manual', 'manual', {
         ...structured, extractJson: 'translation', subModel: 'gemini-2.5-flash', google: { accessToken: 'synthetic-google', projectId: '' },
@@ -293,6 +315,30 @@ const cases: Case[] = [
         { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'Synthetic Character.' }] } }] } },
     ]),
     iris('not-offered', { ...cohere, subModel: 'cohere-command-r-plus-04-2024' }, [{ status: 200, body: { text: 'No tools.' } }]),
+    toolCall('declared-chat', { subModel: 'gpt4om' }, [chatUnknown, answer('Low tide.')], chatTool),
+    { ...toolCall('declared-chat-stream', { subModel: 'gpt4om' }, [
+        stream(openaiFrame('Looking.'), { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...unknownCall }] } }] }),
+        stream(openaiFrame('Low tide.')),
+    ], chatTool, { useStreaming: true }), acceptStream: true },
+    { ...toolCall('declared-direct', {}, [chatUnknown, answer('Low tide.')], chatTool, { blockPlugins: true, staticModel: 'gpt4o' }), direct: true },
+    toolCall('undeclared-responses', { subModel: 'gpt4o-response-api' }, [
+        { status: 200, body: { output: [
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Looking.' }] },
+            { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: unknown.name, arguments: JSON.stringify(unknown.input) },
+        ] } },
+        { status: 200, body: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Low tide.' }] }] } },
+    ]),
+    toolCall('declared-gemini', { ...gemini, subModel: 'gemini-2.5-flash' }, [
+        { status: 200, body: { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [
+            { text: 'Looking.' }, { functionCall: { name: unknown.name, args: unknown.input } },
+        ] } }] } },
+        { status: 200, body: geminiFrame('Low tide.') },
+    ], { functionDeclarations: [{ name: unknown.name, parameters }] }),
+    toolCall('declared-claude', { subModel: 'claude-sonnet-4-6' }, [claudeUnknown, recovered], { name: unknown.name, input_schema: parameters }),
+    toolCall('undeclared-chat', { subModel: 'gpt4om' }, [chatUnknown, answer('Low tide.')]),
+    toolCall('undeclared-claude', { subModel: 'claude-sonnet-4-6' }, [claudeUnknown, recovered]),
+    toolCall('undeclared-claude-retry', { subModel: 'claude-sonnet-4-6', requestRetrys: 1 }, [claudeUnknown, failure, recovered]),
+    toolCall('responses-search', { subModel: 'gpt4o-response-api', modelTools: ['search'] }, [{ status: 200, body: { output_text: 'Low tide.' } }]),
     profile('echo', 'echo_model', { echoMessage: 'Echo summary.', echoDelay: 0 }, []),
     profile('novelai', 'novelai_kayra', { novelai: { token: 'synthetic-novelai', model: 'kayra-v1' }, NAIappendName: true },
         [{ status: 200, body: { output: 'NovelAI summary.' } }]),
@@ -328,10 +374,47 @@ const cases: Case[] = [
     } }, { maxTokens: 70 }, []), plugin: 'provider' },
 ]
 
+const choices: Reply = { status: 200, body: { choices: ['First tide.', 'Second tide.'].map(content => ({ message: { role: 'assistant', content } })) } }
+const batching = { claudeBatching: true, useStreaming: false, subModel: 'claude-sonnet-4-6' }
+const batchId = 'msgbatch_synthetic'
+const batchStatus = (processing_status: string): Reply => ({ status: 200, body: { id: batchId, processing_status } })
+const batchResult = (result: unknown): Reply => ({ status: 200, text: JSON.stringify({ custom_id: 'synthetic', result }) + '\n' })
+
+/** Claude answers a batch with a stream whatever the caller asks for. This caller reads it. */
+function batch(id: string, replies: Reply[], settings: Case['settings'] = {}): Case {
+    return { ...row('claude-batch-' + id, 'submodel', { ...batching, ...settings }, buffered, replies), acceptStream: true }
+}
+
+cases.push(
+    row('gemini-image-output', 'submodel', { ...gemini, subModel: 'gemini-2.5-flash', outputImageModal: true }, {},
+        [{ status: 200, body: geminiFrame('Low tide.') }]),
+    { ...row('gemini-image-output-stream', 'submodel', { ...gemini, subModel: 'gemini-2.5-flash', outputImageModal: true },
+        { useStreaming: true, noMultiGen: true }, [stream(geminiFrame('Low '), geminiFrame('tide.'))]), acceptStream: true },
+    row('choices-chat', 'submodel', { subModel: 'gpt4om', genTime: 2 }, {}, [choices]),
+    { ...row('choices-unchanged', 'emotion', {
+        genTime: 2, banCharacterset: ['Latin'], fallbackWhenBlankResponse: true, fallbackModels: { ...fallback(), emotion: ['gpt4o', 'gpt4om'] },
+    }, {}, [choices]), plugin: 'hooks' },
+    row('choices-responses', 'submodel', { subModel: 'gpt4o-response-api', genTime: 2 }, {}, [{ status: 200, body: { output_text: 'Low tide.' } }]),
+    row('choices-novellist', 'submodel', { subModel: 'novellist_damsel', novellistAPI: 'synthetic-novellist' }, buffered,
+        [{ status: 200, body: { data: ['Welcome.」Synthetic User 「Thanks.」'] } }]),
+    batch('text', [batchStatus('in_progress'), batchStatus('in_progress'), batchStatus('ended'),
+        batchResult({ type: 'succeeded', message: recovered.body })]),
+    batch('errored', [batchStatus('in_progress'), batchStatus('ended'),
+        batchResult({ type: 'errored', error: { type: 'error', error: { type: 'invalid_request_error', message: 'Bad batch.' } } })]),
+    batch('canceled', [batchStatus('in_progress'), batchStatus('ended'), batchResult({ type: 'canceled' })]),
+    batch('create-retry', [failure, batchStatus('in_progress'), batchStatus('ended'),
+        batchResult({ type: 'succeeded', message: recovered.body })], { requestRetrys: 1 }),
+    batch('create-fail', [failure]),
+    imageTranslation('kobold', 'auto', { ...kobold, subModel: 'kobold' }, { status: 200, body: { results: [{ text: regions }] } }),
+    { ...row('stream-fallback', 'otherAx', { useStreaming: true, fallbackModels: { ...fallback(), otherAx: ['gpt4o', 'gpt4om'] } },
+        { useStreaming: true, noMultiGen: true }, [failure, stream(openaiFrame('Low '), openaiFrame('tide.'))]), acceptStream: true },
+)
+
 const endpoints = new Set([
     'https://api.tringpt.com//api',
     'https://api.openai.com/v1/chat/completions', 'https://api.openai.com/v1/responses',
-    'https://api.anthropic.com/v1/messages',
+    'https://api.anthropic.com/v1/messages', 'https://api.anthropic.com/v1/messages/batches',
+    ...['', '/results'].map(path => 'https://api.anthropic.com/v1/messages/batches/' + batchId + path),
     'https://text.novelai.net/ai/generate', 'https://api.openai.com/v1/completions', 'https://api.cohere.com/v1/chat',
     'https://synthetic-ooba.invalid/v1/completions',
     'https://synthetic-kobold.invalid/api/v1/generate', 'https://synthetic-cohere.invalid/v1/chat',
@@ -410,6 +493,9 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
     const viaPlugin = entry.options.staticModel === 'novellist_damsel' || entry.id === 'direct-schema-selected'
     const caller = new AbortController()
     if (entry.cancel === 'before') caller.abort()
+    // A batch waits three seconds before each poll.
+    const { setTimeout: wait } = globalThis
+    if (entry.settings.claudeBatching) vi.stubGlobal('setTimeout', (run: () => void, ms?: number) => wait(run, ms === 3000 ? 0 : ms))
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
         if (!endpoints.has(url.href)) {
@@ -417,7 +503,8 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             throw Error('Unexpected provider endpoint')
         }
         const body = typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body as Uint8Array)
-        const request: RequestRecord = { method: init?.method ?? 'GET', path: url.pathname + url.search, body: JSON.parse(body) }
+        const request: RequestRecord = { method: init?.method ?? 'GET', path: url.pathname + url.search, body: body ? JSON.parse(body) : null }
+        if (entry.settings.claudeBatching && body) (request.body as { requests: { custom_id: string }[] }).requests[0].custom_id = 'synthetic'
         if (entry.id.startsWith('profile-') || entry.id === 'risu-access-not-offered' || entry.options.staticModel === 'novellist_damsel') {
             const headers = new Headers(init?.headers)
             headers.delete('user-agent') // The Ollama SDK adds platform and version information.
@@ -433,6 +520,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         }
         if (reply.frames) return new Response(reply.frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''),
             { status: reply.status, headers: { 'Content-Type': 'text/event-stream' } })
+        if (reply.text != null) return new Response(reply.text, { status: reply.status })
         return Response.json(reply.body, { status: reply.status })
     })
     const blockedProvider = entry.direct && !viaPlugin && !entry.plugin
@@ -462,7 +550,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             ? (await loadSyntheticPlugin()).runLLMModel({ mode: entry.mode, messages, staticModel: options.staticModel })
             : request({ currentChar, formated: messages, extractJson: entry.extractJson, ...options,
                 ...(entry.withoutTools && { tools: [] }), ...(tools && { tools }) }, entry.mode, caller.signal)
-        const outcome = await pending.then(async result => ({ result: await wholeReply(result) }), (error: Error) => ({ thrown: error.message }))
+        const outcome = await pending.then(async result => ({ result: await wholeReply(result) })).catch((error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
         if (entry.id === 'schema-selected' || entry.id === 'direct-schema-selected') {
             expect(requests[0].body).toMatchObject({
@@ -479,6 +567,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             ])
             expect(outcome).toEqual({ result: { type: 'success', result: 'Recovered!', model: 'gpt41-nano' } })
         }
+        if (entry.id === 'request-listener') expect(requests[0].body).toMatchObject({ messages: [{ content: 'The tide rose.' }] })
         if (entry.id === 'image-translation-auto') {
             expect(requests[0].body).toMatchObject({
                 messages: [{ content: [{ image_url: { url: png, detail: 'high' } }, { text: 'Translate into French.' }] }],
@@ -529,6 +618,8 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         if (entry.id === 'stream-script') expect(outcome).toMatchObject({ result: { type: 'streaming', result: 'Low tide.' } })
         if (entry.withoutTools) expect(requests[0].body).not.toHaveProperty('tools')
         const { type: alertType, msg: alert } = get(alertStore)
+        if (entry.id === 'tools-responses-search') expect(requests[0].body).toMatchObject({ tools: [{ type: 'web_search_preview' }] })
+        if (entry.id.startsWith('tools-declared-')) for (const { body } of requests) expect(body).toHaveProperty('tools')
         if (entry.id === 'risu-access-not-offered') expect(requests[0].body).not.toHaveProperty('tools')
         else if (entry.risuAccess) {
             expect(toolCalls).toEqual([{ name: lookup.name, arguments: lookup.input, result: [
@@ -540,7 +631,12 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             expect(alertType).toBe('error')
             expect(alert).toBe('Failed to fetch model response after tool execution')
         }
-        if (entry.plugin === 'hooks') expect(requests[1].body).toMatchObject({ synthetic: true })
+        if (entry.id.startsWith('gemini-image-output')) expect(JSON.stringify(requests[0].body)).not.toContain('responseModalities')
+        if (entry.id === 'pp3-submodel-retry') expect(requests[1].body).toMatchObject({ synthetic: true })
+        if (entry.id === 'choices-chat' || entry.id === 'choices-unchanged') {
+            expect(outcome).toMatchObject({ result: { type: 'multiline', result: [['char', 'First tide.'], ['char', 'Second tide.']] } })
+        }
+        if (entry.id === 'claude-batch-text' || entry.id === 'claude-batch-create-retry') expect(outcome).toMatchObject({ result: { type: 'streaming', result: 'Recovered' } })
         const captured = { ...entry, requests, ...outcome, ...(pluginTape && { pluginTape }),
             ...(tools && { tools, toolCalls, ...(alertType === 'error' && { alert }) }) }
         if (write) captures.push(captured)
@@ -551,6 +647,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
             pluginV2.providers.delete(provider)
         }
         if (entry.plugin || viaPlugin) await unloadSyntheticPlugin()
+        vi.stubGlobal('setTimeout', wait)
         vi.restoreAllMocks()
     }
 })
