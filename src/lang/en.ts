@@ -2290,10 +2290,6 @@ export const languageEnglish = {
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
         },
-        imageTranslation: {
-            selectImage: 'Select an image first.',
-            selectArea: 'Select the area to translate.',
-        },
         syncStatus: {
             menuLabel: 'Sync',
             saving: 'Saving',

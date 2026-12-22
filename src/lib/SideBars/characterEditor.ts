@@ -11,6 +11,8 @@ export function canUseWindowedCharacterEditor(chara: character | undefined, menu
     if (!chara) return false
     const regular = chara.type === undefined || chara.type === 'character'
     if (menu === 0) return regular || characterTtsConfigReady(chara)
+    if (menu === 1) return regular && Array.isArray(chara.emotionImages)
+    if (menu === 4) return regular && Array.isArray(chara.customscript) && Array.isArray(chara.triggerscript)
     return menu === 3 && regular
         && Array.isArray(chara.globalLore)
         && Array.isArray(chara.chats[chara.chatPage]?.localLore)

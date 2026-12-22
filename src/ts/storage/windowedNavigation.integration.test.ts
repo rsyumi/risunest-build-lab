@@ -746,6 +746,8 @@ describe('windowed navigation integration', () => {
         if (edit) {
             windowedCharacter.oaiTTSConfig = { enabled: false, format: 'mp3' }
             windowedCharacter.desc = 'Edited during activation'
+            windowedCharacter.backgroundHTML = '<p>Edited background</p>'
+            windowedCharacter.largePortrait = true
             windowedCharacter.globalLore[0].content = 'Edited global entry'
             windowedConversation.localLore.push({ ...windowedCharacter.globalLore[0], content: 'Selected chat entry' })
             windowedConversation.note += '\nAuthor edit'
@@ -810,7 +812,10 @@ describe('windowed navigation integration', () => {
             expect(detail).toMatchObject({
                 revision: imported.revision + 1,
                 value: {
-                    ...(edit ? { oaiTTSConfig: { enabled: false, format: 'mp3' } } : {}),
+                    ...(edit ? {
+                        oaiTTSConfig: { enabled: false, format: 'mp3' },
+                        backgroundHTML: '<p>Edited background</p>', largePortrait: true,
+                    } : {}),
                     desc: edit ? 'Edited during activation' : 'Synthetic legacy fixture',
                     globalLore: [{ content: edit ? 'Edited global entry' : '@@probability 25\n{{char}} @@depth 0' }],
                     postHistoryInstructions: null,
@@ -1523,11 +1528,10 @@ describe('selected chat list edits', () => {
                 const desc = 'Edited alongside speech defaults'
                 selected().desc = desc
                 mountDefaults()
-                if (change === 'script edit') {
-                    selected().customscript = [{ comment: '', in: 'before', out: 'after', type: 'editdisplay' }]
-                }
+                const script = { comment: '', in: 'before', out: 'after', type: 'editdisplay' }
+                if (change === 'script edit') selected().customscript = [script]
                 runtime.markPersistentDataDirty(1)
-                if (change === 'script edit' || change === 'non-default setting') {
+                if (change === 'non-default setting') {
                     await expect(runtime.flushPendingDataLocally('unsupported-edit')).rejects.toThrow(/compatibility/i)
                     expect((await other.readRoot()).revision).toBe(runtime.revision)
                     expect((await other.readCharacter(ownerId))!.value.oaiTTSConfig).toBeUndefined()
@@ -1544,13 +1548,123 @@ describe('selected chat list edits', () => {
                 }
                 await runtime.flushPendingDataLocally('speech-conflict')
                 if (switching) expect(selected().naittsConfig).toBeUndefined()
-                const expected = { desc, ...remote }
+                const expected = { desc, ...remote, ...(change === 'script edit' ? { customscript: [script] } : {}) }
                 expect((await other.readCharacter(ownerId))!.value).toMatchObject(expected)
                 expect(selected()).toMatchObject(expected)
                 expect(runtime.getSelectedConversationMode()).toBe('windowed')
             })
         },
     )
+
+    it.each(['independent', 'customscript', 'emotionImages'] as const)(
+        'keeps the local edit and the other fields of another writer when a %s change races a windowed editor commit', async field => {
+            await withWindowedWriters(async ({ app, other, history, reopen }) => {
+                const { runtime } = app
+                const selected = () => app.getDatabase().characters[0]
+                const rule = { comment: '', in: 'before', out: 'local', type: 'editdisplay' }
+                const local = { customscript: [rule], emotionImages: [['happy', 'assets/happy.png']] }
+                const remote = {
+                    backgroundHTML: '<p>Other background</p>',
+                    ...(field === 'customscript' ? { customscript: [{ ...rule, out: 'remote' }] } : {}),
+                    ...(field === 'emotionImages' ? { emotionImages: [['sad', 'assets/sad.png']] } : {}),
+                }
+                const read = vi.spyOn(runtime.store, 'readConversation')
+                const commit = runtime.store.commit.bind(runtime.store)
+                vi.spyOn(runtime.store, 'commit').mockImplementationOnce(async request => {
+                    await other.commit({ expectedRevision: request.expectedRevision, unitMutations: [
+                        ...Object.entries(remote).map(([key, value]) => ({
+                            key: JSON.stringify(['character', ownerId, key]), type: 'set' as const, value,
+                        })),
+                        { key: JSON.stringify(['conversation', ownerId, selectedId, 'note']), type: 'set', value: 'Other note' },
+                    ] })
+                    return commit(request)
+                })
+                Object.assign(selected(), structuredClone(local))
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('racing-character-editor')
+                const reader = await reopen()
+                expect((await reader.readCharacter(ownerId))!.value).toMatchObject({ ...remote, ...local })
+                expect(selected()).toMatchObject(local)
+                // The other writer's field stays stored when a later edit saves from the same window.
+                selected().desc = 'Later local description'
+                runtime.markPersistentDataDirty(1)
+                await runtime.flushPendingDataLocally('after-racing-character-editor')
+                expect((await reader.readCharacter(ownerId))!.value).toMatchObject({ ...remote, ...local, desc: 'Later local description' })
+                expect((await reader.readConversation(ownerId, selectedId))!.value).toMatchObject({ note: 'Other note', message: history })
+                expect(runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(read).not.toHaveBeenCalled()
+            })
+        },
+    )
+
+    it('publishes only the portrait to a catalog stub and keeps a newer local edit during a scoped save', async () => {
+        await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
+            const { mutateCharacterDetailFields } = await import('./persistentDataRuntime.svelte')
+            const { isCatalogCharacterStub } = await import('./workingSetCatalog')
+            const { runtime } = app
+            const other = () => app.getDatabase().characters.find(value => value.chaId === 'second-character')!
+            const selected = () => app.getDatabase().characters[0]
+            const read = vi.spyOn(runtime.store, 'readConversation')
+            expect(isCatalogCharacterStub(other())).toBe(true)
+            const assets = [{ name: 'Portrait', type: 'icon', uri: 'assets/portrait.png', ext: 'png' }]
+            expect(await mutateCharacterDetailFields('second-character', 'catalog-portrait', ({ character }) => {
+                character.image = 'assets/portrait.png'
+                character.ccAssets = assets
+            })).toBe(true)
+            expect(other().image).toBe('assets/portrait.png')
+            expect(isCatalogCharacterStub(other())).toBe(true)
+            expect(other()).not.toHaveProperty('ccAssets')
+            const reader = await reopen()
+            expect((await reader.readCharacter('second-character'))!.value).toMatchObject({ image: 'assets/portrait.png', ccAssets: assets })
+
+            const commit = runtime.store.commit.bind(runtime.store)
+            vi.spyOn(runtime.store, 'commit').mockImplementationOnce(async request => {
+                selected().image = 'assets/newer.png'
+                runtime.markPersistentDataDirty(1)
+                return commit(request)
+            })
+            expect(await mutateCharacterDetailFields(ownerId, 'selected-portrait', ({ character }) => {
+                character.image = 'assets/first.png'
+            })).toBe(true)
+            expect(selected().image).toBe('assets/newer.png')
+            await runtime.flushPendingDataLocally('later-portrait')
+            expect((await reader.readCharacter(ownerId))!.value.image).toBe('assets/newer.png')
+            expect((await reader.readConversation(ownerId, selectedId))!.value.message).toEqual(history)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(read).not.toHaveBeenCalled()
+            expect(saveFailures).toEqual([])
+        })
+    })
+
+    it('keeps a pending asset rename and an appended asset in order across the next windowed save', async () => {
+        await withWindowedWriters(async ({ app, reopen, history, saveFailures }) => {
+            const { mutateCharacterDetailFields } = await import('./persistentDataRuntime.svelte')
+            const { runtime } = app
+            const selected = () => app.getDatabase().characters[0]
+            const read = vi.spyOn(runtime.store, 'readConversation')
+            expect(await mutateCharacterDetailFields(ownerId, 'add-character-assets', ({ character }) => {
+                character.additionalAssets = [['first', 'assets/first.png', 'png']]
+            })).toBe(true)
+            const commit = runtime.store.commit.bind(runtime.store)
+            vi.spyOn(runtime.store, 'commit').mockImplementationOnce(async request => {
+                selected().additionalAssets![0][0] = 'renamed'
+                runtime.markPersistentDataDirty(1)
+                return commit(request)
+            })
+            expect(await mutateCharacterDetailFields(ownerId, 'add-character-assets', ({ character }) => {
+                character.additionalAssets!.push(['second', 'assets/second.webp', 'webp'])
+            })).toBe(true)
+            const expected = [['renamed', 'assets/first.png', 'png'], ['second', 'assets/second.webp', 'webp']]
+            expect(selected().additionalAssets).toEqual(expected)
+            await runtime.flushPendingDataLocally('renamed-during-append')
+            const reader = await reopen()
+            expect((await reader.readCharacter(ownerId))!.value.additionalAssets).toEqual(expected)
+            expect((await reader.readConversation(ownerId, selectedId))!.value.message).toEqual(history)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(read).not.toHaveBeenCalled()
+            expect(saveFailures).toEqual([])
+        })
+    })
 
     it('retries bound lore edits and persists reordered entries and deletions without replacing history', async () => {
         await withWindowedWriters(async ({ app, history, reopen }) => {

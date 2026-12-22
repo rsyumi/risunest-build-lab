@@ -1,6 +1,6 @@
 <script lang="ts">
-    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { getPersonaPrompt, mapSelectedFiles } from "src/ts/util"
+    import { getPersonaPrompt } from "src/ts/util"
+    import { editorAssetExtensions, selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import type { AssetSection } from "src/ts/gallery/assetGallery";
@@ -19,7 +19,7 @@
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
     import BarIcon from "./BarIcon.svelte";
-    import { selectMultipleFile, selectSingleFile } from "../../ts/util";
+    import { selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
     import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices, getFishSpeechModels } from "src/ts/process/tts";
@@ -48,7 +48,8 @@
     import OnboardingEditor from "./OnboardingEditor.svelte";
     import AuthorNoteInput from "./AuthorNoteInput.svelte";
     import { effectiveAuthorNote } from "src/ts/authorNotePresets";
-    import { mutatePersistentCharacterDetail } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { mutateCharacterDetailFields } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { captureStorageAuthority } from "src/ts/storage/storageAuthorityCheck";
     import { missingCharacterTtsConfig } from "src/ts/storage/characterTtsConfig";
     import { characterTtsConfigReady, windowedEditorNeedsHistory } from "./characterEditor";
     import SelectedConversationEditor from "./SelectedConversationEditor.svelte";
@@ -405,7 +406,7 @@
                 {
                     if((DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets === undefined){
                         (DBState.db.characters[$selectedCharID] as character).additionalAssets = []
-                    }else if(!(DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets.length === 0){
+                    }else if(!(DBState.db.characters[$selectedCharID] as character).inlayViewScreen && (DBState.db.characters[$selectedCharID] as character).additionalAssets?.length === 0){
                         (DBState.db.characters[$selectedCharID] as character).additionalAssets = undefined
                     }
                     
@@ -449,24 +450,17 @@
                         <th class="font-medium cursor-pointer w-10">
                             <button class="hover:text-green-500" onclick={async () => {
                                 const characterId = DBState.db.characters[$selectedCharID].chaId
-                                {
-                                    const failures: string[] = []
-                                    const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3', 'ttf', 'otf', 'css', 'webm', 'woff', 'woff2', 'svg'], { failures })
-                                    if(!da?.length){
-                                        return
-                                    }
-                                    const assets: [string, string, string][] = []
-                                    await mapSelectedFiles(da, async f => {
-                                        const img = f.data
-                                        const name = f.name
-                                        const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
-                                        const imgp = await saveAsset(img,'', extension)
-                                        assets.push([name, imgp, extension])
-                                    }, failures)
+                                const checkAuthority = captureStorageAuthority()
+                                try {
+                                    const assets = await selectStoredAssets(editorAssetExtensions)
                                     if (!assets.length) return
-                                    await mutatePersistentCharacterDetail(characterId, 'add-character-assets', ({ character }) => {
-                                        (character.additionalAssets ??= []).push(...assets)
+                                    checkAuthority()
+                                    await mutateCharacterDetailFields(characterId, 'add-character-assets', ({ character }) => {
+                                        character.additionalAssets ??= []
+                                        for (const { name, key, ext } of assets) character.additionalAssets.push([name, key, ext])
                                     })
+                                } catch (error) {
+                                    alertError(error instanceof Error ? error : String(error))
                                 }
                             }}>
                                 <PlusIcon />
@@ -563,8 +557,12 @@
             }}><DownloadIcon /></button>
             <button class="font-medium cursor-pointer hover:text-green-500" onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                const checkAuthority = captureStorageAuthority()
                 const scripts = await importRegex()
-                if (scripts.length) await mutatePersistentCharacterDetail(characterId, 'import-character-regex', ({ character }) => {
+                if (!scripts.length) return
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'import-character-regex', ({ character }) => {
+                    character.customscript ??= []
                     for (const script of scripts) character.customscript.push(script)
                 })
             }}><HardDriveUploadIcon /></button>
@@ -790,8 +788,11 @@
                     await importNativeVitsModelFromPicker(characterId).catch(alertError)
                     return
                 }
+                const checkAuthority = captureStorageAuthority()
                 const model = await registerOnnxModel()
-                if (model) await mutatePersistentCharacterDetail(characterId, 'select-character-voice-model', ({ character }) => {
+                if (!model) return
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'select-character-voice-model', ({ character }) => {
                     character.vits = model
                 })
             }}>{language.selectModel}</Button>
@@ -815,6 +816,7 @@
             <span class="text-textcolor">Reference Audio Data (3~10s audio file)</span>
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                const checkAuthority = captureStorageAuthority()
                 const audio = await selectSingleFile([
                     'wav',
                     'ogg',
@@ -825,7 +827,8 @@
                     return null
                 }
                 const saveId = await saveAsset(audio.data)
-                await mutatePersistentCharacterDetail(characterId, 'select-character-voice-reference', ({ character }) => {
+                checkAuthority()
+                await mutateCharacterDetailFields(characterId, 'select-character-voice-reference', ({ character }) => {
                     if (character.gptSoVitsConfig) {
                         character.gptSoVitsConfig.ref_audio_data = { fileName: audio.name, assetId: saveId }
                     }
