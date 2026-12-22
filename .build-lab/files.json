@@ -2620,7 +2620,7 @@
       "path": "crates/tauri-plugin-ios-native/ios/Tests/BackgroundWorkTextTests.swift",
       "mode": "100644",
       "bytes": 4551,
-      "sha256": "511aea4fd478c186aa48aea8ed1e705d9842ee3e188285016f3a809717b399f8"
+      "sha256": "6c7aebe16ccb83ba1759ab69defb4b55171eed604f386cf3dab7bf543fb49208"
     },
     {
       "path": "crates/tauri-plugin-ios-native/ios/Tests/NativeFileStateTests.swift",
@@ -10468,7 +10468,7 @@
       "path": "src/lang/zh-Hant.ts",
       "mode": "100644",
       "bytes": 131616,
-      "sha256": "1bbb7ad457616c3af21f7876a0793b9aaf5135ebaac7b0e7dcf6e87686490b54"
+      "sha256": "49917e5c36175b8a9f2f2fdd87df0aadb6dfc374f7fdfca8d543633109e1f164"
     },
     {
       "path": "src/lang/zh-Hant/dialogs.ts",
@@ -10504,13 +10504,13 @@
       "path": "src/lang/zh-Hant/interfaceText.ts",
       "mode": "100644",
       "bytes": 11445,
-      "sha256": "492e8d78678a51d3bfb387afcb0a61b8aef96a3449e7152a9323dc5427b4ff9d"
+      "sha256": "33bdd14a655c0014e16cb7ec71c502f58f2b05022cfaa00fafcfaa18d3d29407"
     },
     {
       "path": "src/lang/zh-Hant/library.ts",
       "mode": "100644",
       "bytes": 12184,
-      "sha256": "d414f377649fe14ef4a19b4bc152f1f1231d214e6d7352a9c9aedf1401deadc5"
+      "sha256": "32a0435f3300ee60b7b752d0b591149c7e471d006c875f096ddf1db61fbebdc8"
     },
     {
       "path": "src/lang/zh-Hant/modelSettings.ts",
@@ -10534,7 +10534,7 @@
       "path": "src/lang/zh-Hant/storage.ts",
       "mode": "100644",
       "bytes": 35461,
-      "sha256": "9103bb025efe91816fc77e88de06a96cba24a8f1f4502782a1a8bb83c7a135ed"
+      "sha256": "a57df9118c786c1dfb2d9c83cb006c76f29a29a385a32cf25f9b89efdab169c8"
     },
     {
       "path": "src/lang/zh-Hant/sync.ts",
@@ -10546,7 +10546,7 @@
       "path": "src/lang/zh-Hant/system.ts",
       "mode": "100644",
       "bytes": 25776,
-      "sha256": "ad99cd1921a8e93d211e134c4d3618870fb0345decf899e949119af4c6288825"
+      "sha256": "1b44fdf4c61b64f9b2732998a3acdb7427b53eaf04989d644692f599a5d7e6c2"
     },
     {
       "path": "src/lib/AppLock/AppLockCover.svelte",
@@ -24030,7 +24030,7 @@
       "path": "translations/ko.json",
       "mode": "100644",
       "bytes": 293969,
-      "sha256": "d135fede58afaf8bcb5bae2727661dc19bfd362b1446f2e9dba648b6826bf2a0",
+      "sha256": "3ee0424fc1d22381c722d2943f6a758c4f0f1d68fe56c1f05923849d85f7977c",
       "reason": "outside-build-inputs"
     },
     {
