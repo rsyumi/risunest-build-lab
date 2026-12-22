@@ -33,8 +33,6 @@ type Case = {
     settings: Partial<Database>
     options: Pick<Args[0], 'bias' | 'maxTokens' | 'temperature' | 'noMultiGen' | 'useStreaming' | 'staticModel' | 'blockPlugins' | 'schema'>
         & { expectedModel?: string }
-    /** Set by the caller, which then reads the whole reply. The native command takes it as given with a schema. */
-    extractJson?: Args[0]['extractJson']
     direct?: boolean
     messages: Args[0]['formated']
     replies: Reply[]
@@ -128,8 +126,8 @@ const translated = { content: 'Tide', translation: 'Marée' }
 const regions = JSON.stringify([{ ...translated, x_min: 0, y_min: 0, x_max: 1, y_max: 1, bg_hex_color: '#ffffff', text_hex_color: '#000000' }])
 
 function imageTranslation(id: string, mode: 'auto' | 'manual', settings: Case['settings'], reply: Reply): Case {
-    const { formated, bias, schema, extractJson } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
-    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), extractJson, messages: formated }
+    const { formated, bias, schema } = buildImageTranslationRequest(mode, 'Translate into {{slot}}.', 'French', png)
+    return { ...row('image-translation-' + id, 'translate', settings, { bias, schema }, [reply]), messages: formated }
 }
 
 function novelList(id: string, body: Reply['body'], status = 200): Case {
@@ -376,7 +374,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
         const messages = structuredClone(entry.messages)
         const pending = viaPlugin
             ? (await loadSyntheticPlugin()).runLLMModel({ mode: entry.mode, messages, staticModel: options.staticModel })
-            : request({ currentChar, formated: messages, extractJson: entry.extractJson, ...options }, entry.mode, caller.signal)
+            : request({ currentChar, formated: messages, ...options }, entry.mode, caller.signal)
         const outcome = await pending.then(result => ({ result }), (error: Error) => ({ thrown: error.message }))
         expect(requests).toHaveLength(entry.replies.length)
         if (entry.id === 'schema-selected' || entry.id === 'direct-schema-selected') {
@@ -405,7 +403,7 @@ for (const entry of cases) it('auxiliary request ' + entry.id, async () => {
                 contents: [{ parts: [{ text: 'Translate into French.' }, { inlineData: { mimeType: 'image/png', data: png.split(',')[1] } }] }],
                 generation_config: { response_schema: { properties: { translation: { type: 'string' } } } },
             })
-            expect(outcome).toEqual({ result: { type: 'success', result: JSON.stringify(translated) } })
+            expect(outcome).toEqual({ result: { type: 'success', result: translated.translation } })
         }
         if (entry.id === 'image-translation-claude') {
             expect(requests[0].body).toMatchObject({ messages: [{ content: [

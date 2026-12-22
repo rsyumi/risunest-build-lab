@@ -2497,19 +2497,20 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
 
 pub(super) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_request::Request) -> StoreResult<aux_request::Response> {
     let registration = aux_request::Registration::start(&request.request_id, request.needs_host())?;
-    // The answer belongs to the page that asked. Without it, nothing else would stop a retry that has no limit.
-    app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
+    if registration.plugin_port.is_some() {
+        app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
+    }
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
     let prepared = blocking(&app, move |store| request.capture(store, host.user_agent())).await?;
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let request = match prepared { Ok(request) => request, Err(refusal) => return Ok(refusal) };
     let mut executing = Box::pin(request.execute(&registration.cancel, registration.plugin_port.clone()));
-    // A renderer reset sets the cancellation flag without waking a pending reply, retry wait or plugin answer.
+    // A renderer reset sets the cancellation flag without waking the plugin's pending answer.
     loop {
         tokio::select! {
             reply = &mut executing => return Ok(reply),
-            _ = tokio::time::sleep(MAINTENANCE_POLL) => {
+            _ = tokio::time::sleep(MAINTENANCE_POLL), if registration.plugin_port.is_some() => {
                 if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
             }
         }
