@@ -20559,8 +20559,8 @@
     {
       "path": "src/lib/SideBars/SideChatList.svelte",
       "mode": "100644",
-      "bytes": 31678,
-      "sha256": "8ef92b65b72e6a022bdde95f95466cccd7552b985e05cf8530da1117e3f5d55b"
+      "bytes": 31684,
+      "sha256": "fe34b137e8c5dce9c8f4c55bdafdfd51499dfecc5382b129f1394d4f06fddc3d"
     },
     {
       "path": "src/lib/SideBars/Sidebar.svelte",
@@ -21183,8 +21183,8 @@
     {
       "path": "src/lib/workingSetNavigation.components.test.ts",
       "mode": "100644",
-      "bytes": 13191,
-      "sha256": "2d54130f484bbb4a75376013a9d2c1d77a008b323df808127aeac91059821bf0"
+      "bytes": 13779,
+      "sha256": "dc71e12833a1ffc5633caf8f305746c10bed5de705ac16d99aeb187d8f69bd25"
     },
     {
       "path": "src/lib/workingSetNavigation.test.ts",
@@ -33465,8 +33465,8 @@
     {
       "path": "tests/native/app-run/fixture.mjs",
       "mode": "100644",
-      "bytes": 9882,
-      "sha256": "5436daa593dd5bc768984e4bd74962d7a169cd3289e3c935e17f6343b5a58a6f"
+      "bytes": 9952,
+      "sha256": "63df3561c9e92da51cad2d27fed5b3bffc59b76ef923db31c91280c0219a1a87"
     },
     {
       "path": "tests/native/app-run/localTools.mjs",
