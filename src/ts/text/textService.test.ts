@@ -97,6 +97,25 @@ describe('the records of a request', () => {
         expect(unsaved(request)).toMatchObject({ settings: { ...settings, mainPrompt: 'Edited' }, character: { name: 'Aria' } })
     })
 
+    it('sends the unsaved modules of the conversation for its lore only', async () => {
+        const module = (id: string, fields = {}) => ({ id, name: id, description: '', lorebook: [], ...fields })
+        DBState.db.modules = [module('off'), module('everywhere'), module('named', { namespace: 'space' }), module('of-chat')]
+        DBState.db.enabledModules = ['everywhere']
+        DBState.db.characters[0].modules = ['space']
+        chat().modules = ['of-chat']
+        let request: Request = {}
+        const lore = () => {
+            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [] } }
+            return activateLore()
+        }
+        await lore()
+        expect(unsaved(request).settings).not.toHaveProperty('modules')
+        app.revision = null
+        await lore()
+        expect(unsaved(request).settings.modules.map(({ id }: { id: string }) => id)).toEqual(['everywhere', 'named', 'of-chat'])
+        expect(unsaved(await sent()).settings).not.toHaveProperty('modules')
+    })
+
     it('sends no character when none is selected', async () => {
         selectedCharID.set(-1)
         const request = await sent()
@@ -243,11 +262,13 @@ it('counts the lore the core asks for and sets the variables of the activated en
         expect(request.counted).toEqual({ tokens: [4, 7], draws: [0.5] })
         expect(request.target.revision).toBe(6)
         return { revision: 6, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
-            depth: null, pos: '', prompt: 'p', role: 'system', order: 100, tokens: 4, priority: 1, source: 's', inject: null,
+            role: 'system', tokens: 4, depth: null, pos: '', prompt: 'p', order: 100, priority: 1, source: 's', inject: null,
         }] }
     }
     const { actives, matchLog } = await activateLore()
     expect(actives).toEqual([{ depth: NaN, pos: '', prompt: 'p', role: 'system', order: 100, tokens: 4, priority: 1, source: 's', inject: null }])
+    // `/test_lorebook` prints the entries as JSON.
+    expect(Object.keys(actives[0])).toEqual(['depth', 'pos', 'prompt', 'role', 'order', 'tokens', 'priority', 'source', 'inject'])
     expect(matchLog).toEqual([{ prompt: 'p', source: 's', activated: 'a' }])
     expect(chat().scriptstate).toEqual({ $mood: 'calm', $__internal_ka_x: 'true' })
 })

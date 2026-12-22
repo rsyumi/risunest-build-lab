@@ -208,6 +208,6 @@ it('records the body interceptor rounds of the Mistral request from real Send', 
             for (const activate of startup.roots.splice(0)) activate()
         },
         generator: 'benchmarks/generation-send/mistral-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/openAI/requests.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
+        tsSources: ['src/ts/process/request/openAI/requests.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120_000)

@@ -228,7 +228,8 @@ fn prepare_case(case: &Value) -> Value {
 #[test]
 fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let data = database(&json!({}));
-    let (_directory, mut store, intent) = stored(&data);
+    let (_directory, mut store, mut intent) = stored(&data);
+    crate::persistent_store::tests::put_root_field(&mut store, "account", &json!({"token":"synthetic"}));
     let root = store.read_root(None).unwrap().value;
     let preset = store.read_preset("preset-a", None).unwrap().unwrap().value;
     let character = store.read_character("character", None).unwrap().unwrap().value;
@@ -243,6 +244,13 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     assert_eq!(prepared.messages.first().unwrap().content, "Synthetic main.");
     assert_eq!(prepared.messages.last().unwrap().content, "Synthetic author note.");
     assert_eq!(prepared.last_memory, Some(Some(json!("NewChat"))));
+    // A page that reported its plugins needs no stored copy of them.
+    let mut host = lore_host();
+    host.plugins = Some(Default::default());
+    intent.host = Some(host);
+    let mut without_plugins = root.clone();
+    without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
+    assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     assert_eq!(store.read_root(None).unwrap().value, root);
     assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, conversation);
@@ -309,9 +317,8 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text at the counter's 1 MiB input and at the longest whitespace run its encoder takes is counted.
-        ("x".repeat(1_048_576), PreparationError::ContextLimit),
-        ("x".repeat(1_048_577), tokenizer("aggregate_input_limit_exceeded")),
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
+        ("x".repeat(1_048_577), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
@@ -454,12 +461,6 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}), "triggers"),
         (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
             "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
-        (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
-            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
-            "firstOutput":{"id":"message-c","offset":0},
-            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
-        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
@@ -1903,11 +1904,15 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
         manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
-    for directory in ["src/native_generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"] {
-        for entry in std::fs::read_dir(manifest.join(directory)).unwrap() {
+    let app = manifest.join("src");
+    let mut directories = ["src/native_generation", "src/persistent_store/generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"]
+        .map(|directory| manifest.join(directory)).to_vec();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".rs") && !name.ends_with("_tests.rs") { sources.push(path); }
+            else if path.is_dir() && path.starts_with(&app) { directories.push(path); }
         }
     }
     let mut found = BTreeSet::new();
@@ -2984,35 +2989,16 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     let host = |excluded| HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000)
         .with_regex_excluded(excluded);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
-    let predicate = "{{greater::{{chatindex}}::0}}";
-    let cases = [
-        (rule(predicate, "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{screenwidth}}", "safe", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{getvar::unsafe}}", "@@emo happy", "g<cbs>"), "regex.replacementCbs"),
-        (rule("{{setvar::x::value}}", "safe", "g<cbs>"), "regex.replacementCbs"),
+    let mut cases: Vec<_> = [
         (rule("{{char}}", "safe", "gv<cbs>"), "regex.engine"),
         (rule("absent", "@@inject", ""), "regex.inject"),
         (rule("absent", "safe", "g<inject>"), "regex.inject"),
         (rule("absent", "safe", "gv"), "regex.engine"),
-        (rule("absent", "{{screenwidth}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::{{random::safe::unsafe}}}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{getvar::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{description}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{#func f}}{{screenwidth}}{{/func}}{{call::f}}", ""), "regex.replacementCbs"),
-        (rule("(absent)", "{{setvar::mood::$1}}", ""), "regex.replacementCbs"),
-        (rule("absent", "{{setvar::mood::{{user}}}}", ""), "regex.replacementCbs"),
-    ];
-    let mut cases: Vec<_> = cases.into_iter().map(|(script, name)| (vec![script], name)).collect();
-    // A stored <cbs> still parses the cache key with Custom Flag off, even for an invalid static pattern.
-    for pattern in ["({{setvar::x::value}}", predicate] {
-        let mut cache_only = rule(pattern, "safe", "g<cbs>");
-        cache_only["ableFlag"] = json!(false);
-        cases.push((vec![cache_only], "regex.replacementCbs"));
-    }
+    ].into_iter().map(|(script, name)| (vec![script], name)).collect();
     let large_nan_plan: Vec<_> = (0..64).map(|index| rule("absent", "safe", if index == 0 { "g<order NaN>" } else { "g" })).collect();
     cases.push((large_nan_plan, "regex.engine"));
     for (scripts, name) in cases {
-        let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$safe":"literal","$unsafe":"{{screenwidth}}"}}});
+        let patch = json!({"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -3021,27 +3007,21 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty());
     }
-    // Invalid/empty patterns cannot execute their replacement, while the supported rules retain their order.
-    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""),
-        rule("{{char}}", predicate, "g<cbs>"), rule("absent", "@@repeat_back end", ""),
-        rule("seed", "{{getvar::{{getvar::key}}}} {{char}} {{user}}", "")]);
-    let patch = json!({"character":{"customscript":scripts},"conversation":{"scriptstate":{"$key":"safe","$safe":"literal","$unused":"{{screenwidth}}"}}});
-    let (_directory, mut store, mut intent) = stored(&database(&patch));
-    intent.host = Some(host(false));
-    assert!(crate::native_generation::prepare::admit_ollama(&store.generation_preparation_snapshot(&intent).unwrap()).is_ok());
-    // `@@emo` names an emotion with the rest of its replacement, which is never parsed.
+    // What the CBS of a rule does is left to the reply, whether or not the rule matches.
+    let mut cache_only = rule("({{setvar::x::value}}", "safe", "g<cbs>");
+    cache_only["ableFlag"] = json!(false);
+    let scripts = json!([rule("(", "{{screenwidth}}", ""), rule("", "{{description}}", ""), cache_only,
+        rule("{{screenwidth}}", "safe", "g<cbs>"), rule("absent", "@@repeat_back end", ""), rule("absent", "@@emo {{screenwidth}}", ""),
+        rule("(seed)", "{{getvar::$1}} {{setvar::mood::$1}}{{#if 0}}{{settempvar::x::1}}{{/if}}{{description}}", "g")]);
     for streaming in [false, true] {
-        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":[
-            rule("absent", "@@emo {{screenwidth}}", ""),
-            rule("seed", "{{setvar::mood::bright}}{{addvar::n::1}}{{setdefaultvar::color::blue}}bright", "g")
-        ]}});
+        let patch = json!({"root":{"useStreaming":streaming},"character":{"customscript":scripts}});
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(host(false));
         assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{patch}");
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
     }
-    // Exclusion removes an unsafe preset rule; the engine admits property classes and a small NaN-order plan.
-    for patch in [json!({"preset":{"regex":[rule("absent", "{{screenwidth}}", "")]}}),
+    // Exclusion removes a refused preset rule; the engine admits property classes and a small NaN-order plan.
+    for patch in [json!({"preset":{"regex":[rule("absent", "@@inject", "")]}}),
         json!({"character":{"customscript":[rule("\\p{L}", "safe", "gu")]}}),
         json!({"character":{"customscript":[rule("absent", "safe", "g<order NaN>")]}})] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -3622,18 +3602,13 @@ fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
 #[test]
 fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     use crate::native_generation::{operation::Phase, prepare::admit_ollama};
-    for (patch, expected) in [
-        (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth"),
-        (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit"),
-    ] {
-        let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
-        intent.host = Some(lore_host());
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported(expected.into());
-        // Only the run reaches the lore text, so the reserved send fails.
-        assert_eq!(admitted(&snapshot), Ok(()));
-        assert_eq!(owned_failure(&mut store, &intent), Ok((refusal, Phase::Failed)), "{patch}");
-    }
+    let patch = json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}});
+    let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
+    intent.host = Some(lore_host());
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    // Only the run reaches the lore text, so the reserved send fails.
+    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
         "preset":{"moduleIntergration":""}}));

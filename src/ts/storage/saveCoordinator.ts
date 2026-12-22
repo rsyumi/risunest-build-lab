@@ -2,7 +2,7 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -53,7 +53,9 @@ import { replaceArrayRange } from '../arrayRange'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
+    createConversationSummaryStub,
     createConversationSummaryStubFromChat,
+    getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
 import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
@@ -88,6 +90,7 @@ import {
     canonicalDatabaseClone,
     canonicalJson,
     canonicalValuesEqual,
+    mergeConversationOrder,
     messageReplaceRange,
     pluginStorageJson,
     rebaseConcurrentLiveDelta,
@@ -3688,7 +3691,11 @@ export class SaveCoordinator {
                     ? this.captureDetachedCharacter()
                     : null
             const addition = this.capturePendingAddition()
-            if (windowedCapture?.authority.overlay && await this.saveWindowedPrefix(windowedCapture, publishOfficial)) continue
+            if (windowedCapture?.authority.overlay) {
+                if (await this.saveWindowedPrefix(windowedCapture, publishOfficial)) continue
+                // An edit made during that wait is recorded, but this capture does not hold it.
+                if (this.dirtyGeneration !== generation) continue
+            }
             let conversationProjection: ConversationMutationProjection | null
             try {
                 conversationProjection = windowedCapture
@@ -5138,13 +5145,16 @@ export class SaveCoordinator {
             if (activationCharacter) activationCharacter.lastInteraction = recency.after
             else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, 'lastInteraction']), type: 'set', value: recency.after })
         }
-        // Paged chat creation publishes the character last; asset tuple edits also need
-        // the complete detail for owner validation and retained manifests.
-        if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
-            activationCharacter.type === baseline.shell.type &&
-            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
+        // Only the changed fields are written, so a field another writer stored meanwhile stays.
+        if (activationCharacter && activationCharacter.chaId === baseline.shell.chaId &&
+            activationCharacter.type === baseline.shell.type) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
-                new Set(['chats', 'chaId', 'type'])))
+                new Set(['chats', 'chaId', 'type', 'chatFolders'])))
+            const folders = activationCharacter.chatFolders ?? []
+            if (!canonicalValuesEqual(baseline.shell.chatFolders ?? [], folders)) unitMutations.push({
+                key: JSON.stringify(['order', 'conversations', authority.characterId]), type: 'set',
+                value: canonicalClone({ ids: projectedShell.chats.map((chat) => chat.id), folders }),
+            })
             activationCharacter = undefined
         }
         if (relevantPending.length === 0) {
@@ -5851,7 +5861,14 @@ export class SaveCoordinator {
                     const stored = Object.hasOwn(chat, 'message')
                         ? await this.dependencies.store.readConversation(value.chaId, chat.id)
                         : await this.dependencies.store.readConversationMetadata(value.chaId, chat.id)
-                    if (stored) previous.chats.push('conversation' in stored.value ? stored.value.conversation as Chat : stored.value as Chat)
+                    if (!stored) continue
+                    const conversation = ('conversation' in stored.value ? stored.value.conversation : stored.value) as Chat
+                    const summary = getConversationSummaryStub(value.chats.find((candidate) => candidate.id === chat.id) ?? chat)
+                    // A summary lacks the chat's own content, so only the fields it shows can have changed.
+                    previous.chats.push(summary ? captureMaterializedConversation(createConversationSummaryStub({
+                        ...summary, name: conversation.name, folderId: conversation.folderId,
+                        bindedPersona: conversation.bindedPersona, fmIndex: conversation.fmIndex,
+                    })) : conversation)
                 }
             }
             const changes = diffMaterializedCharacter(previous, current)
@@ -6028,10 +6045,54 @@ export class SaveCoordinator {
         return result
     }
 
+    /** Another writer can add, remove or move chats before the page sees it, and a stored order has to name every chat. */
+    private async completeConversationOrders(input: WorkingSetCommit, target: WorkingSetCommit): Promise<void> {
+        const complete = async (characterId: string, ids: readonly string[]): Promise<string[]> => {
+            if ([input.addCharacter, input.replaceCharacter].some((value) => value?.chaId === characterId)) return [...ids]
+            const existing = new Set(await this.readStoredConversationIds(characterId))
+            for (const mutation of input.conversations ?? []) {
+                if (mutation.characterId !== characterId) continue
+                if (mutation.type === 'delete') existing.delete(mutation.conversationId)
+                else if (createsConversation(mutation)) existing.add(mutation.conversationId)
+            }
+            for (const unit of input.unitMutations ?? []) {
+                const [kind, scope, owner, id] = JSON.parse(unit.key) as string[]
+                if (kind !== 'exists' || scope !== 'conversation' || owner !== characterId) continue
+                if (unit.type === 'delete') existing.delete(id)
+                else existing.add(id)
+            }
+            const baseline = this.windowedCharacterBaseline
+            return mergeConversationOrder(ids, [...existing], baseline?.authority.characterId === characterId
+                ? baseline.shell.chats.map((chat) => chat.id!) : undefined)
+        }
+        for (const [index, mutation] of (input.conversations ?? []).entries()) {
+            if (mutation.type !== 'reorder') continue
+            target.conversations![index] = { ...mutation, conversationIds: await complete(mutation.characterId, mutation.conversationIds) }
+        }
+        for (const [index, unit] of (input.unitMutations ?? []).entries()) {
+            const [kind, scope, characterId] = JSON.parse(unit.key) as string[]
+            if (kind !== 'order' || scope !== 'conversations' || unit.type !== 'set') continue
+            const value = unit.value as { ids: string[] }
+            target.unitMutations![index] = { ...unit, value: canonicalClone({ ...value, ids: await complete(characterId, value.ids) }) }
+        }
+    }
+
+    private async readStoredConversationIds(characterId: string): Promise<string[]> {
+        const ids: string[] = []
+        let cursor: string | undefined
+        do {
+            const page = await this.dependencies.store.queryConversations({ characterId, order: 'configured', limit: 256, cursor })
+            ids.push(...page.items.map((summary) => summary.id))
+            cursor = page.nextCursor
+        } while (cursor !== undefined)
+        return ids
+    }
+
     private async commitRoutine(input: WorkingSetCommit, replanWindowed = false, holdNativeConflict = replanWindowed): Promise<{ revision: DataRevision }> {
         const captured = canonicalClone(input)
         const replacedChange = replacedRecordChange(captured)
         while (true) {
+            await this.completeConversationOrders(input, captured)
             try { return await this.commitAtRevision(captured) } catch (error) {
                 if (!(error instanceof RevisionConflictError)) throw error
                 if (error.actualRevision <= captured.expectedRevision) throw error
