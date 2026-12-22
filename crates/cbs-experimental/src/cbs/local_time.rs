@@ -28,25 +28,6 @@ fn offset(zone: &TimeZone, t: f64) -> Result<f64, String> {
     Ok(zone.transitions[i - 1].1)
 }
 
-// The offset at `t`. Outside the captured range it is the one of the same date in the nearest captured year.
-pub(super) fn nearest_offset(zone: &TimeZone, t: f64) -> Option<f64> {
-    const YEAR: f64 = 365.2425 * DAY;
-    let start = zone.transitions.first()?.0;
-    if !t.is_finite() {
-        return None;
-    }
-    let t = if t < start {
-        t + ((start - t) / YEAR).ceil() * YEAR
-    } else if t >= zone.end {
-        t - (((t - zone.end) / YEAR).floor() + 1.0) * YEAR
-    } else {
-        t
-    };
-    // A zone captured for less than a year may still miss the date.
-    let i = zone.transitions.partition_point(|(start, _)| *start <= t);
-    Some(zone.transitions[i.max(1) - 1].1)
-}
-
 // Year, month and day of a day count from the epoch in the proleptic Gregorian calendar.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -262,17 +243,6 @@ mod tests {
             let first = new_year_day(ymd.0) as f64 * DAY;
             assert_eq!(utc_fields(first).map(|f| (f.month, f.day)), Some((0.0, 1.0)), "{t}");
         }
-    }
-
-    #[test]
-    fn a_date_outside_the_captured_years_has_the_offset_of_the_same_date_inside() {
-        let new_york = &[(1.7e12, -5.0 * 3.6e6), (1_710_054_000_000.0, -4.0 * 3.6e6), (1_730_613_600_000.0, -5.0 * 3.6e6)];
-        let zone = TimeZone { transitions: new_york.to_vec(), end: 1_735_700_000_000.0 };
-        for (instant, hours) in [(1_720_000_000_000.0, -4.0), (1_751_500_000_000.0, -4.0), (1_767_300_000_000.0, -5.0),
-            (0.0, -5.0), (1.58e10, -4.0)] {
-            assert_eq!(nearest_offset(&zone, instant), Some(hours * 3.6e6), "{instant}");
-        }
-        assert_eq!(nearest_offset(&TimeZone::default(), 0.0), None);
     }
 
     // A gap reads the offset before the transition and an overlap the earlier instant.

@@ -462,14 +462,14 @@ fn declines_and_the_ratio_error_come_before_any_dependency_call() {
     for value in [-1.0, 0.5, f64::NAN] { declined(run(with(&|c: &mut HypaV3Config| c.query_chat_count = value), None), "hypa-v3-query-chat-count"); }
     declined(run(with(&|c: &mut HypaV3Config| c.contextual_embedding = true), None), "hypa-v3-contextual-embedding");
     // Supported expressions must still fail before the first dependency if the compiled pattern would exceed its limit.
-    let alternatives = "x|".repeat(risunest_regex::engine::DEFAULT_COMPILE_LIMITS.max_pattern_units / 2 + 1);
+    let alternatives = "x|".repeat(risunest_regex::engine::DEFAULT_COMPILE_LIMITS.max_alternation_depth + 1);
     for (separator, _) in REGEX_SEPARATORS {
         let long = match separator.strip_prefix('/') {
             Some(body) => format!("/{alternatives}{body}"),
             None => format!("{alternatives}{separator}"),
         };
         let result = run(with(&|c: &mut HypaV3Config| c.summary_chunk_separator = text(&long, &b)), None);
-        assert!(matches!(result, Err(StageError::Limit(name)) if name == "regex-pattern-units"), "{separator}");
+        assert!(matches!(result, Err(StageError::Limit(name)) if name == "regex-alternation-depth"), "{separator}");
     }
     // Both similarity checks apply only when similar memory is selected.
     let contextual = with(&|c: &mut HypaV3Config| { c.contextual_embedding = true; c.similar_memory_ratio = 0.0 });
