@@ -28215,8 +28215,8 @@
     {
       "path": "src/ts/storage/windowedNavigation.integration.test.ts",
       "mode": "100644",
-      "bytes": 164312,
-      "sha256": "2c4ce021ca8b8eb56b2b14ceae0a6401f12e5eb7e8bb4823aa89f44ab94defe2"
+      "bytes": 164509,
+      "sha256": "b1631d4f1cf6a5912037880393d20e453d198170ae7c72a4a481808c0c58f946"
     },
     {
       "path": "src/ts/storage/workingSetCatalog.test.ts",

@@ -1710,14 +1710,17 @@ describe('selected chat list edits', () => {
             const locator = { kind: 'character-additional-assets' as const, characterId: ownerId }
             const read = vi.spyOn(runtime.store, 'readConversation')
             const emotions: [string, string][] = [['happy', 'assets/happy.png']]
+            const old: [string, string, string][] = [['Old', 'assets/old.png', 'png']]
             expect(await runtime.mutatePersistentCharacterDetail(ownerId, 'add-assets', ({ character }) => {
-                character.additionalAssets = [['Old', 'assets/old.png', 'png']]
+                character.additionalAssets = old
                 character.emotionImages = emotions
             })).toBe(true)
             const writer = await reopen()
-            await writer.commit({ expectedRevision: (await writer.readRoot()).revision, assetOwnerHeads: [
-                { owner: locator, present: true, manifestHash: 'ab'.repeat(32), entryCount: 1 },
-            ] })
+            await writer.commit({
+                expectedRevision: (await writer.readRoot()).revision,
+                unitMutations: [{ type: 'set', key: JSON.stringify(['character', ownerId, 'additionalAssets']), value: old }],
+                assetOwnerHeads: [{ owner: locator, present: true, manifestHash: 'ab'.repeat(32), entryCount: 1 }],
+            })
 
             expect(await runtime.mutatePersistentCharacterDetail(ownerId, 'rename-character', ({ character }) => {
                 character.name = 'Renamed'
