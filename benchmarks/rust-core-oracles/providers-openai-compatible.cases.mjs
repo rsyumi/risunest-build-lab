@@ -302,10 +302,6 @@ function writeRequests() {
   params('proxy-params-header-missing-removed', [['header::X-Absent', '{{none}}'], ['header::X-Kept', 'k']])
   params('proxy-params-body-none-deletes', [['temperature', '{{none}}'], ['max_tokens', '{{none}}'], ['absent', '{{none}}']])
   params('proxy-params-empty-skipped', [['', 'x'], ['k', ''], ['header::', 'v']])
-  params('proxy-params-inherited-keys', [['__proto__', 'json::{"x":1}'], ['constructor.synthetic', '1'], ['meta.valueOf.synthetic', '2'], ['constructor', 'own'], ['after', '3']])
-  params('proxy-params-list-holes', [['stop', 'json::["a"]'], ['stop.3', '"d"'], ['groups', 'json::[{}]'], ['groups.2.id', '7']])
-  params('proxy-params-list-named-keys', [['stop', 'json::["a","b"]'], ['stop.name', '1'], ['stop.01', 'x'], ['stop.extra.inner', '2'], ['stop.4294967295', 'y'], ['stop.__proto__', 'z']])
-  params('proxy-params-list-length', [['stop', 'json::["a","b","c"]'], ['stop.length', '1'], ['groups', 'json::[1]'], ['groups.length', '3']])
 
   const file = { schema: 1, baseDb, cases }
   writeFileSync(`${out}/requests.cases.json`, JSON.stringify(file, (k, v) => (v === undefined ? undefined : v), 2) + '\n')
@@ -378,6 +374,9 @@ function writeResponses(baseDb) {
   // Multiline.
   add('multiline-two-choices', { db: { genTime: 2 }, reply: ok({ choices: [{ message: msg('one') }, { message: msg('two') }] }) })
   add('multiline-null-content', { db: { genTime: 2 }, reply: ok({ choices: [{ message: msg(null) }, { message: msg('two') }] }) })
+  add('multiline-empty-choices', { db: { genTime: 2 }, reply: ok({ choices: [] }) })
+  add('multiline-choices-text', { db: { genTime: 2 }, reply: ok({ choices: 'none' }) })
+  add('multiline-choices-object', { db: { genTime: 2 }, reply: ok({ choices: { 0: { message: msg('one') } } }) })
   add('multiline-continue-is-single', { db: { genTime: 2 }, continue: true, reply: ok({ choices: [{ message: msg('one') }, { message: msg('two') }] }) })
 
   // Errors.

@@ -55,11 +55,11 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
         assert_eq!(PREVIEW_RESULT, result.need("preview").need("result").string(), "{id}: preview");
         let decline = entry.get("declines").map(Jv::string);
         let request = match build_request(&call, &inputs, &b) {
-            Err(BuildError::Thrown(text)) => {
+            Err(BuildError::Unsupported(found)) => {
+                assert_eq!(Some(found.to_owned()), decline, "{id}: declined `{found}`");
+                // TS throws before any request.
                 assert!(result.need("requests").list().is_empty(), "{id}");
                 assert_eq!(result.need("outcome").need("type").string(), "thrown", "{id}");
-                // V8 adds the text the write was aimed at.
-                assert!(result.need("outcome").need("error").string().starts_with(&format!("TypeError: {}", s(&text))), "{id}: {}", s(&text));
                 declined += 1;
                 continue;
             }
@@ -100,6 +100,8 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize) {
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
+    let b = budget();
+    assert_eq!(ids_of(parse(CASES[0], &b).need("cases").list(), "declines"), ["additional-receiver-declines"]);
     assert_eq!(replay(0, false), (22, 1, 0));
 }
 
@@ -124,7 +126,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
     let expected = parse(EXPECTED[0], &b);
-    let (mut sent, mut threw) = (0, 0);
+    let (mut sent, mut declined) = (0, 0);
     for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
         let id = entry.need("id").string();
         // A request argument and the reverse proxy are not stored settings of the stock model.
@@ -139,9 +141,9 @@ fn projected_stored_settings_build_the_typescript_requests() {
         let formated = reformat(formated, &projected.descriptor.flags, &projected.system_replacement(), &b).unwrap();
         let call = ProviderCall { model: projected.model_copy(&b).unwrap(), messages: formated, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream: false, mode: t("model", &b) };
         match build_request(&call, &projected.inputs(), &b) {
-            Err(BuildError::Thrown(_)) => {
-                assert_eq!(record.need("result").need("outcome").need("type").string(), "thrown", "{id}");
-                threw += 1;
+            Err(BuildError::Unsupported(found)) if entry.has("declines") => {
+                assert_eq!(found, entry.need("declines").string(), "{id}");
+                declined += 1;
             }
             Ok(built) => {
                 let requests = record.need("result").need("requests").list();
@@ -152,7 +154,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             Err(other) => panic!("{id}: {other:?}"),
         }
     }
-    assert_eq!((sent, threw), (20, 1));
+    assert_eq!((sent, declined), (20, 1));
 }
 
 #[test]

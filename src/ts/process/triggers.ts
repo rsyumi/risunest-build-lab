@@ -18,7 +18,7 @@ import { alertError, alertInput, alertNormal, alertSelect } from "../alert";
 import type { OpenAIChat } from "./index.svelte";
 import { HypaProcesser } from "./memory/hypamemory";
 import { generateAIImage } from "./stableDiff";
-import { writeInlayImage } from "./files/inlays";
+import { newInlayMetadata, writeInlayImage } from "./files/inlays";
 import { runScripted } from "./scriptings";
 import { calcString } from "./infunctions";
 import {
@@ -1762,6 +1762,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     const effectValue = risuChatParser(effect.value,{chara:char})
                     const negValue = risuChatParser(effect.negValue,{chara:char})
                     access?.flushVariables()
+                    const metadata = newInlayMetadata()
                     const gen = await generateAIImage(effectValue, char, negValue, 'inlay')
                     if(!gen){
                         setVar(effect.inputVar, 'Error: Image generation failed')
@@ -1769,7 +1770,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     const imgHTML = new Image()
                     imgHTML.src = gen
-                    const inlay = await writeInlayImage(imgHTML)
+                    const inlay = await writeInlayImage(imgHTML, { metadata })
                     const res = `{{inlay::${inlay}}}`
                     setVar(effect.inputVar, res)
                     break
@@ -2112,6 +2113,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     let value = effect.valueType === 'value' ? risuChatParser(effect.value,{chara:char}) : getVar(risuChatParser(effect.value,{chara:char}))
                     let negValue = effect.negValueType === 'value' ? risuChatParser(effect.negValue,{chara:char}) : getVar(risuChatParser(effect.negValue,{chara:char}))
                     access?.flushVariables()
+                    const metadata = newInlayMetadata()
                     let gen = await generateAIImage(value, char, negValue, 'inlay')
                     if(!gen){
                         setVar(risuChatParser(effect.outputVar, {chara:char}), 'null')
@@ -2119,7 +2121,7 @@ async function runTriggerImpl(char: character, mode: triggerMode, arg: RunTrigge
                     }
                     let imgHTML = new Image()
                     imgHTML.src = gen
-                    let inlay = await writeInlayImage(imgHTML)
+                    let inlay = await writeInlayImage(imgHTML, { metadata })
                     let res = `{{inlay::${inlay}}}`
                     setVar(risuChatParser(effect.outputVar, {chara:char}), res)
                     break

@@ -395,6 +395,7 @@ fn novellist_config_for(source: &dyn Source, snapshot: &PreparationSnapshot, con
     // requestNovelList uses the selected character and persona even when the caller supplies no currentChar.
     let names = text_names(snapshot, budget)?;
     let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name, continuing);
+    config.check(budget).map_err(build_error)?;
     Ok(CompatibleProvider::NovelList(Box::new(config)))
 }
 
@@ -423,16 +424,19 @@ fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnap
                 template.set_names(character, names.user_name);
             }
             let config = TextTemplateConfig::new(family, template, options, retry_count);
+            config.check(budget)?;
             CompatibleProvider::TextTemplate(Box::new(config))
         }
         Profile::NovelAi => {
             let projected = novelai::project(source, budget)?;
             let names = names.expect("NovelAI captures the names used for reply cleanup");
             let config = NovelAiConfig::new(projected, options, retry_count, names.character_name, names.user_name);
+            config.check(budget)?;
             CompatibleProvider::NovelAi(Box::new(config))
         }
         Profile::LegacyInstruct => {
             let config = LegacyInstructConfig::new(legacy_instruct::project(source, budget)?, options, retry_count);
+            config.check(budget)?;
             CompatibleProvider::LegacyInstruct(Box::new(config))
         }
         Profile::Echo => CompatibleProvider::Echo(Box::new(EchoConfig::capture(source, budget)?)),
@@ -1233,18 +1237,18 @@ pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, 
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
     // Only preparation can lend a prompt processor to render a dynamic auxiliary extraction key.
-    let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
-        && source.get("extractJson").is_some_and(Ir::truthy) {
-        let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
-            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
-        let units: Vec<_> = format.units().collect();
-        if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
-            defer.render(&format)?;
-            None
-        } else { Some(format) }
+    let extract = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) {
+        source.get("extractJson").unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0)
     } else { None };
-    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
+    let extract = match extract {
+        Some(key) if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&key.units().collect::<Vec<_>>()) => {
+            let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
+            defer.render(&key)?;
+            None
+        }
+        extract => extract,
+    };
+    Ok(AnthropicConfig::new(projected, extract).with_mode(mode))
 }
 
 /// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy

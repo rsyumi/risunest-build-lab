@@ -169,17 +169,17 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
             _ => None,
         };
         let empty = outcome == "empty";
-        let response = if empty { json!({"choices":[]}) } else { choices(&json!("I feel great.")) };
-        let primary = serve("200 OK", &response.to_string(), false).await;
+        let response = if empty { ROWLESS_REPLY.to_owned() } else { choices(&json!("I feel great.")).to_string() };
+        let primary = serve("200 OK", &response, false).await;
         let classifier = if outcome == "failure" { serve("503 Unavailable", r#"{"error":"classification unavailable"}"#, false).await }
             else if rename.is_some() { serve("200 OK", r#"{"choices":[{"text":"happy"}]}"#, false).await }
             else { serve("200 OK", &reply(json!("happy")), outcome == "stop").await };
         let mut card = fixture();
         card["root"]["openAIKey"] = json!("synthetic-emotion");
-        card["root"]["genTime"] = json!(if empty { 2 } else { 1 });
         card["root"]["ollamaURL"] = json!(classifier.origin);
         card["preset"]["aiModel"] = json!("gpt4o");
         card["preset"]["subModel"] = json!("ollama-hosted");
+        if empty { rowless(&mut card); }
         if let Some((code, _)) = rename {
             card["character"]["triggerscript"] = rename_scripts(code);
             card["preset"]["subModel"] = json!("ooba");
@@ -192,7 +192,8 @@ async fn emotion_ticket_consumes_the_reply_once_even_after_stop_or_failure() {
         card["character"]["viewScreen"] = json!("emotion");
         card["character"]["emotionImages"] = json!([["happy","assets/happy.png"]]);
         let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
-        harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", primary.origin)));
+        if empty { harness.app.manage(commands::NovelListTestOrigin(primary.origin.clone())); }
+        else { harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", primary.origin))); }
         let before = harness.messages();
         let ticket = harness.reserve().await;
         if outcome == "deferred" {

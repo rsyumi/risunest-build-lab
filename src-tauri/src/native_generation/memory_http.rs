@@ -238,7 +238,7 @@ impl ParseTask {
         let url = url::Url::parse(&self.raw).map_err(|_| Failure::Invalid("native-http-url"))?;
         stop_check(&self.operation, self.stop.as_ref())?;
         if !url.username().is_empty() || url.password().is_some() { return Err(Failure::Invalid("native-http-url-credentials")); }
-        if !matches!(url.scheme(), "http" | "https") { return Err(Failure::Invalid("native-http-scheme")); }
+        if !matches!(url.scheme(), "http" | "https") { return Err(Failure::Unsupported("native-http-scheme")); }
         Ok(ParsedUrl { url, _state: self.state, _operation: self.operation })
     }
 }
@@ -520,8 +520,8 @@ impl Executor {
         let result = if stop.is_some_and(Cancellation::is_cancelled) {
             match result {
                 Err(error) if !matches!(&error, Failure::Transport { .. } | Failure::Cancelled |
-                    Failure::Invalid("native-http-url" | "native-http-url-credentials" | "native-http-header-byte-string" | "native-http-header-value"
-                        | "native-http-scheme")) => Err(error),
+                    Failure::Invalid("native-http-url" | "native-http-url-credentials" | "native-http-header-byte-string" | "native-http-header-value") |
+                    Failure::Unsupported("native-http-scheme")) => Err(error),
                 _ => Err(Failure::Cancelled),
             }
         } else { result };
@@ -534,8 +534,8 @@ impl Executor {
                 let reply = match error {
                     Failure::Cancelled if self.operation.check().is_ok() && stop.is_some_and(Cancellation::is_cancelled) => HostReply::Cancelled,
                     Failure::Transport { diagnostic } => HostReply::Failed { message: diagnostic },
-                    Failure::Invalid("native-http-url" | "native-http-url-credentials" | "native-http-header-byte-string" | "native-http-header-value"
-                        | "native-http-scheme") => HostReply::Failed { message: Text::from_str("HTTP request is invalid", self.operation.budget())? },
+                    Failure::Invalid("native-http-url" | "native-http-url-credentials" | "native-http-header-byte-string" | "native-http-header-value") |
+                    Failure::Unsupported("native-http-scheme") => HostReply::Failed { message: Text::from_str("HTTP request is invalid", self.operation.budget())? },
                     other => { self.phase = Phase::Terminal; return Err(other); }
                 };
                 (reply, None, None)
@@ -578,7 +578,7 @@ impl Executor {
         Ok((status, output))
     }
     pub(crate) fn admit_shape(request: &HttpRequestSpec) -> Result<(), Failure> {
-        if request.method != HttpMethod::Post || request.response != ResponseKind::Buffered { return Err(Failure::Invalid("native-http-embedding-request")); }
+        if request.method != HttpMethod::Post || request.response != ResponseKind::Buffered { return Err(Failure::Unsupported("native-http-embedding-request")); }
         Ok(())
     }
     pub(crate) async fn send(&mut self, request: HttpRequestSpec, parsed: ParsedUrl, stop: Option<&Cancellation>) -> Result<Incoming, Failure> {
@@ -592,7 +592,7 @@ impl Executor {
             operation.budget().work(name.len())?;
             let key = if name.eq_ignore_ascii_case("content-type") { header::CONTENT_TYPE }
                 else if name.eq_ignore_ascii_case("authorization") { header::AUTHORIZATION }
-                else { return Err(Failure::Invalid("native-http-embedding-header")); };
+                else { return Err(Failure::Unsupported("native-http-embedding-header")); };
             if headers.contains_key(&key) { return Err(Failure::Invalid("native-http-duplicate-request-header")); }
             header_bytes = header_bytes.checked_add(name.len()).and_then(|n| n.checked_add(value.len()))
                 .filter(|n| *n <= self.limits.header_bytes).ok_or(Failure::Limit("native-http-header-bytes"))?;

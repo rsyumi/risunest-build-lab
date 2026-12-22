@@ -1,7 +1,7 @@
 //! Pieces of tool handling the families share: the `<tool_call>` marker scan and what `decodeToolCall` returns.
 
-use super::js;
-use risunest_ir::{Text, Value};
+use super::js::{self, J};
+use risunest_ir::{json, Budget, Error, Text, Value};
 
 /// One entry of a tool response, as `callTool` and `decodeToolCall` give it.
 #[derive(Debug)]
@@ -21,6 +21,28 @@ pub struct DecodedToolCall {
     pub response: Vec<ToolResponsePart>,
 }
 
+/// `toolArgumentsText(value)`: OpenAI models take the arguments of a call as JSON text. A call keeps what its own model
+/// gave.
+pub(crate) fn arguments_text(value: &Value, budget: &Budget) -> Result<J, Error> {
+    match value {
+        Value::Text(text) => Ok(J::Str(text.copy(budget)?)),
+        Value::Undefined | Value::Null => Ok(J::Str(js::text("{}", budget)?)),
+        value => Ok(match json::stringify(value, budget)? { Some(text) => J::Str(text), None => J::Undefined }),
+    }
+}
+
+/// `toolArgumentsObject(value)`: Claude and Gemini take the arguments of a call as an object.
+pub(crate) fn arguments_object(value: &Value, budget: &Budget) -> Result<J, Error> {
+    match value {
+        Value::Text(text) => match json::parse_json_text(text, budget) {
+            Ok(parsed @ (Value::Object(_) | Value::Array(_))) => js::from_value(&parsed, budget),
+            Ok(_) | Err(Error::Syntax { .. }) => Ok(js::new_object()),
+            Err(error) => Err(error),
+        },
+        Value::Undefined | Value::Null => Ok(js::new_object()),
+        value => js::from_value(value, budget),
+    }
+}
 
 fn is_line_terminator(unit: u16) -> bool { matches!(unit, 10 | 13 | 0x2028 | 0x2029) }
 

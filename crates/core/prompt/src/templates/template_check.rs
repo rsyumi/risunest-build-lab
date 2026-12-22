@@ -4,6 +4,21 @@
 use risunest_ir::num::number_to_text;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
+
+/// The texts of the app's language that the warnings consist of. `{0}` stands for the entry or the ranges.
+#[derive(Debug, Clone)]
+pub struct TemplateCheckTexts {
+    pub main_prompt: String,
+    pub global_note: String,
+    pub description: String,
+    pub lorebook: String,
+    pub until_chat_end: String,
+    pub missing_entry: String,
+    pub multiple_entries: String,
+    pub missing_chat_end: String,
+    pub unmatched_ranges: String,
+}
+
 fn range_bound(value: Option<&Value>, budget: &Budget) -> Result<Option<f64>, StageError> {
     Ok(value.unwrap_or(&Value::Undefined).stored_number(budget)?)
 }
@@ -18,8 +33,8 @@ fn same(left: Option<f64>, right: Option<f64>) -> bool {
 
 fn is_text(value: Option<&Value>, ascii: &str) -> bool { matches!(value, Some(Value::Text(text)) if text.equals_ascii(ascii.as_bytes())) }
 
-/// The warnings `templateCheck(db)` returns for `db.promptTemplate`, in its order.
-pub fn template_check(prompt_template: &Value, budget: &Budget) -> Result<Vec<Text>, StageError> {
+/// The warnings `templateCheck(db, language)` returns for `db.promptTemplate`, in its order.
+pub fn template_check(prompt_template: &Value, texts: &TemplateCheckTexts, budget: &Budget) -> Result<Vec<Text>, StageError> {
     let Some(cards) = prompt_template.array() else { return Ok(Vec::new()) };
     let (mut main, mut notes) = (0usize, 0usize);
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
@@ -50,22 +65,21 @@ pub fn template_check(prompt_template: &Value, budget: &Budget) -> Result<Vec<Te
         .chain(ends.iter().copied().filter(|end| !starts.iter().any(|start| same(*start, *end)))).collect();
 
     let mut warnings = Vec::new();
-    let mut warn = |message: &str| -> Result<(), StageError> { warnings.push(Text::from_str(message, budget)?); Ok(()) };
-    if main == 0 { warn("No main prompt entry found")?; }
-    if main > 1 { warn("Multiple main prompt entries found, this can result in unexpected behavior")?; }
-    if notes == 0 { warn("No global notes entry found")?; }
-    if notes > 1 { warn("Multiple global notes entries found, this can result in unexpected behavior")?; }
-    if !description { warn("No description entry found")?; }
-    if !lorebook { warn("No lorebook entry found")?; }
-    if !reach_end { warn("No chat entry found with range end set to \"Until chat end\"")?; }
+    let mut warn = |message: &str, entry: &str| -> Result<(), StageError> { warnings.push(Text::from_str(&message.replacen("{0}", entry, 1), budget)?); Ok(()) };
+    if main == 0 { warn(&texts.missing_entry, &texts.main_prompt)?; }
+    if main > 1 { warn(&texts.multiple_entries, &texts.main_prompt)?; }
+    if notes == 0 { warn(&texts.missing_entry, &texts.global_note)?; }
+    if notes > 1 { warn(&texts.multiple_entries, &texts.global_note)?; }
+    if !description { warn(&texts.missing_entry, &texts.description)?; }
+    if !lorebook { warn(&texts.missing_entry, &texts.lorebook)?; }
+    if !reach_end { warn(&texts.missing_chat_end, &texts.until_chat_end)?; }
     if !unresolved.is_empty() {
-        let mut units: Vec<u16> = "Chat are not connected: [".encode_utf16().collect();
+        let mut ranges: Vec<u16> = Vec::new();
         for (index, bound) in unresolved.iter().enumerate() {
-            if index > 0 { units.extend(", ".encode_utf16()); }
-            if let Some(number) = bound { units.extend(number_to_text(*number, budget)?.units()); }
+            if index > 0 { ranges.extend(", ".encode_utf16()); }
+            if let Some(number) = bound { ranges.extend(number_to_text(*number, budget)?.units()); }
         }
-        units.push(u16::from(b']'));
-        warnings.push(Text::from_units(&units, budget)?);
+        warn(&texts.unmatched_ranges, &String::from_utf16_lossy(&ranges))?;
     }
     Ok(warnings)
 }
@@ -82,8 +96,14 @@ mod tests {
             {"type":"chat","rangeStart":3,"rangeEnd":"end"},
             {"type":"chat","rangeStart":{"owner":"synthetic"},"rangeEnd":null}
         ]"#, &budget).unwrap();
-        let warnings = template_check(&template, &budget).unwrap();
+        let text = |value: &str| value.to_string();
+        let texts = TemplateCheckTexts {
+            main_prompt: text("Main"), global_note: text("Note"), description: text("Description"), lorebook: text("Lorebook"),
+            until_chat_end: text("End"), missing_entry: text("Missing: {0}"), multiple_entries: text("Several: {0}"),
+            missing_chat_end: text("Open: {0}"), unmatched_ranges: text("Ranges: {0}"),
+        };
+        let warnings = template_check(&template, &texts, &budget).unwrap();
         assert_eq!(warnings.len(), 4);
-        assert!(warnings.last().unwrap().equals_ascii(b"No lorebook entry found"));
+        assert!(warnings.last().unwrap().equals_ascii(b"Missing: Lorebook"));
     }
 }

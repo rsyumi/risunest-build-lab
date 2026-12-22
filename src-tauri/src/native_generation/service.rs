@@ -223,7 +223,8 @@ impl CapturedOllama {
 
 pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
-        let cloud = CloudRequest::new(text(settings, "ollamaApiKey", "")?);
+        let key = text(settings, "ollamaApiKey", "")?;
+        let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
         (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
     } else {
         (text(settings, "ollamaURL", "")?.to_owned(), None, text(settings, "ollamaModel", "")?, "ollamaModelName")
@@ -327,13 +328,13 @@ pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Res
     let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
     let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
     // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
+    if preview { sources.extract = false; }
     if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
     Ok(())
 }
 
 /// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool, claude: bool }
+struct SchemaSources { extract: bool, interface: bool }
 
 impl SchemaSources {
     /// The sources whose text `matches`, or none when no request can render one.
@@ -348,9 +349,7 @@ impl SchemaSources {
             let Ok(input) = Text::from_str(text, &budget) else { return true };
             risunest_prompt::templates::json_schema::is_interface(&input)
         });
-        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
-        let claude = truth(&preset["extractJson"]) && schema.is_some();
-        (extract || interface || claude).then_some(Self { extract, interface, claude })
+        (extract || interface).then_some(Self { extract, interface })
     }
 
     fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
@@ -359,7 +358,7 @@ impl SchemaSources {
             Profile::Gemini => self.extract || self.interface,
             Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
                 Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
+            Profile::Anthropic => !target.streaming && !target.batch && self.extract,
             _ => false,
         })
     }

@@ -1,5 +1,5 @@
-//! The requests MCP clients make of the page: opening the browser, the code prompt, and the refresh records the page
-//! keeps in its database. The page serves them through one long poll per document; with no page serving, a request
+//! The requests MCP clients make of the page: opening the browser, the code prompt, the refresh records the page
+//! keeps in its database, and the notice of servers a message goes without. The page serves them through one long poll per document; with no page serving, a request
 //! waits, and a page start drops what was pending.
 
 use serde::Serialize;
@@ -18,6 +18,17 @@ const MAX_RETIRED: usize = 64;
 /// Requests that need no answer and that no page has taken yet. A request past this is dropped.
 const MAX_UNANSWERED: usize = 4096;
 
+/// An entry whose tools a message goes without.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Outage {
+    pub(crate) entry: String,
+    /// `String(error)` of why.
+    pub(crate) error: String,
+    /// How long messages go without it from now on.
+    pub(crate) retry_ms: u64,
+}
+
 #[derive(Clone)]
 pub(crate) enum PageRequest {
     #[cfg(desktop)]
@@ -31,8 +42,7 @@ pub(crate) enum PageRequest {
     LoadRefresh { entry: String },
     /// `record` is a JSON object holding the fields the client defined.
     StoreRefresh { entry: String, record: String },
-    /// `error` is `String(error)` as a JSON string.
-    Unhandled { error: String },
+    Outages { failed: Vec<Outage>, working: Vec<String> },
 }
 
 impl PageRequest {
@@ -58,7 +68,7 @@ pub(crate) enum WireRequest {
     StoreGoogleSearch { id: u64, #[serde(rename = "loadId")] load_id: u64, key: Box<RawValue>, engine: Box<RawValue> },
     LoadRefresh { id: u64, entry: String },
     StoreRefresh { id: u64, entry: String, record: Box<RawValue> },
-    Unhandled { id: u64, error: Box<RawValue> },
+    Outages { id: u64, failed: Vec<Outage>, working: Vec<String> },
 }
 
 #[derive(Serialize)]
@@ -217,7 +227,7 @@ impl PageQueue {
                         },
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
                         PageRequest::StoreRefresh { entry, record } => WireRequest::StoreRefresh { id, entry, record: raw(record)? },
-                        PageRequest::Unhandled { error } => WireRequest::Unhandled { id, error: raw(error)? },
+                        PageRequest::Outages { failed, working } => WireRequest::Outages { id, failed, working },
                     })).collect();
                     return PageBatch::Requests { requests, through: state.last_id };
                 }
