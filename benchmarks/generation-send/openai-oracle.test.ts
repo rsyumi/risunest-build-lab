@@ -548,6 +548,6 @@ it('records the body interceptor rounds of direct Chat Completions from real Sen
             stream: { status: 200, contentType: 'text/event-stream',
                 body: `data: ${JSON.stringify({ model: providerAlias, choices: [{ index: 0, delta: { content: text } }] })}\n\ndata: [DONE]\n\n` },
         },
-        activateRoots, generator: 'benchmarks/generation-send/openai-oracle.test.ts', tsSources: [...tsSources, 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
+        activateRoots, generator: 'benchmarks/generation-send/openai-oracle.test.ts', tsSources: [...tsSources, 'src/ts/process/nativePluginHost.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)

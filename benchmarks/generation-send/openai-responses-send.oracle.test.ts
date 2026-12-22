@@ -240,6 +240,6 @@ it('records the body interceptor rounds of stock OpenAI Responses from real Send
             for (const activate of startup.roots.splice(0)) activate()
         },
         generator: 'benchmarks/generation-send/openai-responses-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/openAI/responses.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
+        tsSources: ['src/ts/process/request/openAI/responses.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)

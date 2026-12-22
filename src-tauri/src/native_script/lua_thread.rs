@@ -5,7 +5,7 @@ pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, Ho
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, REDRAW_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
 pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};

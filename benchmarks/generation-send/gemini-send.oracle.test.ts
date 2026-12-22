@@ -363,7 +363,7 @@ it('records the body interceptor and response metadata rounds of stock Gemini fr
             for (const activate of startup.roots.splice(0)) activate()
         },
         generator: 'benchmarks/generation-send/gemini-send.oracle.test.ts',
-        tsSources: ['src/ts/process/request/google.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts', 'src/ts/process/nativePluginHostCalls.ts', 'src/ts/process/nativePluginHostWire.ts'],
+        tsSources: ['src/ts/process/request/google.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/process/nativePluginHost.ts'],
     })).toMatch(/^(written|matched)$/)
 }, 120000)
 

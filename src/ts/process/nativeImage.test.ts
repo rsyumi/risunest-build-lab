@@ -23,7 +23,7 @@ import { getDatabase, setDatabaseLite, type character, type Database } from '../
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { loadWavespeedModels } from './wavespeedModels'
 import { generateAIImage } from './stableDiff'
-import { startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
+import { startNativePluginHost } from './nativePluginHost'
 import { configureActiveBlobStore, getBlobStore } from '../storage/platformBlobStore'
 import { createStorageMutationGate } from '../storage/storageMutationGate'
 import { deferred } from '../storage/saveCoordinator.testSupport'
@@ -419,7 +419,7 @@ describe('script image page calls', () => {
     const ticket = { epoch: '1', sequence: '3' }
     const call = { kind: 'image', prompt: 'sky', negative: 'fog', orientation: 'landscape', character: char, v2: false }
 
-    it.each(['send', 'interaction'])('pins the Lua character, follows the live bound persona and rewrites a reused avatar alias (%s)', async kind => {
+    it('pins the Lua character, follows the live bound persona and rewrites a reused avatar alias', async () => {
         const store = getBlobStore()
         const gate = createStorageMutationGate()
         const previous = get(selectedCharID)
@@ -449,7 +449,7 @@ describe('script image page calls', () => {
         const observer = deferred<unknown>()
         const avatars = ['character', 'character', 'persona', 'persona']
         core((command, args) => {
-            if (command !== (kind === 'send' ? 'native_generation_host_exchange' : 'native_script_input_host_exchange')) throw new Error(command)
+            if (command !== 'native_generation_host_exchange') throw new Error(command)
             if (!args.serve) return observer.promise
             if (args.answer) {
                 answers.push(JSON.parse(args.answer.text))
@@ -458,12 +458,12 @@ describe('script image page calls', () => {
                 if (answers.length === avatars.length) return { state: 'closed' }
             }
             return { state: 'call', id: String(7 + answers.length),
-                call: { kind: 'luaAvatar', avatar: avatars[answers.length], characterId: char.chaId, ...(kind === 'interaction' && { preparing: true }) } }
+                call: { kind: 'luaAvatar', avatar: avatars[answers.length], characterId: char.chaId } }
         })
-        const avatarTarget = { characterId: char.chaId, assertCurrent() {} }
-        const host = kind === 'send'
-            ? startNativePluginHost(ticket, undefined, { avatarTarget, beforeNextChoice: async () => () => true })
-            : startNativeInteractionHost('synthetic', { target: { characterId: char.chaId, conversationId: 'chat' }, avatarTarget, preparingProviders: new Map() })
+        const host = startNativePluginHost(ticket, undefined, {
+            avatarTarget: { characterId: char.chaId, assertCurrent() {} },
+            beforeNextChoice: async () => () => true,
+        })
         try {
             await host.finished
             expect(answers).toEqual(['{{inlayed::avatar.png}}', '{{inlayed::avatar.png}}', '{{inlayed::bound.png}}', '']
