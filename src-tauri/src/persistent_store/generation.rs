@@ -425,7 +425,7 @@ impl GuardedFields {
     fn of(plan: &PreparedVariablePlan) -> Self {
         let mut fields = Self::default();
         for (name, written) in [("scriptstate", !plan.assignments.is_empty()), ("note", plan.note.is_some()),
-            ("lastMemory", plan.last_memory.is_some()), ("supaMemoryData", plan.supa_memory_data.is_some()),
+            ("authorNotePreset", plan.note.is_some()), ("lastMemory", plan.last_memory.is_some()), ("supaMemoryData", plan.supa_memory_data.is_some()),
             ("hypaV2Data", plan.hypa_v2_data.is_some()), ("hypaV3Data", plan.hypa_v3_data.is_some())] {
             if written { fields.conversation.push(name); }
         }

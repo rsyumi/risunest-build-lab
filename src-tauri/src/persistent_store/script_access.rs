@@ -216,7 +216,7 @@ impl PersistentStore {
         if lease.target.generation != target.library_identity { return Err(error("stale-authority")); }
         let db = &lease.connection;
         let stored = query::read_conversation_selection(db, &target.character_id, &target.conversation_id, &lease.target,
-            &["scriptstate", "note"].map(str::to_owned), &[])?.ok_or_else(|| error("missing-conversation"))?;
+            &["scriptstate", "note", "authorNotePreset"].map(str::to_owned), &[])?.ok_or_else(|| error("missing-conversation"))?;
         let character = query::read_character_summary(db, &target.character_id, &lease.target)?
             .ok_or_else(|| error("missing-character"))?;
         if character.r#type != "character" { return Err(error("unsupported-character")); }
