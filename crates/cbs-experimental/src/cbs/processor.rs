@@ -259,8 +259,6 @@ pub struct Chat {
     pub first_message_index: f64,
     /// The effective author note; None is undefined.
     pub note: Option<Value>,
-    /// The stored link, reevaluated against subsequent raw note assignments.
-    pub author_note_binding: Option<risunest_records::author_note::Binding>,
     /// `scriptstate['$' + key]` read as text for every key whose stored value is neither null nor undefined.
     pub variables: HashMap<Units, Units>,
     /// Keys whose stored value reads as empty text, for a caller that leaves them out of `variables`.

@@ -98,11 +98,7 @@ impl Preview {
             Some(Arc::new(move |kind| { let _ = capture.set(kind); })), Some((self.port.as_deref(), &self.cancel)), None)?;
         let HostReply::Lua(mut reply) = reply else { return Ok((reply, &[])) };
         let history = &self.snapshot.history;
-        for mut effect in std::mem::take(&mut reply.effects) {
-            if response::normalize_edit(&mut effect, history.offset(), index + 1 - history.offset())? {
-                reply.effects.push(effect);
-            }
-        }
+        reply.effects = response::normalize_edits(std::mem::take(&mut reply.effects), history.offset(), index + 1 - history.offset())?;
         // The preview shares edits with this pass's CBS, without giving the runner durable writes.
         let value = risunest_ir::chat::copy_value(&reply.value, 0, budget)?;
         let pass = self.last.insert(Pass { index, input, reply, notice: notice.get().copied() });
