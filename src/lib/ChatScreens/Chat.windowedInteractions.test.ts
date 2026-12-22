@@ -2,6 +2,7 @@
 import { readFile } from 'node:fs/promises'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
+import { imageFixture } from '../../../tests/support/imageFixtures'
 import { bootChatInteractionApp, interactionCharacterId, interactionConversationId } from './chatInteractionApp.testSupport'
 
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
@@ -169,7 +170,7 @@ async function reopenWindowedChat(current: NonNullable<typeof app>, lastText = '
     }))!.value.messages[0]
     expect(await row(0)).toMatchObject({ chatId: 'interaction-0', data: 'Synthetic interaction row 0' })
     expect(await row(4999)).toMatchObject({ chatId: 'interaction-4999', data: lastText })
-    return metadata!.value.conversation
+    return { conversation: metadata!.value.conversation, reopened }
 }
 
 it('selects and saves an alternate greeting from the start of a windowed chat', async () => {
@@ -187,7 +188,7 @@ it('selects and saves an alternate greeting from the start of a windowed chat', 
     const next = [...start()!.querySelectorAll('button')].find(button => button.title === language.nextResponseCandidate)
     next!.click()
     await vi.waitFor(() => expect(start()?.textContent).toContain('Alternate greeting'), { timeout: 5000 })
-    expect((await reopenWindowedChat(current)).fmIndex).toBe(0)
+    expect((await reopenWindowedChat(current)).conversation.fmIndex).toBe(0)
 }, 60_000)
 
 it.each(['rename', 'reorder', 'tail edit', 'navigation away and back'] as const)(
@@ -283,7 +284,7 @@ it.each(['rename', 'reorder', 'tail edit', 'navigation away and back'] as const)
             await vi.waitFor(() => expect(target.textContent).not.toContain(language.creatingSuggestions), { timeout: 5000 })
             const expected = change === 'rename' || change === 'reorder' ? ['First option', 'Second option'] : undefined
             expect(current.selected().chats[current.selected().chatPage].suggestMessages, 'suggestions after ' + change).toEqual(expected)
-            const saved = await reopenWindowedChat(current, change === 'tail edit' ? 'Edited during request' : undefined)
+            const { conversation: saved } = await reopenWindowedChat(current, change === 'tail edit' ? 'Edited during request' : undefined)
             expect(saved.suggestMessages).toEqual(expected)
             if (change === 'reorder') {
                 const sibling = await current.raw.readConversationMetadata(interactionCharacterId, siblingId)
@@ -475,7 +476,17 @@ async function openBasicEditor(surface: 'desktop' | 'mobile', messageCount = 500
     return { current, menu, button, language }
 }
 
-it.each(['desktop', 'mobile'] as const)('saves basic character edits in the %s window and promotes on the display tab', async (surface) => {
+function selectCharacterView(menu: HTMLElement, value: string) {
+    const option = menu.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!
+    const select = option.closest('select')!
+    // Happy DOM only implements :checked for inputs, while Svelte also queries options.
+    const querySelector = select.querySelector.bind(select)
+    vi.spyOn(select, 'querySelector').mockImplementation(selector => selector === ':checked' ? option : querySelector(selector))
+    select.value = value
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+it.each(['desktop', 'mobile'] as const)('saves basic, display and script edits in the %s window before promoting on the advanced tab', async (surface) => {
     const { current, menu, button, language } = await openBasicEditor(surface)
     const desc = 'Synthetic character description'
     changeInput(menu.querySelector('textarea')!, desc)
@@ -489,11 +500,125 @@ it.each(['desktop', 'mobile'] as const)('saves basic character edits in the %s w
 
     const display = surface === 'mobile' ? button(language.characterDisplay) : menu.querySelector('.lucide-smile')!.closest('button')
     current.svelte.flushSync(() => display!.click())
-    expect(button(language.charIcon)).toBeUndefined()
     await vi.waitFor(() => expect(button(language.charIcon)).toBeDefined(), { timeout: 5000 })
+    button(language.viewScreen)!.click()
+    await current.svelte.tick()
+    const selectView = async (value: string) => {
+        selectCharacterView(menu, value)
+        await current.svelte.tick()
+    }
+    const toggle = (name: string) => [...menu.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+        .find(input => input.alt === name)!.click()
+    await selectView('emotion')
+    const plainInstructions = current.selected().newGenData!.emotionInstructions
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    expect(current.selected().additionalAssets).toBeUndefined()
+    await selectView('imggen')
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    await selectView('emotion')
+    expect(current.selected().newGenData!.emotionInstructions).not.toBe(plainInstructions)
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    expect(current.selected().newGenData!.emotionInstructions).toBe(plainInstructions)
+    toggle(language.inlayViewScreen)
+    await current.svelte.tick()
+    const emotionInstructions = 'Synthetic emotion instructions'
+    changeInput(menu.querySelector('textarea')!, emotionInstructions)
+    await current.svelte.tick()
+
+    const scripts = surface === 'mobile' ? button(language.scripts) : menu.querySelector('.lucide-braces')!.closest('button')
+    scripts!.click()
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.backgroundHTML))
+    const backgroundHTML = '<div>Windowed background</div>'
+    changeInput(menu.querySelector('textarea')!, backgroundHTML)
+    const importRegex = menu.querySelector('.lucide-hard-drive-upload')!.closest('button')!
+    const addRegex = importRegex.parentElement!.querySelector('button')!
+    // A Lua trigger would make the displayed messages themselves read the whole history.
+    const addTrigger = () => [...menu.querySelectorAll('.lucide-plus')].at(-1)!.closest('button')!
+    await vi.waitFor(() => expect(addTrigger()).not.toBe(addRegex), { timeout: 5000 })
+    addTrigger().click()
+    addRegex.click()
+    toggle(language.onboardingEnable)
+    await current.svelte.tick()
+    const imported = { comment: 'Imported', type: 'editinput', in: 'blue', out: 'green' }
+    vi.spyOn(await import('src/ts/storage/fileSelection'), 'selectDomFiles').mockResolvedValueOnce([
+        new File([JSON.stringify({ type: 'regex', data: [imported] })], 'rules.json'),
+    ])
+    importRegex.click()
+    await vi.waitFor(() => expect(button(imported.comment)).toBeDefined(), { timeout: 5000 })
+    const { reopened } = await reopenWindowedChat(current)
+    expect((await reopened.readCharacter(interactionCharacterId))?.value).toMatchObject({
+        desc, viewScreen: 'emotion', inlayViewScreen: true, newGenData: { emotionInstructions },
+        backgroundHTML, onboarding: { enabled: true },
+        triggerscript: [{ type: 'start', effect: [] }],
+        customscript: [{ comment: '', type: 'editinput', in: '', out: '' }, imported],
+    })
+
+    const advanced = surface === 'mobile' ? button(language.advanced) : menu.querySelector('.lucide-activity')!.closest('button')
+    current.svelte.flushSync(() => advanced!.click())
+    expect(menu.textContent).not.toContain(language.noBias)
+    await vi.waitFor(() => expect(menu.textContent).toContain(language.noBias), { timeout: 5000 })
     expect(current.runtime.getSelectedConversationMode()).toBe('complete')
     expect(current.selected().chats[0].message).toHaveLength(5000)
     expect(current.selected().desc).toBe(desc)
+}, 60_000)
+
+it('keeps portrait, emotion and gallery uploads with pending asset edits in a windowed chat', async () => {
+    const { current, menu, button, language } = await openBasicEditor('desktop')
+    const { configureBlobStoreStorageProvider, resolveBlobStore } = await import('src/ts/storage/platformBlobStore')
+    const files = new Map<string, Uint8Array>()
+    configureBlobStoreStorageProvider(async () => ({
+        setItem: async (key, bytes) => files.set(key, bytes),
+        getItem: async key => files.get(key) ?? null,
+        removeItem: async key => files.delete(key),
+        keys: async () => [...files.keys()],
+    }))
+    const picker = vi.spyOn(await import('src/ts/storage/fileSelection'), 'selectDomFiles')
+    const portrait = imageFixture('gif')
+    const emotion = imageFixture('webp')
+    picker.mockResolvedValueOnce([new File([portrait], 'face.gif')])
+        .mockResolvedValueOnce([new File([emotion], 'smile.webp')])
+        .mockResolvedValueOnce([new File(['.first{}'], 'first.css')])
+        .mockResolvedValueOnce([new File(['.second{}'], 'second.css')])
+    menu.querySelector('.lucide-smile')!.closest('button')!.click()
+    await vi.waitFor(() => expect(button(language.charIcon)).toBeDefined())
+    menu.querySelector('.border-dashed .lucide-plus')!.closest('button')!.click()
+    await vi.waitFor(() => expect(current.selected().image).toMatch(/\.gif$/), { timeout: 5000 })
+    button(language.viewScreen)!.click()
+    await current.svelte.tick()
+    selectCharacterView(menu, 'emotion')
+    await current.svelte.tick()
+    menu.querySelector('.lucide-plus')!.closest('button')!.click()
+    await vi.waitFor(() => expect(current.selected().emotionImages[0]?.[0]).toBe('smile'), { timeout: 5000 })
+    button(language.additionalAssets)!.click()
+    await current.svelte.tick()
+    menu.querySelector<HTMLButtonElement>('table th button')!.click()
+    await vi.waitFor(() => expect(menu.querySelector('table input')).not.toBeNull(), { timeout: 5000 })
+    changeInput(menu.querySelector<HTMLInputElement>('table input')!, 'renamed')
+    await current.svelte.tick()
+    const { galleryText } = await import('src/ts/gallery/strings')
+    const text = galleryText()
+    button(text.gallery)!.click()
+    await current.svelte.tick()
+    button(text.add)!.click()
+    await vi.waitFor(() => expect(current.selected().additionalAssets).toHaveLength(2), { timeout: 5000 })
+    menu.querySelector<HTMLButtonElement>('.asset-close')!.click()
+    await current.svelte.tick()
+    const { reopened } = await reopenWindowedChat(current)
+    const saved = (await reopened.readCharacter(interactionCharacterId))!.value
+    expect(saved).toMatchObject({
+        viewScreen: 'emotion', emotionImages: [['smile', expect.stringMatching(/\.webp$/)]],
+        additionalAssets: [['renamed', expect.any(String), 'css'], ['second', expect.any(String), 'css']],
+    })
+    const blobs = await resolveBlobStore()
+    expect(await blobs.read(saved.image!)).toEqual(portrait)
+    expect(await blobs.read(saved.emotionImages[0][1])).toEqual(emotion)
+    expect(await blobs.read(saved.additionalAssets![0][1])).toEqual(new TextEncoder().encode('.first{}'))
+    expect(await blobs.read(saved.additionalAssets![1][1])).toEqual(new TextEncoder().encode('.second{}'))
 }, 60_000)
 
 async function openLoreEditor(surface: 'desktop' | 'mobile') {

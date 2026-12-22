@@ -12,8 +12,9 @@ import {
     type DurableAssetWriteSessionFactory,
     type RemoteAssetReader,
 } from './assetRepository'
-import { createNativeCasReadBudget, createNativeImmutablePayloadCas } from './nativeAssetRepository'
-import { createImmutablePayloadCas, type ImmutablePayloadCas } from './payloadCas'
+import { createNativeCasReadBudget, createNativeDurableAssetWriteSessionFactory, createNativeImmutablePayloadCas } from './nativeAssetRepository'
+import { createImmutablePayloadCas, objectPhysicalKey, type ImmutablePayloadCas } from './payloadCas'
+import { rendererDocument } from './rendererDocument'
 import { RevisionConflictError, type AssetAlias, type AssetAliasIdentity } from './persistentDataStore'
 
 const assetHash = 'a'.repeat(64)
@@ -49,7 +50,7 @@ function createCas(overrides: Partial<ImmutablePayloadCas> = {}): ImmutablePaylo
 
 function createStore(overrides: Partial<CompleteAssetAliasStore> = {}): CompleteAssetAliasStore {
     return {
-        readRoot: vi.fn(async () => ({ revision: 10, value: {} as never })),
+        readRevision: vi.fn(async () => 10),
         readAssetAlias: vi.fn(async () => null),
         commitAssetAlias: vi.fn(async () => ({ revision: 11 })),
         listAssetAliases: vi.fn(async () => ({ revision: 10, items: [] })),
@@ -107,6 +108,41 @@ function createFacade(input: {
 }
 
 describe('complete AssetRepository BlobStore facade', () => {
+    it('publishes picked files through the coordinated direct session and aborts stale selections', async () => {
+        let epoch = 1
+        const outcomes: unknown[] = []
+        const requests: unknown[] = []
+        const source = { path: '/owned/document', name: 'direct.gif', image: true, bytes: 4 }
+        const writeSessions = createNativeDurableAssetWriteSessionFactory(async (command, args) => {
+            if (command === 'asset_cas_job_begin') return 'direct'
+            if (command === 'asset_cas_job_prepare_selected') {
+                requests.push(args)
+                if (requests.length > 1) epoch++
+                return { prepared: { contentHash: assetHash, physicalKey: objectPhysicalKey(assetHash), byteSize: 4, deduplicated: false }, imageExt: 'gif' }
+            }
+            if (command === 'asset_cas_job_seal') return
+            if (command === 'asset_cas_job_release') { outcomes.push(args); return }
+            throw new Error(command)
+        })
+        const store = createStore({ readLibraryIdentity: async () => 'current' })
+        const { facade } = createFacade({ store, writeSessions })
+        const blob = createCoordinatorOwnedAssetBlobStore(createRuntimeAssetRepositoryDispatcher(facade), {
+            rawStore: store, gate: createStorageMutationGate({ locks: createInRealmStorageLockManager() }),
+        } as never, {
+            getStorageAuthorityEpoch: () => epoch,
+            runStorageOnlyMutation: async operation => { await operation(10) },
+        })
+        const publish = () => blob.putSelectedAsset!(source, (hash, ext) => ({
+            kind: 'asset', key: `assets/${hash}.${ext}`, name: source.name, ext: ext!, mime: '',
+        }), () => {})
+        const alias = { kind: 'asset', key: `assets/${assetHash}.gif`, name: 'direct.gif', ext: 'gif', mime: '', size: 4 }
+        expect(await publish()).toEqual(alias)
+        expect(requests).toEqual([{ ...source, sessionId: 'direct', document: rendererDocument() }])
+        await expect(publish()).rejects.toThrow('authority changed')
+        expect(vi.mocked(store.commitAssetAlias).mock.calls).toEqual([[{ ...alias, objectHash: assetHash }, 10, 'current']])
+        expect(outcomes).toEqual([{ sessionId: 'direct', outcome: 'committed' }, { sessionId: 'direct', outcome: 'aborted' }])
+    })
+
     it('checks batched presence with the same local, remote and missing residency without reading bodies', async () => {
         const aliases = [assetAlias(), assetAlias({ key: 'assets/remote', objectHash: inlayHash }),
             assetAlias({ key: 'assets/missing', objectHash: 'c'.repeat(64) }), assetAlias({ key: 'assets/no-hash', objectHash: null })]
@@ -505,11 +541,11 @@ describe('complete AssetRepository BlobStore facade', () => {
         expect(sealedRelease).toHaveBeenCalledExactlyOnceWith('aborted')
     })
 
-    it.each(['seal', 'root', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
+    it.each(['seal', 'revision', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
         const failure = point === 'conflict' ? new RevisionConflictError(10, 11) : new Error(point)
         const release = vi.fn(async () => undefined)
         const store = createStore({
-            ...(point === 'root' ? { readRoot: vi.fn(async () => { throw failure }) } : {}),
+            ...(point === 'revision' ? { readRevision: vi.fn(async () => { throw failure }) } : {}),
             ...(['commit', 'conflict'].includes(point) ? { commitAssetAlias: vi.fn(async () => { throw failure }) } : {}),
         })
         const { facade } = createFacade({ store, writeSessions: { begin: async () => ({
@@ -757,7 +793,7 @@ describe('complete AssetRepository BlobStore facade', () => {
         let revision = 1
         let alias: AssetAlias = { ...original, key: 'inlay-origin', size: 1, objectHash: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a', metadata: provenance }
         const store = createStore({
-            readRoot: async () => ({ revision, value: {} as never }),
+            readRevision: async () => revision,
             readAssetAlias: async () => ({ revision, value: structuredClone(alias) }),
             commitAssetAlias: async value => { alias = structuredClone(value); return { revision: ++revision } },
         })
@@ -793,7 +829,7 @@ describe('complete AssetRepository BlobStore facade', () => {
         let alias = assetAlias({ kind: 'inlay', key: 'avatar.png', inlayType: 'image', objectHash: inlayHash })
         const original = { ...alias }
         const { facade, encodeNewInlayImage } = createFacade({ store: createStore({
-            readRoot: async () => ({ revision, value: {} as never }),
+            readRevision: async () => revision,
             async commitAssetAlias(next) {
                 if (point === 'after a revision conflict' && revision === 10) {
                     current = false

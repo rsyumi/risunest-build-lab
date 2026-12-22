@@ -409,7 +409,7 @@ async function main() {
             elapsedVisibleAfterStartup: !!document.querySelector('.loading-progress > [aria-live="off"]'),
             interaction: window.__startupMetrics?.interaction,
             firstRevision: window.__startupMetrics?.firstRevision,
-            lastRevision: (await window.__TAURI_INTERNALS__.invoke('pds_read_root')).revision,
+            lastRevision: await window.__TAURI_INTERNALS__.invoke('pds_read_revision'),
             usedHeapBytes: performance.memory?.usedJSHeapSize ?? null,
             sampledPeakHeapBytes: window.__startupMetrics?.peakHeapBytes,
             maxMediaInFlight: window.__startupMetrics?.maxMediaInFlight,

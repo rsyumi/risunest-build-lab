@@ -14,9 +14,10 @@ import {
     fencePluginExecutionForAuthorityReplacement,
     restartPluginsAfterAuthorityReplacement,
     canInterruptV3Plugins,
+    waitForV3PluginStartup,
 } from './v3.svelte'
 import { registerOwnedPluginMCP } from '../hostToolHost'
-import { requestChatDataMain } from '../../process/request/request'
+import { requestPluginModel } from '../../process/request/request'
 import { doingChat } from '../../process/index.svelte'
 import { additionalMessageButtons } from '../messageButtons.svelte'
 import { chatViewEvents } from '../chatViewHost.svelte'
@@ -276,7 +277,7 @@ function __postToParent(message) {
             const sourceValue = value
                 .replace(/window\.parent\.postMessage/g, '__postToParent')
                 .replace(/parent\.postMessage/g, '__postToParent')
-                .replace(/(<script nonce="[^"]+">)/, `$1${transportShim}`)
+                .replace(/([\s\S]*<script nonce="[^"]+">)/, `$1${transportShim}`)
             const settings = happyDOMWindow.happyDOM.settings
             settings.enableJavaScriptEvaluation = false
             srcdocDescriptor?.set?.call(this, sourceValue)
@@ -292,7 +293,7 @@ function __postToParent(message) {
                     source: child.parent,
                 }))
             })
-            const source = sourceValue.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+            const source = sourceValue.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
             if (!source) throw new Error('Sandbox guest script was not found')
             guestEvaluation = childRealm.eval(source)
             guestEvaluations.push(guestEvaluation)
@@ -526,18 +527,23 @@ function __postToParent(message) {
             await new Promise(() => {});
         `)
         expect(areV3PluginsIdle()).toBe(false)
+        let started = false
+        void waitForV3PluginStartup().then(() => { started = true })
         expect(prepareV3PluginsForReload()).toBe(false)
         doingChat.set(true)
         expect(prepareV3PluginsForReload(true)).toBe(false)
         doingChat.set(false)
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(started).toBe(false)
         expect(prepareV3PluginsForReload(true)).toBe(true)
         await loadV3Plugins([])
         expect(document.querySelectorAll('iframe[data-risu-plugin-frame]')).toHaveLength(0)
+        await vi.waitFor(() => expect(started).toBe(true))
     })
 
     it('aborts a running model request when its sandbox unloads', async () => {
         let signal: AbortSignal | undefined
-        vi.mocked(requestChatDataMain).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
+        vi.mocked(requestPluginModel).mockImplementationOnce((_arg, _mode, abortSignal) => new Promise(resolve => {
             signal = abortSignal
             signal!.addEventListener('abort', () => resolve({type:'fail', result:'aborted'}), {once:true})
         }))

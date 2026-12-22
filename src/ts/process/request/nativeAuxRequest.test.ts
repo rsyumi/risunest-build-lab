@@ -27,9 +27,12 @@ import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
 import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setLLMCache, translate, translateHTML, type TranslateHTMLContext } from '../../translator/translator'
+import { createHypaV3Preset, summarize } from '../memory/hypav3'
 import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
-import { requestChatData } from './request'
+import { requestChatData, type requestDataResponse } from './request'
+import { requestChatData as requestWithoutEngine, requestPluginModel as requestPluginWithoutEngine } from './request.native'
+import { readSingleReply } from './singleReply'
 
 const input = () => ({ nativeAux: true, formated: [{ role: 'user' as const, content: 'sky' }], bias: {} })
 const success = { type: 'success', result: 'native reply', model: 'synthetic' }
@@ -84,6 +87,52 @@ afterEach(async () => {
     selectedCharID.set(-1)
     runtime.tauri = false
     vi.restoreAllMocks()
+})
+
+it('fails what the native engine does not answer where the app has no other engine', async () => {
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+    const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
+    bridge(() => ({ unsupported: 'synthetic' }))
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
+    // A caller that waits for a stream would show a buffered reply as an error, so nothing is sent for it.
+    await expect(requestWithoutEngine({ ...input(), nativeAux: undefined, useStreaming: true }, 'model')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
+    const plugin = { formated: input().formated, bias: {}, blockPlugins: true }
+    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(refused)
+    bridge(() => success)
+    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(success)
+    expect(asked()).toBe(4)
+})
+
+it.each<[string, () => requestDataResponse, string[], unknown]>([
+    ['streamed', () => ({ type: 'streaming', result: new ReadableStream({ start(controller) {
+        for (const text of ['[00:00]', '[00:00] sky']) controller.enqueue({ 0: text, 1: 'another choice' })
+        controller.close()
+    } }) }), ['[00:00]', '[00:00] sky'], { type: 'success', result: '[00:00] sky' }],
+    ['buffered', () => ({ type: 'success', result: '[00:00] sky' }), [], { type: 'success', result: '[00:00] sky' }],
+    ['several choices', () => ({ type: 'multiline', result: [['char', '[00:00] sky'], ['char', 'other']] }), [], { type: 'success', result: '[00:00] sky' }],
+    ['failed', () => ({ type: 'fail', result: 'server' }), [], { type: 'fail', result: 'server' }],
+])('takes one text from a %s reply', async (_shape, reply, progress, result) => {
+    const shown: string[] = []
+    await expect(readSingleReply(reply(), text => { shown.push(text) })).resolves.toEqual(result)
+    expect(shown).toEqual(progress)
+})
+
+it.each([['native', true, 'short'], ['TypeScript', false, 'local reply']] as const)('summarizes on the %s route', async (_route, nativeAux, result) => {
+    const db = getDatabase()
+    db.hypaV3Presets = [createHypaV3Preset('Synthetic', { summarizationModel: 'subModel', reSummarizationPrompt: 'Merge' })]
+    db.hypaV3PresetId = 0
+    let sent: Record<string, any> | undefined
+    bridge(request => {
+        sent = request
+        return { type: 'success', result: '<Thoughts>hidden</Thoughts> short' }
+    })
+    await expect(summarize([{ role: 'user', content: 'long' }], true, undefined, nativeAux)).resolves.toBe(result)
+    if (!nativeAux) return expect(sent).toBeUndefined()
+    expect(sent).toMatchObject({ mode: 'memory', options: { useStreaming: false, noMultiGen: true, hasCurrentChar: false },
+        messages: [{ role: 'user', content: 'user: long' }, { role: 'system', content: 'Merge' }] })
 })
 
 it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
@@ -295,9 +344,12 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     else expect(schema.required).toEqual(text)
 })
 
-it('keeps other image inputs on the TypeScript path even with a translation schema', async () => {
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', 'data:,')
-    await expect(requestChatData(arg, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+it.each([
+    ['another image input', 'data:,', ''],
+    ['a schema read through the stored extraction key', canvasPng, undefined],
+])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
+    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
+    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 

@@ -4,6 +4,7 @@ import { createRequestAbortScope } from '../../network/requestAbortScope';
 import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
+import { isTauri } from "../../platform";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from "../../storage/database.svelte";
@@ -489,6 +490,20 @@ export function selectRequestModel(mode: ModelModeExtended, staticModel?: string
     const db = getDatabase()
     return staticModel || (db.seperateModelsForAxModels && db.seperateModels[mode])
         || (mode === 'model' ? db.aiModel : db.subModel)
+}
+
+/** One provider call for a plugin's `runLLMModel`, without replacers, triggers, outer retries or fallback models. */
+export async function requestPluginModel(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
+    return holdModelCall(async signal => {
+        if (isTauri) {
+            if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
+            const { requestNativeAux } = await import('./nativeAuxRequest')
+            const response = await requestNativeAux(arg, model, signal ?? null, 'plugin')
+            if (response) return response
+            if (signal?.aborted) return { type: 'fail', result: 'Aborted' }
+        }
+        return requestChatDataMain(arg, model, signal)
+    }, abortSignal)
 }
 
 export async function requestChatDataMain(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {

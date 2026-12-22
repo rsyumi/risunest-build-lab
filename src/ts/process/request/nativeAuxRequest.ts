@@ -37,29 +37,51 @@ function directMessage(message: OpenAIChat): boolean {
     })
 }
 
-/** Only a pre-dispatch refusal lets the caller try the TypeScript request. */
+/**
+ * Answers every request the native route is on for and the native engine declines before a provider is called.
+ * `undefined` sends it through the caller's TypeScript route. A `fail` reply here would show each refusal as an error.
+ */
+function declined(_reason: string): Buffered | undefined {
+    return undefined
+}
+
+/** The arguments the native request has no field for. */
+function unsentArgument(arg: Parameters<typeof requestChatData>[0], direct: boolean): string | undefined {
+    if (arg.escape) return 'escape'
+    if (arg.biasString?.length) return 'biasString'
+    if (arg.pluginDispatch) return 'pluginDispatch'
+    if (arg.previewBody) return 'previewBody'
+    if (arg.continue) return 'continue'
+    if (arg.imageResponse) return 'imageResponse'
+    if (arg.useEmotion) return 'useEmotion'
+    if (arg.rememberToolUsage) return 'rememberToolUsage'
+    if (arg.PresensePenalty != null || arg.frequencyPenalty != null) return 'penalty'
+    if (!direct && arg.staticModel) return 'staticModel'
+}
+
+/** Returns `undefined` when the caller's TypeScript route has to send the request. */
 export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
     caller?: 'plugin',
 ): Promise<Buffered | undefined> {
     if (!isTauri || !getNativeOllamaGeneration()) return
     const direct = caller === 'plugin'
-    if (arg.escape || arg.biasString?.length || arg.pluginDispatch || arg.previewBody || arg.continue
-        || arg.imageResponse || arg.useEmotion || arg.rememberToolUsage || arg.extractJson != null
-        || arg.PresensePenalty != null || arg.frequencyPenalty != null || (!direct && arg.staticModel)) return
-    if (direct && (!['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'].includes(mode)
-        || !Array.isArray(arg.formated) || !arg.formated.every(directMessage))) return
+    const unsent = unsentArgument(arg, direct)
+    if (unsent) return declined(unsent)
+    if (direct && !['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'].includes(mode)) return declined('mode')
+    if (direct && (!Array.isArray(arg.formated) || !arg.formated.every(directMessage))) return declined('messages')
     const selected = direct ? selectRequestModel(mode, arg.staticModel) : undefined
-    if (direct && (typeof selected !== 'string' || !selected || isolatedSurrogate.test(selected))) return
+    if (direct && (typeof selected !== 'string' || !selected || isolatedSurrogate.test(selected))) return declined('model')
     const image = !direct && mode === 'translate' && arg.formated.length === 1 && arg.formated[0].role === 'user'
         ? arg.formated[0].multimodals : undefined
     const imageSchema = image?.length === 1 && image[0].type === 'image' && image[0].base64.startsWith('data:image/png;base64,')
-        ? arg.schema : undefined
-    if (imageSchema && isolatedSurrogate.test(imageSchema)) return
-    if (arg.formated.some(message => (!imageSchema && message.multimodals?.length) || isolatedSurrogate.test(message.content)
+        && arg.extractJson === '' ? arg.schema : undefined
+    if (arg.extractJson != null && !imageSchema) return declined('extractJson')
+    if (!imageSchema && arg.formated.some(message => message.multimodals?.length)) return declined('multimodals')
+    if ((imageSchema && isolatedSurrogate.test(imageSchema)) || arg.formated.some(message => isolatedSurrogate.test(message.content)
         || isolatedSurrogate.test(message.name ?? '') || isolatedSurrogate.test(message.memo ?? '')
         || message.attr?.some(value => isolatedSurrogate.test(value))
-        || message.thoughts?.some(value => isolatedSurrogate.test(value)))) return
+        || message.thoughts?.some(value => isolatedSurrogate.test(value)))) return declined('isolatedSurrogate')
 
     const aborted = { type: 'fail', result: 'Aborted' } as const
     if (signal?.aborted) return aborted
@@ -77,13 +99,13 @@ export async function requestNativeAux(
     window.addEventListener('pagehide', cancel, { once: true })
     try {
         const store = getPersistentDataStore()
-        if (!store.readRevision) return
+        if (!store.readRevision) return declined('revision')
         await nativeGenerationHostInit(navigator.userAgent)
         // Rust checks this revision when reading settings. Never flush a queued write held by a running Send.
         const expectedRevision = await store.readRevision()
         if (cancelled) return aborted
         const characterId = getCurrentCharacter()?.chaId
-        if (arg.currentChar && (!characterId || arg.currentChar.chaId !== characterId)) return
+        if (arg.currentChar && (!characterId || arg.currentChar.chaId !== characterId)) return declined('currentChar')
         const { maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming } = arg
         const liveBans = direct ? undefined : getDatabase().banCharacterset
         const banCharacterset = Array.isArray(liveBans) ? [...liveBans] : []
@@ -100,7 +122,7 @@ export async function requestNativeAux(
         if (direct) {
             for (const [key, value] of getAdditionalParameters(selected)) {
                 if (key !== 'n' || !value) continue
-                if (isolatedSurrogate.test(value)) return
+                if (isolatedSurrogate.test(value)) return declined('isolatedSurrogate')
                 (expectedNOverrides ??= []).push(value)
             }
         }
@@ -131,7 +153,7 @@ export async function requestNativeAux(
         requestId = undefined
         if (cancelled) return aborted
         if ('unsupported' in reply) {
-            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return declined(reply.unsupported)
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)

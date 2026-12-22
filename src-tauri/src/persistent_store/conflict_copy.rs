@@ -418,7 +418,7 @@ impl PersistentStore {
             }
             cancelled(check)?;
             let committed = commit::apply_incremental(&transaction, request.expected_revision,
-                |tx, generation| commit::prepare_working_set(tx, generation, &prepared.input, &prepared.input, &prepared.aliases),
+                |tx, generation| commit::prepare_working_set(tx, generation, &prepared.input, &prepared.aliases),
                 |tx, generation, capture| {
                     if let Some(staged) = staged {
                         publication.record_page_publication(std::slice::from_ref(&staged), &repository)?;

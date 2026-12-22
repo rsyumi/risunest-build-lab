@@ -188,7 +188,7 @@ fn continuation_preserves_new_target_conversations_folders_and_untouched_remote_
     owner["futureOwner"] = json!({"remote":true});
     store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), character:Some(owner), conversations:Some(vec![ConversationMutation::ReplaceRange {
         character_id:"copy".into(), conversation_id:"another".into(), start:0,delete_count:0,messages:vec![json!({"data":"remote history"})],
-        conversation:Some(json!({"id":"another","name":"another","folderId":"new"})),configured_index:Some(1) }]), ..Default::default() }).unwrap();
+        conversation:Some(json!({"id":"another","name":"another","folderId":"new"})),configured_index:Some(1), patch: None }]), ..Default::default() }).unwrap();
     let mut suffix = request(&mut store, "preserve-remote", &id, &origin, 0);
     suffix.character_fields.push(set("name", json!("local name"))); suffix.ranges.push(range(2,1,json!([{"data":"local third"}])));
     committed(&mut store, &suffix);
@@ -233,7 +233,7 @@ fn exact_history_and_evolving_range_guards_reject_without_effects() {
         rejected(&mut store,&suffix,ContinuationConflict::Range);
     }
     store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange {
-        character_id:"copy".into(),conversation_id:"copied-chat".into(),start:0,delete_count:0,messages:vec![json!({"chatId":"same","data":"first"})],conversation:None,configured_index:None }]),..Default::default() }).unwrap();
+        character_id:"copy".into(),conversation_id:"copied-chat".into(),start:0,delete_count:0,messages:vec![json!({"chatId":"same","data":"first"})],conversation:None,configured_index:None, patch: None }]),..Default::default() }).unwrap();
     let mut suffix=request(&mut store,"ambiguous-history",&id,&origin,0); suffix.ranges.push(range(1,1,json!([{"data":"must not retarget"}])));
     rejected(&mut store,&suffix,ContinuationConflict::History);
 }
@@ -641,7 +641,7 @@ fn promoted_historical_witness_roots_survive_live_alias_removal_and_basis_rotati
             (2,next.current_lease)
         } else {(1,suffix.current_lease.clone())};
         store.commit(&WorkingSetCommit {expected_revision:store.revision().unwrap(),conversations:Some(vec![ConversationMutation::ReplaceRange {
-            character_id:"copy".into(),conversation_id:"copied-chat".into(),start:0,delete_count:1,messages:vec![json!({"data":"new live value"})],conversation:None,configured_index:None }]),..Default::default()}).unwrap();
+            character_id:"copy".into(),conversation_id:"copied-chat".into(),start:0,delete_count:1,messages:vec![json!({"data":"new live value"})],conversation:None,configured_index:None, patch: None }]),..Default::default()}).unwrap();
         store.delete_asset_alias("inlay",&copied_key,store.revision().unwrap()).unwrap();
         assert!(store.read_asset_alias("inlay",&copied_key,None).unwrap().is_none());
         if !rotate {assert!(matches!(store.release_revision(&witness),Err(StoreError::SnapshotPinned {..})));}

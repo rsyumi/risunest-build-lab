@@ -408,6 +408,10 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipExistingDirectory
+!ifdef DATA_LOCATION_LEAF
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW DataLocationDirectoryShow
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE DataLocationDirectoryLeave
+!endif
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -420,10 +424,16 @@ Var AppStartMenuFolder
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
-; 7. Installation page
+; 7. Data location page
+!ifdef DATA_LOCATION_LEAF
+  !include "${RISUNEST_DATA_LOCATION_NSH}"
+  Page custom DataLocationPage DataLocationPageLeave
+!endif
+
+; 8. Installation page
 !insertmacro MUI_PAGE_INSTFILES
 
-; 8. Finish page
+; 9. Finish page
 ;
 ; Don't auto jump to finish page after installation page,
 ; because the installation page has useful info that can be used debug any issues with the installer.
@@ -474,6 +484,28 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $7 $7 / 96
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
+  !ifdef RISUNEST_SYNC_BACKUPS
+    StrCpy $R9 "$LOCALAPPDATA\RisuNestSyncData"
+    ReadEnvStr $R8 RISUNEST_SYNC_UNINSTALL_DATA_DIR
+    ${If} $R8 != ""
+      StrCpy $R9 $R8
+    ${EndIf}
+    nsExec::ExecToStack '"$INSTDIR\risunest-sync-manager.exe" --data-dir "$R9" installer has-backups'
+    Pop $R8
+    Pop $R9
+    StrCpy $R9 $R9 3
+    ${If} $R8 == "0"
+    ${AndIf} $R9 == "yes"
+      IntOp $5 $5 + $7
+      System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(SyncDeleteBackups)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+      Pop $SyncBackupCheckbox
+      SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $R8
+      SendMessage $SyncBackupCheckbox ${WM_SETFONT} $R8 1
+      ${If} $SyncBackupState = 1
+        SendMessage $SyncBackupCheckbox ${BM_SETCHECK} ${BST_CHECKED} 0
+      ${EndIf}
+    ${EndIf}
+  !endif
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
   ; /DELETEAPPDATA preselects the option; the user's final choice on this page decides.
@@ -483,6 +515,13 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
+  !ifdef RISUNEST_SYNC_BACKUPS
+    ${If} $SyncBackupCheckbox != ""
+      SendMessage $SyncBackupCheckbox ${BM_GETCHECK} 0 0 $SyncBackupState
+    ${Else}
+      StrCpy $SyncBackupState 0
+    ${EndIf}
+  !endif
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
@@ -537,6 +576,10 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !ifdef DATA_LOCATION_LEAF
+    Call DataLocationParseCommandLine
+  !endif
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -554,6 +597,9 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
   ReadRegStr $0 SHCTX "${UNINSTKEY}" "UninstallString"
+  !ifdef DATA_LOCATION_LEAF
+    ${IfThen} $0 != "" ${|} StrCpy $DataLocationRegistered 1 ${|}
+  !endif
   StrCpy $PackageArchitecture "${ARCH}"
   StrCpy $DetectedArchitecture "x86"
   ${If} ${IsNativeAMD64}
@@ -610,6 +656,9 @@ Function .onInit
       StrCpy $ExistingNsis ""
       StrCpy $ExistingLocationUnavailable 1
       Call SetDefaultInstallLocation
+      !ifdef DATA_LOCATION_LEAF
+        Call DataLocationInit
+      !endif
       Return
     ${EndIf}
     ${If} ${Silent}
@@ -655,6 +704,9 @@ Function .onInit
       version_confirmed:
     ${EndIf}
   ${EndIf}
+  !ifdef DATA_LOCATION_LEAF
+    Call DataLocationInit
+  !endif
 FunctionEnd
 
 Function InitializationFailure
@@ -906,11 +958,20 @@ Function .onInstSuccess
   ; GUI installer has a toggle for the user to (re)start the app
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
-    ${GetOptions} $CMDLINE "/R" $R0
-    ${IfNot} ${Errors}
+    !ifdef DATA_LOCATION_LEAF
+      StrCpy $R1 $DataLocationRestart
+      StrCpy $R0 $DataLocationRestartArgs
+    !else
+      StrCpy $R1 ""
+    !endif
+    ${If} $R1 == ""
+      ${GetOptions} $CMDLINE "/R" $R0
+      ${IfThen} ${Errors} ${|} Return ${|}
       ${GetOptions} $CMDLINE "/ARGS" $R0
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${ElseIf} $R1 = 0
+      Return
     ${EndIf}
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
   ${EndIf}
 FunctionEnd
 
@@ -932,6 +993,14 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !ifdef RISUNEST_SYNC_BACKUPS
+    ClearErrors
+    ${GetOptions} $CMDLINE "/DELETEBACKUPS" $SyncBackupState
+    ${IfNot} ${Errors}
+      StrCpy $SyncBackupState 1
+    ${EndIf}
+    ClearErrors
+  !endif
   ${GetOptions} $CMDLINE "/DELETEAPPDATA" $DeleteAppDataCheckboxState
   ${IfNot} ${Errors}
     StrCpy $DeleteAppDataCheckboxState 1
