@@ -7,7 +7,10 @@ import {
   readdirSync,
   lstatSync,
   chmodSync,
+  mkdtempSync,
+  rmSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 
@@ -115,7 +118,7 @@ export function exclusion(name, rules = rulesVersion) {
     return "outside-build-inputs";
   return null;
 }
-export function exportSnapshot(repo, commit, lane, destination) {
+function readInputs(repo, commit, lane) {
   assert(/^[0-9a-f]{40}$/.test(commit), "source commit must be a full SHA");
   assert(["macos", "ios", "linux", "sync"].includes(lane), "invalid lane");
   assert.equal(
@@ -127,8 +130,6 @@ export function exportSnapshot(repo, commit, lane, destination) {
   const tree = git(repo, ["rev-parse", `${commit}^{tree}`])
     .toString()
     .trim();
-  mkdirSync(destination, { recursive: true });
-  assert.equal(readdirSync(destination).length, 0, "destination must be empty");
   const entries = git(repo, ["ls-tree", "-rz", commit])
     .toString("utf8")
     .split("\0")
@@ -146,7 +147,8 @@ export function exportSnapshot(repo, commit, lane, destination) {
     })
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const included = [],
-    excluded = [];
+    excluded = [],
+    contents = [];
   const blobs = git(repo, ["cat-file", "--batch"], {
     input: entries.map((e) => e.oid).join("\n") + "\n",
   });
@@ -169,14 +171,10 @@ export function exportSnapshot(repo, commit, lane, destination) {
       excluded.push({ ...record, reason: entry.reason });
       continue;
     }
-    const file = path.join(destination, entry.path);
-    mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(file, bytes);
-    chmodSync(file, entry.mode === "100755" ? 0o755 : 0o644);
+    contents.push({ path: entry.path, mode: entry.mode, oid: entry.oid, bytes });
     included.push(record);
   }
-  const manifest = { included, excluded };
-  const manifestBytes = json(manifest);
+  const manifestBytes = json({ included, excluded });
   const metadata = {
     schema_version: 1,
     lane,
@@ -185,6 +183,18 @@ export function exportSnapshot(repo, commit, lane, destination) {
     file_list_sha256: sha256(manifestBytes),
     exclusion_rules_version: rulesVersion,
   };
+  return { contents, manifestBytes, metadata };
+}
+export function exportSnapshot(repo, commit, lane, destination) {
+  const { contents, manifestBytes, metadata } = readInputs(repo, commit, lane);
+  mkdirSync(destination, { recursive: true });
+  assert.equal(readdirSync(destination).length, 0, "destination must be empty");
+  for (const entry of contents) {
+    const file = path.join(destination, entry.path);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, entry.bytes);
+    chmodSync(file, entry.mode === "100755" ? 0o755 : 0o644);
+  }
   mkdirSync(path.join(destination, ".build-lab"));
   writeFileSync(path.join(destination, ".build-lab/files.json"), manifestBytes);
   writeFileSync(
@@ -193,6 +203,88 @@ export function exportSnapshot(repo, commit, lane, destination) {
   );
   verifySnapshot(destination, lane);
   return metadata;
+}
+export function assertBuildLabOrigin(repo) {
+  const origin = new URL(
+    git(repo, ["remote", "get-url", "origin"]).toString().trim(),
+  );
+  assert(
+    origin.protocol === "https:" &&
+      origin.hostname === "github.com" &&
+      origin.pathname === "/rsyumi/risunest-build-lab.git" &&
+      !origin.password &&
+      !origin.port &&
+      !origin.search &&
+      !origin.hash,
+    "Expected build-lab HTTPS origin",
+  );
+}
+export function advanceLane(repo, lane, tree, sourceCommit) {
+  const branch = `refs/heads/snapshots/${lane}`;
+  let previous;
+  try {
+    previous = git(repo, ["rev-parse", "--verify", branch], {
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+      .toString()
+      .trim();
+  } catch {
+    previous = null;
+  }
+  const commit = git(repo, [
+    "commit-tree",
+    tree,
+    ...(previous ? ["-p", previous] : []),
+    "-m",
+    `build(${lane}): snapshot ${sourceCommit}`,
+  ])
+    .toString()
+    .trim();
+  git(repo, ["update-ref", branch, commit, previous ?? "0".repeat(40)]);
+  return { commit, previous };
+}
+// Writes the snapshot commit straight from the source blobs, without a staging folder.
+export function commitInputs(source, commit, lane, repo) {
+  const { contents, manifestBytes, metadata } = readInputs(source, commit, lane);
+  const hash = (bytes) =>
+    createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  for (const [name, text] of [
+    [".build-lab/files.json", manifestBytes],
+    [".build-lab/source.json", json(metadata)],
+  ]) {
+    const bytes = Buffer.from(text);
+    contents.push({ path: name, mode: "100644", oid: hash(bytes), bytes });
+  }
+  const byOid = new Map(contents.map((entry) => [entry.oid, entry.bytes]));
+  const missing = git(repo, ["cat-file", "--batch-check"], {
+    input: [...byOid.keys()].join("\n") + "\n",
+  })
+    .toString()
+    .split("\n")
+    .filter((line) => line.endsWith(" missing"))
+    .map((line) => line.split(" ")[0]);
+  const stream = [];
+  for (const oid of missing) {
+    const bytes = byOid.get(oid);
+    assert.equal(hash(bytes), oid);
+    stream.push(Buffer.from(`blob\ndata ${bytes.length}\n`), bytes, Buffer.from("\n"));
+  }
+  if (missing.length)
+    git(repo, ["fast-import", "--quiet"], { input: Buffer.concat(stream) });
+  const temporary = mkdtempSync(path.join(tmpdir(), "build-lab-index-"));
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(temporary, "index") };
+    git(repo, ["update-index", "-z", "--index-info"], {
+      env,
+      input: contents
+        .map((entry) => `${entry.mode} ${entry.oid} 0\t${entry.path}\0`)
+        .join(""),
+    });
+    const tree = git(repo, ["write-tree"], { env }).toString().trim();
+    return { metadata, tree, written: missing.length };
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }
 export function verifySnapshot(root, lane) {
   assert(["macos", "ios", "linux", "sync"].includes(lane), "invalid expected lane");

@@ -271,4 +271,26 @@ test("snapshot commits retain lane history without changing the shared checkout 
     git(lab, ["show", `${second.snapshot_commit}:src/main.ts`]).toString(),
     "export const synthetic = true;\n",
   );
+  f.put("src/run.sh", "#!/bin/sh\r\n");
+  f.put("src/data.bin", Buffer.from([0, 255, 13, 10, 0]));
+  git(f.repo, ["add", "--all"]);
+  git(f.repo, ["update-index", "--chmod=+x", "src/run.sh"]);
+  git(f.repo, ["commit", "-qm", "test: executable and binary inputs"]);
+  const commit = git(f.repo, ["rev-parse", "HEAD"]).toString().trim();
+  const published = JSON.parse(
+    execFileSync(process.execPath, [
+      fileURLToPath(new URL("./publish-snapshot.mjs", import.meta.url)),
+      f.repo,
+      commit,
+      "macos",
+      lab,
+    ], { windowsHide: true }).toString(),
+  );
+  assert.equal(published.previous_snapshot, second.snapshot_commit);
+  rmSync(f.destination, { recursive: true, force: true });
+  exportSnapshot(f.repo, commit, "macos", f.destination);
+  const staged = run();
+  const tree = (name) => git(lab, ["rev-parse", `${name}^{tree}`]).toString();
+  assert.equal(tree(published.snapshot_commit), tree(staged.snapshot_commit));
+  assert.equal(git(lab, ["write-tree"]).toString(), index);
 });
