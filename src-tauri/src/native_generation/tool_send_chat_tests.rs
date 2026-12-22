@@ -1,5 +1,5 @@
 use super::{
-    after_segment, begin_receive, buffered_oracle, buffered_oracle_database, finish, finish_receive, gated, loopback::Server, owner, phase, serve, service, setup_database, CancelReason, Command,
+    buffered_oracle, buffered_oracle_database, finish, loopback::Server, owner, phase, serve, service, setup_database, CancelReason, Command,
     DispatchState, Harness, Phase, PersistentStore, ReadyOllama, Reply, Ticket, RESTART_ROOT, RESTART_TEST, RESTART_TICKET,
 };
 use risunest_ir::rng::Tape;
@@ -265,10 +265,8 @@ async fn graphmem_listener_can_clear_the_new_graph_before_completion_or_stop() {
         setChatVar(id, "graphmem_graph", "[]")
         return graph
     end)"#;
-    // A receive can also refuse the listener's write until Stop, which leaves the graph to the reply.
-    for (stop, held) in [(false, false), (true, false), (true, true)] {
-        let release = Arc::new(tokio::sync::Notify::new());
-        let server = serve(vec![graphmem_calls(false), if held { gated(&release, graphmem_done()) } else { graphmem_done() }]).await;
+    for stop in [false, true] {
+        let server = serve(vec![graphmem_calls(false), graphmem_done()]).await;
         let mut db = graphmem_database(&server.origin);
         db["characters"][0]["chats"][0]["scriptstate"]["$graphmem_graph"] = json!("[]");
         db["characters"][0]["triggerscript"] = json!([{
@@ -280,21 +278,6 @@ async fn graphmem_listener_can_clear_the_new_graph_before_completion_or_stop() {
         let port = Arc::<HostPort>::default();
         ready.attach_host_port(|| Some(port.clone()));
         let task = harness.execute(ready);
-        if held {
-            follow_up_sent(&server).await;
-            let receive = begin_receive(&mut harness.store);
-            let waiting = after_segment(&harness, 3);
-            release.notify_one();
-            waiting.await;
-            service::cancel_generation(&mut harness.store, &ticket).unwrap();
-            assert!(finish(task).await.result.is_err());
-            finish_receive(&harness.store, &receive);
-            assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Cancelled);
-            assert_graph(&harness, None);
-            assert_graph_writes(&harness);
-            assert_graph_value(&harness.messages().last().unwrap()["data"], None);
-            continue;
-        }
         let consumer = uuid::Uuid::new_v4();
         let (id, call) = next_call(&port, consumer, &mut None).await;
         assert_graph_value(&call["text"], None);

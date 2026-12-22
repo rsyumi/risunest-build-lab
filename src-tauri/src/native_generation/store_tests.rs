@@ -3148,17 +3148,12 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
 }
 
 // A buffered output with response variants stores each as a copy of its row before the stage times, as TS precomputes
-// them, and they survive a reopen. A single variant is not a variant set. A reply that was only saved stores the same
-// row in the next process, or its text alone when the variants do not fit the saved record.
+// them, and they survive a reopen. A single variant is not a variant set.
 #[test]
 fn output_commit_stores_response_variants_that_survive_a_reopen() {
-    for saved in [None, Some(0), Some(MAX_OUTPUT_BYTES)] { assert_response_variants(saved); }
-}
-
-fn assert_response_variants(saved: Option<usize>) {
     let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
-    let (owner, lifecycle) = issued(&mut store, &intent);
+    let (owner, _) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
         max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new() };
     let output = checkpoint(1, "First choice.");
@@ -3166,37 +3161,18 @@ fn assert_response_variants(saved: Option<usize>) {
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
     let reply = |variants| CheckpointRows::Reply { role: MessageRole::User, variants };
     assert!(store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants[..1].to_vec())).is_err());
-    let committed = if let Some(extra) = saved {
-        // Every character takes six bytes in the record.
-        let variants = [variants.to_vec(), vec!["\u{1}".repeat(extra); usize::from(extra > 0) * 2]].concat();
-        let closing = ClosingOutput { text: output.text.as_str().into(), info: info.clone(), prepared_inlays: None };
-        assert!(store.generation_save_reply(&owner, &lifecycle, &closing, None, Some((MessageRole::User, &variants))).unwrap());
-        let mut journal: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
-        journal["journal"]["records"][owner.ticket.sequence.0.to_string()]["session"] = json!(uuid::Uuid::new_v4().to_string());
-        store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?2 WHERE key=?1",
-            params![JOURNAL_KEY, journal.to_string()]).unwrap();
-        let recovered = store.generation_recover(&owner.ticket).unwrap();
-        assert_eq!((recovered.phase.clone(), recovered.checkpoint.0), (Phase::Interrupted, 1));
-        recovered
-    } else {
-        let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants.to_vec())).unwrap();
-        let committed = with_lagging_journal(&mut store, &owner, commit);
-        assert_eq!(store.generation_recover(&owner.ticket).unwrap(), committed);
-        assert_eq!(commit(&mut store), committed);
-        assert_eq!(committed.checkpoint.0, 1);
-        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
-        committed
-    };
+    let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants.to_vec())).unwrap();
+    let committed = with_lagging_journal(&mut store, &owner, commit);
+    assert_eq!(store.generation_recover(&owner.ticket).unwrap(), committed);
+    assert_eq!(commit(&mut store), committed);
+    assert_eq!(committed.checkpoint.0, 1);
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
     let row = stored_rows(&reopened).last().unwrap().clone();
     let id = committed.message_id.clone();
     assert_eq!(row["role"], "user");
     assert_eq!((&row["data"], &row["chatId"], &row["generationInfo"]["stageTiming"]["stage3"]), (&json!("First choice."), &json!(id), &json!(17)));
-    if saved.is_some_and(|extra| extra > 0) {
-        assert!(row.get("responseVariants").is_none());
-        return;
-    }
     let mut snapshot = row.clone();
     snapshot.as_object_mut().unwrap().remove("responseVariants");
     snapshot["generationInfo"]["stageTiming"]["stage3"] = json!(0);

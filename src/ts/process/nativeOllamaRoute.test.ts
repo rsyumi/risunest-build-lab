@@ -240,6 +240,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     }
     let reportActive = false
     const mcpAnswers: { id: number; answer: string }[] = []
+    const mcpAnswered = deferred<void>()
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
@@ -267,6 +268,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_mcp_page_answer':
                 mcpAnswers.push({ id: args.id, answer: args.answer })
                 if (mcpAnswers.length <= 3) throw new Error('Synthetic lost MCP answer acknowledgement')
+                mcpAnswered.resolve()
                 return
             case 'pds_rebase_conversation_history': {
                 const request = args.request
@@ -498,7 +500,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status, refreshStatus: publish,
-        mcpAnswers, closeMcp,
+        mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
@@ -4926,7 +4928,8 @@ describe('ordinary native Send', () => {
             alertStore.set({ type: 'none', msg: 'Synthetic code' })
             expect(h.commands.indexOf('native_mcp_page_next')).toBeLessThan(h.commands.indexOf('native_generation_execute'))
             const answer = { id: 1, answer: JSON.stringify('Synthetic code') }
-            await vi.waitFor(() => expect(h.mcpAnswers).toEqual([answer, answer, answer, answer]))
+            await h.mcpAnswered
+            expect(h.mcpAnswers).toEqual([answer, answer, answer, answer])
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)

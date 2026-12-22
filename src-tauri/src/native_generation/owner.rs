@@ -17,7 +17,7 @@ use super::{
     novelai_transport::{self, NovelAiConfig},
     novellist_transport::{self, NovelListConfig},
     operation::{Checkpoint, FollowUp, Owner, Phase, Status, Ticket},
-    owner_response::{self, descriptor, Previewed, Refusal, ReplyProgress, StreamPreview},
+    owner_response::{self, descriptor, Previewed, Refusal, StreamPreview},
     preparation_effects::PreparedVariablePlan,
     prepare::{unescape_messages, PreparedOllamaTurn, RequestSchema},
     tool_driver::{FollowUps, ToolCallRecords, ToolSession},
@@ -33,7 +33,7 @@ use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use async_trait::async_trait;
 use risunest_ir::{self as ir, chat::PromptMessage, Budget, Error as CompatError, Text};
 use risunest_providers::common::attempts::Next;
-use std::{cell::Cell, sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
+use std::{sync::{atomic::AtomicBool, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak}, time::{Duration, Instant}};
 use tokio::task::JoinHandle;
 
 // Production bounds for the local route. There is no timeout, as in the local TS route.
@@ -1477,20 +1477,6 @@ struct OfferWrite { checkpoint: Checkpoint, output_hash: String, inlays: Vec<Str
 struct OfferReply { effects: PreparedVariablePlan, info: OutputInfo, rows: CheckpointRows }
 
 impl OfferWrite {
-    // Finished choices rewrite the first one where it is already stored. A reply without text has no choices.
-    #[allow(clippy::too_many_arguments)]
-    fn reply(sequence: u64, first: Option<OutputReceipt>, role: ir::chat::MessageRole, text: Option<String>, variants: Vec<String>,
-        effects: PreparedVariablePlan, info: OutputInfo, inlays: Vec<String>, streaming: bool) -> Self {
-        let (sequence, rows) = match first {
-            Some(first) => (2, CheckpointRows::FinalChoices { first, role, variants }),
-            None if text.is_some() => (sequence, CheckpointRows::Reply { role, variants }),
-            None => (sequence, CheckpointRows::EmptyChoices),
-        };
-        let checkpoint = Checkpoint { sequence, text: text.unwrap_or_default() };
-        let output_hash = rows.hash(&checkpoint.text);
-        Self { checkpoint, output_hash, inlays, streaming, reply: Some(OfferReply { effects, info, rows }) }
-    }
-
     fn run(&self, store: &mut PersistentStore, owner: &Owner, late: bool) -> StoreResult<Offered> {
         let Some(reply) = &self.reply else {
             // Update the same message, retaining its metadata, without repeating output effects or tool records.
@@ -1527,19 +1513,12 @@ impl OfferWrite {
         })
     }
 
-    fn unsaved_reply(&self) -> Option<(ClosingOutput, Choices)> {
-        let reply = self.reply.as_ref()?;
-        let (CheckpointRows::Reply { role, variants } | CheckpointRows::FinalChoices { role, variants, .. }) = &reply.rows else { return None };
-        Some((ClosingOutput { text: self.checkpoint.text.as_str().into(), info: reply.info.clone(),
-            prepared_inlays: Some(self.inlays.as_slice().into()) }, (*role, variants.clone())))
+    fn unsaved_reply(&self) -> Option<ClosingOutput> {
+        let reply = self.reply.as_ref().filter(|reply| matches!(reply.rows, CheckpointRows::Reply { .. }))?;
+        Some(ClosingOutput { text: self.checkpoint.text.as_str().into(), info: reply.info.clone(),
+            prepared_inlays: Some(self.inlays.as_slice().into()) })
     }
 }
-
-type Choices = (ir::chat::MessageRole, Vec<String>);
-
-// A reply left over from scripts whose write a receive refused, with the failure that ended them unless Stop did. The
-// response worker fills it, because Stop drops the offer that waits for the worker.
-type RefusedReply = Mutex<Option<(OfferWrite, Option<FailureDescriptor>)>>;
 
 struct PendingOffer { offer: Arc<OfferWrite>, failure: Option<FailureDescriptor>, handle: JoinHandle<StoreResult<Offered>> }
 
@@ -1580,11 +1559,10 @@ fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkp
 }
 
 // The first choice must be durable before the next host call. Resolve a lost acknowledgement by
-// its exact receipt without replaying the write. Neither outcome decides terminal delivery. `refused` tells that a
-// receive kept the write out, so nothing landed.
+// its exact receipt without replaying the write. Neither outcome decides terminal delivery.
 #[allow(clippy::too_many_arguments)]
 fn offer_first_choice(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, text: &str, effects: &PreparedVariablePlan,
-    info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], refused: &Cell<bool>) -> Result<OutputReceipt, Refusal> {
+    info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String]) -> Result<OutputReceipt, Refusal> {
     let checkpoint = Checkpoint { sequence: 1, text: text.to_owned() };
     let hash = rows.hash(text);
     let offered = receive.run(access, |store, late| {
@@ -1601,11 +1579,7 @@ fn offer_first_choice(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Ow
         }) {
             Ok(Some(OutputResolution::Committed(receipt))) => Ok(receipt),
             Ok(None) => Err(Refusal::Cancelled),
-            resolved => {
-                refused.set(matches!((&offered, resolved), (Ok(Offered::Unresolved), Ok(Some(OutputResolution::Uncommitted)))));
-                if refused.get() && cancel.is_cancelled() { return Err(Refusal::Cancelled); }
-                Err(Refusal::Failed(descriptor("consumer", Some("delivery-unknown"), Some("offer"))))
-            }
+            _ => Err(Refusal::Failed(descriptor("consumer", Some("delivery-unknown"), Some("offer")))),
         },
     }
 }
@@ -1630,18 +1604,14 @@ fn record_first(first: &FirstChoice, receipt: OutputReceipt) -> Result<(), Refus
 
 #[allow(clippy::too_many_arguments)]
 fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
-    effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String],
-    refused: &Cell<bool>) -> Result<(), Refusal> {
+    effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String]) -> Result<(), Refusal> {
     let previous = first_receipt(first);
     let evidence = || Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output")));
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
-    let result = receive.run(access, |store, late| {
-        let written = if cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
-            else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
-        // Stop drops the script's write that a receive held up, not the reply.
-        refused.set(late && matches!(written, Ok(ListenerCommit::Closed)) || matches!(written, Err(StoreError::CommitBusy)));
-        written
+    let result = receive.run(access, |store, _| {
+        if cancel.is_cancelled() { return Ok(ListenerCommit::Closed); }
+        store.generation_commit_listener(owner, effects, choice, records, inlays)
     });
     match (result, choice) {
         (Ok(ListenerCommit::Closed), _) => Err(Refusal::Cancelled),
@@ -1681,7 +1651,6 @@ struct CheckpointSink {
     state: OfferState,
     // The first choice can survive cancellation of the response worker. It cannot complete the send.
     first_choice: Arc<FirstChoice>,
-    refused_reply: Arc<RefusedReply>,
     live: Arc<()>,
     worker_done: Option<tokio::sync::oneshot::Receiver<()>>,
     pending_count: Option<Box<super::output_count::OutputCount>>,
@@ -2047,10 +2016,6 @@ impl CheckpointSink {
             let _ = done.await;
         }
         if matches!(self.state, OfferState::Pending(_)) { self.resolve_pending().await; }
-        let refused = self.refused_reply.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let (OfferState::Idle, Some((offer, failure))) = (&self.state, refused) {
-            self.state = OfferState::Unresolved { offer: Arc::new(offer), failure };
-        }
         let OfferState::Unresolved { offer, .. } = &self.state else { return };
         let (owner, offer) = (self.owner.clone(), offer.clone());
         let resolved = joined(self.receive.segment(&self.access, move |store, _| offer.resolve(store, &owner))).await;
@@ -2171,7 +2136,6 @@ impl OutputSink for CheckpointSink {
         let streaming = stream_context.is_some();
         let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
         let (first, mut info) = (self.first_choice.clone(), self.info.clone());
-        let (refused_reply, dispatched) = (self.refused_reply.clone(), self.dispatched);
         let tool_calls = self.tool_calls.clone();
         // Gallery deletion can race listener edits, the first visible choice or the final write after a wait.
         let mut inlays = self.images.take().map(|writer| writer.take_ids()).unwrap_or_default();
@@ -2189,57 +2153,37 @@ impl OutputSink for CheckpointSink {
             // A held listener may replace the graph between the snapshot and the first write.
             let pending = std::cell::Cell::new(graph);
             let take_graph = || pending.take().filter(|graph| tool_calls.as_ref().is_some_and(|calls| !calls.retired_graph(graph)));
-            let (refused, progress) = (Cell::new(false), std::cell::RefCell::new(None));
-            // A write that a receive refused leaves the graph to the reply.
-            let with_graph = |effects: &PreparedVariablePlan, write: &dyn Fn(&PreparedVariablePlan) -> Result<(), Refusal>| {
-                let Some(graph) = take_graph() else { return write(effects) };
+            let with_graph = |effects: &PreparedVariablePlan| take_graph().map(|graph| {
                 let mut plan = effects.clone();
                 tools::GraphMem::prepend(&graph, &mut plan);
-                let written = write(&plan);
-                if refused.get() { pending.set(Some(graph)); }
-                written
-            };
-            let listener = |effects: &PreparedVariablePlan, text: Option<&str>| with_graph(effects, &|plan|
-                commit_listener(&*access, &receive, &owner, &cancel, &first, plan, text, &info.tool_calls, &inlays.borrow(), &refused));
-            let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| with_graph(effects, &|plan| {
-                let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants: variants.clone() };
-                let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan, &info, streaming, rows, &inlays.borrow(), &refused)?;
-                record_first(&first, receipt)
+                plan
             });
+            let listener = |effects: &PreparedVariablePlan, text: Option<&str>| {
+                let plan = with_graph(effects);
+                commit_listener(&*access, &receive, &owner, &cancel, &first, plan.as_ref().unwrap_or(effects), text, &info.tool_calls, &inlays.borrow())
+            };
+            let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| {
+                let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants };
+                let plan = with_graph(effects);
+                let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan.as_ref().unwrap_or(effects), &info, streaming, rows, &inlays.borrow())?;
+                record_first(&first, receipt)
+            };
             let mut shown = None;
             let mut storage = if let Some((latest, previous, replay, terminal_repeat)) = stream_context {
                 response.apply_stream(current, time, &snapshot.value, previous.as_deref(), &budget, maximum,
                     &cancel, port.as_deref(), &inlays, &mut shown, replay, listener, checkpoint, &latest, terminal_repeat)
             } else if let Some(role) = multiline_role {
                 response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum,
-                    port.as_deref(), &inlays, &progress, listener, checkpoint)
+                    port.as_deref(), &inlays, listener, checkpoint)
             } else {
                 match replacement {
                     AfterRequest::Unchanged => response.apply(current, time, escaped.as_ref().unwrap_or(&snapshot.value), &budget, &cancel,
-                        maximum, port.as_deref(), &inlays, &progress, listener, checkpoint),
+                        maximum, port.as_deref(), &inlays, listener, checkpoint),
                     AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel,
-                        maximum, port.as_deref(), &inlays, &progress, listener, checkpoint),
+                        maximum, port.as_deref(), &inlays, listener, checkpoint),
                     AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
                 }
             };
-            if let Some(ReplyProgress { text, variants }) = progress.take().filter(|_| refused.get()) {
-                match &mut storage {
-                    // The receive outlived the wait. The reply is offered as far as its scripts got.
-                    Ok(storage) => (storage.text, storage.variants) = (Some(text), variants),
-                    // Otherwise a stored first choice may already be all of it.
-                    Err(error) => {
-                        let first = first_receipt(&first);
-                        if !variants.is_empty() || first.as_ref().is_none_or(|first| first.output_hash != risunest_sync_wire::hash(text.as_bytes())) {
-                            let mut effects = PreparedVariablePlan::default();
-                            if let Some(graph) = take_graph() { tools::GraphMem::prepend(&graph, &mut effects); }
-                            let info = OutputInfo { stage3: u64::try_from(dispatched.elapsed().as_millis()).unwrap_or(u64::MAX), ..info.clone() };
-                            let offer = OfferWrite::reply(sequence, first, role, Some(text), variants, effects, info, inlays.borrow().clone(), false);
-                            let failure = if let Refusal::Failed(failure) = error { Some(failure.clone()) } else { None };
-                            *refused_reply.lock().unwrap_or_else(PoisonError::into_inner) = Some((offer, failure));
-                        }
-                    }
-                }
-            }
             if let (Ok(storage), Some(graph)) = (&mut storage, take_graph()) {
                 tools::GraphMem::prepend(&graph, &mut storage.effects);
             }
@@ -2264,11 +2208,20 @@ impl OutputSink for CheckpointSink {
         self.pending_count = storage.count.map(Box::new);
         #[cfg(all(test, target_os = "windows"))]
         crate::ollama_ui_verification::adapters::observe(crate::ollama_ui_verification::controller::Kind::StoragePolicyApplied);
+        let (sequence, rows) = if let Some(first) = first_receipt(&self.first_choice) {
+            (2, CheckpointRows::FinalChoices { first, role, variants: storage.variants })
+        } else if storage.text.is_some() {
+            (sequence, CheckpointRows::Reply { role, variants: storage.variants })
+        } else {
+            (sequence, CheckpointRows::EmptyChoices)
+        };
+        let checkpoint = Checkpoint { sequence, text: storage.text.unwrap_or_default() };
+        let output_hash = rows.hash(&checkpoint.text);
+        let effects = storage.effects;
         // A fallback-error row never reaches TS completion timing updates.
         let info = OutputInfo { stage3: if storage.failure.is_none() { u64::try_from(self.dispatched.elapsed().as_millis()).unwrap_or(u64::MAX) } else { 0 },
             stage4_started: storage.failure.is_none().then(Instant::now), ..info };
-        let offer = Arc::new(OfferWrite::reply(sequence, first_receipt(&self.first_choice), role, storage.text, storage.variants,
-            storage.effects, info, inlays, streaming));
+        let offer = Arc::new(OfferWrite { checkpoint, output_hash, inlays, streaming, reply: Some(OfferReply { effects, info, rows }) });
         let (owner, write) = (self.owner.clone(), offer.clone());
         #[cfg(not(all(test, target_os = "windows")))]
         let handle = self.receive.segment(&self.access, move |store, late| write.run(store, &owner, late));
@@ -2337,16 +2290,14 @@ impl StreamClosing {
 }
 
 // The registry holds an unwritten reply for this process only. One that quits first recovers the saved text.
-async fn save_reply(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle_id: &str, output: ClosingOutput,
-    variables: Option<Arc<PreparedVariablePlan>>, choices: Option<Choices>) {
+async fn save_reply(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle_id: &str, output: ClosingOutput, variables: Option<Arc<PreparedVariablePlan>>) {
     let (owner, id) = (owner.clone(), lifecycle_id.to_owned());
-    let _ = joined(segment(access, move |store| store.generation_save_reply(&owner, &id, &output, variables.as_deref(),
-        choices.as_ref().map(|(role, variants)| (*role, variants.as_slice()))))).await;
+    let _ = joined(segment(access, move |store| store.generation_save_reply(&owner, &id, &output, variables.as_deref()))).await;
 }
 
 // The periodic save can be behind the last received text.
 async fn save_closing(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle_id: &str, closing: &StreamClosing) {
-    if let Some(output) = &closing.output { save_reply(access, owner, lifecycle_id, output.clone(), closing.variables.clone(), None).await; }
+    if let Some(output) = &closing.output { save_reply(access, owner, lifecycle_id, output.clone(), closing.variables.clone()).await; }
 }
 
 async fn settle_stream_now(access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: Lifecycle, decision: TerminalDecision,
@@ -2891,7 +2842,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
     let mut sink = CheckpointSink { access: Arc::clone(&access), receive: ReceiveWait::new(vec![lifecycle.cancel.clone()], limits.receive_wait),
         owner: owner.clone(), lifecycle_id: lifecycle.id.clone(), budget,
         cancel: lifecycle.cancel.clone(), response: Some(Arc::new(response)), igp: None, stream, max_output_bytes: limits.transport.max_output_bytes,
-        state: OfferState::Idle, first_choice: Arc::new(FirstChoice::default()), refused_reply: Arc::default(), live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
+        state: OfferState::Idle, first_choice: Arc::new(FirstChoice::default()), live: lifecycle.live.as_ref().expect("live owner").clone(), worker_done: None,
         continued_message_id, pending_count: None, follow_up: None, resend_chat: false, refusal: None, after_request,
         banned: config.active_bans(&prepared), rejected: None, fallback_blank: false, base_label: None, accepted: false,
         host_port: host_port.clone(), transport: limits.transport, info, dispatched,
@@ -3237,9 +3188,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             }
             match &stream {
                 Some(closing) => save_closing(&access, &owner, &lifecycle.id, closing).await,
-                None => if let Some((output, choices)) = offer.unsaved_reply() {
-                    save_reply(&access, &owner, &lifecycle.id, output, None, Some(choices)).await;
-                }
+                None => if let Some(output) = offer.unsaved_reply() { save_reply(&access, &owner, &lifecycle.id, output, None).await; }
             }
             lifecycle.defer(Pending::Offer { offer, committed, uncommitted, stream });
             execution.diagnostic = diagnostic;
