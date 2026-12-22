@@ -31,8 +31,13 @@ on:
         description: Minutes the command may run
         type: string
         default: '60'
+      files_run:
+        description: Earlier run of this workflow whose returned files the command reads in $EXEC_IN
+        type: string
+        default: ''
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: rust-exec-${{ inputs.request }}
   cancel-in-progress: true
@@ -113,8 +118,12 @@ jobs:
           node scripts/compatibleExportDependencies.mjs --prepare
           pnpm --dir .tmp/test-reference-dependencies/risuai install --no-frozen-lockfile
           pnpm --dir .tmp/test-reference-dependencies/pocket install --no-frozen-lockfile
+      - uses: actions/download-artifact@v5
+        if: inputs.files_run != ''
+        with: { name: rust-exec, run-id: '${{ inputs.files_run }}', github-token: '${{ github.token }}', path: '${{ runner.temp }}/exec-in' }
       - name: Command
         env:
+          EXEC_IN: ${{ runner.temp }}/exec-in/files
           EXEC_COMMAND: ${{ inputs.command }}
           EXEC_TIMEOUT: ${{ inputs.timeout }}
         run: python ../control/scripts/rust-exec.py run --out "$GITHUB_WORKSPACE/exec"
