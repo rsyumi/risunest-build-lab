@@ -13,10 +13,9 @@ use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::clock::Fixed;
 use risunest_ir::rng::Rng;
-use risunest_ir::stage::{CbsConditions, Effect, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
+use risunest_ir::stage::{CbsConditions, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
 use risunest_prompt::machine::PromptInput;
-use risunest_records::edits::window_at_index;
 use risunest_records::root::{copy, Root};
 use risunest_records::{preset::Preset, settings::Settings};
 use risunest_render::{decode_style_hex, has_cbs_syntax, scope_style, StyleOutcome};
@@ -24,13 +23,6 @@ use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-#[path = "render_display_history.rs"]
-pub(crate) mod history;
-use history::{CbsHistory, History};
-#[path = "render_display_records.rs"]
-pub(crate) mod records;
-use records::StoredFields;
 
 /// The WebView state the display parse reads outside the stored records, sampled by the request.
 #[derive(Debug, Clone, Deserialize)]
@@ -83,8 +75,6 @@ pub(crate) struct DisplayRecords {
     pub(crate) input: PromptInput,
     pub(crate) messages: Vec<Value>,
     pub(crate) prepared: Option<DisplayPrepared>,
-    /// Reads the messages when a script asks for them, in place of `messages`.
-    pub(crate) history: Option<History>,
 }
 
 /// Sparse rows correspond to the projection's absolute indices, in ascending order.
@@ -157,18 +147,21 @@ pub(crate) fn read_display_records(store: &PersistentStore, target: &DisplayTarg
 
 pub(crate) fn read_display_window(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>,
     expected_total: Option<usize>, prepared: Option<Vec<usize>>, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
-    let fields = StoredFields::read(store, target, lease)?;
-    let total = fields.total;
-    if expected_total.is_some_and(|expected| expected != total) { return Err(DisplayReadError::Missing("length")); }
-    let input = PromptInput {
-        root: record(&fields.root, budget)?,
-        preset: fields.preset.as_ref().map(|preset| record(preset, budget)).transpose()?,
-        character: record(&fields.character, budget)?,
-        conversation: record(&fields.conversation, budget)?,
-        history_start: None, history_ended_at_all_before: false, continue_instruction: false,
+    let root = record(&store.read_root(lease)?.value, budget)?;
+    let preset = match target.preset_id {
+        Some(id) => Some(record(&store.read_preset(id, lease)?.ok_or(DisplayReadError::Missing("preset"))?.value, budget)?),
+        None => None,
     };
+    let character = record(&store.read_character(target.character_id, lease)?.ok_or(DisplayReadError::Missing("character"))?.value, budget)?;
+    let detail = store.read_conversation_metadata(target.character_id, target.conversation_id, lease)?
+        .ok_or(DisplayReadError::Missing("conversation"))?.value;
+    let total = usize::try_from(detail.total_messages).map_err(|_| DisplayReadError::Missing("length"))?;
+    if expected_total.is_some_and(|expected| expected != total) { return Err(DisplayReadError::Missing("length")); }
+    let conversation = record(&detail.conversation, budget)?;
+    let input = PromptInput { root, preset, character, conversation, history_start: None, history_ended_at_all_before: false,
+        continue_instruction: false };
     let messages = read_display_messages(store, target, lease, total, prepared.as_deref(), budget)?;
-    Ok(DisplayRecords { input, messages, prepared: prepared.map(|indices| DisplayPrepared { indices, total, searches: Vec::new() }), history: None })
+    Ok(DisplayRecords { input, messages, prepared: prepared.map(|indices| DisplayPrepared { indices, total, searches: Vec::new() }) })
 }
 
 pub(crate) fn read_display_messages(store: &PersistentStore, target: &DisplayTarget<'_>, lease: Option<&str>,
@@ -304,11 +297,9 @@ fn capture_variables(template: Option<&Value>, defaults: Option<&Value>, scripts
 }
 
 /// The display parser context of one conversation, evaluating CBS natively and drawing `Math.random` from its rng.
-#[derive(Clone)]
 pub(crate) struct DisplayCbs<R> {
     processor: Processor<R>,
     captured_time: Option<f64>,
-    history: Option<CbsHistory>,
 }
 
 enum DisplayCall {
@@ -365,33 +356,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
             budget.work(locale.date.len().saturating_add(locale.time.len()))?;
             processor.set_message_locale(locale.timestamp, units(&locale.date), units(&locale.time));
         }
-        Ok(Self { processor, captured_time: capture.then_some(host.current_time), history: None })
-    }
-
-    /// Reads `history` as its parses ask for it, for the display of the message at `row`.
-    pub(crate) fn set_history(&mut self, history: History, row: Option<usize>) { self.history = Some(CbsHistory::new(history, row)); }
-
-    pub(crate) fn history(&self) -> Option<&History> { self.history.as_ref().map(|history| &history.rows) }
-
-    // Runs a parse. One that reads a message not loaded yet runs again with more of them: a parse writes nothing.
-    fn parse<T>(&mut self, budget: &Budget, mut run: impl FnMut(&mut Processor<R>) -> Result<T, StageError>) -> Result<T, StageError> {
-        loop {
-            if let Some(history) = &mut self.history {
-                if let Some(access) = history.access(budget)? {
-                    let mut call = CallArgs { history_access: Some(access), ..CallArgs::default() };
-                    if let Some(time) = self.captured_time {
-                        call.projected_chat_id = Some(if history.row().is_some() { 0 } else { -1 });
-                        call.history_offset = history.row().map(|row| row as i64);
-                        call.current_time = Some(time);
-                    }
-                    self.processor.set_call(call);
-                }
-            }
-            match run(&mut self.processor) {
-                Err(StageError::Unsupported(name)) if name == "history-unprepared" && self.history.as_mut().is_some_and(CbsHistory::widen) => {}
-                result => return result,
-            }
-        }
+        Ok(Self { processor, captured_time: capture.then_some(host.current_time) })
     }
 
     pub(crate) fn rng(&self) -> &R { self.processor.rng() }
@@ -401,7 +366,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
     }
 
     // One `risuChatParser` call with the row's arguments; the style pass passes no `role`.
-    fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, pass: DisplayCall, budget: &Budget)
+    fn call(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, pass: DisplayCall, budget: &Budget)
         -> Result<TextOutput, StageError> {
         let (chat_index, projected_chat_id, history_offset) = match row.index {
             Some(index) => {
@@ -410,8 +375,8 @@ impl<R: Rng + Send> DisplayCbs<R> {
             }
             None => (-1, -1, None),
         };
-        if let Some(current_time) = self.captured_time.filter(|_| self.history.is_none()) {
-            self.processor.set_call(CallArgs { projected_chat_id: Some(projected_chat_id), history_offset, history_access: history,
+        if let Some(current_time) = self.captured_time {
+            self.processor.set_call(CallArgs { projected_chat_id: Some(projected_chat_id), history_offset, history_access: Some(history),
                 current_time: Some(current_time), trigger_id: None });
         }
         let chat_role = row.role.map(|role| Text::from_str(role, budget)).transpose()?;
@@ -424,25 +389,25 @@ impl<R: Rng + Send> DisplayCbs<R> {
         };
         let context = TextContext { chat_index, role, conditions: CbsConditions { first_message: Some(row.first_message), chat_role },
             ..options };
-        self.parse(budget, |processor| processor.process(text, &context, budget))
+        self.processor.process(text, &context, budget)
     }
 
     /// Chat.displaya runs before translation and editdisplay. It never applies variable writes.
-    pub(crate) fn message(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, budget: &Budget)
+    pub(crate) fn message(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, budget: &Budget)
         -> Result<Text, StageError> {
         let output = self.call(text, row, history, DisplayCall::Message, budget)?;
         if !output.effects.is_empty() { return Err(StageError::Invalid("display-effect".into())); }
         Ok(output.text)
     }
 
-    /// The main pass over the text of `row`, reading `history`; None when the context reads its own.
-    pub(crate) fn run(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, budget: &Budget) -> Result<TextOutput, StageError> {
+    /// The main pass over the text of `row`, reading `history`.
+    pub(crate) fn run(&mut self, text: &Text, row: &DisplayRow<'_>, history: HistoryAccess, budget: &Budget) -> Result<TextOutput, StageError> {
         self.call(text, row, history, DisplayCall::Script, budget)
     }
 
     /// The page passes surviving elements in DOM order. Identical payloads can draw different CBS values.
     pub(crate) fn styles(&mut self, payloads: &[Text], row: &DisplayRow<'_>, return_css_error: bool,
-        mut history: impl FnMut() -> Result<Option<HistoryAccess>, StageError>, budget: &Budget) -> Result<Vec<StyleOutcome>, StageError> {
+        mut history: impl FnMut() -> Result<HistoryAccess, StageError>, budget: &Budget) -> Result<Vec<StyleOutcome>, StageError> {
         let mut outcomes = Vec::new();
         for payload in payloads {
             let decoded = decode_style_hex(payload, budget)?;
@@ -460,17 +425,11 @@ impl<R: Rng + Send> DisplayCbs<R> {
 // A display trigger borrows the live processor so its CBS and the following rules see the same host writes and RNG.
 impl<R: Rng + Send> TextProcessor for &mut DisplayCbs<R> {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-        self.parse(budget, |processor| processor.process(input, context, budget))
+        self.processor.process(input, context, budget)
     }
 
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-        let (Some(history), Effect::Message(edit)) = (&mut self.history, effect) else { return self.processor.apply(effect, budget) };
-        // A display script replaces the text of the row it renders. Its message edits make no other change.
-        let MessageEdit::SetData { index, data } = edit else { return Err(StageError::Unsupported("display-message".into())) };
-        match window_at_index(*index, 0, history.rows.len()) {
-            Some(index) => history.rows.set_data(index, data, budget),
-            None => Ok(()),
-        }
+        self.processor.apply(effect, budget)
     }
 }
 
@@ -482,8 +441,7 @@ impl<R: Rng + Send> Calculator for &mut DisplayCbs<R> {
 
 impl<R: Rng + Send> ScopedTextProcessor for &mut DisplayCbs<R> {
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget) -> Result<Text, StageError> {
-        let TextScope { variables, trigger_id } = scope;
-        self.parse(budget, |processor| processor.process_scoped(input, context, TextScope { variables: &mut *variables, trigger_id }, budget))
+        self.processor.process_scoped(input, context, scope, budget)
     }
 }
 

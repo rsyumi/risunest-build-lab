@@ -1,9 +1,7 @@
 //! A display reads one pinned conversation revision. The page supplies the absolute indices of its prepared
 //! history, plus any variables that are newer than the store.
 use crate::native_generation::{commands::{delivered_reply, DeliveredReply}, operation::Ticket};
-use crate::native_script::lua_thread::display::ListenerRow;
 use crate::persistent_store::PersistentStore;
-use crate::render_display_cbs::history::{with_store, Conversations, History, StoreAccess, UnsavedHistory};
 use crate::render_display_cbs::{read_display_messages, read_display_window, record, DisplayPrepared, DisplayReadError, DisplayRecords,
     DisplaySearch, DisplayTarget};
 use crate::render_display_regex::DisplayScriptRow;
@@ -44,7 +42,6 @@ pub(crate) struct DisplayContext {
     prepared: Option<Vec<usize>>,
     #[serde(default)]
     searches: Vec<String>,
-    native_history: Option<UnsavedHistory>,
 }
 
 pub(crate) enum DisplayRow {
@@ -180,22 +177,10 @@ impl DisplayContext {
         Ok(DisplayRow::Delivered(message))
     }
 
-    /// The row a native script reads and names, `None` when the page reads the history and runs the listeners.
-    pub(crate) fn listener_row(&self) -> Option<ListenerRow> {
-        self.native_history.as_ref()?;
-        Some(ListenerRow { conversation_id: self.conversation_id.clone(), index: self.index, message_id: self.chat_id.clone().unwrap_or_default() })
-    }
-
-    pub(crate) fn chat_id(&self) -> Option<&str> { self.chat_id.as_deref() }
-
-    fn target(&self) -> DisplayTarget<'_> {
-        DisplayTarget { character_id: &self.character_id, conversation_id: &self.conversation_id, preset_id: self.preset_id.as_deref() }
-    }
-
-    // The row, and the stored tail's new text when a live reply replaces it.
-    fn row(&self, store: &PersistentStore, budget: &Budget) -> Result<(DisplayRow, Option<std::sync::Arc<str>>), DisplayReadError> {
+    pub(crate) fn read(&self, store: &mut PersistentStore, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
+        budget.check()?;
         let mut replacement = None;
-        let row = match (&self.live, &self.transient, self.index) {
+        let mut row = match (&self.live, &self.transient, self.index) {
             (Some(live), None, i) => {
                 let index = usize::try_from(i).map_err(|_| DisplayReadError::Missing("display-live"))?;
                 let chat_id = self.chat_id.as_deref().ok_or(DisplayReadError::Missing("display-live"))?;
@@ -218,45 +203,11 @@ impl DisplayContext {
                 DisplayRow::Transient(record(message, budget)?),
             _ => return Err(DisplayReadError::Missing("index")),
         };
-        Ok((row, replacement))
-    }
-
-    /// Opens the conversation at the page's revision, to read each message when a script asks for it.
-    pub(crate) fn open(&self, unsaved: &UnsavedHistory, store: &StoreAccess, conversations: &Conversations, budget: &Budget)
-        -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
-        budget.check()?;
-        if self.prepared.is_some() || !self.searches.is_empty() { return Err(DisplayReadError::Missing("display-history")); }
-        let revision = self.revision.ok_or(DisplayReadError::Missing("revision"))?;
-        let (mut row, replacement) = with_store(store, |store| self.row(store, budget))?;
-        let stored = conversations.open(store, &self.target(), revision)?;
-        let mut history = History::new(stored.clone(), self.total_messages, &unsaved.edits)?;
-        if let DisplayRow::Stored(index) = row {
-            if !history.is_message(index, self.chat_id.as_deref())? { return Err(DisplayReadError::Missing("display-stale")); }
-        }
-        if let Some(text) = replacement {
-            let mut message = history.pop(budget)?;
-            message.define(Text::from_str("data", budget)?, Value::Text(Text::from_str(&text, budget)?), budget)?;
-            row = DisplayRow::Delivered(message);
-        }
-        let mut records = stored.display(history, budget)?;
-        if let Some(state) = &self.scriptstate { records.override_scriptstate(state, budget)?; }
-        Ok((records, row))
-    }
-
-    /// Reads the row and its history, from the open conversation when the page allows it.
-    pub(crate) fn load(&self, store: &StoreAccess, conversations: &Conversations, budget: &Budget)
-        -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
-        match &self.native_history {
-            Some(unsaved) => self.open(unsaved, store, conversations, budget),
-            None => with_store(store, |store| self.read(store, budget)),
-        }
-    }
-
-    pub(crate) fn read(&self, store: &mut PersistentStore, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
-        budget.check()?;
-        if self.native_history.is_some() { return Err(DisplayReadError::Missing("display-history")); }
-        let (mut row, replacement) = self.row(store, budget)?;
-        let target = self.target();
+        let target = DisplayTarget {
+            character_id: &self.character_id,
+            conversation_id: &self.conversation_id,
+            preset_id: self.preset_id.as_deref(),
+        };
         let prepared = self.prepared.as_ref()
             .map(|indices| prepared_indices(indices.clone(), self.index, self.total_messages, budget)).transpose()?;
         let revision = match self.revision { Some(revision) => revision, None => store.revision()? };

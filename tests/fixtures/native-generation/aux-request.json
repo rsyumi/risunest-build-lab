@@ -4326,11 +4326,14 @@
     {
       "id": "direct-allowed",
       "mode": "model",
-      "settings": {},
+      "settings": {
+        "min_p": 0,
+        "repetition_penalty": 1
+      },
       "options": {
         "bias": {},
         "blockPlugins": false,
-        "staticModel": "pluginmodel:::synthetic-provider"
+        "staticModel": "pluginmodel:::synthetic"
       },
       "messages": [
         {
@@ -4340,13 +4343,2084 @@
       ],
       "replies": [],
       "direct": true,
-      "unsupported": "model",
+      "plugin": "provider",
       "requests": [],
       "result": {
         "type": "success",
-        "result": "Plugin reply",
-        "model": "pluginmodel:::synthetic-provider"
+        "result": "Synthetic summary A.",
+        "model": "pluginmodel:::synthetic"
+      },
+      "pluginTape": [
+        {
+          "kind": "provider",
+          "mode": "v3",
+          "input": {
+            "prompt_chat": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "mode": "v3",
+            "bias": [],
+            "max_tokens": 321,
+            "frequency_penalty": 0.2,
+            "min_p": 0,
+            "presence_penalty": 0.3,
+            "repetition_penalty": 1,
+            "top_k": 30,
+            "top_p": 0.9,
+            "temperature": 0.8
+          },
+          "output": {
+            "success": true,
+            "content": "Synthetic summary A."
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct-legacy-provider",
+      "mode": "model",
+      "settings": {
+        "aiModel": "custom",
+        "currentPluginProvider": "synthetic",
+        "min_p": 0,
+        "repetition_penalty": 1
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "expectedModel": "custom"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [],
+      "direct": true,
+      "plugin": "provider",
+      "requests": [],
+      "result": {
+        "type": "success",
+        "result": "Synthetic summary A.",
+        "model": "custom"
+      },
+      "pluginTape": [
+        {
+          "kind": "provider",
+          "mode": "v3",
+          "input": {
+            "prompt_chat": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "mode": "v3",
+            "bias": [],
+            "max_tokens": 321,
+            "frequency_penalty": 0.2,
+            "min_p": 0,
+            "presence_penalty": 0.3,
+            "repetition_penalty": 1,
+            "top_k": 30,
+            "top_p": 0.9,
+            "temperature": 0.8
+          },
+          "output": {
+            "success": true,
+            "content": "Synthetic summary A."
+          }
+        }
+      ]
+    },
+    {
+      "id": "direct-media",
+      "mode": "model",
+      "settings": {
+        "gptVisionQuality": "high"
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true,
+        "staticModel": "gpt4o"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Describe.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+              "width": 1,
+              "height": 1
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "image_url",
+                    "image_url": {
+                      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                      "detail": "high"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "Describe."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
       }
+    },
+    {
+      "id": "stream-subtitle",
+      "mode": "model",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "aiModel": "gemini-2.5-flash"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Transcribe.",
+          "multimodals": [
+            {
+              "type": "video",
+              "base64": "data:video/mp4;base64,AAAA"
+            },
+            {
+              "type": "audio",
+              "base64": "data:audio/mp3;base64,AAEC"
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "frames": [
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "[00:00] "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Low tide"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=synthetic-google&alt=sse",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Transcribe."
+                  },
+                  {
+                    "inlineData": {
+                      "mimeType": "video/mp4",
+                      "data": "AAAA"
+                    }
+                  },
+                  {
+                    "inlineData": {
+                      "mimeType": "audio/mp3",
+                      "data": "AAEC"
+                    }
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "[00:00] Low tide"
+      }
+    },
+    {
+      "id": "stream-turned-off",
+      "mode": "model",
+      "settings": {
+        "useStreaming": false,
+        "genTime": 2
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "stream-script",
+      "mode": "otherAx",
+      "settings": {
+        "useStreaming": false,
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "forceStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Describe.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "frames": [
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "Low "
+                  }
+                }
+              ]
+            },
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "tide."
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "image_url",
+                    "image_url": {
+                      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                      "detail": "low"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "Describe."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": true,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Low tide."
+      }
+    },
+    {
+      "id": "script-images",
+      "mode": "model",
+      "settings": {
+        "aiModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Compare the pictures."
+        },
+        {
+          "role": "user",
+          "content": "First.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            },
+            {
+              "type": "image",
+              "base64": "data:image/webp;base64,AAAA"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Second."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "image",
+                    "source": {
+                      "type": "base64",
+                      "media_type": "image/webp",
+                      "data": "AAAA"
+                    }
+                  },
+                  {
+                    "type": "image",
+                    "source": {
+                      "type": "base64",
+                      "media_type": "image/png",
+                      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "First.\n\nSecond."
+                  }
+                ]
+              }
+            ],
+            "system": "Compare the pictures.",
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "selected-mcp-module",
+      "mode": "submodel",
+      "settings": {
+        "modules": [
+          {
+            "id": "synthetic-module",
+            "name": "Synthetic",
+            "description": "",
+            "mcp": {
+              "url": "internal:dice"
+            }
+          }
+        ],
+        "enabledModules": [
+          "synthetic-module"
+        ]
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "withoutTools": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
+      "id": "risu-access-chat",
+      "mode": "otherAx",
+      "settings": {
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a guide."
+        },
+        {
+          "role": "user",
+          "content": "Who is selected?"
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Looking.",
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "risu-list-characters",
+                        "arguments": "{\"count\":1,\"offset\":0}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Synthetic Character."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "risuAccess": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "You are a guide."
+              },
+              {
+                "role": "user",
+                "content": "Who is selected?"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "You are a guide."
+              },
+              {
+                "role": "user",
+                "content": "Who is selected?"
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "risu-list-characters",
+                      "arguments": "{\"count\":1,\"offset\":0}"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "content": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]",
+                "tool_call_id": "call_1"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nSynthetic Character."
+      },
+      "tools": [
+        {
+          "description": "Get basic information about a RisuNest character.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "Specific fields to include in the result.",
+                "items": {
+                  "enum": [
+                    "alternateGreetings",
+                    "backgroundEmbedding",
+                    "description",
+                    "greeting",
+                    "id",
+                    "name",
+                    "replaceGlobalNote"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The ID or name of the character. Use an empty string for the currently selected character.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "risu-get-character-info"
+        },
+        {
+          "description": "List all RisuNest characters.",
+          "inputSchema": {
+            "properties": {
+              "count": {
+                "default": 100,
+                "description": "The maximum number of characters to return.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of characters to skip for pagination.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "risu-list-characters"
+        }
+      ],
+      "toolCalls": [
+        {
+          "name": "risu-list-characters",
+          "arguments": {
+            "count": 1,
+            "offset": 0
+          },
+          "result": [
+            {
+              "type": "text",
+              "text": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "risu-access-chat-follow-up-fails",
+      "mode": "otherAx",
+      "settings": {
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a guide."
+        },
+        {
+          "role": "user",
+          "content": "Who is selected?"
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Looking.",
+                  "tool_calls": [
+                    {
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "risu-list-characters",
+                        "arguments": "{\"count\":1,\"offset\":0}"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        }
+      ],
+      "risuAccess": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "You are a guide."
+              },
+              {
+                "role": "user",
+                "content": "Who is selected?"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "system",
+                "content": "You are a guide."
+              },
+              {
+                "role": "user",
+                "content": "Who is selected?"
+              },
+              {
+                "role": "assistant",
+                "content": "Looking.",
+                "tool_calls": [
+                  {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                      "name": "risu-list-characters",
+                      "arguments": "{\"count\":1,\"offset\":0}"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "tool",
+                "content": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]",
+                "tool_call_id": "call_1"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "tools": [
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "function",
+                "function": {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n"
+      },
+      "tools": [
+        {
+          "description": "Get basic information about a RisuNest character.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "Specific fields to include in the result.",
+                "items": {
+                  "enum": [
+                    "alternateGreetings",
+                    "backgroundEmbedding",
+                    "description",
+                    "greeting",
+                    "id",
+                    "name",
+                    "replaceGlobalNote"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The ID or name of the character. Use an empty string for the currently selected character.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "risu-get-character-info"
+        },
+        {
+          "description": "List all RisuNest characters.",
+          "inputSchema": {
+            "properties": {
+              "count": {
+                "default": 100,
+                "description": "The maximum number of characters to return.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of characters to skip for pagination.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "risu-list-characters"
+        }
+      ],
+      "toolCalls": [
+        {
+          "name": "risu-list-characters",
+          "arguments": {
+            "count": 1,
+            "offset": 0
+          },
+          "result": [
+            {
+              "type": "text",
+              "text": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]"
+            }
+          ]
+        }
+      ],
+      "alert": "Failed to fetch model response after tool execution"
+    },
+    {
+      "id": "risu-access-claude",
+      "mode": "otherAx",
+      "settings": {
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a guide."
+        },
+        {
+          "role": "user",
+          "content": "Who is selected?"
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looking."
+              },
+              {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "risu-list-characters",
+                "input": {
+                  "count": 1,
+                  "offset": 0
+                }
+              }
+            ],
+            "stop_reason": "tool_use"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Recovered"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "risuAccess": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Who is selected?"
+                  }
+                ]
+              }
+            ],
+            "system": "You are a guide.",
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9,
+            "tools": [
+              {
+                "name": "risu-get-character-info",
+                "description": "Get basic information about a RisuNest character.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "alternateGreetings",
+                          "backgroundEmbedding",
+                          "description",
+                          "greeting",
+                          "id",
+                          "name",
+                          "replaceGlobalNote"
+                        ]
+                      },
+                      "description": "Specific fields to include in the result."
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              {
+                "name": "risu-list-characters",
+                "description": "List all RisuNest characters.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "description": "The maximum number of characters to return."
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "description": "The number of characters to skip for pagination."
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Who is selected?"
+                  }
+                ]
+              },
+              {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Looking."
+                  },
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "risu-list-characters",
+                    "input": {
+                      "count": 1,
+                      "offset": 0
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "system": "You are a guide.",
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9,
+            "tools": [
+              {
+                "name": "risu-get-character-info",
+                "description": "Get basic information about a RisuNest character.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "fields": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "alternateGreetings",
+                          "backgroundEmbedding",
+                          "description",
+                          "greeting",
+                          "id",
+                          "name",
+                          "replaceGlobalNote"
+                        ]
+                      },
+                      "description": "Specific fields to include in the result."
+                    },
+                    "id": {
+                      "type": "string",
+                      "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              {
+                "name": "risu-list-characters",
+                "description": "List all RisuNest characters.",
+                "input_schema": {
+                  "type": "object",
+                  "properties": {
+                    "count": {
+                      "type": "integer",
+                      "description": "The maximum number of characters to return."
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "description": "The number of characters to skip for pagination."
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered"
+      },
+      "tools": [
+        {
+          "description": "Get basic information about a RisuNest character.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "Specific fields to include in the result.",
+                "items": {
+                  "enum": [
+                    "alternateGreetings",
+                    "backgroundEmbedding",
+                    "description",
+                    "greeting",
+                    "id",
+                    "name",
+                    "replaceGlobalNote"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The ID or name of the character. Use an empty string for the currently selected character.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "risu-get-character-info"
+        },
+        {
+          "description": "List all RisuNest characters.",
+          "inputSchema": {
+            "properties": {
+              "count": {
+                "default": 100,
+                "description": "The maximum number of characters to return.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of characters to skip for pagination.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "risu-list-characters"
+        }
+      ],
+      "toolCalls": [
+        {
+          "name": "risu-list-characters",
+          "arguments": {
+            "count": 1,
+            "offset": 0
+          },
+          "result": [
+            {
+              "type": "text",
+              "text": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "risu-access-gemini",
+      "mode": "otherAx",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a guide."
+        },
+        {
+          "role": "user",
+          "content": "Who is selected?"
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Looking."
+                    },
+                    {
+                      "functionCall": {
+                        "name": "risu-list-characters",
+                        "args": {
+                          "count": 1,
+                          "offset": 0
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Synthetic Character."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "risuAccess": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Who is selected?"
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "systemInstruction": {
+              "parts": [
+                {
+                  "text": "You are a guide."
+                }
+              ]
+            },
+            "tools": {
+              "functionDeclarations": [
+                {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                },
+                {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Who is selected?"
+                  }
+                ]
+              },
+              {
+                "role": "model",
+                "parts": [
+                  {
+                    "text": "Looking."
+                  },
+                  {
+                    "functionCall": {
+                      "name": "risu-list-characters",
+                      "args": {
+                        "count": 1,
+                        "offset": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "functionResponse": {
+                      "name": "risu-list-characters",
+                      "response": {
+                        "data": [
+                          {
+                            "id": "synthetic-character",
+                            "name": "Synthetic Character",
+                            "type": "character"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ],
+            "systemInstruction": {
+              "parts": [
+                {
+                  "text": "You are a guide."
+                }
+              ]
+            },
+            "tools": {
+              "functionDeclarations": [
+                {
+                  "name": "risu-get-character-info",
+                  "description": "Get basic information about a RisuNest character.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "alternateGreetings",
+                            "backgroundEmbedding",
+                            "description",
+                            "greeting",
+                            "id",
+                            "name",
+                            "replaceGlobalNote"
+                          ]
+                        },
+                        "description": "Specific fields to include in the result."
+                      },
+                      "id": {
+                        "type": "string",
+                        "description": "The ID or name of the character. Use an empty string for the currently selected character."
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ]
+                  }
+                },
+                {
+                  "name": "risu-list-characters",
+                  "description": "List all RisuNest characters.",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "count": {
+                        "type": "integer",
+                        "description": "The maximum number of characters to return."
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "description": "The number of characters to skip for pagination."
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Looking.\n\n\n\nSynthetic Character."
+      },
+      "tools": [
+        {
+          "description": "Get basic information about a RisuNest character.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "Specific fields to include in the result.",
+                "items": {
+                  "enum": [
+                    "alternateGreetings",
+                    "backgroundEmbedding",
+                    "description",
+                    "greeting",
+                    "id",
+                    "name",
+                    "replaceGlobalNote"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The ID or name of the character. Use an empty string for the currently selected character.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "risu-get-character-info"
+        },
+        {
+          "description": "List all RisuNest characters.",
+          "inputSchema": {
+            "properties": {
+              "count": {
+                "default": 100,
+                "description": "The maximum number of characters to return.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of characters to skip for pagination.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "risu-list-characters"
+        }
+      ],
+      "toolCalls": [
+        {
+          "name": "risu-list-characters",
+          "arguments": {
+            "count": 1,
+            "offset": 0
+          },
+          "result": [
+            {
+              "type": "text",
+              "text": "[{\"id\":\"synthetic-character\",\"name\":\"Synthetic Character\",\"type\":\"character\"}]"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "risu-access-not-offered",
+      "mode": "otherAx",
+      "settings": {
+        "cohereAPIKey": "synthetic-cohere",
+        "systemContentReplacement": "replacement {{slot}}",
+        "subModel": "cohere-command-r-plus-04-2024"
+      },
+      "options": {
+        "bias": {},
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a guide."
+        },
+        {
+          "role": "user",
+          "content": "Who is selected?"
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "text": "No tools."
+          }
+        }
+      ],
+      "risuAccess": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat",
+          "body": {
+            "message": "system: You are a guide.",
+            "chat_history": [],
+            "temperature": 0.8,
+            "k": 30,
+            "p": 0.9,
+            "presence_penalty": 0.3,
+            "frequency_penalty": 0.2
+          },
+          "url": "https://api.cohere.com/v1/chat",
+          "headers": {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer synthetic-cohere"
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "No tools."
+      },
+      "tools": [
+        {
+          "description": "Get basic information about a RisuNest character.",
+          "inputSchema": {
+            "properties": {
+              "fields": {
+                "description": "Specific fields to include in the result.",
+                "items": {
+                  "enum": [
+                    "alternateGreetings",
+                    "backgroundEmbedding",
+                    "description",
+                    "greeting",
+                    "id",
+                    "name",
+                    "replaceGlobalNote"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The ID or name of the character. Use an empty string for the currently selected character.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "name": "risu-get-character-info"
+        },
+        {
+          "description": "List all RisuNest characters.",
+          "inputSchema": {
+            "properties": {
+              "count": {
+                "default": 100,
+                "description": "The maximum number of characters to return.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "The number of characters to skip for pagination.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "risu-list-characters"
+        }
+      ],
+      "toolCalls": []
     },
     {
       "id": "profile-echo",

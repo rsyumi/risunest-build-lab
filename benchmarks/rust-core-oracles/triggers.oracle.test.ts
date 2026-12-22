@@ -233,7 +233,8 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
     // Each call takes the case's next scripted reply; a case that runs out throws.
     const llm: LlmReply[] = []
     vi.mocked(requestChatData).mockImplementation(async (arg, model) => {
-        const { formated, ...options } = arg
+        // The engine that may answer is no part of the request.
+        const { formated, nativeAux: _nativeAux, ...options } = arg
         runtime.hosts.push(['llm', model, structuredClone(formated), structuredClone(options)])
         const reply = llm.shift()
         if (!reply) throw new Error('llm-script exhausted')

@@ -23,7 +23,6 @@ pub(crate) mod held_binary;
 mod message_pages;
 #[cfg(test)]
 mod message_pages_copied_database_tests;
-pub(crate) mod named_fields;
 #[cfg(test)]
 pub(crate) mod hash_work;
 pub(crate) mod content_change_index;
