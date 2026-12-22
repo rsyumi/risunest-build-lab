@@ -2729,19 +2729,6 @@ impl PersistentStore {
         Ok((root, preset))
     }
 
-    /// The root for a preparation. Prompts, scripts and providers read most of its settings by name, so only the lists
-    /// that grow with the library and that no preparation reads are left out. `plugins` is read only without a page
-    /// that reported its own.
-    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
-        let (db, read) = self.read_view(Some(lease))?;
-        let fields = super::root_store::read_fields(db, &read.generation)?;
-        // A root kept as one text has no field rows.
-        if fields.is_empty() { return Ok(self.read_root(Some(lease))?.value); }
-        let names: Vec<_> = fields.iter().map(|field| field.name.as_str())
-            .filter(|name| !matches!(*name, "account" | "loadouts" | "characterOrder") && (plugins || *name != "plugins")).collect();
-        Ok(Value::Object(super::query::read_root_fields(db, &read.generation, &names)?))
-    }
-
     fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
         let (root, preset) = self.generation_bound_provider_records(intent, lease)?;
         self.generation_preparation_with_records(intent, lease, history, max_messages, max_bytes, root, preset)
@@ -2754,6 +2741,19 @@ impl PersistentStore {
         let selected_preset_id = self.generation_selected_preset_at_lease(&root, lease)?;
         Ok((PreparationSnapshot { history, root, preset, mode: intent.mode, streaming: None, defer_streaming_display: None, selected_preset_id, host: intent.host.clone(),
             hypa_v3_window: None, record_units: None }, fence))
+    }
+
+    /// The root for a preparation. Prompts, scripts and providers read most of its settings by name, so only the lists
+    /// that grow with the library and that no preparation reads are left out. `plugins` is read only without a page
+    /// that reported its own.
+    pub(crate) fn generation_root_at_lease(&self, plugins: bool, lease: &str) -> StoreResult<Value> {
+        let (db, read) = self.read_view(Some(lease))?;
+        let fields = super::root_store::read_fields(db, &read.generation)?;
+        // A root kept as one text has no field rows.
+        if fields.is_empty() { return Ok(self.read_root(Some(lease))?.value); }
+        let names: Vec<_> = fields.iter().map(|field| field.name.as_str())
+            .filter(|name| !matches!(*name, "account" | "loadouts" | "characterOrder") && (plugins || *name != "plugins")).collect();
+        Ok(Value::Object(super::query::read_root_fields(db, &read.generation, &names)?))
     }
 
     pub(crate) fn generation_selected_preset_at_lease(&self, root: &Value, lease: &str) -> StoreResult<Option<String>> {
