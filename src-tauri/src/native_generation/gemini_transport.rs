@@ -4,7 +4,7 @@ use super::{
     inputs::PreparationSnapshot,
     ollama_transport::{self as transport, Delivery, Failure, Outcome, OutputSink, Stage, TransportContext, TransportLimits},
     operation::Owner,
-    owner::OwnerStore,
+    owner::{OwnerStore, ReceiveWait},
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
     tool_driver::{self, FollowUpSend, ToolLoopSettings, ToolSession},
     tool_records::ToolRecords,
@@ -76,11 +76,11 @@ impl GeminiConfig {
         }
     }
 
-    pub(super) fn bind_images(&mut self, access: &Arc<dyn OwnerStore>, owner: &Owner, lifecycle: &str,
+    pub(super) fn bind_images(&mut self, access: &Arc<dyn OwnerStore>, receive: &Arc<ReceiveWait>, owner: &Owner, lifecycle: &str,
         dispatch: &Arc<Mutex<Option<String>>>, port: Option<&Arc<HostPort>>) -> Option<Arc<Writer>> {
         let (encode, options) = self.encoding.take()?;
-        let writer = Arc::new(Writer { encode, options, access: access.clone(), owner: owner.clone(), lifecycle: lifecycle.into(),
-            dispatch: dispatch.clone(), port: port.cloned(), ids: Mutex::default() });
+        let writer = Arc::new(Writer { encode, options, access: access.clone(), receive: receive.clone(), owner: owner.clone(),
+            lifecycle: lifecycle.into(), dispatch: dispatch.clone(), port: port.cloned(), ids: Mutex::default() });
         self.images = Some(writer.clone());
         Some(writer)
     }

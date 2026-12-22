@@ -2307,6 +2307,7 @@ export const languageEnglish = {
         nativeGeneration: {
             unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
             requestHeader: 'The message could not be sent because a request header has a name or value that cannot be sent.',
+            receiveInterrupted: 'The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.',
         },
         displayRecovery: {
             notice: 'Opened this chat with Modify Display turned off.',

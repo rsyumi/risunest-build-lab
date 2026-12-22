@@ -1453,7 +1453,63 @@
       }
     },
     {
-      "id": "legacy-stream-declines",
+      "id": "legacy-stream",
+      "model": "mancer",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are a narrator."
+        },
+        {
+          "role": "user",
+          "content": "Open the door."
+        },
+        {
+          "role": "assistant",
+          "content": "The door creaks open."
+        },
+        {
+          "role": "user",
+          "content": "Walk in."
+        }
+      ],
+      "stream": true,
+      "db": {
+        "textgenWebUIStreamURL": "wss://stream.example.test/route/api/v2?x=1",
+        "localStopStrings": [
+          "STOP\\n"
+        ],
+        "applyAdditionalParamsToAll": true,
+        "additionalParams": [
+          [
+            "seed",
+            "7"
+          ],
+          [
+            "header::X-Test",
+            "preview-only"
+          ]
+        ]
+      },
+      "events": [
+        {
+          "event": "text_stream",
+          "text": "Hello 🌸"
+        },
+        {
+          "event": "ping"
+        },
+        {
+          "event": "text_stream",
+          "text": "\nMina: next"
+        },
+        {
+          "event": "stream_end"
+        }
+      ]
+    },
+    {
+      "id": "legacy-stream-no-api",
       "model": "mancer",
       "messages": [
         {
@@ -1465,8 +1521,15 @@
           "content": "Hello"
         }
       ],
-      "declines": "websocket-stream",
-      "stream": true
+      "stream": true,
+      "db": {
+        "textgenWebUIStreamURL": "ws://alternate.example.test/custom?x=1"
+      },
+      "events": [
+        {
+          "event": "stream_end"
+        }
+      ]
     },
     {
       "id": "legacy-custom-model",

@@ -118,6 +118,7 @@ export async function runNativeInput(runtime: PersistentDataRuntime, submit: Nat
     if (runtime.getNativeGenerationGuards().some(entry => entry.characterId === characterId && entry.conversationId === conversationId)) {
         return { kind: 'declined', name: 'generation-guard' }
     }
+    if (await runtime.receiveInterrupted()) return ended(language.risuNest.nativeGeneration.receiveInterrupted)
     // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
     if (submit.host.plugins.editInput > 0 && submit.text !== '') return runStage(runtime, submit, submit.text, 'trigger')
     return runStage(runtime, submit, submit.text)

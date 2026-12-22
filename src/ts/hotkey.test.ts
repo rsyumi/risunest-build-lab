@@ -90,6 +90,7 @@ vi.mock('./process/index.svelte', () => ({
     previewBody: '{}',
     sendChat: vi.fn(),
 }))
+vi.mock('./process/chatPreview', () => ({ showChatPreview: vi.fn() } satisfies typeof import('./process/chatPreview')))
 vi.mock('./dragTypes', () => ({ RISU_SIDEBAR_DRAG_TYPE: 'character' }))
 
 import { hotkeyMatches, initHotkey, initMobileGesture } from './hotkey'

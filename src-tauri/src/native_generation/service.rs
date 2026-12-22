@@ -72,19 +72,14 @@ impl PreparationDiagnostic {
 
 // Known diagnostics remain in the awaiting owner even if the whole blocking task panics.
 // A diagnostic first discovered inside is handed back independently of the store acknowledgement.
-async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore>, known: Option<PreparationError>,
+async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::ReceiveWait>, known: Option<PreparationError>,
     work: impl FnOnce(&mut PersistentStore, &mut PreparationDiagnostic) -> StoreResult<T> + Send + 'static)
     -> PreparationServiceResult<T> {
-    let access = access.clone();
+    let (access, receive) = (access.clone(), receive.clone());
     let already_known = known.is_some();
     let handle = tokio::task::spawn_blocking(move || {
         let mut diagnostic = PreparationDiagnostic { known: already_known, discovered: None };
-        let mut work = Some(work);
-        let mut output = None;
-        let access_result = access.segment(&mut |store| {
-            if let Some(work) = work.take() { output = Some(work(store, &mut diagnostic)); }
-        });
-        let result = access_result.and_then(|()| output.unwrap_or_else(|| Err(StoreError::Validation { message: "native-generation:segment-skipped".into() })));
+        let result = receive.run(&*access, |store, _| work(store, &mut diagnostic));
         (result, diagnostic.discovered)
     });
     let (result, discovered) = match handle.await {
@@ -974,7 +969,10 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
 
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
     embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
-    let captured = preparing_segment(&access, None, move |store, diagnostic| {
+    // Later segments carry paid summaries and script effects, so each waits for a receive to end.
+    let stops = std::iter::once(session.lifecycle.preparing_cancel()).chain(session.lifecycle.preparing_user_stop()).collect();
+    let receive = owner::ReceiveWait::new(stops, owner::RECEIVE_WAIT);
+    let captured = preparing_segment(&access, &receive, None, move |store, diagnostic| {
         store.waiting_for_admission(|store| {
             let preparing = joined_preparing_control(store, &session)?;
             if preparing.is_some_and(|preparing| preparing.hard_cancel) {
@@ -1020,7 +1018,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         Ok(resources) => resources,
         Err(error) => {
             let error = owner_error(&super::preparation_owner::OwnerError::Http(error));
-            return preparing_segment(&access, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
+            return preparing_segment(&access, &receive, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
         }
     };
     // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
@@ -1029,7 +1027,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
-    let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
+    let completed = preparing_segment(&access, &receive, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
@@ -1037,7 +1035,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             // and reuse the preparation cache when either stage also runs a similarity search.
             let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
             let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
-            let mut result = preparing_segment(&access, completion_diagnostic(&payload.value), move |store, _|
+            let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
             if output_search {
                 if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }

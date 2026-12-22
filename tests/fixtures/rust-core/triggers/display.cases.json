@@ -4158,6 +4158,518 @@
      }
     ]
    }
+  },
+  {
+   "id": "request-card-then-module",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "root": {
+    "enabledModules": [
+     "rewrite"
+    ],
+    "modules": [
+     {
+      "id": "rewrite",
+      "name": "rewrite",
+      "description": "",
+      "trigger": [
+       {
+        "comment": "",
+        "type": "request",
+        "conditions": [
+         {
+          "type": "chatindex",
+          "operator": "=",
+          "value": "14"
+         }
+        ],
+        "effect": [
+         {
+          "type": "v2GetRequestState",
+          "outputVar": "changed",
+          "index": "1",
+          "indexType": "value",
+          "indent": 0
+         },
+         {
+          "type": "v2ConcatString",
+          "source1": "changed",
+          "source1Type": "var",
+          "source2": "count",
+          "source2Type": "var",
+          "outputVar": "joined",
+          "indent": 0
+         },
+         {
+          "type": "v2SetRequestState",
+          "index": "2",
+          "indexType": "value",
+          "value": "joined",
+          "valueType": "var",
+          "indent": 0
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "historyStart": 10,
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetVar",
+        "operator": "=",
+        "var": "at",
+        "valueType": "value",
+        "value": "0x1",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestState",
+        "outputVar": "part_{{getvar::hp}}",
+        "index": "at",
+        "indexType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2ConcatString",
+        "source1": "part_10",
+        "source1Type": "var",
+        "source2": "!",
+        "source2Type": "value",
+        "outputVar": "part",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "at",
+        "indexType": "var",
+        "value": "part",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestStateLength",
+        "outputVar": "count",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-stored-default-and-cbs",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetRequestState",
+        "outputVar": "hp",
+        "index": "1",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestStateRole",
+        "outputVar": "dflt",
+        "index": "0",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestState",
+        "outputVar": "fresh",
+        "index": "2",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2DeclareLocalVar",
+        "var": "name",
+        "value": "local",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "0",
+        "indexType": "value",
+        "value": "hp",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "1",
+        "indexType": "value",
+        "value": "dflt",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "2",
+        "indexType": "value",
+        "value": "{{getvar::name}}/{{getvar::fresh}}/{{getvar::hp}}",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-role-round-trip",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetRequestStateRole",
+        "outputVar": "prior",
+        "index": "-0",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "0",
+        "indexType": "value",
+        "value": "user",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "1",
+        "indexType": "value",
+        "value": "assistant",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "2",
+        "indexType": "value",
+        "value": "prior",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestStateRole",
+        "outputVar": "changed",
+        "index": "2",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "0",
+        "indexType": "value",
+        "value": "changed",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-missing-reads-and-invalid-roles",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetRequestState",
+        "outputVar": "past",
+        "index": "3",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2GetRequestStateRole",
+        "outputVar": "fraction",
+        "index": "0.5",
+        "indexType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "0",
+        "indexType": "value",
+        "value": "past",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "1",
+        "indexType": "value",
+        "value": "fraction",
+        "valueType": "var",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "0",
+        "indexType": "value",
+        "value": "User",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "1",
+        "indexType": "value",
+        "value": "assistant ",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "2",
+        "indexType": "value",
+        "value": "function",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "3",
+        "indexType": "value",
+        "value": "invalid",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-skips-display-and-hosts",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "display",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetDisplayState",
+        "value": "other mode",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     },
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2GetDisplayState",
+        "outputVar": "leak",
+        "indent": 0
+       },
+       {
+        "type": "v2SetDisplayState",
+        "value": "not JSON",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ShowAlert",
+        "value": "ignored",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2ModifyChat",
+        "index": "0",
+        "indexType": "value",
+        "value": "ignored",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "2",
+        "indexType": "value",
+        "value": "leak",
+        "valueType": "var",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-skips-unreached-write",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2If",
+        "condition": "=",
+        "targetType": "value",
+        "target": "0",
+        "source": "hp",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "3",
+        "indexType": "value",
+        "value": "unreached",
+        "valueType": "value",
+        "indent": 1
+       },
+       {
+        "type": "v2EndIndent",
+        "indent": 1
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "1",
+        "indexType": "value",
+        "value": "after",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-bad-content-write",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "0",
+        "indexType": "value",
+        "value": "user",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestState",
+        "index": "-1",
+        "indexType": "value",
+        "value": "bad",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-bad-role-write",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetRequestState",
+        "index": "1",
+        "indexType": "value",
+        "value": "before",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2SetRequestStateRole",
+        "index": "3",
+        "indexType": "value",
+        "value": "assistant",
+        "valueType": "value",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "request-early-return",
+   "variant": "request",
+   "display": "[{\"role\":\"system\",\"content\":\"guide\",\"memo\":\"instructions\"},{\"role\":\"user\",\"content\":\"ask\",\"multimodals\":[{\"type\":\"image\",\"data\":\"inline\"}],\"plugin\":{\"tags\":[true,0,null]}},{\"role\":\"assistant\",\"content\":\"reply\",\"thoughts\":[\"draft\"]}]",
+   "character": {
+    "triggerscript": [
+     {
+      "comment": "",
+      "type": "request",
+      "conditions": [],
+      "effect": [
+       {
+        "type": "v2SetRequestState",
+        "index": "0",
+        "indexType": "value",
+        "value": "before",
+        "valueType": "value",
+        "indent": 0
+       },
+       {
+        "type": "v2MakeArrayVar",
+        "var": "[x]",
+        "indent": 0
+       }
+      ]
+     }
+    ]
+   }
   }
  ]
 }

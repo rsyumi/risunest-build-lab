@@ -1921,6 +1921,10 @@ async fn assert_inline_images(streamed: bool, outcome: Phase) {
         let text = if key == "rain" { first } else { primary };
         assert_eq!(held["message"][before.len()]["data"], format!("{text}{}", if streamed { last } else { "" }), "{key}");
         if streamed {
+            // The page shows a placeholder while the saved reply keeps the tag.
+            let update = commands::stream(harness.handle(), ticket.clone(), None, Some(0), None).await.unwrap();
+            let done = if key == "rain" { "First [Generating...]." } else { primary };
+            assert_eq!(serde_json::to_value(&update).unwrap()["append"], format!("{done} Last [Generating...]."), "{key}");
             assert_eq!(held["scriptstate"]["$seen"], format!("{first}{last}"), "image requested before terminal onOutput");
         } else {
             assert_eq!(held["scriptstate"]["$ownedPrefix"], "kept");
