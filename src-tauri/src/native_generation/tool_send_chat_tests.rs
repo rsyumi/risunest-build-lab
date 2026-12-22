@@ -1,5 +1,5 @@
 use super::{
-    after_segment, begin_receive, buffered_oracle, buffered_oracle_database, finish, finish_receive, gated, loopback::Server, owner, phase, serve, service, setup_database, CancelReason, Command,
+    after_segment, begin_receive, buffered_oracle, buffered_oracle_database, finish, finish_receive, gated, loopback::Server, owner, phase, restart_during_receive, serve, service, setup_database, CancelReason, Command,
     DispatchState, Harness, Phase, PersistentStore, ReadyOllama, Reply, Ticket, RESTART_ROOT, RESTART_TEST, RESTART_TICKET,
 };
 use risunest_ir::rng::Tape;
@@ -265,8 +265,8 @@ async fn graphmem_listener_can_clear_the_new_graph_before_completion_or_stop() {
         setChatVar(id, "graphmem_graph", "[]")
         return graph
     end)"#;
-    // A receive can also refuse the listener's write until Stop, which leaves the graph to the reply.
-    for (stop, held) in [(false, false), (true, false), (true, true)] {
+    // A receive can also refuse the listener's write until Stop or the end of the process, which leaves the graph to the reply.
+    for (stop, held) in [(false, false), (true, false), (true, true), (false, true)] {
         let release = Arc::new(tokio::sync::Notify::new());
         let server = serve(vec![graphmem_calls(false), if held { gated(&release, graphmem_done()) } else { graphmem_done() }]).await;
         let mut db = graphmem_database(&server.origin);
@@ -286,10 +286,11 @@ async fn graphmem_listener_can_clear_the_new_graph_before_completion_or_stop() {
             let waiting = after_segment(&harness, 3);
             release.notify_one();
             waiting.await;
-            service::cancel_generation(&mut harness.store, &ticket).unwrap();
+            if stop { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+            else { restart_during_receive(&mut harness.store, &ticket, &receive); }
             assert!(finish(task).await.result.is_err());
-            finish_receive(&harness.store, &receive);
-            assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Cancelled);
+            if stop { finish_receive(&harness.store, &receive); }
+            assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, if stop { Phase::Cancelled } else { Phase::Interrupted });
             assert_graph(&harness, None);
             assert_graph_writes(&harness);
             assert_graph_value(&harness.messages().last().unwrap()["data"], None);

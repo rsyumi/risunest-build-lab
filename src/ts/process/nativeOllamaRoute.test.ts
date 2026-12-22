@@ -256,9 +256,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
         // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
-        if (command === 'text_cbs' || command === 'text_scripts') {
-            return (await import('../text/textCore.testSupport')).answerTextCommand(command, args.request, database, runtime.store)
-        }
         commands.push(command)
         sent.get(command)?.()
         switch (command) {

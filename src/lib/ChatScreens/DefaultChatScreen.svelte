@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { risuChatParser } from 'src/ts/text/webParser'
+    import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
     import { reserveUserGeneration } from 'src/ts/process/userGeneration'
@@ -29,18 +29,17 @@
     import { isExpTranslator, translate } from "../../ts/translator/translator";
     import { alertError, alertNormal, showHypaV2Alert } from "../../ts/alert";
     import sendSound from '../../etc/send.mp3'
-    import type { ProcessScriptCaptureContext } from "src/ts/process/scripts";
+    import { createPromptScriptOperationScope, processScript, type ProcessScriptCaptureContext } from "src/ts/process/scripts";
     import { PersistentMutationFencedError } from 'src/ts/storage/saveCoordinator';
     import { stopTTS } from "src/ts/process/tts";
     import MainMenu from '../UI/MainMenu.svelte';
     import AssetInput from './AssetInput.svelte';
     import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, LocalWriter } from 'src/ts/globalApi.svelte';
-    import { isConversationStop } from 'src/ts/process/conversationStop';
-    import { runInputScripts, runInputTrigger, runWindowedInput } from 'src/ts/process/inputFallback';
+    import { runTrigger } from 'src/ts/process/triggers';
     import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax';
     import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type NativeRerollAttempt, type OpenResponseTail } from 'src/ts/durableReroll'
     import { responseRange } from 'src/ts/responseVariants'
-    import { processMultiCommand, type CommandGeneration } from 'src/ts/process/command'
+    import { processMultiCommand } from 'src/ts/process/command'
     import { postChatFile } from 'src/ts/process/files/multisend';
     import InlayFilePreview from './InlayFilePreview.svelte';
 
@@ -484,15 +483,9 @@
                 windowed = true
                 return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
             }
-            // In the app each command loads the messages only when it works on them in the page.
-            const appCommand = isTauri && submittedInput.startsWith('/')
-            if (appCommand && await runComposerCommand(submittedComposer, {
-                signal: generation.signal, reservation: generation,
-                withCompleteConversation: (run) => runSelectedConversationOperation('chat-command', run),
-            })) return
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
-                (context) => sendMainComplete(context, continueResponse, submittedInput, submittedFiles, submittedComposer, generation, appCommand),
+                (context) => sendMainComplete(context, continueResponse, submittedInput, submittedFiles, submittedComposer, generation),
             )
         } catch (error) {
             // A lost history window has already been reported.
@@ -582,9 +575,26 @@
                     if (!window.controller.applyRange(window.chat.message.length, 0, [message], 'append')) return
                 }
             } else {
-                const processedInput = await runWindowedInput(character, input, window, target.conversationId,
-                    { signal: generation.signal, reservation: generation })
-                if (processedInput === null) return
+                // The trigger writes its edits into the window itself.
+                await runTrigger(character, 'input', {
+                    chat: window.chat,
+                    historyWindow: window.controller,
+                    generation: { signal: generation.signal, reservation: generation },
+                })
+                if (generation.signal.aborted) return
+                const scope = createPromptScriptOperationScope(character, {
+                    historyWindow: { chat: window.chat, conversationId: target.conversationId },
+                })
+                let processedInput: string
+                try {
+                    processedInput = await processScript(character, input, 'editinput', {}, {
+                        promptOperationScope: scope,
+                    })
+                    if (generation.signal.aborted) return
+                    scope.finish()
+                } finally {
+                    scope.release()
+                }
                 const message: Message = { role: 'user', data: processedInput, time: Date.now(), name, chatId: v4() }
                 if (!window.controller.applyRange(window.chat.message.length, 0, [message], 'append')) return
             }
@@ -601,34 +611,6 @@
 
     const openResponseTailWindow: OpenResponseTail = (tailStart) => openSelectedHistoryWindow({ tailStart })
 
-    /** Runs the submitted slash command. Returns whether the send ends with it: text that is no command is sent. */
-    async function runComposerCommand(
-        submittedComposer: SubmittedChatComposer,
-        generation: CommandGeneration,
-        context?: ConversationOperationContext,
-    ): Promise<boolean> {
-        const refusals = pluginStartupGate.refusalCount
-        const target = persistentRuntime.captureSelectedConversationTarget()
-        const authority = persistentRuntime.getStorageAuthorityEpoch()
-        let processed: string | false
-        try {
-            processed = await processMultiCommand(submittedComposer.text, undefined, generation, undefined, 'composer')
-        } catch (error) {
-            // The conversation was left or changed, which ends the command like a chat button.
-            if (generation.withCompleteConversation && isConversationStop(error)) return true
-            throw error
-        }
-        if (generation.signal.aborted || refusals !== pluginStartupGate.refusalCount) return true
-        if (processed === false) return false
-        if (target) {
-            if (!isSelectedConversationTarget(target) || persistentRuntime.getStorageAuthorityEpoch() !== authority) return true
-        } else {
-            context?.requireCurrent()
-        }
-        chatScreenState.clearSubmittedComposer(submittedComposer)
-        return true
-    }
-
     async function sendMainComplete(
         context: ConversationOperationContext,
         continueResponse: boolean,
@@ -636,7 +618,6 @@
         submittedFiles: string[],
         submittedComposer: SubmittedChatComposer,
         generation: ChatGeneration,
-        commandDone: boolean,
     ) {
         if (generation.signal.aborted) return
         let input = submittedInput
@@ -644,8 +625,24 @@
         const character = mutationTarget.character
         let messages = mutationTarget.conversation.message
 
-        if(input.startsWith('/') && !commandDone){
-            if (await runComposerCommand(submittedComposer, { signal: generation.signal, reservation: generation }, context)) return
+        if(input.startsWith('/')){
+            const refusals = pluginStartupGate.refusalCount
+            const commandTarget = persistentRuntime.captureSelectedConversationTarget()
+            const commandAuthority = persistentRuntime.getStorageAuthorityEpoch()
+            const commandProcessed = await processMultiCommand(input, undefined, {
+                signal: generation.signal, reservation: generation,
+            }, undefined, 'composer')
+            if (generation.signal.aborted || refusals !== pluginStartupGate.refusalCount) return
+            if(commandProcessed !== false){
+                if (commandTarget) {
+                    if (!isSelectedConversationTarget(commandTarget) ||
+                        persistentRuntime.getStorageAuthorityEpoch() !== commandAuthority) return
+                } else {
+                    context.requireCurrent()
+                }
+                chatScreenState.clearSubmittedComposer(submittedComposer)
+                return
+            }
             mutationTarget = requireConversationMutationTarget(context)
             messages = mutationTarget.conversation.message
         }
@@ -672,9 +669,19 @@
                 recaptureTarget: () =>
                     requireConversationMutationTarget(context),
                 runInputTrigger: (onConversationCommit) =>
-                    runInputTrigger(character, mutationTarget.conversation,
-                        { signal: generation.signal, reservation: generation }, onConversationCommit),
-                processInput: (onConversationCommit) => runInputScripts(character, input, onConversationCommit),
+                    runTrigger(character, 'input', {
+                        chat: mutationTarget.conversation,
+                        onConversationCommit,
+                        generation: { signal: generation.signal, reservation: generation },
+                    }),
+                processInput: (onConversationCommit) =>
+                    processScript(
+                        character,
+                        input,
+                        'editinput',
+                        {},
+                        { onConversationCommit },
+                    ),
                 isTargetCurrent: (target) => {
                     if (generation.signal.aborted) return false
                     context.requireCurrent()

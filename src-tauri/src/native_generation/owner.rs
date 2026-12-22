@@ -280,14 +280,25 @@ impl ReceiveWait {
 
     /// `work` runs once, and hears whether a commit of this wait has been held up.
     pub(super) fn run<T>(&self, access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
+        self.run_held(access, |_| true, work)
+    }
+
+    /// A process can end while its commit is held up. `save` keeps what the commit would lose, and runs at each look
+    /// a receive blocks until it answers that it is done.
+    pub(super) fn run_held<T>(&self, access: &dyn OwnerStore, mut save: impl FnMut(&mut PersistentStore) -> bool,
+        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
+        let mut saved = false;
         loop {
             let (mut output, mut blocked) = (None, false);
             access.segment(&mut |store| {
                 if work.is_none() { return; }
                 blocked = self.blocks(store, started);
-                if blocked { return; }
+                if blocked {
+                    saved = saved || save(store);
+                    return;
+                }
                 let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
                 output = work.take().map(|work| work(store, waited));
             })?;
@@ -298,8 +309,14 @@ impl ReceiveWait {
 
     pub(super) fn segment<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
+        self.segment_held(access, |_| true, work)
+    }
+
+    pub(super) fn segment_held<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
+        save: impl FnMut(&mut PersistentStore) -> bool + Send + 'static,
+        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
         let (receive, access) = (Arc::clone(self), Arc::clone(access));
-        tokio::task::spawn_blocking(move || receive.run(&*access, work))
+        tokio::task::spawn_blocking(move || receive.run_held(&*access, save, work))
     }
 }
 
