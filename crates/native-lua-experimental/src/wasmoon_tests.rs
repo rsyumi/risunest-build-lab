@@ -107,7 +107,7 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
     let mut runtime = Runtime::new(Limits::default()).unwrap();
     runtime.install_wasmoon_profile(&[]).unwrap();
     runtime.register_timer("sleep", |_| TimerCall::Start(Duration::ZERO), |_| Waited::Cancelled).unwrap();
-    for (name, id) in [("input", 1), ("confirm", 2), ("search", 3), ("failed", 4), ("invalid", 5)] {
+    for (name, id) in [("input", 1), ("confirm", 2), ("search", 3), ("failed", 4), ("invalid", 5), ("ask", 6)] {
         runtime.register_interaction(name, false, 1, false, |_| true, move |_, _| Interaction::Pending(id)).unwrap();
     }
     let replies = RefCell::new([
@@ -115,6 +115,8 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
         InteractionReply::List(3, vec![units("two"), units("one")]),
         InteractionReply::Rejected(4, units("offline")),
         InteractionReply::Error(5, units("missing URL")),
+        InteractionReply::Value(6, HostValue::Fields(vec![("success", HostValue::Boolean(false)), ("result", HostValue::List(vec![
+            HostValue::List(vec![HostValue::Text(units("char")), HostValue::Text(units("하나"))]), HostValue::List(Vec::new())]))])),
         InteractionReply::Text(1, units("답")),
     ].into_iter());
     runtime.register_interaction_wait(move |due| {
@@ -137,7 +139,10 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
             local d = failed('key'):catch(mark('F'))
             local e = invalid('key'):catch(function(reason) return reason.message end)
             local t = sleep('key'):next(mark('T'))
-            return Promise.all({a, b, c, d, e, t}):next(function(values)
+            return Promise.all({a, b, c, d, e, t, ask('key')}):next(function(values)
+                local answer = values[7]
+                assert(answer.success == false and #answer.result == 2 and #answer.result[2] == 0)
+                assert(table.concat(answer.result[1], ',') == 'char,하나')
                 return trace .. ':' .. values[1] .. ':' .. type(values[2]) .. ':' .. tostring(values[2])
                     .. ':' .. table.concat(values[3], ',') .. ':' .. values[4] .. ':' .. values[5]
             end)
@@ -148,6 +153,26 @@ fn interaction_replies_share_the_timer_queue_and_settle_by_id() {
         runtime.start_handler(&units(name), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
         assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::String(result.into())));
     }
+}
+
+// The host reads the arguments before the key, as an async function that parses its input first does.
+#[test]
+fn an_interaction_can_throw_or_refuse_after_it_read_its_arguments() {
+    let mut runtime = Runtime::new(Limits::default()).unwrap();
+    runtime.install_wasmoon_profile(&[]).unwrap();
+    runtime.register_interaction("ask", true, 2, false, |_| true, |args, _| match &args[1] {
+        GateArgument::Nil => Interaction::Thrown(units("no prompt")),
+        _ => Interaction::Refused,
+    }).unwrap();
+    runtime.start_ignoring_result(r#"
+        function run()
+            local thrown = ask('key'):catch(function(reason) return type(reason) .. ':' .. reason.message end)
+            return Promise.all({thrown, ask('key', 'x'):next(type)}):next(function(values) return table.concat(values, ',') end)
+        end
+    "#, Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::IgnoredComplete);
+    runtime.start_handler(&units("run"), &[], Duration::from_secs(5), Cancellation::default()).unwrap();
+    assert_eq!(finish(&mut runtime), Step::ScalarComplete(Scalar::String("userdata:no prompt,nil".into())));
 }
 
 #[test]

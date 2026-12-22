@@ -293,9 +293,8 @@ export async function generateAIImage(genPrompt:string, currentChar:Pick<charact
                 const ctx = canvas.getContext('2d');
                 const imageObj = new Image();
                 
-                await new Promise<void>((resolve, reject) => {
+                await new Promise<void>((resolve) => {
                     imageObj.onload = () => resolve();
-                    imageObj.onerror = () => reject(new Error('Failed to load the reference image'));
                     imageObj.src = `data:image/png;base64,${base64img}`;
                 });
                 

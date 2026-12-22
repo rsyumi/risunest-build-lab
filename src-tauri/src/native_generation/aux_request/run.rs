@@ -81,12 +81,12 @@ async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &
 }
 
 pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    mut updates: Option<BanUpdates>, mut schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
+    mut updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
     -> Result<Answer, StageError> {
-    if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
+    if request_mode(&request.mode) != plan.mode { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-    if schema.is_none() && plan.targets.iter().any(|target| target.deferred_schema) {
+    if schema.is_none() && plan.schema.is_none() && plan.defers_schema() {
         return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
     }
     let port = context.plugin_port.as_deref();
@@ -101,11 +101,15 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     };
     let edit_request = plan.before_request || edits.is_some();
     let count = plan.targets.len();
+    let mut schema = schema.or(plan.schema.as_mut());
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
                 provider.offer_tools(&mut session);
-                if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
+                if let CompatibleProvider::Gemini(config) = provider {
+                    config.clear_retry_request();
+                    config.store_images_on_page(context.plugin_port.as_ref());
+                }
                 provider.attempts()
             }
             Attempt::BlockedPlugin(remaining) => BufferedAttempts::OpenAi { remaining: *remaining },
@@ -250,6 +254,11 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                     model = target.explicit.clone();
                     false
                 }
+                // The hooks and the rules on a reply apply only to one buffered text.
+                HostReply::Llm(Ok(_)) => {
+                    if model.is_none() { model = target.explicit.clone(); }
+                    false
+                }
                 // Ollama HTTP errors throw in requestChatData. HypaV3 represents that throw as a failed dependency.
                 HostReply::Llm(Err(failure)) => model.is_none() && !matches!(target.attempt, Attempt::Ollama(_))
                     && failure.category != FailureCategory::Cancelled,
@@ -348,18 +357,28 @@ async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
 
 enum Dispatch { Retry, Done(HostReply) }
 
+/// The stream of a caller that rejects one by its shape, without granting a read.
+fn unread_stream(budget: &Budget) -> Result<HostReply, StageError> {
+    Ok(HostReply::Llm(Ok(ProviderOutput { texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
+        thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None })))
+}
+
 async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, session: &mut ToolSession, context: &AuxContext<'_>, http_error_prefix: &str,
     transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool,
     collect_plugin_stream: bool, progress: Option<&Progress>, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
     let budget = context.budget;
     let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
+    // Claude answers a batch with a stream. No batch is created for a caller that does not read one.
+    if !collect_plugin_stream && matches!(provider, CompatibleProvider::Anthropic(config) if config.is_batch()) {
+        return unread_stream(budget).map(Dispatch::Done);
+    }
     let mut sink = Accept::new(progress);
     let mut speakers = None;
     let (outcome, overloaded, allow_retry) = if let CompatibleProvider::NovelList(config) = provider {
-        let (outcome, roles) = Box::pin(super::novellist_transport::generate_direct(prompt, config, context.limits, transport, &mut sink)).await;
+        let (outcome, roles) = Box::pin(super::novellist_transport::generate_speakers(prompt, config, context.limits, transport, &mut sink)).await;
         speakers = Some(roles);
-        flags.json_result = direct && matches!(outcome.settlement,
+        flags.json_result = matches!(outcome.settlement,
             Settlement::Failed(Failure::Provider { detail: Some("novellist-json"), .. }));
         (outcome, false, true)
     } else if let CompatibleProvider::Plugin(config) = provider {
@@ -367,11 +386,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
         match Box::pin(plugin_transport::start_request(prompt, config, context.plugin_port.as_deref(), transport, collect_plugin_stream)).await {
             Ok(Reply::Stream { .. }) if !collect_plugin_stream => {
                 if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
-                // Legacy and memory callers reject streams by shape without granting a read.
-                return Ok(Dispatch::Done(HostReply::Llm(Ok(ProviderOutput {
-                    texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
-                    thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None,
-                }))));
+                return unread_stream(budget).map(Dispatch::Done);
             }
             Ok(Reply::Stream { mut reply }) => {
                 let first = Box::pin(plugin_transport::first_delta(&mut reply, transport)).await;
@@ -437,6 +452,13 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, ses
             CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
             | CompatibleProvider::LegacyInstruct(_) | CompatibleProvider::Cohere(_)) =>
             Ok(HostReply::Failed { message: Text::from_str("Invalid provider response", budget)? }),
+        // A send shows `String(error)` of the error that ends a batch, and a caller here gets the error itself.
+        Settlement::Failed(Failure::Provider { detail: None, message: Some(message), .. }) if matches!(provider,
+            CompatibleProvider::Anthropic(config) if config.is_batch()) => {
+            let class: Vec<u16> = "Error: ".encode_utf16().collect();
+            let message: &[u16] = if message == class[..5] { &[] } else { message.strip_prefix(class.as_slice()).unwrap_or(&message) };
+            Ok(HostReply::Failed { message: Text::from_units(message, budget)? })
+        }
         // A thrown fetch or stream read cannot advance to another fallback model.
         Settlement::Failed(failure) if !allow_retry && !flags.no_retry => match failed(failure, http_error_prefix, budget)? {
             HostReply::Llm(Err(ProviderFailure { sdk_message: Some(message), .. })) => Ok(HostReply::Failed { message }),

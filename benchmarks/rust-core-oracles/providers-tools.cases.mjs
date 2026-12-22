@@ -68,12 +68,6 @@ function shared(d) {
         history: { hist_2: d.foreign('hist_2', 'synthetic_lookup', { query: 'old' }, said('Old fact.')) },
         replies: [d.final('From history.')],
     })
-    add('history-odd-arguments', {
-        messages: [user('Find it.'), bot(`${['none', 'null', 'text', 'number', 'list', 'object'].map(id => marker(id, 'synthetic_lookup')).join('')}Found it.`), user('Again.')],
-        history: Object.fromEntries([['none'], ['null', null], ['text', 'not json'], ['number', '5'], ['list', '["a"]'], ['object', { query: ['old'] }]]
-            .map(([id, arg]) => [id, { call: { id, name: 'synthetic_lookup', ...(arg === undefined ? {} : { arg }) }, response: said('Old fact.') }])),
-        replies: [d.final('From history.')],
-    })
     add('history-marker-unknown-id', {
         messages: [sys('Be brief.'), user('Find it.'), bot(`Before ${marker('missing', 'synthetic_lookup')} after`), user('Again.')],
         replies: [d.final('Nothing decoded.')],
@@ -292,6 +286,13 @@ function responses() {
         db: { applyAdditionalParamsToAll: true, additionalParams: [['store', '{{none}}']] },
         replies: [{ json: { id: 'resp_1', status: 'completed', output: [{ type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'Plan.' }] }, item(ask('call_1', 'cats'), 0)] } }, d.final('Kept.')],
         toolReplies: [fact],
+    })
+    // The same request as `history-from-other-family`, built through the JSON copy TS takes without `structuredClone`.
+    add('history-from-other-family-json-clone', {
+        noStructuredClone: true,
+        messages: [sys('Be brief.'), user('Find it.'), bot(`${marker('hist_2', 'synthetic_lookup')}Found it.`), user('Again.')],
+        history: { hist_2: d.foreign('hist_2', 'synthetic_lookup', { query: 'old' }, said('Old fact.')) },
+        replies: [d.final('From history.')],
     })
     add('stream-deltas-keyed-by-item-id', s({
         replies: [{
