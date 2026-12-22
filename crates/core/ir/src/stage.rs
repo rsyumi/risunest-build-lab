@@ -10,7 +10,6 @@
 
 use crate::budget::{Budget, Error, OwnedVec};
 use crate::chat::{copy_value, MessageRole, PromptMessage, Role};
-use crate::clock::LocalDate;
 use crate::provider::{HttpRequestSpec, ProviderFailure, ProviderOutput};
 use crate::text::Text;
 use crate::value::Value;
@@ -337,6 +336,8 @@ pub enum PageCall {
     Confirm(Value),
     /// Generate an inlay for the captured character. Only v2 stores "null" on a false result.
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool },
+    /// `sayTTS(character, text)` of the selected character, answered once the speech started.
+    Speak(Text),
     /// Copy the invocation character's or live persona's avatar to an inlay.
     GetMainImage { persona: bool },
 }
@@ -496,8 +497,6 @@ pub trait ScopedTextProcessor: TextProcessor {
     /// not publish the overlay; callers retain their previous trigger ID and completed earlier effects.
     fn process_scoped(&mut self, input: &Text, context: &TextContext, scope: TextScope<'_>, budget: &Budget)
         -> Result<Text, StageError>;
-    /// The clock and zone the date functions of this CBS read.
-    fn local_date(&self) -> Option<&dyn LocalDate> { None }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -35,16 +35,16 @@ const row = id => `[data-chat-id="${id}"]`
 export const unsupportedRefusal = 'regex.inject'
 // Start trigger rows of the real TS Send oracle. `units` are the conversation units the native variable receipt must name.
 const triggerScenarios = {
-    'TRIGGER-VAR': { caseId: 'trigger-setvar-string', native: true, units: ['scriptstate'] },
-    'TRIGGER-NOTE': { caseId: 'trigger-author-note', native: true, units: ['scriptstate', 'note'] },
-    'LUA-REQUEST': { caseId: 'lua-edit-request-listener', native: true, lua: true, units: ['scriptstate'] },
-    'TRIGGER-MODULE-START': { caseId: 'trigger-decline-module-trigger', native: true, units: ['scriptstate'] },
-    'TRIGGER-MODULE-DESELECTED': { caseId: 'trigger-module-deselected', native: true, unchanged: true },
-    'LUA-MODULE-START': { caseId: 'lua-module-trigger', native: true, lua: true, units: ['scriptstate'] },
-    'LUA-MODULE-REQUEST': { caseId: 'lua-module-edit-request', native: true, lua: true, units: ['scriptstate'] },
-    'LUA-MODULE-DESELECTED': { caseId: 'lua-module-edit-request-deselected', native: true, lua: true, unchanged: true },
-    'TRIGGER-DECLINE': { caseId: 'trigger-decline-command', native: false },
-    'TRIGGER-STOP': { caseId: 'trigger-stop', native: true, units: ['scriptstate'] },
+    'TRIGGER-VAR': { caseId: 'trigger-setvar-string', units: ['scriptstate'] },
+    'TRIGGER-NOTE': { caseId: 'trigger-author-note', units: ['scriptstate', 'note'] },
+    'LUA-REQUEST': { caseId: 'lua-edit-request-listener', lua: true, units: ['scriptstate'] },
+    'TRIGGER-MODULE-START': { caseId: 'trigger-decline-module-trigger', units: ['scriptstate'] },
+    'TRIGGER-MODULE-DESELECTED': { caseId: 'trigger-module-deselected', unchanged: true },
+    'LUA-MODULE-START': { caseId: 'lua-module-trigger', lua: true, units: ['scriptstate'] },
+    'LUA-MODULE-REQUEST': { caseId: 'lua-module-edit-request', lua: true, units: ['scriptstate'] },
+    'LUA-MODULE-DESELECTED': { caseId: 'lua-module-edit-request-deselected', lua: true, unchanged: true },
+    'TRIGGER-COMMAND': { caseId: 'trigger-decline-command', units: ['scriptstate'] },
+    'TRIGGER-STOP': { caseId: 'trigger-stop', units: ['scriptstate'] },
 }
 const responseScenarios = {
     'RESP-BRACES': 'output-braces-code',
@@ -402,9 +402,7 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
     const sourceCase = (stops ? fixtures.effects : fixtures.cases).find(entry => entry.id === scenario.caseId)
     const matches = (stops ? oracle.effects : oracle.cases).filter(entry => entry.id === scenario.caseId)
     assert.ok(sourceCase?.observeTriggers === true && matches.length === 1, 'One observed trigger oracle row')
-    // The refusal is the one the fixture row names, which the Rust route tests also require.
-    assert.equal(sourceCase.decline === undefined, scenario.native, 'Trigger oracle row runs natively or names its refusal')
-    if (!scenario.native) assert.match(sourceCase.decline, /^[a-z][a-z.-]*$/, 'Trigger oracle refusal name')
+    assert.equal(sourceCase.decline, undefined, 'Trigger oracle row runs natively')
     const expected = structuredClone(matches[0])
     const observation = expected.triggerObservation
     assert.ok(isRecord(observation) && observation.jsonUnsafe === undefined, 'Trigger oracle JSON-safe observation')
@@ -445,7 +443,7 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
             'Selecting the Lua request module appends its text once')
     }
     const identity = { expected, caseId: scenario.caseId, scenario: name, fixtureSha256: oracle.fixtureSha256,
-        decline: sourceCase.decline ?? null, units: scenario.units ?? [], lua: scenario.lua === true, unchanged: scenario.unchanged === true }
+        units: scenario.units ?? [], lua: scenario.lua === true, unchanged: scenario.unchanged === true }
     if (stops) {
         assert.deepEqual([expected.outcome, expected.requests, expected.body, expected.error], ['stop', 0, null, null],
             'Trigger oracle stop row sends no request')
@@ -661,11 +659,6 @@ export function verifyTriggerRows(rows, trigger, label = 'Trigger Send') {
     const output = rows.at(-1)
     assert.deepEqual([output.role, output.data], ['char', trigger.expected.output.text], `${label} stores the TS output`)
     return output
-}
-
-/** A JS Send that ran the start trigger itself. */
-export function verifyJsStartTrigger(snapshot) {
-    assert.ok(snapshot.counts['triggers.mode']['must-be-native'] > 0, 'The JS route ran the start trigger')
 }
 
 /** A native Send its start trigger stopped ends Cancelled before dispatch, without an output, cancel reason or error, reports
@@ -1904,27 +1897,6 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
             storedMemory: { before: beforeMemory, terminal: terminalMemory, restart: triggerStopMemory(restartedConversation) } }
     }
     fixture.setReply({ content: trigger.responseContent })
-    if (name === 'TRIGGER-DECLINE') {
-        await driver.begin()
-        await driver.send(false, trigger.input)
-        verifyUnsupportedReservation(await reservationOutcome(driver, 'trigger refusal reservation outcome'), trigger.decline, name)
-        await fixture.waitForRequests(1)
-        await driver.idle()
-        const witness = await driver.witness()
-        verifyRefusedWitness(witness, trigger.decline, name)
-        const snapshot = await driver.profile(true)
-        verifyJsControl(snapshot, manifest)
-        verifyJsStartTrigger(snapshot)
-        verifyLoreRequest(fixture.requests, trigger, null, 'Trigger fallback')
-        const stored = await settledRead(() => driver.conversation(), value => value.message.at(-1)?.data === trigger.expected.output.text
-            && isDeepStrictEqual(value.scriptstate, observation.storedScriptstate), 'JS trigger fallback stored state')
-        verifyTriggerState(stored, trigger, 'terminal')
-        const output = verifyTriggerRows(stored.message, trigger, 'Trigger fallback')
-        await driver.shown(output.chatId, output.data)
-        assert.equal(fixture.requestCount, 1, 'The JS route sends once')
-        return { name, passed: true, oracleIdentity, witness, snapshot, requests: fixture.requestCount,
-            storedScriptstate: stored.scriptstate, storedNote: stored.note, rows: stored.message, output, request: fixture.requests[0].json }
-    }
     const beforeReservation = trigger.lua || trigger.unchanged ? await driver.conversation() : null
     fixture.hold()
     await driver.begin()
