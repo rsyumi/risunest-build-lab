@@ -342,7 +342,7 @@ async fn image_view_uses_the_committed_window_once_and_discards_stale_work() {
             with_store_mut(harness.state(), |store| store.commit(&WorkingSetCommit {
                 expected_revision: store.revision()?, conversations: Some(vec![ConversationMutation::ReplaceRange {
                     character_id: "character".into(), conversation_id: "conversation".into(), start, delete_count: 1,
-                    messages: vec![row.clone()], conversation: None, configured_index: None,
+                    messages: vec![row.clone()], conversation: None, configured_index: None, patch: None,
                 }]), ..Default::default()
             })).unwrap();
         };

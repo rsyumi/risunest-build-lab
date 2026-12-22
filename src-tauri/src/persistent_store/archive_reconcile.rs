@@ -57,12 +57,12 @@ fn frame(hash: &mut Sha256, value: &Value) -> StoreResult<()> {
 fn history_witness(db: &Connection, generation: &str, owner: &str, conversation: &str,
     check: &dyn Fn() -> bool) -> StoreResult<HistoryWitness> {
     cancelled(check)?;
-    let stored: Option<(i64, String)> = db.query_row(
-        "SELECT message_count,detail FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
-        params![generation, owner, conversation], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    let stored: Option<i64> = db.query_row(
+        "SELECT message_count FROM conversations WHERE generation=?1 AND character_id=?2 AND conversation_id=?3",
+        params![generation, owner, conversation], |row| row.get(0)).optional()?;
     let mut witness = HistoryWitness { character_id: owner.into(), conversation_id: conversation.into(),
         message_count: None, history_hash: None, detail_hash: None };
-    let Some((expected_count, detail)) = stored else { return Ok(witness) };
+    let Some(expected_count) = stored else { return Ok(witness) };
     let mut hash = Sha256::new();
     hash.update(b"risunest-archive-history-v1\0");
     frame(&mut hash, &serde_json::json!([owner, conversation]))?;
@@ -80,7 +80,7 @@ fn history_witness(db: &Connection, generation: &str, owner: &str, conversation:
     }
     if count != expected_count { return Err(invalid("archive history count differs")); }
     frame(&mut hash, &serde_json::json!(count))?;
-    let detail: Value = serde_json::from_str(&detail)?;
+    let detail: Value = serde_json::from_str(&super::query::record_body(db, generation, super::query::conversation_owner(owner, conversation))?)?;
     witness.message_count = Some(count);
     witness.history_hash = Some(hex::encode(hash.finalize()));
     witness.detail_hash = Some(risunest_sync_wire::hash(&payload_value::encode(&detail).map_err(lww::error)?));
@@ -257,7 +257,7 @@ impl PersistentStore {
                             return Err(invalid("archive history changed"));
                         }
                     }
-                    let prepared = commit::prepare_working_set(tx, active, &input, &input, &[])?;
+                    let prepared = commit::prepare_working_set(tx, active, &input, &[])?;
                     commit::apply_working_set(tx, active, &input, &[], prepared, Some((&request.header, &stamp)))?;
                     for expected in &request.histories {
                         histories.push(history_witness(tx, active, &request.character_id, &expected.conversation_id, check)?);

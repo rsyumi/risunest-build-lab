@@ -1,10 +1,11 @@
 use super::{
     extract_package, finish_rollback_recovery, has_active_activity, helper_active, load_settings,
-    load_status, now, recover_transaction, save_status, try_helper_lock, try_lock,
-    try_lock_for_helper, validate_installed_marker, InstallTransaction, RecoveryOutcome,
-    TransactionKind, TransactionPhase, UpdateLock, UpdatePhase, UpdatePolicy, UpdateStatus,
+    load_status, now, recover_transaction, save_status, transaction::is_reparse_or_symlink,
+    try_helper_lock, try_lock, try_lock_for_helper, validate_installed_marker, InstallTransaction,
+    RecoveryOutcome, TransactionKind, TransactionPhase, UpdateLock, UpdatePhase, UpdatePolicy,
+    UpdateStatus,
 };
-use crate::{client::Client, lifecycle, platform, Result};
+use crate::{client::Client, data_dir::DataDir, lifecycle, platform, Result};
 use async_trait::async_trait;
 use risunest_release_update::{
     Architecture, MetadataLoader, MetadataTransport, OperatingSystem, PackageFormat,
@@ -29,6 +30,11 @@ const DRAIN_BUDGET: Duration = Duration::from_secs(60);
 const LEASE_RENEWAL: Duration = Duration::from_secs(15);
 const HELPER_READY_BUDGET: Duration = Duration::from_secs(5);
 const HELPER_LOCK_BUDGET: Duration = Duration::from_secs(30);
+const HELPER: &str = if cfg!(windows) {
+    "risunest-sync-update-helper.exe"
+} else {
+    "risunest-sync-update-helper"
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunMode {
@@ -174,8 +180,8 @@ fn due(status: &UpdateStatus, current: u64) -> bool {
         .is_none_or(|checked| current.saturating_sub(checked) >= CHECK_INTERVAL)
 }
 
-fn initial_delay(root: &Path) -> Duration {
-    let jitter = platform::instance_name(root)
+fn initial_delay(data: &DataDir) -> Duration {
+    let jitter = platform::instance_name(data.entry())
         .bytes()
         .fold(0u64, |value, byte| {
             value.wrapping_mul(31).wrapping_add(byte as u64)
@@ -263,14 +269,138 @@ pub(super) fn install_path(server: &Path) -> Result<PathBuf> {
         .ok_or("managed-install-path-invalid".into())
 }
 
-fn stage_paths(install: &Path, root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
+fn stage_paths(install: &Path, data: &DataDir) -> Result<(PathBuf, PathBuf, PathBuf)> {
     let parent = install.parent().ok_or("managed-install-path-invalid")?;
-    let suffix = platform::instance_name(root);
+    let suffix = platform::instance_name(data.entry());
     Ok((
         parent.join(format!(".risunest-sync-update-unpack-{suffix}")),
         parent.join(format!(".risunest-sync-update-stage-{suffix}")),
         parent.join(format!(".risunest-sync-update-backup-{suffix}")),
     ))
+}
+
+/// Removes what ended update runs, helpers and installers left. At a manager
+/// start nothing is removed while an update, helper or installer holds the
+/// instance.
+pub fn discard_ended_files(data: &DataDir, server: &Path) {
+    if !data.storage().join("manager-update").is_dir() {
+        return;
+    }
+    if let Ok(lock) = try_lock(data.storage()) {
+        discard_ended(data, install_path(server).ok().as_deref(), &lock);
+    }
+}
+
+/// Removes, by exact name and never through a link, the download, the
+/// unpacked package and stage and the Linux installer's stages once no journal
+/// names them, the helper once it neither runs nor is registered, and the
+/// files of ended installer guards. What cannot be removed waits for the next
+/// start or run.
+fn discard_ended(data: &DataDir, install: Option<&Path>, _lock: &UpdateLock) {
+    let root = data.storage();
+    let mut ended = vec![root.join("manager-update/download/package.download")];
+    if let Some(install) = install {
+        if matches!(InstallTransaction::load(root, install), Ok(None)) {
+            if let Ok((unpack, staged, _)) = stage_paths(install, data) {
+                ended.extend([unpack, staged]);
+            }
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute());
+            if let (true, Some(home), Ok(default)) = (
+                cfg!(target_os = "linux"),
+                home,
+                platform::default_data_dir(),
+            ) {
+                if installer_owns(&home, &default, data.entry(), install) {
+                    ended.extend(installer_leftovers(
+                        &home.join(".local/lib"),
+                        &home.join(".local/bin"),
+                    ));
+                }
+            }
+        }
+    }
+    // A running helper holds its lock and launchd starts a registered one from
+    // this file. Windows also refuses to remove a running executable.
+    let helper = root.join("manager-update/helper");
+    ended.push(helper.join(format!("{HELPER}.new")));
+    if helper_active(root) == Ok(false) {
+        // Under this lock no helper is starting, so a registration is one that
+        // a killed helper left.
+        if cfg!(target_os = "macos") && registered(&helper) {
+            let _ = platform::cleanup_update_helpers(data);
+        }
+        if !registered(&helper) {
+            ended.push(helper.join(HELPER));
+        }
+    }
+    super::discard_ended_guard_files(root);
+    for path in ended {
+        if fs::symlink_metadata(&path).is_ok() && is_reparse_or_symlink(&path) == Ok(false) {
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+        }
+    }
+}
+
+fn registered(helper: &Path) -> bool {
+    fs::read_dir(helper).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|value| value == "plist")
+        })
+    })
+}
+
+/// Whether the Linux installer of `home` owns this install. It stages beside
+/// the install and its launcher under the update lock of the default data
+/// folder, so while that lock is free those stages have no owner.
+fn installer_owns(home: &Path, default_data: &Path, data: &Path, install: &Path) -> bool {
+    install == home.join(".local/lib/risunest-sync") && data == default_data
+}
+
+/// The stage and backup folders that ended Linux installers left beside the
+/// install, and the launcher copies they left beside the launcher.
+fn installer_leftovers(install_parent: &Path, launchers: &Path) -> Vec<PathBuf> {
+    let named = |directory: &Path, prefixes: &[&str]| -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(directory) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                prefixes.iter().any(|prefix| {
+                    name.strip_prefix(prefix).is_some_and(|process| {
+                        !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+                })
+            })
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let mut leftovers = named(
+        install_parent,
+        &[
+            ".risunest-sync-update-installer-stage.",
+            ".risunest-sync-update-installer-backup-",
+        ],
+    );
+    leftovers.extend(named(
+        launchers,
+        &[
+            ".risunest-sync-manager-stage.",
+            ".risunest-sync-manager-backup.",
+        ],
+    ));
+    leftovers
 }
 
 fn prepare_stage(path: &Path, required: u64) -> Result<()> {
@@ -456,7 +586,8 @@ async fn drain_and_shutdown(
     }
 }
 
-async fn daemon_presence(client: &Client, root: &Path, server: &Path) -> Result<DaemonPresence> {
+async fn daemon_presence(client: &Client, data: &DataDir, server: &Path) -> Result<DaemonPresence> {
+    let root = data.storage();
     let locator = lifecycle::locator_exists(root)?;
     match client.status().await {
         Ok(status) => return Ok(DaemonPresence::Running(status)),
@@ -466,7 +597,7 @@ async fn daemon_presence(client: &Client, root: &Path, server: &Path) -> Result<
     if lifecycle::owner_active(root)? {
         return Ok(DaemonPresence::StartingOrUnreachable);
     }
-    let registered = match platform::startup(root, server, "status") {
+    let registered = match platform::startup(data, server, "status") {
         Ok(status) => status.registered && status.enabled,
         Err(_) => return Ok(DaemonPresence::StartingOrUnreachable),
     };
@@ -491,9 +622,15 @@ fn classify_health(status: &Value) -> HealthObservation {
     let publication = || match status["publication"]["phase"].as_str() {
         Some("published" | "disabled" | "stopped") => HealthObservation::Healthy(None),
         Some("failed") => match status["publication"]["error"].as_str() {
-            Some("directory-unreachable" | "directory-publication-failed") => {
-                HealthObservation::Healthy(Some("external-connectivity-pending"))
-            }
+            Some(
+                "directory-unreachable"
+                | "directory-publication-failed"
+                | "directory-unavailable"
+                | "directory-full"
+                | "directory-admission-limited"
+                | "directory-record-owned"
+                | "directory-rejected",
+            ) => HealthObservation::Healthy(Some("external-connectivity-pending")),
             _ => HealthObservation::LocalFailure,
         },
         _ => HealthObservation::Pending,
@@ -521,13 +658,8 @@ pub(super) fn copy_helper(root: &Path) -> Result<PathBuf> {
     }
     let directory = root.join("manager-update/helper");
     fs::create_dir_all(&directory).map_err(|_| "update-helper-write-failed".to_owned())?;
-    let name = if cfg!(windows) {
-        "risunest-sync-update-helper.exe"
-    } else {
-        "risunest-sync-update-helper"
-    };
-    let target = directory.join(name);
-    let temporary = directory.join(format!("{name}.new"));
+    let target = directory.join(HELPER);
+    let temporary = directory.join(format!("{HELPER}.new"));
     fs::copy(current, &temporary).map_err(|_| "update-helper-write-failed".to_owned())?;
     if target.exists() {
         remove_previous_helper(&target)?;
@@ -561,13 +693,14 @@ fn remove_previous_helper(path: &Path) -> Result<()> {
 }
 
 async fn cancel_prepared_after_shutdown(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     transaction: &InstallTransaction,
 ) -> Result<()> {
+    let root = data.storage();
     if transaction.was_running {
         lifecycle::wait_owner_released(root, Duration::from_secs(120)).await?;
-        platform::start(root, server)?;
+        platform::start(data, server)?;
         wait_healthy(root, &transaction.source_version).await?;
     }
     transaction.cancel_prepared(root)?;
@@ -575,10 +708,11 @@ async fn cancel_prepared_after_shutdown(
 }
 
 async fn cancel_prepared_with_running_source(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     transaction: &InstallTransaction,
 ) -> Result<()> {
+    let root = data.storage();
     if transaction.was_running {
         let client = Client::new(root.to_owned())?;
         let status = tokio::time::timeout(Duration::from_secs(3), client.status()).await;
@@ -588,16 +722,17 @@ async fn cancel_prepared_with_running_source(
                 && value["storeFormatId"] == STORE_FORMAT_ID
                 && matches!(value["maintenance"]["state"].as_str(), Some("open" | "draining")));
         if !source_is_stably_running {
-            return cancel_prepared_after_shutdown(root, server, transaction).await;
+            return cancel_prepared_after_shutdown(data, server, transaction).await;
         }
     }
     transaction.cancel_prepared(root)
 }
 
-pub async fn run(root: &Path, server: &Path, mode: RunMode) -> Result<RunOutcome> {
+pub async fn run(data: &DataDir, server: &Path, mode: RunMode) -> Result<RunOutcome> {
+    let root = data.storage();
     let delay = if mode == RunMode::Scheduled {
         let initial_lock = try_lock(root)?;
-        let delay = scheduled_initial_delay(root, server, &initial_lock)?;
+        let delay = scheduled_initial_delay(data, server, &initial_lock)?;
         drop(initial_lock);
         delay
     } else {
@@ -607,14 +742,15 @@ pub async fn run(root: &Path, server: &Path, mode: RunMode) -> Result<RunOutcome
         tokio::time::sleep(delay).await;
     }
     let lock = try_lock(root)?;
-    run_while_locked(root, server, mode, &lock).await
+    run_while_locked(data, server, mode, &lock).await
 }
 
 fn scheduled_initial_delay(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     _lock: &UpdateLock,
 ) -> Result<Option<Duration>> {
+    let root = data.storage();
     let install = install_path(server)?;
     if InstallTransaction::load(root, &install)?.is_some() {
         return Ok(None);
@@ -627,17 +763,20 @@ fn scheduled_initial_delay(
     }
     Ok(
         (status.last_checked_at.is_none() && status.phase == UpdatePhase::Idle)
-            .then(|| initial_delay(root)),
+            .then(|| initial_delay(data)),
     )
 }
 
 pub async fn run_while_locked(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     mode: RunMode,
-    _lock: &super::UpdateLock,
+    lock: &super::UpdateLock,
 ) -> Result<RunOutcome> {
-    match run_inner_locked(root, server, mode).await {
+    let root = data.storage();
+    let result = run_inner_locked(data, server, mode).await;
+    discard_ended(data, install_path(server).ok().as_deref(), lock);
+    match result {
         Ok(outcome) => Ok(outcome),
         Err(error) if error == "update-already-running" => Err(error),
         Err(error) => {
@@ -650,7 +789,12 @@ pub async fn run_while_locked(
     }
 }
 
-async fn recover_locked(root: &Path, server: &Path, install: &Path) -> Result<Option<RunOutcome>> {
+async fn recover_locked(
+    data: &DataDir,
+    server: &Path,
+    install: &Path,
+) -> Result<Option<RunOutcome>> {
+    let root = data.storage();
     if let Some(transaction) = InstallTransaction::load(root, install)? {
         if matches!(
             transaction.phase,
@@ -673,7 +817,7 @@ async fn recover_locked(root: &Path, server: &Path, install: &Path) -> Result<Op
             recovered.last_completed_at = Some(now());
             recovered.last_failed_version = None;
             transition(root, &mut recovered, UpdatePhase::Completed, None)?;
-            finish_update_state(root, server)?;
+            finish_update_state(data, server)?;
             Ok(Some(RunOutcome::Completed(target_version)))
         }
         RecoveryOutcome::RolledBack {
@@ -683,10 +827,10 @@ async fn recover_locked(root: &Path, server: &Path, install: &Path) -> Result<Op
             prior_startup_enabled,
         } => {
             let restored = if let Some(enabled) = prior_startup_enabled {
-                super::restore_installer_state(root, server, was_running, enabled, &source_version)
+                super::restore_installer_state(data, server, was_running, enabled, &source_version)
                     .await
             } else if was_running {
-                match platform::start(root, server) {
+                match platform::start(data, server) {
                     Ok(()) => wait_healthy(root, &source_version).await.map(|_| ()),
                     Err(error) => Err(error),
                 }
@@ -711,7 +855,7 @@ async fn recover_locked(root: &Path, server: &Path, install: &Path) -> Result<Op
                 UpdatePhase::Failed,
                 Some("update-interrupted-and-rolled-back"),
             )?;
-            finish_update_state(root, server)?;
+            finish_update_state(data, server)?;
             Err("update-interrupted-and-rolled-back".into())
         }
     }
@@ -730,7 +874,7 @@ async fn wait_for_helper_ready(root: &Path) -> Result<()> {
     }
 }
 
-async fn acquire_helper_update_lock(root: &Path) -> Result<UpdateLock> {
+pub(super) async fn acquire_helper_update_lock(root: &Path) -> Result<UpdateLock> {
     let deadline = Instant::now() + HELPER_LOCK_BUDGET;
     loop {
         match try_lock_for_helper(root) {
@@ -745,9 +889,10 @@ async fn acquire_helper_update_lock(root: &Path) -> Result<UpdateLock> {
     }
 }
 
-async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<RunOutcome> {
+async fn run_inner_locked(data: &DataDir, server: &Path, mode: RunMode) -> Result<RunOutcome> {
+    let root = data.storage();
     #[cfg(windows)]
-    if let Err(error) = platform::sweep_stale_update_helpers(root) {
+    if let Err(error) = platform::sweep_stale_update_helpers(data) {
         eprintln!("{error}");
     }
     let install = install_path(server)?;
@@ -767,23 +912,23 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
             let mut command = Command::new(helper);
             command
                 .args(["--data-dir"])
-                .arg(root)
+                .arg(data.entry())
                 .args(["--server"])
                 .arg(server)
                 .args(["update", "recover-helper", &std::process::id().to_string()])
                 .arg(&install);
-            let helper_started = match platform::spawn_update_helper(root, &mut command) {
+            let helper_started = match platform::spawn_update_helper(data, &mut command) {
                 Ok(_) => wait_for_helper_ready(root).await,
                 Err(error) => Err(error),
             };
             if let Err(error) = helper_started {
-                platform::cleanup_update_helpers(root)?;
+                platform::cleanup_update_helpers(data)?;
                 return Err(error);
             }
             return Ok(RunOutcome::Started(transaction.target_version));
         }
     }
-    if let Some(outcome) = recover_locked(root, server, &install).await? {
+    if let Some(outcome) = recover_locked(data, server, &install).await? {
         return Ok(outcome);
     }
     let settings = load_settings(root)?;
@@ -793,7 +938,7 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
         && (settings.policy == UpdatePolicy::Off || !due(&status, current_time))
     {
         if settings.policy == UpdatePolicy::Off {
-            finish_update_state(root, server)?;
+            finish_update_state(data, server)?;
         }
         return Ok(RunOutcome::Skipped);
     }
@@ -888,13 +1033,14 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
         .select_download(&request)
         .map_err(release_error)?
         .clone();
-    let (unpack, staged, backup) = stage_paths(&install, root)?;
-    prepare_stage(&unpack, download.size)?;
+    let (unpack, staged, backup) = stage_paths(&install, data)?;
+    // A stage left by a killed run must not count against the space check.
     for path in [&unpack, &staged] {
         if path.exists() {
             fs::remove_dir_all(path).map_err(|_| "update-staging-cleanup-failed".to_owned())?;
         }
     }
+    prepare_stage(&unpack, download.size)?;
     if backup.exists() {
         return Err("update-recovery-required".into());
     }
@@ -968,7 +1114,7 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
     validate_native_bundle(&transaction_stage)?;
 
     let client = Client::new(root.to_owned())?;
-    let daemon = match daemon_presence(&client, root, server).await? {
+    let daemon = match daemon_presence(&client, data, server).await? {
         DaemonPresence::Running(value) => Some(value),
         DaemonPresence::Stopped => None,
         DaemonPresence::StartingOrUnreachable => {
@@ -1038,7 +1184,7 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
         return defer(root, &mut status, "management-app-open-or-install-locked");
     }
     let helper = copy_helper(root)?;
-    platform::update_schedule(root, &manager, server, settings.policy, "install-recovery")?;
+    platform::update_schedule(data, &manager, server, settings.policy, "install-recovery")?;
     transaction.save(root)?;
     let mut shutdown_pending = false;
     if daemon.is_some() {
@@ -1059,7 +1205,7 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
                 if error == "update-shutdown-ambiguous" {
                     shutdown_pending = true;
                 } else {
-                    if cancel_prepared_with_running_source(root, server, &transaction)
+                    if cancel_prepared_with_running_source(data, server, &transaction)
                         .await
                         .is_err()
                     {
@@ -1073,7 +1219,7 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
             if let Err(error) =
                 lifecycle::wait_stopped(root, &locator, Duration::from_secs(30)).await
             {
-                if cancel_prepared_with_running_source(root, server, &transaction)
+                if cancel_prepared_with_running_source(data, server, &transaction)
                     .await
                     .is_err()
                 {
@@ -1087,18 +1233,18 @@ async fn run_inner_locked(root: &Path, server: &Path, mode: RunMode) -> Result<R
     let mut command = Command::new(helper);
     command
         .args(["--data-dir"])
-        .arg(root)
+        .arg(data.entry())
         .args(["--server"])
         .arg(server)
         .args(["update", "helper", &std::process::id().to_string()])
         .arg(&install);
-    let helper_started = match platform::spawn_update_helper(root, &mut command) {
+    let helper_started = match platform::spawn_update_helper(data, &mut command) {
         Ok(_) => wait_for_helper_ready(root).await,
         Err(error) => Err(error),
     };
     if let Err(error) = helper_started {
-        let helper_cleanup = platform::cleanup_update_helpers(root);
-        if cancel_prepared_after_shutdown(root, server, &transaction)
+        let helper_cleanup = platform::cleanup_update_helpers(data);
+        if cancel_prepared_after_shutdown(data, server, &transaction)
             .await
             .is_err()
         {
@@ -1142,8 +1288,9 @@ async fn wait_healthy(root: &Path, expected_version: &str) -> Result<Option<&'st
     Err("updated-server-health-failed".into())
 }
 
-pub(super) async fn start_and_verify(root: &Path, server: &Path, version: &str) -> Result<()> {
-    platform::start(root, server)?;
+pub(super) async fn start_and_verify(data: &DataDir, server: &Path, version: &str) -> Result<()> {
+    let root = data.storage();
+    platform::start(data, server)?;
     wait_healthy(root, version).await.map(|_| ())
 }
 
@@ -1153,25 +1300,27 @@ async fn stop_if_running(root: &Path) -> Result<()> {
 }
 
 async fn restore_previous(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     transaction: &mut InstallTransaction,
 ) -> Result<()> {
+    let root = data.storage();
     stop_if_running(root).await?;
     transaction.rollback(root)?;
     if transaction.was_running {
-        platform::start(root, server)?;
+        platform::start(data, server)?;
         wait_healthy(root, &transaction.source_version).await?;
     }
     Ok(())
 }
 
 pub async fn run_helper(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     parent: u32,
     install: &Path,
 ) -> Result<RunOutcome> {
+    let root = data.storage();
     let _helper_lock = try_helper_lock(root)?;
     let _lock = acquire_helper_update_lock(root).await?;
     if let Err(parent_error) = platform::wait_for_parent_exit(parent, Duration::from_secs(30)) {
@@ -1185,7 +1334,7 @@ pub async fn run_helper(
             && (lifecycle::wait_owner_released(root, Duration::from_secs(120))
                 .await
                 .is_err()
-                || platform::start(root, server).is_err()
+                || platform::start(data, server).is_err()
                 || wait_healthy(root, &transaction.source_version)
                     .await
                     .is_err())
@@ -1202,7 +1351,7 @@ pub async fn run_helper(
         transaction.cancel_prepared(root)?;
         status.last_failed_version = Some(transaction.target_version);
         transition(root, &mut status, UpdatePhase::Failed, Some(&parent_error))?;
-        finish_update_state(root, server)?;
+        finish_update_state(data, server)?;
         return Err(parent_error);
     }
     let mut transaction =
@@ -1219,7 +1368,7 @@ pub async fn run_helper(
         .preflight_writable()
         .and_then(|()| transaction.apply(root));
     if let Err(error) = apply {
-        let rollback = restore_previous(root, server, &mut transaction).await;
+        let rollback = restore_previous(data, server, &mut transaction).await;
         status.last_failed_version = Some(transaction.target_version.clone());
         transition(
             root,
@@ -1233,12 +1382,12 @@ pub async fn run_helper(
         )?;
         if rollback.is_ok() {
             finish_rollback_recovery(root, install)?;
-            finish_update_state(root, server)?;
+            finish_update_state(data, server)?;
         }
         return Err(error);
     }
     let startup_snapshot = if !transaction.was_running {
-        super::installer_startup_snapshot(root, server)
+        super::installer_startup_snapshot(data, server)
             .map(|enabled| transaction.set_prior_startup_enabled(enabled))
     } else {
         Ok(())
@@ -1253,16 +1402,16 @@ pub async fn run_helper(
     } else if transaction.was_running {
         Ok(())
     } else {
-        match platform::startup(root, server, "status") {
+        match platform::startup(data, server, "status") {
             Ok(startup) if startup.registered && startup.enabled && startup.action_matches => {
                 Ok(())
             }
             Ok(startup) if !startup.registered => {
                 temporary_registration = true;
-                match platform::startup(root, server, "install") {
+                match platform::startup(data, server, "install") {
                     Ok(_) => Ok(()),
                     Err(error) => {
-                        if platform::startup(root, server, "remove").is_ok() {
+                        if platform::startup(data, server, "remove").is_ok() {
                             temporary_registration = false;
                             Err(error)
                         } else {
@@ -1276,7 +1425,7 @@ pub async fn run_helper(
         }
     };
     let mut health = match registration {
-        Ok(()) => match platform::start(root, server) {
+        Ok(()) => match platform::start(data, server) {
             Ok(()) => wait_healthy(root, &transaction.target_version).await,
             Err(error) => Err(error),
         },
@@ -1288,7 +1437,7 @@ pub async fn run_helper(
             health = Err(error);
         }
         if temporary_registration {
-            if let Err(error) = platform::startup(root, server, "remove") {
+            if let Err(error) = platform::startup(data, server, "remove") {
                 health = Err(error);
             }
         }
@@ -1300,13 +1449,13 @@ pub async fn run_helper(
             status.last_failed_version = None;
             status.deferred_until = None;
             transition(root, &mut status, UpdatePhase::Completed, external_reason)?;
-            finish_update_state(root, server)?;
+            finish_update_state(data, server)?;
             Ok(RunOutcome::Completed(transaction.target_version))
         }
         Err(error) => {
-            let rollback = restore_previous(root, server, &mut transaction).await;
+            let rollback = restore_previous(data, server, &mut transaction).await;
             let registration_cleanup =
-                !temporary_registration || platform::startup(root, server, "remove").is_ok();
+                !temporary_registration || platform::startup(data, server, "remove").is_ok();
             status.last_failed_version = Some(transaction.target_version.clone());
             if rollback.is_err() || !registration_cleanup {
                 transition(
@@ -1319,24 +1468,25 @@ pub async fn run_helper(
             } else {
                 transition(root, &mut status, UpdatePhase::Failed, Some(&error))?;
                 finish_rollback_recovery(root, install)?;
-                finish_update_state(root, server)?;
+                finish_update_state(data, server)?;
                 Err(error)
             }
         }
     }
 }
 
-fn finish_update_state(root: &Path, server: &Path) -> Result<()> {
+fn finish_update_state(data: &DataDir, server: &Path) -> Result<()> {
+    let root = data.storage();
     let manager = server.with_file_name(if cfg!(windows) {
         "risunest-sync-manager.exe"
     } else {
         "risunest-sync-manager"
     });
     finish_update_state_with(
-        || super::relaunch_gui(root, server),
+        || super::relaunch_gui(data, server),
         || {
             if super::load_settings(root)?.policy == UpdatePolicy::Off {
-                if let Err(error) = super::reconcile_schedule_while_locked(root, &manager, server) {
+                if let Err(error) = super::reconcile_schedule_while_locked(data, &manager, server) {
                     eprintln!("{error}");
                 }
             }
@@ -1354,15 +1504,16 @@ fn finish_update_state_with(
 }
 
 pub async fn run_recovery_helper(
-    root: &Path,
+    data: &DataDir,
     server: &Path,
     parent: u32,
     install: &Path,
 ) -> Result<RunOutcome> {
+    let root = data.storage();
     let _helper_lock = try_helper_lock(root)?;
     let _lock = acquire_helper_update_lock(root).await?;
     platform::wait_for_parent_exit(parent, Duration::from_secs(30))?;
-    recover_locked(root, server, install)
+    recover_locked(data, server, install)
         .await?
         .ok_or("update-transaction-missing".into())
 }
@@ -1629,9 +1780,13 @@ mod tests {
         #[cfg(not(target_os = "macos"))]
         let server = root.path().join("managed-install/server");
         let lock = try_lock(root.path()).unwrap();
-        let delay = scheduled_initial_delay(root.path(), &server, &lock)
-            .unwrap()
-            .unwrap();
+        let delay = scheduled_initial_delay(
+            &crate::data_dir::DataDir::plain(root.path()),
+            &server,
+            &lock,
+        )
+        .unwrap()
+        .unwrap();
         assert!(delay >= Duration::from_secs(60));
         assert!(delay <= Duration::from_secs(359));
         drop(lock);
@@ -1654,7 +1809,12 @@ mod tests {
         .unwrap();
         let lock = try_lock(root.path()).unwrap();
         assert_eq!(
-            scheduled_initial_delay(root.path(), &server, &lock).unwrap(),
+            scheduled_initial_delay(
+                &crate::data_dir::DataDir::plain(root.path()),
+                &server,
+                &lock
+            )
+            .unwrap(),
             None
         );
     }
@@ -1715,24 +1875,41 @@ mod tests {
             classify_health(&external),
             HealthObservation::Healthy(Some("external-connectivity-pending"))
         ));
-        let publication_outage = serde_json::json!({
-            "connectionState":{"mode":"managed"},
-            "tunnel":{"phase":"connected","error":null},
-            "publication":{"phase":"failed","error":"directory-unreachable"}
-        });
-        assert!(matches!(
-            classify_health(&publication_outage),
-            HealthObservation::Healthy(Some("external-connectivity-pending"))
-        ));
-        let publication_storage_failure = serde_json::json!({
-            "connectionState":{"mode":"managed"},
-            "tunnel":{"phase":"connected","error":null},
-            "publication":{"phase":"failed","error":"storage-unavailable"}
-        });
-        assert!(matches!(
-            classify_health(&publication_storage_failure),
-            HealthObservation::LocalFailure
-        ));
+        for (mode, tunnel) in [("managed", "connected"), ("fixed", "external")] {
+            let failed = |error: &str| {
+                serde_json::json!({
+                    "connectionState":{"mode":mode},
+                    "tunnel":{"phase":tunnel,"error":null},
+                    "publication":{"phase":"failed","error":error}
+                })
+            };
+            for error in [
+                "directory-unreachable",
+                "directory-publication-failed",
+                "directory-unavailable",
+                "directory-full",
+                "directory-admission-limited",
+                "directory-record-owned",
+                "directory-rejected",
+            ] {
+                assert!(
+                    matches!(
+                        classify_health(&failed(error)),
+                        HealthObservation::Healthy(Some("external-connectivity-pending"))
+                    ),
+                    "{mode}: {error}"
+                );
+            }
+            for error in ["storage-unavailable", "directory-unknown"] {
+                assert!(
+                    matches!(
+                        classify_health(&failed(error)),
+                        HealthObservation::LocalFailure
+                    ),
+                    "{mode}: {error}"
+                );
+            }
+        }
         let exited_tunnel = serde_json::json!({
             "connectionState":{"mode":"managed"},
             "tunnel":{"phase":"failed","error":"tunnel-exited"},
@@ -1757,9 +1934,13 @@ mod tests {
         owner.try_lock_exclusive().unwrap();
         let client = Client::new(temp.path().to_owned()).unwrap();
         assert!(matches!(
-            daemon_presence(&client, temp.path(), &temp.path().join("server"))
-                .await
-                .unwrap(),
+            daemon_presence(
+                &client,
+                &crate::data_dir::DataDir::plain(temp.path()),
+                &temp.path().join("server")
+            )
+            .await
+            .unwrap(),
             DaemonPresence::StartingOrUnreachable
         ));
     }
@@ -1776,9 +1957,13 @@ mod tests {
         .unwrap();
         let client = Client::new(temp.path().to_owned()).unwrap();
         assert!(matches!(
-            daemon_presence(&client, temp.path(), &temp.path().join("server"))
-                .await
-                .unwrap(),
+            daemon_presence(
+                &client,
+                &crate::data_dir::DataDir::plain(temp.path()),
+                &temp.path().join("server")
+            )
+            .await
+            .unwrap(),
             DaemonPresence::Running(_)
         ));
         management.close().await;
@@ -1897,7 +2082,7 @@ mod tests {
         save_status(temp.path(), &status).unwrap();
         assert_eq!(
             run(
-                temp.path(),
+                &crate::data_dir::DataDir::plain(temp.path()),
                 &temp.path().join("managed-install/server"),
                 RunMode::Manual
             )
@@ -1906,6 +2091,205 @@ mod tests {
             "update-already-running"
         );
         assert_eq!(load_status(temp.path()).unwrap(), status);
+    }
+
+    #[tokio::test]
+    async fn an_ended_run_removes_its_download_and_the_stages_no_journal_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = crate::data_dir::DataDir::plain(temp.path());
+        let server = temp.path().join("managed-install/server");
+        let install = temp.path().join("managed-install");
+        let (unpack, staged, backup) = stage_paths(&install, &data).unwrap();
+        let package = temp.path().join("manager-update/download/package.download");
+        let leave = || {
+            for path in [&unpack, &staged] {
+                fs::create_dir_all(path.join("nested")).unwrap();
+                fs::write(path.join("nested/file"), b"synthetic").unwrap();
+            }
+            fs::create_dir_all(package.parent().unwrap()).unwrap();
+            fs::write(&package, b"synthetic package").unwrap();
+        };
+        leave();
+        let lock = try_lock(temp.path()).unwrap();
+        if cfg!(target_os = "macos") {
+            // There the install is the app bundle running the manager, which a
+            // test binary is not.
+            discard_ended(&data, Some(&install), &lock);
+        } else {
+            // A run that ends before it looks for a release still removes them.
+            save_status(
+                temp.path(),
+                &UpdateStatus {
+                    deferred_until: Some(u64::MAX),
+                    ..UpdateStatus::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                run_while_locked(&data, &server, RunMode::Scheduled, &lock)
+                    .await
+                    .unwrap(),
+                RunOutcome::Skipped
+            );
+        }
+        assert!(!unpack.exists() && !staged.exists() && !package.exists());
+        // While a journal names the stage, the stages stay for its recovery.
+        leave();
+        InstallTransaction::new(
+            "1.0.0".into(),
+            "2.0.0".into(),
+            TransactionKind::Directory,
+            install.clone(),
+            staged.clone(),
+            backup,
+            Vec::new(),
+            false,
+        )
+        .unwrap()
+        .save(temp.path())
+        .unwrap();
+        discard_ended(&data, Some(&install), &lock);
+        assert!(unpack.exists() && staged.exists() && !package.exists());
+        // A link at a stage's name is left in place.
+        fs::remove_file(temp.path().join("manager-update/transaction.json")).unwrap();
+        fs::remove_dir_all(&unpack).unwrap();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        crate::data_dir::tests::link(&outside, &unpack);
+        discard_ended(&data, Some(&install), &lock);
+        assert!(fs::symlink_metadata(&unpack).is_ok() && !staged.exists());
+    }
+
+    #[test]
+    fn a_start_removes_what_ended_runs_left_while_nothing_holds_the_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = crate::data_dir::DataDir::plain(temp.path());
+        let server = temp.path().join("managed-install/server");
+        let update = temp.path().join("manager-update");
+        let package = update.join("download/package.download");
+        let helper = update.join("helper");
+        let copy = helper.join(format!("{HELPER}.new"));
+        let ended_guard = update.join("installer-7f0e2a4c-3b1d-4e5f-9a6b-8c7d6e5f4a3b.error");
+        let fresh_guard = update.join("installer-1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d.error");
+        let other = update.join("installer-guard.error");
+        let leave = || {
+            fs::create_dir_all(package.parent().unwrap()).unwrap();
+            fs::create_dir_all(&helper).unwrap();
+            for path in [
+                &package,
+                &helper.join(HELPER),
+                &copy,
+                &ended_guard,
+                &fresh_guard,
+                &other,
+            ] {
+                fs::write(path, b"synthetic").unwrap();
+            }
+            let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+            for path in [&ended_guard, &other] {
+                File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(past)
+                    .unwrap();
+            }
+        };
+        let left = || {
+            [
+                &package,
+                &helper.join(HELPER),
+                &copy,
+                &ended_guard,
+                &fresh_guard,
+                &other,
+            ]
+            .map(|path| path.exists())
+        };
+        leave();
+        // An update, an installer guard or an update helper holds the instance.
+        let held = try_lock(temp.path()).unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [true; 6]);
+        drop(held);
+        let held = try_helper_lock(temp.path()).unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [true; 6]);
+        // A run that started its helper still holds the update lock as it
+        // ends, and leaves the helper the copy it runs.
+        let run = try_lock_for_helper(temp.path()).unwrap();
+        discard_ended(&data, None, &run);
+        assert_eq!(left(), [false, true, false, false, true, true]);
+        drop((run, held));
+        leave();
+        // launchd starts a registered helper from its copy, so the copy stays
+        // while a registration that is not this instance's is there.
+        let registration = helper.join("instance-update-helper.plist");
+        fs::write(&registration, b"synthetic").unwrap();
+        discard_ended_files(&data, &server);
+        assert_eq!(left(), [false, true, false, false, true, true]);
+        fs::remove_file(&registration).unwrap();
+        // On macOS this instance's registration that no helper holds goes
+        // first, as one a killed helper left.
+        let left_by_killed = helper.join(format!(
+            "io.github.rsyumi.{}-update-helper-{}.plist",
+            platform::instance_name(temp.path()),
+            risunest_sync_server::management::discovery::request_id().unwrap()
+        ));
+        if cfg!(target_os = "macos") {
+            fs::write(&left_by_killed, b"synthetic").unwrap();
+        }
+        discard_ended_files(&data, &server);
+        assert!(!left_by_killed.exists());
+        assert_eq!(left(), [false, false, false, false, true, true]);
+    }
+
+    #[test]
+    fn ended_linux_installers_leave_only_their_numbered_stages() {
+        let temp = tempfile::tempdir().unwrap();
+        let lib = temp.path().join("lib");
+        let bin = temp.path().join("bin");
+        let ended = [
+            lib.join(".risunest-sync-update-installer-stage.4121"),
+            lib.join(".risunest-sync-update-installer-backup-4120"),
+            bin.join(".risunest-sync-manager-stage.4121"),
+            bin.join(".risunest-sync-manager-backup.4121"),
+        ];
+        for path in &ended {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"synthetic").unwrap();
+        }
+        for kept in [
+            lib.join("risunest-sync"),
+            lib.join(".risunest-sync-update-installer-stage."),
+            lib.join(".risunest-sync-update-installer-stage.41x"),
+            bin.join("risunest-sync-manager"),
+        ] {
+            fs::write(kept, b"synthetic").unwrap();
+        }
+        let mut found = installer_leftovers(&lib, &bin);
+        found.sort();
+        let mut expected = ended.to_vec();
+        expected.sort();
+        assert_eq!(found, expected);
+        // They are this manager's only when it runs on the installer's data
+        // folder and install.
+        let home = temp.path().join("home");
+        let data = home.join(".local/share/risunest-sync");
+        let install = home.join(".local/lib/risunest-sync");
+        assert!(installer_owns(&home, &data, &data, &install));
+        assert!(!installer_owns(
+            &home,
+            &data,
+            &temp.path().join("data"),
+            &install
+        ));
+        assert!(!installer_owns(
+            &home,
+            &data,
+            &data,
+            &temp.path().join("install")
+        ));
     }
 
     fn helper_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
@@ -1937,7 +2321,7 @@ mod tests {
         transaction.save(temp.path()).unwrap();
 
         let error = run_helper(
-            temp.path(),
+            &crate::data_dir::DataDir::plain(temp.path()),
             &install.join("risunest-sync-server"),
             4_000_000,
             &install,
@@ -1971,7 +2355,7 @@ mod tests {
         transaction.save(temp.path()).unwrap();
 
         let error = run_helper(
-            temp.path(),
+            &crate::data_dir::DataDir::plain(temp.path()),
             &install.join("risunest-sync-server"),
             4_000_000,
             &install,

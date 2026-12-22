@@ -27,7 +27,11 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
-const LEGACY_QUERY_MEMO_DIAGNOSTIC: &str = "Legacy Hypa could not form the embedding query because a chat ID was not text.";
+
+fn memory_failure(error: &StageError) -> Option<PreparationError> {
+    let StageError::Invalid(name) = error else { return None };
+    super::memory::diagnostic(name).map(|message| PreparationError::Memory(message.into()))
+}
 
 // The interaction writes a fresh counter when the stored container is malformed.
 pub(crate) fn next_statics(root: &Value) -> Result<Value, PreparationError> {
@@ -790,7 +794,6 @@ struct Machine {
 pub(super) struct RequestSchema {
     text: SharedText,
     schema: Option<Text>,
-    explicit: Option<Text>,
     extract: Option<Text>,
     anthropic_extract: bool,
 }
@@ -802,27 +805,20 @@ impl std::fmt::Debug for RequestSchema {
 }
 
 impl RequestSchema {
-    fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
-        Self::capture_aux(settings, text, None, budget)
-    }
-
-    pub(super) fn capture_aux(settings: &Settings<'_>, text: &SharedText, explicit: Option<&str>, budget: &Budget)
-        -> Result<Option<Self>, StageError> {
-        let enabled = settings.truthy("jsonSchemaEnabled", budget)?;
-        if !enabled && explicit.is_none() { return Ok(None); }
+    pub(super) fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
+        if !settings.truthy("jsonSchemaEnabled", budget)? { return Ok(None); }
         let extract = settings.get("extractJson", budget)?;
         Ok(Some(Self {
             text: text.clone(),
             schema: settings.text("jsonSchema", budget)?,
-            explicit: explicit.map(|input| Text::from_str(input, budget)).transpose()?,
             extract: extract.unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0),
-            anthropic_extract: enabled && extract.is_some_and(Ir::truthy),
+            anthropic_extract: extract.is_some_and(Ir::truthy),
         }))
     }
 
     pub(super) fn uses_variables(&self, send_schema: bool, preview: bool) -> bool {
         (!preview && self.extract.is_some())
-            || (send_schema && self.explicit.is_none() && self.schema.as_ref().is_some_and(risunest_prompt::templates::json_schema::is_interface))
+            || (send_schema && self.schema.as_ref().is_some_and(risunest_prompt::templates::json_schema::is_interface))
     }
 
     pub(super) fn uses_anthropic_variables(&self) -> bool { self.anthropic_extract && self.schema.is_some() }
@@ -861,7 +857,7 @@ impl RequestSchema {
         let context = risunest_ir::stage::TextContext::default();
         let mut render = |input: &Text| self.text.process(input, &context, budget).map(|output| output.text);
         let schema = if send_schema {
-            self.explicit.as_ref().or(self.schema.as_ref()).map(|input| risunest_prompt::templates::json_schema::convert_interface_to_schema(
+            self.schema.as_ref().map(|input| risunest_prompt::templates::json_schema::convert_interface_to_schema(
                 input, budget, &mut render)).transpose()?
         } else { None };
         let extract = if preview { None } else { self.extract.as_ref().map(render).transpose()? };
@@ -911,9 +907,7 @@ impl MachineTrace {
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
-            StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
-            StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.into_owned()),
-            error => preparation_error(error, &self.failure),
+            error => match memory_failure(&error) { Some(failure) => failure, None => preparation_error(error, &self.failure) },
         }
     }
 }
@@ -1033,9 +1027,7 @@ impl RawMachineCompletion {
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
                 StageError::Host(message) if self.trace.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(message)),
-                StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
-                StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.to_string()),
-                StageError::Invalid(name) => PreparationError::Invalid(name.to_string()),
+                StageError::Invalid(name) => memory_failure(error).unwrap_or_else(|| PreparationError::Invalid(name.to_string())),
                 StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
                 StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
                 _ => PreparationError::Invalid("stage".into()),
@@ -1383,7 +1375,9 @@ fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Reservation)
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
 }
 
 fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
@@ -1452,8 +1446,11 @@ fn record_units(snapshot: &PreparationSnapshot, fields: impl Iterator<Item = &'s
     Ok(units)
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, _body: bool) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Preview)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
+    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
+    // A prompt preview ends before the request renders its schema.
+    if body { super::service::admit_schema(snapshot, true)?; }
+    Ok(admission)
 }
 
 /// Whether the page that captured the host state answers page calls.

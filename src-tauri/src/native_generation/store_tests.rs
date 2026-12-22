@@ -61,7 +61,7 @@ fn edit_message(store: &mut PersistentStore, data: &str) {
         expected_revision: store.revision().unwrap(),
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "char-b".into(), conversation_id: "conv-beta".into(), start: 0, delete_count: 1,
-            messages: vec![message], conversation: None, configured_index: None,
+            messages: vec![message], conversation: None, configured_index: None, patch: None,
         }]), ..Default::default()
     }).unwrap();
 }
@@ -900,7 +900,7 @@ fn hypa_v3_summary_rechecks_covered_history_and_selection_before_effects() {
             }
             "prefix" => commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
                 character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
-                messages: vec![json!({"role":"user","data":"Changed","chatId":"first"})], conversation: None, configured_index: None,
+                messages: vec![json!({"role":"user","data":"Changed","chatId":"first"})], conversation: None, configured_index: None, patch: None,
             }]),
             _ => unreachable!(),
         }
@@ -1112,7 +1112,7 @@ fn mapped(result: NormalizationProjectionResult) -> NormalizationProjection {
 fn edit_effect_history(store: &mut PersistentStore, start: i64, delete_count: i64, messages: Vec<Value>) {
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
         character_id: "character".into(), conversation_id: "conversation".into(), start, delete_count, messages,
-        conversation: None, configured_index: None,
+        conversation: None, configured_index: None, patch: None,
     }]), ..Default::default() }).unwrap();
 }
 
@@ -1161,7 +1161,7 @@ fn normalization_projection_keeps_receipt_revision_distinct_from_metadata_and_ou
             lww::UnitMutation::Set { key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value: json!({"newer":"variable"}) }]),
         conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "other".into(),
             start: 0, delete_count: 1, messages: vec![json!({"role":"user","data":"Other conversation edit.","chatId":"other-edit"})],
-            conversation: None, configured_index: None }]),
+            conversation: None, configured_index: None, patch: None }]),
         ..Default::default() }).unwrap();
     let metadata = projection_lease(&mut store);
     let value = mapped(projected(&store, &ticket, &witness, &original, &metadata));
@@ -1211,7 +1211,7 @@ fn normalization_projection_rejects_foreign_duplicate_origin_and_same_value_aba(
                     conversations: Some(vec![ConversationMutation::Delete { character_id: "character".into(), conversation_id: "conversation".into() }]), ..Default::default() }).unwrap();
                 let recreate = store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                     conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-                        start: 0, delete_count: 0, messages: normalized.clone(), conversation: Some(before), configured_index: None }]), ..Default::default() });
+                        start: 0, delete_count: 0, messages: normalized.clone(), conversation: Some(before), configured_index: None, patch: None }]), ..Default::default() });
                 assert!(matches!(recreate, Err(StoreError::Validation { message }) if message == "retired-record-id"));
             }
             _ => edit_effect_history(&mut store, 0, 3, vec![normalized[1].clone(), normalized[0].clone(), normalized[2].clone()]),
@@ -2092,7 +2092,7 @@ fn foreign_history_aba_and_deletion_fence_id_effects_without_overwriting() {
             for row in std::iter::once(changed).chain((action == "aba").then_some(original)) {
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                     conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-                        start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+                        start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
             }
         }
         let before = store.read_conversation("character", "conversation", None).unwrap().map(|value| value.value);
@@ -2120,7 +2120,7 @@ fn owned_preparation_reads_current_configuration_and_preserves_other_conversatio
         replace_presets: Some(vec![preset]),
         conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "other-conversation".into(),
             start: 0, delete_count: 1, messages: vec![json!({"role":"user","data":"Other edit.","chatId":"other-message"})],
-            conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+            conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
     let other = store.read_conversation("character", "other-conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     assert_eq!(snapshot.root["futureRoot"], json!({"newer":true}));
@@ -2284,7 +2284,7 @@ fn deleted_conversation_id_cannot_be_recreated_or_adopted_by_old_owner() {
         expected_revision: store.revision().unwrap(),
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "char-b".into(), conversation_id: "conv-beta".into(), start: 0, delete_count: 0,
-            messages: before["message"].as_array().unwrap().clone(), conversation: Some(before), configured_index: None,
+            messages: before["message"].as_array().unwrap().clone(), conversation: Some(before), configured_index: None, patch: None,
         }]), ..Default::default()
     });
     assert!(matches!(recreate, Err(StoreError::Validation { message }) if message == "retired-record-id"));
@@ -2305,7 +2305,7 @@ fn another_conversation_edit_does_not_cancel_or_get_overwritten_by_generation() 
         expected_revision: store.revision().unwrap(),
         conversations: Some(vec![ConversationMutation::ReplaceRange {
             character_id: "char-b".into(), conversation_id: "conv-native-1".into(), start: 0, delete_count: 1,
-            messages: vec![other.clone()], conversation: None, configured_index: None,
+            messages: vec![other.clone()], conversation: None, configured_index: None, patch: None,
         }]), ..Default::default()
     }).unwrap();
     assert_eq!(store.generation_checkpoint(&owner, &checkpoint(1, "owned output")).unwrap().phase, Phase::Running);
@@ -2896,11 +2896,13 @@ fn reroll_projection_survives_a_lost_acknowledgement_and_preserves_independent_e
     let proof = with_lagging_journal(&mut store, &owner, |store|
         store.generation_finish_reroll(ticket, RerollAction::Commit, "page").unwrap());
     assert!(matches!(&proof, RerollDisposition::Projected(effect) if effect.revision == revision + 1));
+    assert_eq!(receipt_count(&store), receipts + 1);
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
+    // The start forgets the receipts of the two edits and keeps the ones the record names.
     for _ in 0..2 {
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof);
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts - 1));
     }
     assert_eq!(execution(&store, ticket).output_receipt.unwrap(), receipt);
     assert!(store.generation_active().unwrap().is_empty());
@@ -2964,7 +2966,7 @@ fn reroll_recovery_keeps_the_original_and_paid_reply_after_conflicting_edits() {
             store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                 conversations: Some(vec![ConversationMutation::ReplaceRange {
                     character_id: "character".into(), conversation_id: "conversation".into(), start: 2, delete_count: 1,
-                    messages: vec![output], conversation: None, configured_index: None,
+                    messages: vec![output], conversation: None, configured_index: None, patch: None,
                 }]),
                 unit_mutations: Some(vec![UnitMutation::Set {
                     key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value: recovery,
@@ -2977,10 +2979,12 @@ fn reroll_recovery_keeps_the_original_and_paid_reply_after_conflicting_edits() {
         let proof = with_lagging_journal(&mut store, &owner, |store|
             store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap());
         assert!(matches!(&proof, RerollDisposition::Retained(effect) if effect.revision == revision + 1), "{edit}: {proof:?}");
+        assert_eq!(receipt_count(&store), receipts + 1, "{edit}");
         drop(store);
         let mut store = PersistentStore::open(directory.path()).unwrap();
+        // The start forgets the receipt of the edit and keeps the ones the record names.
         assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof, "{edit}");
-        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1), "{edit}");
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts), "{edit}");
         assert!(!store.generation_reroll_pending(ticket).unwrap());
         let after = effects_conversation(&store);
         assert_eq!(after["message"], before["message"], "{edit}");
@@ -3197,9 +3201,9 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]"), &[]), "checkpoint-sequence");
     assert_eq!(commit(&mut store, first).unwrap(), committed);
     assert_eq!(store.generation_settle_owned(&owner, normal(2, "A!")).unwrap().phase, Phase::Completed);
+    assert_eq!(receipt_count(&store), before + 2);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
-    assert_eq!(receipt_count(&reopened), before + 2);
     let receipt = execution(&reopened, &owner.ticket).output_receipt.unwrap();
     assert_eq!((receipt.source_sequence, Some(receipt.receipt_revision)), (2, committed.committed_revision));
     let saved = effects_conversation(&reopened);
@@ -3674,7 +3678,7 @@ fn the_first_renderer_open_drops_only_an_attempt_that_can_no_longer_resolve() {
                 row["data"] = json!("edited after the interruption");
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
                     conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-                        start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+                        start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
             }
             "gone-history-ids" => {
                 store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
@@ -4000,7 +4004,7 @@ fn retry_claim_refuses_a_moved_fence_or_output_offer() {
                     expected_revision: store.revision().unwrap(),
                     conversations: Some(vec![ConversationMutation::ReplaceRange {
                         character_id: "character".into(), conversation_id: "conversation".into(), start: 0,
-                        delete_count: 1, messages: vec![message], conversation: None, configured_index: None,
+                        delete_count: 1, messages: vec![message], conversation: None, configured_index: None, patch: None,
                     }]), ..Default::default()
                 }).unwrap();
             }
@@ -4130,16 +4134,29 @@ fn tool_output_info() -> OutputInfo {
     OutputInfo { tool_calls: vec![call("first"), call("last")], ..partial_output("").info }
 }
 
+// The app sends variable edits as one keyed patch on the last range.
 fn metadata_patch(store: &PersistentStore, rows: Vec<(i64, Value)>, variables: Option<Value>) -> GenerationRequestPatch {
+    let mut ranges: Vec<_> = rows.into_iter().map(|(start, message)| (start, vec![message], None)).collect();
+    if let Some(variables) = variables {
+        let edits = match effects_conversation(store).get("scriptstate") {
+            Some(Value::Object(stored)) => {
+                let next = variables.as_object().unwrap();
+                json!({"set":[],"delete":[],"scriptstate":{
+                    "set":next.iter().filter(|(key, value)| stored.get(*key) != Some(*value)).collect::<Vec<_>>(),
+                    "delete":stored.keys().filter(|key| !next.contains_key(*key)).collect::<Vec<_>>()}})
+            }
+            None => json!({"set":[],"delete":[],"scriptstate":{"set":variables.as_object().unwrap().iter().collect::<Vec<_>>(),"delete":[]}}),
+            Some(_) => json!({"set":[["scriptstate",variables]],"delete":[]}),
+        };
+        if ranges.is_empty() { ranges.push((0, Vec::new(), None)); }
+        ranges.last_mut().unwrap().2 = Some(serde_json::from_value(edits).unwrap());
+    }
     GenerationRequestPatch {
         request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
-        character_id: "character".into(), conversation_id: "conversation".into(),
-        unit_mutations: variables.into_iter().map(|value| UnitMutation::Set {
-            key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value,
-        }).collect(),
-        conversations: rows.into_iter().map(|(start, message)| ConversationMutation::ReplaceRange {
+        character_id: "character".into(), conversation_id: "conversation".into(), unit_mutations: Vec::new(),
+        conversations: ranges.into_iter().map(|(start, messages, patch)| ConversationMutation::ReplaceRange {
             character_id: "character".into(), conversation_id: "conversation".into(), start,
-            delete_count: 1, messages: vec![message], conversation: None, configured_index: None,
+            delete_count: messages.len() as i64, messages, conversation: None, configured_index: None, patch,
         }).collect(),
     }
 }
@@ -4299,8 +4316,19 @@ fn request_patch_rejects_protected_writes_and_does_not_rebase_over_a_foreign_edi
     let mut row = original["message"][0].clone();
     row["__translation"] = json!("Translated");
     let valid = metadata_patch(&store, vec![(0, row.clone())], Some(json!({"$seen":true})));
+    let set_patch = |request: &mut GenerationRequestPatch, index: usize, value: Option<Value>| {
+        let ConversationMutation::ReplaceRange { patch, .. } = &mut request.conversations[index] else { unreachable!() };
+        *patch = value.map(|value| serde_json::from_value(value).unwrap());
+    };
     let mut overlap = valid.clone();
-    overlap.conversations.push(valid.conversations[0].clone());
+    overlap.conversations.insert(0, valid.conversations[0].clone());
+    set_patch(&mut overlap, 0, None);
+    let mut twice = metadata_patch(&store, vec![], Some(json!({"$seen":true})));
+    twice.conversations.push(twice.conversations[0].clone());
+    let mut field = valid.clone();
+    set_patch(&mut field, 0, Some(json!({"set":[["note","Rewritten"]],"delete":[],"scriptstate":{"set":[["$seen",true]],"delete":[]}})));
+    let mut removed = valid.clone();
+    set_patch(&mut removed, 0, Some(json!({"set":[],"delete":["scriptstate"]})));
     let mut foreign = valid.clone();
     foreign.unit_mutations = vec![UnitMutation::Set {
         key: UnitKey::new(&["conversation","character","conversation-1","scriptstate"]).unwrap(), value: json!({"$seen":true}),
@@ -4309,7 +4337,8 @@ fn request_patch_rejects_protected_writes_and_does_not_rebase_over_a_foreign_edi
     let mut data = row.clone();
     data["data"] = json!("Rewritten");
     let rewrite = metadata_patch(&store, vec![(0, data)], None);
-    for (case, invalid) in [("overlap", overlap), ("other chat", foreign), ("object variable", nested), ("message data", rewrite)] {
+    for (case, invalid) in [("overlap", overlap), ("two patches", twice), ("other field", field), ("removed variables", removed),
+        ("other chat", foreign), ("object variable", nested), ("message data", rewrite)] {
         let result = store.generation_request_patch(&owner, invalid);
         assert!(matches!(result, Err(StoreError::Validation { ref message }) if message == "native-generation:request-patch"), "{case}: {result:?}");
     }
@@ -5403,7 +5432,7 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             store.commit(&WorkingSetCommit { expected_revision: revision,
                 conversations: Some(vec![ConversationMutation::ReplaceRange {
                     character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                    start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None,
+                    start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None,
                 }]), ..Default::default() }).unwrap();
             assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after edit"), None).unwrap());
         } else if index == 4 {
@@ -5930,7 +5959,7 @@ fn an_unapplied_commit_whose_completion_failed_clears_its_attempt_at_the_next_re
             row["data"] = json!("edited on another connection");
             other.commit(&WorkingSetCommit { expected_revision: other.revision().unwrap(),
                 conversations: Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: moved.into(),
-                    start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+                    start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
         }).join().unwrap();
         match case {
             "effect" => {

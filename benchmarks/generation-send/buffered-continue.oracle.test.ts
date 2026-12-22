@@ -202,8 +202,9 @@ const outputModule = {
         listener('listenEdit("editOutput", function(id, value) return value .. " M" end)'),
         { type: 'output', comment: '', conditions: [], effect: [
             mark('M'),
+            { type: 'v2GetLastMessage', outputVar: 'shown', indent: 0 },
             { type: 'v2ModifyChat', index: '{{lastmessageid}}', indexType: 'value',
-                value: '{{lastmessage}} {{getvar::order}}', valueType: 'value', indent: 0 },
+                value: '{{getvar::shown}} {{getvar::order}}', valueType: 'value', indent: 0 },
         ] },
     ],
 }
@@ -438,8 +439,9 @@ async function captureStream(profile: Profile, automatic: boolean) {
         if (profile.output) {
             partialScriptstate = stopped.scriptstate
             expect(partialScriptstate, id).toEqual({ $order: 'seed' })
-            expect(scriptstate, id).toEqual({ $order: 'seedLCM' })
-            expect(stored.data, id).toBe(tail.data.trim() + across + river + '[' + visible + '] M seedLCM')
+            const shown = tail.data.trim() + across + river + '[' + visible + '] M'
+            expect(scriptstate, id).toEqual({ $order: 'seedLCM', $shown: shown })
+            expect(stored.data, id).toBe(shown + ' seedLCM')
         } else expect(stored.data, id).toBe(visible + river)
         // The punctuation test looks past whitespace, so the space before the incomplete word survives in speech.
         expect(spoken, id).toEqual([across + river + (id === 'gpt4o' ? ' ' : '')])

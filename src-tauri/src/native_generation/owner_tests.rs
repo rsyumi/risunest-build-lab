@@ -3798,7 +3798,7 @@ async fn buffered_anthropic_reserved_send_matches_the_typescript_request_oracle(
                 harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange {
                     character_id: "character".into(), conversation_id: "conversation".into(),
                     start: harness.messages().len() as i64, delete_count: 0, conversation: None, configured_index: None,
-                    messages: vec![json!({"role":"user","data":follow_up,"chatId":"follow-up"})],
+                    messages: vec![json!({"role":"user","data":follow_up,"chatId":"follow-up"})], patch: None,
                 }]), ..Default::default() });
                 harness.message_count = harness.messages().len();
             }
@@ -4289,6 +4289,9 @@ fn openai_retry_database(origin: &str) -> Value {
     database
 }
 
+// sendChat joins neighbouring system prompts before the request trigger edits the first message.
+const OPENAI_RETRY_SYSTEM: &str = "Synthetic main.\n\nSynthetic description.\n\nSynthetic persona.";
+
 fn install_request_trigger(harness: &mut Harness) {
     let triggers = json!([{"type":"request","comment":"","conditions":[],"effect":[
         {"type":"v2GetRequestState","index":"0","indexType":"value","outputVar":"initial","indent":0},
@@ -4378,8 +4381,7 @@ async fn openai_first_dispatch_picks_up_a_new_request_trigger_without_a_replacer
     let requests = server.requests();
     assert_eq!(requests.len(), 1);
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    let system = body["messages"][0]["content"].as_str().unwrap();
-    assert_eq!(system.lines().next().unwrap(), "Synthetic main. [request]");
+    assert_eq!(body["messages"][0]["content"], format!("{OPENAI_RETRY_SYSTEM} [request]"));
 }
 
 #[tokio::test]
@@ -4410,8 +4412,7 @@ async fn check_openai_retry_trigger(mode: super::inputs::SendMode, installed: bo
     assert_eq!(requests.len(), 3);
     for (index, request) in requests.iter().enumerate() {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        let system = body["messages"][0]["content"].as_str().unwrap();
-        assert_eq!(system.lines().next().unwrap(), format!("Synthetic main.{}", " [request]".repeat(index + usize::from(installed))),
+        assert_eq!(body["messages"][0]["content"], format!("{OPENAI_RETRY_SYSTEM}{}", " [request]".repeat(index + usize::from(installed))),
             "{mode:?} installed={installed} attempt={index}");
     }
 }
@@ -4912,9 +4913,11 @@ async fn reroll_output_trigger_resends_once_then_continues_only_the_second_reply
             "root":{"autoContinueChat":true},"messages":prefix,
             "conversation":{"rerollRecovery":recovery,"scriptstate":{"$again":"1"}},
             "character":{"lowLevelAccess":true,"triggerscript":[{"type":"output","comment":"",
-                "conditions":[{"type":"var","var":"again","operator":"=","value":"1"}],"effect":[
-                    {"type":"v2SetVar","var":"again","operator":"=","valueType":"value","value":"0","indent":0},
-                    {"type":"v2SendAIprompt","indent":0}
+                "conditions":[],"effect":[
+                    {"type":"v2If","source":"again","condition":"=","target":"1","targetType":"value","indent":0},
+                    {"type":"v2SetVar","var":"again","operator":"=","valueType":"value","value":"0","indent":1},
+                    {"type":"v2SendAIprompt","indent":1},
+                    {"type":"v2EndIndent","indent":0}
                 ]}]}
         }));
         let mut parent = None;
@@ -4958,7 +4961,7 @@ async fn reroll_output_trigger_resends_once_then_continues_only_the_second_reply
             let inserted = json!({"role":"user","data":"Independent edit.","chatId":"inserted"});
             harness.commit(WorkingSetCommit { conversations: Some(vec![ConversationMutation::ReplaceRange {
                 character_id: "character".into(), conversation_id: "conversation".into(),
-                start: 1, delete_count: 0, messages: vec![inserted.clone()], conversation: None, configured_index: None,
+                start: 1, delete_count: 0, messages: vec![inserted.clone()], conversation: None, configured_index: None, patch: None,
             }]), ..Default::default() });
             let ticket = leaf.unwrap();
             let revision = harness.store.revision().unwrap();
@@ -5154,7 +5157,7 @@ async fn edit_foreign_target_message_change_ends_stale_and_unrelated_variable_ed
             let mut message = harness.messages()[0].clone();
             message["data"] = json!("Edited during the wait.");
             commit.conversations = Some(vec![ConversationMutation::ReplaceRange { character_id: "character".into(), conversation_id: "conversation".into(),
-                start: 0, delete_count: 1, messages: vec![message], conversation: None, configured_index: None }]);
+                start: 0, delete_count: 1, messages: vec![message], conversation: None, configured_index: None, patch: None }]);
         }
         harness.commit(commit);
         release.notify_one();
@@ -5374,7 +5377,7 @@ fn edit_first_message(store: &mut PersistentStore, data: &str) {
     message["data"] = json!(data);
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
         character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1, messages: vec![message],
-        conversation: None, configured_index: None }]), ..Default::default() }).unwrap();
+        conversation: None, configured_index: None, patch: None }]), ..Default::default() }).unwrap();
 }
 
 #[tokio::test]
@@ -6642,7 +6645,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                     let call = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
                     let HostExchange::Call { id: call_id, .. } = call else { panic!("{id}: expected {host}, got {call:?}"); };
                     assert_eq!(serde_json::to_value(&call).unwrap()["call"], host["call"], "{id}");
-                    assert_eq!(harness.conversation()["scriptstate"], observed["scriptstate"]["before"], "{id}: variables before host reply");
+                    assert_eq!(harness.conversation()["scriptstate"], host["scriptstate"], "{id}: variables while the page answers");
                     let answer = serde_json::from_value(json!({"id":call_id,"index":0,"last":true,
                         "text":json!({"ok":true,"value":host["value"]}).to_string()})).unwrap();
                     let next = port.exchange(consumer, true, Some(call_id), Some(answer), Duration::ZERO).await.unwrap();
@@ -6677,7 +6680,9 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
                 assert_eq!(after["note"], before["note"]);
                 assert_eq!(after["authorNotePreset"], before["authorNotePreset"]);
             }
-            let final_revision = revision + sequence as i64;
+            // Each page call stores the variables released before it. The first choice keeps its sequence through these commits.
+            let commits = observed["outputHosts"].as_array().map_or(sequence as i64, |hosts| hosts.len() as i64 + 1);
+            let final_revision = revision + commits;
             assert_eq!(harness.store.revision().unwrap(), final_revision, "{}", case.id);
             assert_eq!(execution.output.as_ref().unwrap().receipt_revision, final_revision, "{}", case.id);
             let mut reopened = PersistentStore::open(harness.directory.path()).unwrap();
@@ -6892,7 +6897,9 @@ async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
             assert_eq!(harness.evidence(&ticket).failure, expected, "{delivery:?} {triggers} {module:?}");
             assert!(harness.conversation()["scriptstate"].get("$tokens").is_none(), "{delivery:?} {triggers} {module:?}");
         }
-        assert_output_row(&harness, &ticket, &execution, "Paid reply.");
+        // The reply is stored before the module's Lua joins the output triggers, then again with their result.
+        let sequence = if module.is_some() && expected.is_some() { 2 } else { 1 };
+        assert_output_row_at(&harness, &ticket, &execution, "Paid reply.", sequence);
         let requests = server.requests();
         assert_eq!(requests.len(), 1, "{delivery:?} {selected:?} {triggers} {module:?}");
         assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["stream"], streaming, "{delivery:?}");

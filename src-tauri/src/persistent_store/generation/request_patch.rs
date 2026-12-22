@@ -1,6 +1,6 @@
 use super::{invalid, send_effect_unit_keys, Connection, ConversationMutation, ListenerUnit, ScriptDelta,
     StoreError, StoreResult, Target, UnitMutation, Value, WorkingSetCommit};
-use super::super::query;
+use super::super::{query, ConversationPatch};
 use risunest_sync_wire::payload_value;
 use rusqlite::params;
 use serde_json::Map;
@@ -47,6 +47,28 @@ fn variables(old: Option<&Value>, value: &Value, mut script: Option<&mut ScriptD
     }
     if count == 0 { return Err(rejected()); }
     Ok(graph_changed)
+}
+
+// The variables a conversation patch leaves. Any other field it names is refused.
+fn patched_variables(old: Option<&Value>, patch: &ConversationPatch) -> StoreResult<Value> {
+    if !patch.delete.is_empty() { return Err(rejected()); }
+    match (patch.set.as_slice(), &patch.scriptstate) {
+        ([(field, value)], None) if field == "scriptstate" => Ok(value.clone()),
+        ([], Some(edits)) => {
+            let mut map = match old {
+                None => Map::new(),
+                Some(Value::Object(map)) => map.clone(),
+                _ => return Err(rejected()),
+            };
+            let mut keys = BTreeSet::new();
+            if edits.set.len() + edits.delete.len() > MAX_TARGETS
+                || edits.set.iter().map(|(key, _)| key).chain(&edits.delete).any(|key| !keys.insert(key)) { return Err(rejected()); }
+            for key in &edits.delete { map.shift_remove(key); }
+            for (key, value) in &edits.set { map.insert(key.clone(), value.clone()); }
+            Ok(Value::Object(map))
+        }
+        _ => Err(rejected()),
+    }
 }
 
 fn plugin_field(name: &str) -> bool {
@@ -175,11 +197,16 @@ pub(super) fn validate(connection: &Connection, target: &Target, commit: &Workin
     let mut changed_tail = None;
     for (range, mutation) in commit.conversations.as_deref().unwrap_or_default().iter().enumerate() {
         let ConversationMutation::ReplaceRange { character_id, conversation_id, start, delete_count, messages,
-            conversation: None, configured_index: None } = mutation else { return Err(rejected()) };
+            conversation: None, configured_index: None, patch } = mutation else { return Err(rejected()) };
         if character_id != &target.character_id || conversation_id != &target.conversation_id
-            || *start < 0 || messages.is_empty() || *delete_count != messages.len() as i64
+            || *start < 0 || messages.is_empty() && patch.is_none() || *delete_count != messages.len() as i64
             || *start > total_messages - *delete_count || proposed.len() + messages.len() > MAX_TARGETS * 2 {
             return Err(rejected());
+        }
+        if let Some(patch) = patch {
+            let old = conversation.get("scriptstate");
+            graph_changed = variables(old, &patched_variables(old, patch)?, script.as_deref_mut())?;
+            if !written.insert(ListenerUnit::Variables) { return Err(rejected()); }
         }
         let count = proposed.len();
         query::visit_message_rows_reverse(connection, &target.library_identity, character_id, conversation_id, *start..*start + *delete_count,
