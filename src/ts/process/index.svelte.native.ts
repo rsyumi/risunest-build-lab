@@ -63,7 +63,6 @@ import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { applyGenerationErrorResponse, generationErrorResponseRows } from './generationErrorResponse'
 import { getGenerationOutputPhase } from './generationOutputPhase'
 import {
-    allowNativeGenerationMessageEdit,
     allowNativeGenerationNavigation,
     joinGenerationSignal,
     reserveGeneration,
@@ -877,10 +876,12 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if (background) lifecycle.onProgress = completed => background.progress(completed)
                 const outputTarget = lifecycle.generationTarget
                 let continuedIndex: number | undefined
+                // An imported history can repeat an ID, and the reply is the last row that carries it.
+                const readOutputRow = (messageId: string) => runtime.store.readConversationWindow(continuedIndex === undefined
+                    ? { ...outputTarget, anchorMessageId: messageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1 }
+                    : { ...outputTarget, startIndex: continuedIndex, limit: 1 })
                 const stillOwnsOutput = async (messageId: string, expectedText?: string) => {
-                    const output = await runtime.store.readConversationWindow(continuedIndex === undefined
-                        ? { ...outputTarget, anchorMessageId: messageId, before: 0, after: 0, limit: 1 }
-                        : { ...outputTarget, startIndex: continuedIndex, limit: 1 }).catch(() => null)
+                    const output = await readOutputRow(messageId).catch(() => null)
                     return output?.value.messages.some(row => row.chatId === messageId
                         && (expectedText === undefined || row.data === expectedText))
                 }
@@ -911,20 +912,21 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     await speak(speech, false, undefined, signal, current)
                     if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
                         const { characterId, conversationId } = outputTarget
-                        // The target can be offscreen and hold only a metadata shell after adoption.
-                        const adopted = await runtime.store.readConversation(characterId, conversationId).catch(error => {
+                        // The target can be offscreen and hold only a metadata shell after adoption. The event
+                        // projection pages the messages in itself, so loading them here would hold a second copy.
+                        const [metadata, output] = await Promise.all([
+                            runtime.store.readConversationMetadata(characterId, conversationId), readOutputRow(messageId),
+                        ]).catch(error => {
                             console.error(error)
-                            return null
+                            return [null, null]
                         })
-                        if (adopted && !signal?.aborted && current()) {
-                            const chat = adopted.value
-                            const messageIndex = continuedIndex ?? chat.message.findIndex(row => row.chatId === messageId)
+                        if (metadata && output?.value.messages[0]?.chatId === messageId && !signal?.aborted && current()) {
+                            const chat = { ...metadata.value.conversation, message: [] } as Chat
+                            attachHistoryWindow(chat, output.value.totalMessages)
                             const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
-                            if (messageIndex >= 0 && chat.message[messageIndex]?.chatId === messageId) {
-                                await runChatOutputListeners(
-                                    character, chat, messageIndex, signal, diagnostics, current,
-                                )
-                            }
+                            await runChatOutputListeners(
+                                character, chat, output.value.startIndex, signal, diagnostics, current,
+                            )
                         }
                         runtime.assertPersistentMutationAllowed(authorityEpoch)
                     }
@@ -1009,7 +1011,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         if (signal?.aborted) stopReroll()
                         else signal?.addEventListener('abort', stopReroll, { once: true })
                     },
-                    onPrepared: lifecycle.reroll ? undefined : (ticket, status) => {
+                    onPrepared: lifecycle.reroll ? undefined : status => {
                         if (arg.continue) {
                             if (status.dispatch !== 'none') {
                                 noteGenerationMessage(lifecycle.generationTarget, status.messageId)
@@ -1017,12 +1019,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             }
                             return undefined
                         }
-                        const releaseNavigation = allowNativeGenerationNavigation(reservation)
-                        const releaseMessageEdit = allowNativeGenerationMessageEdit(reservation, {
-                            runtime, ticket, status, target: lifecycle.generationTarget!, authorityEpoch,
-                            signal: generationSignal?.signal,
-                        })
-                        return { releaseMessageEdit, releaseNavigation }
+                        return allowNativeGenerationNavigation(reservation)
                     },
                     ollamaSdk: requestModel === 'ollama-hosted' || (requestModel === 'ollama-cloud'
                         && cloudFormat !== LLMFormat.OpenAICompatible && cloudFormat !== LLMFormat.OpenAIResponseAPI
@@ -1049,7 +1046,11 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 releaseGeneration?.()
                 releaseGeneration = null
                 settled = true
-                await drainDeferredLwwReceives(authorityEpoch)
+                // The reply is already stored. A refused drain leaves the rows for the next one and must not fail the send.
+                await drainDeferredLwwReceives(authorityEpoch).catch(error => {
+                    if (!isAuthorityCurrent()) throw error
+                    console.error(error)
+                })
                 lifecycle.responseCompleted = result.completed
                 if ('error' in result) {
                     lifecycle.diagnosticOutcome = 'failed'

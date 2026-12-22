@@ -230,22 +230,22 @@ function patchField(live: object, baseline: object, remote: object, field: strin
     writeField(before, remote, field)
 }
 
-/** A tool can finish after a page edit cancelled the send. Keep local changes by call ID. */
-function patchGenerationTools(live: Chat, before: Chat, stored: Pick<Chat, 'toolCalls'>): void {
-    const current = live.toolCalls ?? {}
-    if (!stored.toolCalls || typeof current !== 'object' || Array.isArray(current)) {
-        patchField(live, before, stored, 'toolCalls')
+/** A send and the page both add tool calls and chat variables. Keep local changes by call ID or variable name. */
+function patchGenerationMap(live: Chat, before: Chat, stored: Pick<Chat, 'toolCalls' | 'scriptstate'>, field: 'toolCalls' | 'scriptstate'): void {
+    const current = live[field] ?? {}
+    if (!stored[field] || typeof current !== 'object' || Array.isArray(current)) {
+        patchField(live, before, stored, field)
         return
     }
-    const previous = before.toolCalls ?? {}
-    const merged = canonicalClone(stored.toolCalls)
+    const previous = before[field] ?? {}
+    const merged: Record<string, unknown> = canonicalClone(stored[field])
     for (const id of new Set([...Object.keys(previous), ...Object.keys(current)])) {
         const local = Object.hasOwn(current, id) ? current[id] : undefined
         const saved = Object.hasOwn(previous, id) ? previous[id] : undefined
         if (!canonicalValuesEqual(local, saved)) writeField(merged, current, id)
     }
-    if (live.toolCalls || Object.keys(merged).length) live.toolCalls = merged
-    writeField(before, stored, 'toolCalls')
+    if (live[field] || Object.keys(merged).length) Object.assign(live, { [field]: merged })
+    writeField(before, stored, field)
 }
 
 const ROOT_RECORD_EXISTENCE = ['modules', 'loadouts', 'customModels']
@@ -520,11 +520,11 @@ export async function applyLwwWorkingSetUnits(
             } else {
                 const remote = metadata.get(pair(id, field))
                 if (!remote) continue
-                if (metadataField === 'toolCalls' && (
+                if ((metadataField === 'toolCalls' || metadataField === 'scriptstate') && (
                     generation?.characterId === id && generation.conversationId === field
                     || heldGenerations?.targets.some(target => target.characterId === id && target.conversationId === field)
                 )) {
-                    patchGenerationTools(live, before, remote.value.conversation)
+                    patchGenerationMap(live, before, remote.value.conversation, metadataField)
                 } else patchField(live, before, remote.value.conversation, metadataField)
             }
         } else if (kind === 'preset') {

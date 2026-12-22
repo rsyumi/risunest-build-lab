@@ -267,14 +267,17 @@ export function createSelectedConversationOperations(
                 throw new SelectedConversationPromotionStaleError()
             }
             const editor = intent.windowedEditor
-            const controller = editor ? await editor.controller :
-                await dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
+            const capture = () => dependencies.captureWindowedMessageMutation?.(selection, intent.absoluteIndex, intent.messageEvidence)
+            const opened = await editor?.controller
+            // A reply stored since the editor opened replaces the window it was opened in. The evidence still has to match.
+            const owned = !!opened?.isCurrent()
+            const controller = owned ? opened : !editor || opened ? await capture() : null
             if (controller) {
                 const current = dependencies.captureCurrent()
-                if (!current || !controller.isCurrent()) { if (!editor) controller.release(); return null }
+                if (!current || !controller.isCurrent()) { if (!owned) controller.release(); return null }
                 const row = controller.editorRow?.() ?? { absoluteIndex: intent.absoluteIndex, message: controller.chat.message[0] }
                 return { target: { ...current, kind: 'windowed' as const, session: null, locator: null,
-                    ...row, controller }, release: () => { if (!editor) controller.release() } }
+                    ...row, controller }, release: () => { if (!owned) controller.release() } }
             }
             if (editor && editor.location() !== intent.absoluteIndex) return null
             const acquired = await acquireCompleteMessageTarget(
