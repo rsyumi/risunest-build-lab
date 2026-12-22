@@ -109,8 +109,6 @@ pub(crate) struct Recovery {
     pub state: OperationState,
     pub source: Option<Source>,
     pub finished: bool,
-    /// Its records cannot be read. Only a release can follow.
-    pub damaged: bool,
 }
 /// The transport checks these keys outside the store transactions. The committing
 /// step must still select exactly the rows that were offered for that check.
@@ -138,25 +136,6 @@ pub(crate) struct StepFence {
 pub(crate) enum AdvanceResult {
     Advanced { state: OperationState, fence: StepFence },
     Stale { state: OperationState, fence: StepFence },
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReleaseRequest { pub capability: Capability, pub expected_progress_token: String }
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "status", rename_all = "kebab-case")]
-pub(crate) enum ReleaseResult {
-    Advanced { state: OperationState, fence: StepFence },
-    Stale { state: OperationState, fence: StepFence },
-    /// The history could be neither read nor sealed, and nothing leads to it any more.
-    Abandoned,
-}
-impl From<AdvanceResult> for ReleaseResult {
-    fn from(result: AdvanceResult) -> Self {
-        match result {
-            AdvanceResult::Advanced { state, fence } => Self::Advanced { state, fence },
-            AdvanceResult::Stale { state, fence } => Self::Stale { state, fence },
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -355,16 +334,6 @@ impl Coordinator {
         let proof = self.cleanup.iter().position(|proof| proof.capability == *cap && proof.library_done && proof.device_done)
             .ok_or_else(|| invalid("native-receive-cleanup-incomplete"))?;
         self.cleanup.remove(proof);
-        self.vacate(cap)
-    }
-    /// Leaves a history whose records cannot be used. They stay where they are.
-    fn abandon(&mut self, cap: &Capability) -> StoreResult<()> {
-        self.require(cap)?;
-        if self.active_producer.as_ref() == Some(cap) { self.active_producer = None; }
-        self.cleanup.retain(|proof| proof.capability != *cap);
-        self.vacate(cap)
-    }
-    fn vacate(&mut self, cap: &Capability) -> StoreResult<()> {
         *self.slot_mut(cap.mode) = None;
         self.closed.push(ClosedRange { first: cap.sequence.0, last: cap.sequence.0 });
         self.closed.sort_by_key(|range| range.first);
@@ -661,14 +630,14 @@ fn encode(value: &impl Serialize) -> StoreResult<String> {
 }
 fn decode<T: DeserializeOwned>(raw: &str) -> StoreResult<T> {
     if raw.len() > MAX_RECORD_BYTES { return Err(invalid("native-receive-record-too-large")); }
-    let envelope: Envelope = serde_json::from_str(raw).map_err(|_| invalid("native-receive-record-integrity"))?;
+    let envelope: Envelope = serde_json::from_str(raw)?;
     if envelope.version != 1 || envelope.data.len() > MAX_DECODED_BYTES * 2 ||
         envelope.data.len() % 2 != 0 ||
         !envelope.data.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
         return Err(invalid("native-receive-record-integrity"));
     }
     let bytes = hex::decode(envelope.data).map_err(|_| invalid("native-receive-record-integrity"))?;
-    serde_json::from_slice(&bytes).map_err(|_| invalid("native-receive-record-integrity"))
+    Ok(serde_json::from_slice(&bytes)?)
 }
 fn read<T: DeserializeOwned>(db: &Connection, partition: Partition, key: &str) -> StoreResult<Option<T>> {
     let value: Option<(i64, Option<String>)> = db.query_row(&format!(
@@ -1395,13 +1364,6 @@ fn recovery_state(device: &Connection, library: &Connection, coordinator: &Coord
     operation_state(device, library, coordinator, cap)
 }
 
-/// Stands for a history without readable records, so everything it may have changed is unknown.
-fn damaged_state(library: &Connection, cap: &Capability) -> StoreResult<OperationState> {
-    Ok(OperationState { capability: cap.clone(), progress_token: digest(cap)?, phase: Phase::Cleanup,
-        revision: super::current_revision(library)?, outcome: None, foreign: Foreign::unknown(),
-        roots: None, device_plugins: None, device_revision: None })
-}
-
 fn require_retry_source(device: &Connection, request: &BeginRequest) -> StoreResult<()> {
     let cap = &request.candidate;
     let manifest = read_manifest(device, Partition::Device, cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
@@ -1437,50 +1399,23 @@ fn unowned_intent_custody(device: &Connection, library: &Connection) -> StoreRes
         return Ok(());
     };
     for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-        history_custody(device, library, &coordinator, cap)?;
+        if let Some(proof) = coordinator.cleanup.iter().find(|proof| &proof.capability == cap) {
+            for (db, partition, root, done) in [(library, Partition::Library, &proof.roots.library, proof.library_done),
+                (device, Partition::Device, &proof.roots.device, proof.device_done)] {
+                if let Some(manifest) = read_manifest(db, partition, cap)? {
+                    if done || manifest.phase != Phase::Settled || manifest.root() != *root || manifest.delivered.as_ref() != Some(&proof.roots) {
+                        return Err(invalid("native-receive-cleanup-integrity"));
+                    }
+                } else if done && operation_namespace_exists(db, partition, cap)? {
+                    return Err(invalid("native-receive-cleanup-integrity"));
+                }
+            }
+        } else {
+            operation_state(device, library, &coordinator, cap)?;
+        }
     }
     if coordinator.active_producer.is_some() { return Err(StoreError::CommitBusy); }
     Ok(())
-}
-fn history_custody(device: &Connection, library: &Connection, coordinator: &Coordinator, cap: &Capability) -> StoreResult<()> {
-    let Some(proof) = coordinator.cleanup.iter().find(|proof| &proof.capability == cap) else {
-        return operation_state(device, library, coordinator, cap).map(|_| ());
-    };
-    for (db, partition, root, done) in [(library, Partition::Library, &proof.roots.library, proof.library_done),
-        (device, Partition::Device, &proof.roots.device, proof.device_done)] {
-        if let Some(manifest) = read_manifest(db, partition, cap)? {
-            if done || manifest.phase != Phase::Settled || manifest.root() != *root || manifest.delivered.as_ref() != Some(&proof.roots) {
-                return Err(invalid("native-receive-cleanup-integrity"));
-            }
-        } else if done && operation_namespace_exists(db, partition, cap)? {
-            return Err(invalid("native-receive-cleanup-integrity"));
-        }
-    }
-    Ok(())
-}
-/// Whether the records of a kept history are at fault, and not the database, the coordinator or the library.
-fn history_damaged(device: &Connection, library: &Connection, coordinator: &Coordinator, cap: &Capability) -> StoreResult<bool> {
-    coordinator.require(cap)?;
-    current_observation(device, library)?;
-    identity_digest(device, library)?;
-    match history_custody(device, library, coordinator, cap) {
-        Ok(()) => Ok(false),
-        Err(StoreError::Validation { message }) => {
-            crate::nlog!("warn", "a kept receive history cannot be read: {}", message);
-            Ok(true)
-        }
-        Err(error) => Err(error),
-    }
-}
-/// Whether a commit is refused only because a kept history is damaged. The page gives such a history up.
-pub(super) fn damaged_history_kept(device: &Connection, library: &Connection) -> StoreResult<bool> {
-    let device = Transaction::new_unchecked(device, TransactionBehavior::Deferred)?;
-    let library = Transaction::new_unchecked(library, TransactionBehavior::Deferred)?;
-    let Some(coordinator) = read_coordinator(&device)? else { return Ok(false) };
-    for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-        if history_damaged(&device, &library, &coordinator, cap)? { return Ok(true); }
-    }
-    Ok(false)
 }
 
 const INPUT_BUFFER_BYTES: usize = 64 * 1024;
@@ -1854,10 +1789,6 @@ impl PersistentStore {
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
         let mut slots = Vec::new();
         for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-            if history_damaged(&device, &library, &coordinator, cap)? {
-                slots.push(Recovery { state: damaged_state(&library, cap)?, source: None, finished: false, damaged: true });
-                continue;
-            }
             let state = recovery_state(&device, &library, &coordinator, cap)?;
             let mut source = None;
             let mut finished = false;
@@ -1876,7 +1807,7 @@ impl PersistentStore {
                     source = Some(if cap.mode == Mode::Stored { Source::Stored { header } } else { Source::Staged { header } });
                 }
             }
-            slots.push(Recovery { state, source, finished, damaged: false });
+            slots.push(Recovery { state, source, finished });
         }
         slots.sort_by_key(|slot| coordinator.active_producer.as_ref() != Some(&slot.state.capability));
         Ok(slots)
@@ -2070,7 +2001,6 @@ impl PersistentStore {
                 if operation_namespace_exists(&device, Partition::Device, cap)? || operation_namespace_exists(&library, Partition::Library, cap)? {
                     return Err(invalid("native-receive-admission-integrity"));
                 }
-                if cap.mode == Mode::Stored { drop_lost_pages(&device, &library, &origin)?; }
                 let observation = current_observation(&device, &library)?;
                 let foreign = baseline_gap(&device, &library, request.native_baseline.as_ref())?;
                 let manifest = empty_manifest(cap.clone(), origin, observation, 0, None, foreign);
@@ -2111,21 +2041,8 @@ struct PreparedRow {
     witness: RowWitness,
     key: UnitKey,
     stamp: risunest_sync_wire::stamp::Stamp,
-    /// How many of the rows behind this one belong to the record that it creates.
-    following: usize,
 }
 struct PreparedRows { rows: Vec<PreparedRow>, exhausted: bool }
-/// The transport log hands out the next server page only after the last one is settled, so an older page that was
-/// never applied is lost. The server sends its changes again, without the rows of what was deleted since.
-fn drop_lost_pages(device: &Connection, library: &Connection, origin: &Origin) -> StoreResult<()> {
-    let mut statement = device.prepare("SELECT request_id FROM lww_receive WHERE kind='server' AND applied=0 AND finished=0 AND authority=?1 AND rowid<>?2")?;
-    let lost = statement.query_map(params![origin.authority.0.to_string(), origin.source_rowid], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-    for request_id in lost {
-        for db in [library, device] { db.execute("DELETE FROM lww_receive_rows WHERE request_id=?1", [&request_id])?; }
-        device.execute("DELETE FROM lww_receive WHERE request_id=?1", [&request_id])?;
-    }
-    Ok(())
-}
 fn owns_row(origin: &Origin, row: &RowWitness) -> bool {
     origin.source_rowid.is_some() && origin.request_digest == row.request_digest && origin.request_bytes == row.request_bytes
 }
@@ -2187,46 +2104,6 @@ fn row_limits() -> (usize, usize) {
     #[cfg(not(test))]
     { (MAX_STEP_ROWS, MAX_DECODED_BYTES / 2) }
 }
-fn prepare_row(db: &Connection, rowid: i64) -> StoreResult<(PreparedRow, usize)> {
-    let key: UnitKey = bounded_cell(db, "lww_receive_rows", "key", rowid, MAX_UNIT_KEY_BYTES)?.try_into().map_err(lww::error)?;
-    let effect = Effect { key: key.as_str().into(), affected: true, plugin_storage_changed: false };
-    let cost = serde_json::to_vec(&effect)?.len().checked_add(serde_json::to_vec(key.as_str())?.len())
-        .ok_or_else(|| invalid("native-receive-step-too-large"))?;
-    if cost > MAX_DECODED_BYTES / 2 { return Err(invalid("native-receive-step-too-large")); }
-    // Released writers store canonical stamps; the input row itself remains one intrinsic unit.
-    let raw_stamp: String = db.query_row("SELECT stamp FROM lww_receive_rows WHERE rowid=?1", [rowid], |row| row.get(0))?;
-    let stamp: risunest_sync_wire::stamp::Stamp = serde_json::from_str(&raw_stamp)?;
-    stamp.validate().map_err(lww::error)?;
-    let witness = row_witness(db, rowid)?.ok_or_else(|| invalid("native-receive-row-missing"))?;
-    Ok((PreparedRow { witness, key, stamp, following: 0 }, cost))
-}
-/// The waiting rows of the record that `row` creates, owners first. A device that shows a record without them
-/// fills the gaps with defaults, which are newer than the rows and would replace them everywhere.
-fn new_record_rows(db: &Connection, frontier: i64, row: &PreparedRow) -> StoreResult<Vec<i64>> {
-    let p = row.key.components();
-    if p[0] != "exists" { return Ok(Vec::new()); }
-    let (status, deleted): (String, bool) = db.query_row("SELECT status,json_extract(value,'$.kind')='deleted' FROM lww_receive_rows WHERE rowid=?1",
-        [row.witness.rowid], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    if deleted || (status == "staged" && lww::read_unit(db, &row.key)?.is_some()) { return Ok(Vec::new()); }
-    let owners: Vec<Vec<&str>> = match (p[1].as_str(), &p[2..]) {
-        ("character", [id]) => vec![vec!["exists", "conversation", id], vec!["archive", id], vec!["character", id],
-            vec!["conversation", id], vec!["messages", id], vec!["order", "conversations", id]],
-        ("conversation", [character, id]) => vec![vec!["conversation", character, id], vec!["messages", character, id]],
-        (kind @ ("preset" | "persona"), [id]) => vec![vec![kind, id]],
-        _ => Vec::new(),
-    };
-    let mut rows = Vec::new();
-    let mut statement = db.prepare("SELECT rowid FROM lww_receive_rows WHERE rowid<=?1 AND status IN ('staged','held','deferred') AND key>=?2 AND key<?3 ORDER BY key,rowid")?;
-    for owner in owners {
-        // A key of this owner ends here or continues with a comma.
-        let key = serde_json::to_string(&owner)?;
-        let stem = &key[..key.len() - 1];
-        for rowid in statement.query_map(params![frontier, format!("{stem},"), format!("{stem}^")], |row| row.get(0))? { rows.push(rowid?); }
-    }
-    Ok(rows)
-}
-/// Rows of one step in key order. A row that creates a record brings the waiting rows of that record along,
-/// whatever the limits are, so the record never shows without them.
 fn prepare_rows(db: &Connection, manifest: &Manifest) -> StoreResult<PreparedRows> {
     let phase = match manifest.cursor.phase {
         ScanPhase::Archives | ScanPhase::ArchivesAfterParents => "json_extract(key,'$[0]')='archive'",
@@ -2239,29 +2116,26 @@ fn prepare_rows(db: &Connection, manifest: &Manifest) -> StoreResult<PreparedRow
     let mut cursor = statement.query(params![manifest.cursor.frontier, manifest.cursor.after_key, manifest.cursor.after_rowid,
         i64::try_from(limit + 1).map_err(|_| invalid("native-receive-step-too-large"))?])?;
     let (mut rows, mut bytes) = (Vec::new(), 0usize);
-    let mut brought = std::collections::BTreeSet::new();
-    let mut read = 0;
     while let Some(row) = cursor.next()? {
-        read += 1;
+        if rows.len() == limit { return Ok(PreparedRows { rows, exhausted: false }); }
         let rowid: i64 = row.get(0)?;
-        if brought.contains(&rowid) { continue; }
-        if rows.len() >= limit { return Ok(PreparedRows { rows, exhausted: false }); }
-        let (mut row, cost) = prepare_row(db, rowid)?;
+        let key: UnitKey = bounded_cell(db, "lww_receive_rows", "key", rowid, MAX_UNIT_KEY_BYTES)?.try_into().map_err(lww::error)?;
+        let effect = Effect { key: key.as_str().into(), affected: true, plugin_storage_changed: false };
+        let cost = serde_json::to_vec(&effect)?.len().checked_add(serde_json::to_vec(key.as_str())?.len())
+            .ok_or_else(|| invalid("native-receive-step-too-large"))?;
+        if cost > MAX_DECODED_BYTES / 2 { return Err(invalid("native-receive-step-too-large")); }
         if !rows.is_empty() && bytes.checked_add(cost).is_none_or(|total| total > byte_limit) {
             return Ok(PreparedRows { rows, exhausted: false });
         }
+        // Released writers store canonical stamps; the input row itself remains one intrinsic unit.
+        let raw_stamp: String = db.query_row("SELECT stamp FROM lww_receive_rows WHERE rowid=?1", [rowid], |row| row.get(0))?;
+        let stamp: risunest_sync_wire::stamp::Stamp = serde_json::from_str(&raw_stamp)?;
+        stamp.validate().map_err(lww::error)?;
+        let witness = row_witness(db, rowid)?.ok_or_else(|| invalid("native-receive-row-missing"))?;
+        rows.push(PreparedRow { witness, key, stamp });
         bytes += cost;
-        let record = new_record_rows(db, manifest.cursor.frontier, &row)?;
-        row.following = record.len();
-        rows.push(row);
-        for rowid in record {
-            let (row, cost) = prepare_row(db, rowid)?;
-            rows.push(row);
-            bytes = bytes.saturating_add(cost);
-            brought.insert(rowid);
-        }
     }
-    Ok(PreparedRows { rows, exhausted: read <= limit })
+    Ok(PreparedRows { rows, exhausted: true })
 }
 /// A peer write lock past the busy timeout is retryable contention, not a store failure.
 fn kernel_guard(db: &Connection) -> StoreResult<Transaction<'_>> {
@@ -2327,18 +2201,6 @@ impl std::io::Write for PageDigest {
 fn reserve_log(log: Option<&Connection>, mode: Mode) -> StoreResult<Option<Transaction<'_>>> {
     if mode != Mode::Stored { return Ok(None); }
     kernel_guard(log.ok_or_else(|| invalid("native-receive-stored-guard-required"))?).map(Some)
-}
-/// Ending and retiring a receive go on without a transport log that cannot be read, which stops only the sync.
-fn reserve_readable_log(log: Option<&Connection>, mode: Mode) -> StoreResult<Option<Transaction<'_>>> {
-    let Some(log) = log.filter(|_| mode == Mode::Stored) else { return Ok(None) };
-    match kernel_guard(log) {
-        Ok(guard) => Ok(Some(guard)),
-        Err(StoreError::CommitBusy) => Err(StoreError::CommitBusy),
-        Err(error) => {
-            crate::nlog!("warn", "the transport log of a receive cannot be read: {}", error);
-            Ok(None)
-        }
-    }
 }
 pub(super) fn reserve_staging_log<'a>(device: &Connection, header: &lww::Header, log: &'a Connection) -> StoreResult<Transaction<'a>> {
     let origin = source_origin(device, &Source::Stored { header: header.clone() }, false)?;
@@ -2900,68 +2762,6 @@ impl PersistentStore {
         }
         stored_step_custody(&device, &library, &state)
     }
-    /// One step that ends a producer which cannot go on, although its binding is still current. The rows it
-    /// stored stay, and its source stays neither applied nor finished, so a later receive takes the rest.
-    /// A history that can be neither read nor sealed holds back every commit for nothing, so it is given up.
-    pub(crate) fn release_native_receive(&self, log: Option<&Connection>, request: &ReleaseRequest) -> StoreResult<ReleaseResult> {
-        let cap = &request.capability;
-        let admission = self.acquire_intent_admission()?;
-        admission.require(self.device_store()?.connection())?;
-        let guards = || -> StoreResult<(Transaction<'_>, Transaction<'_>, Coordinator)> {
-            let device = kernel_guard(self.device_store()?.connection())?;
-            let library = kernel_guard(&self.connection)?;
-            let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-            Ok((device, library, coordinator))
-        };
-        let (device, library, coordinator) = guards()?;
-        if history_damaged(&device, &library, &coordinator, cap)? {
-            library.rollback()?;
-            device.rollback()?;
-        } else {
-            let active = coordinator.active_producer.as_ref() == Some(cap);
-            match self.seal_released(&admission, device, library, log, coordinator, request) {
-                Err(StoreError::Validation { message }) if active => {
-                    crate::nlog!("warn", "an open receive history cannot be sealed: {}", message);
-                }
-                result => return result.map(Into::into),
-            }
-        }
-        let (device, library, mut coordinator) = guards()?;
-        coordinator.abandon(cap)?;
-        write_coordinator(&device, &coordinator)?;
-        library.rollback()?;
-        admission.require_identity()?;
-        device.commit()?;
-        Ok(ReleaseResult::Abandoned)
-    }
-    fn seal_released(&self, admission: &lww::IntentAdmissionGuard, device: Transaction<'_>, library: Transaction<'_>,
-        log: Option<&Connection>, coordinator: Coordinator, request: &ReleaseRequest) -> StoreResult<AdvanceResult> {
-        let cap = &request.capability;
-        let log = reserve_readable_log(log, cap.mode)?;
-        let state = operation_state(&device, &library, &coordinator, cap)?;
-        if state.progress_token != request.expected_progress_token {
-            return Ok(AdvanceResult::Stale { state, fence: unknown_step() });
-        }
-        let kind = match settlement_kind(&device, &library, cap)? {
-            // Everything was received once the library half of the seal is durable.
-            Some(Settlement::CompleteSeal) => {
-                let mut lm = read_manifest(&library, Partition::Library, cap)?.ok_or_else(|| invalid("native-receive-library-manifest-missing"))?;
-                let proven = cap.mode != Mode::Stored || identity_digest(&device, &library)? != cap.identity_digest ||
-                    log.as_ref().is_some_and(|log| stored_page_matches(log, &lm.origin).unwrap_or(false));
-                if !proven {
-                    // Its page cannot be shown to be the received one any more, so the next step seals it as superseded.
-                    lm.phase = Phase::Finalizing;
-                    lm.outcome = None;
-                    write_manifest(&library, Partition::Library, &lm)?;
-                    return commit_advance(admission, library, device, &coordinator, cap, false);
-                }
-                Settlement::CompleteSeal
-            }
-            Some(Settlement::Terminal) => Settlement::Terminal,
-            _ => Settlement::Supersede,
-        };
-        settle_production(admission, device, library, log.as_ref(), coordinator, cap, kind)
-    }
     pub(crate) fn advance_local_native_receive(&self, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
         if request.capability.mode == Mode::Stored { return Err(invalid("native-receive-stored-guard-required")); }
         self.advance_native_receive(request, None, None)
@@ -3134,36 +2934,12 @@ impl PersistentStore {
             unknown_device: state.foreign.device || state.foreign.plugins };
         let mut revision = None;
         let mut checked = BTreeMap::new();
-        let (mut index, mut brought) = (0, 0);
-        while let Some(row) = prepared.rows.get(index) {
-            index += 1;
-            // Rows that came along with a new record do not move the scan.
-            let scanned = brought == 0;
-            if scanned { brought = row.following; } else { brought -= 1; }
+        for row in &prepared.rows {
             let (id, value, previous): (String, String, String) = tx.query_row("SELECT request_id,value,status FROM lww_receive_rows WHERE rowid=?1",
                 [row.witness.rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            let waiting = self.waiting_for_server(&device, tx, manifest, &row.witness, &id, &mut checked)?;
-            let mut incomplete = false;
-            if scanned && !waiting {
-                let (mut here, mut missing) = (BTreeMap::new(), Vec::new());
-                for part in &prepared.rows[index..index + row.following] {
-                    let id: String = tx.query_row("SELECT request_id FROM lww_receive_rows WHERE rowid=?1", [part.witness.rowid], |r| r.get(0))?;
-                    if self.waiting_for_server(&device, tx, manifest, &part.witness, &id, &mut checked)? { missing.push(part); continue; }
-                    let newest = here.entry(part.key.as_str()).or_insert(&part.stamp);
-                    if *newest < &part.stamp { *newest = &part.stamp; }
-                }
-                // A page that never comes again is replaced by a later one, whose newer rows need nothing of it.
-                incomplete = missing.iter().any(|part| here.get(part.key.as_str()).is_none_or(|newest| *newest < &part.stamp));
-            }
-            if waiting || incomplete {
-                // A record whose rows still wait for another receive is created when they can come along.
-                if incomplete { tx.execute("UPDATE lww_receive_rows SET status='held' WHERE rowid=?1 AND status='staged'", [row.witness.rowid])?; }
-                if scanned {
-                    index += row.following;
-                    brought = 0;
-                    manifest.cursor.after_key = Some(row.key.as_str().into());
-                    manifest.cursor.after_rowid = row.witness.rowid;
-                }
+            if self.waiting_for_server(&device, tx, manifest, &row.witness, &id, &mut checked)? {
+                manifest.cursor.after_key = Some(row.key.as_str().into());
+                manifest.cursor.after_rowid = row.witness.rowid;
                 continue;
             }
             let change = lww::Change { key: row.key.clone(), stamp: row.stamp.clone(), value: serde_json::from_str(&value)? };
@@ -3181,8 +2957,6 @@ impl PersistentStore {
                     let restore = matches!(change.value, risunest_sync_wire::unit::UnitValue::Deleted);
                     let adopted = !restore && plan.update_unit && lww::archive_preceded_character(&library, &change)?;
                     if (restore && residency == Residency::Archived) || (!restore && residency == Residency::Active && !adopted) {
-                        // The scan of the archives parks it once the record is there.
-                        if !scanned { continue; }
                         manifest.ticket = Some(TransitionTicket { capability: cap.clone(), source: row.witness.clone(), archive_key: change.key.as_str().into(),
                             restore, decision: if plan.update_unit { TransitionDecision::ApplyRemote } else { TransitionDecision::Identical },
                             expected_residency: residency, expected_revision: revision.unwrap_or(super::current_revision(&library)?),
@@ -3210,10 +2984,8 @@ impl PersistentStore {
                 }
             }
             if status != previous { tx.execute("UPDATE lww_receive_rows SET status=?2 WHERE rowid=?1", params![row.witness.rowid, status])?; }
-            if scanned {
-                manifest.cursor.after_key = Some(change.key.as_str().into());
-                manifest.cursor.after_rowid = row.witness.rowid;
-            }
+            manifest.cursor.after_key = Some(change.key.as_str().into());
+            manifest.cursor.after_rowid = row.witness.rowid;
         }
         if manifest.ticket.is_none() && prepared.exhausted { advance_phase(&mut manifest.cursor); }
         if let Some(revision) = revision {
@@ -3223,20 +2995,7 @@ impl PersistentStore {
                 super::commit::set_active(tx, revision, &generation)?;
             } else { super::device_store::finish_mutation_remote(tx)?; }
         }
-        // A new record can have more effects than one page takes.
-        let mut rest = effects.as_slice();
-        while !rest.is_empty() {
-            let mut bytes = 0;
-            let mut count = 0;
-            for effect in rest.iter().take(MAX_PAGE_KEYS) {
-                bytes += serde_json::to_vec(effect)?.len();
-                if count > 0 && bytes > MAX_DECODED_BYTES / 2 { break; }
-                count += 1;
-            }
-            let (page, next) = rest.split_at(count);
-            append_effects(tx, partition, manifest, page)?;
-            rest = next;
-        }
+        append_effects(tx, partition, manifest, &effects)?;
         manifest.observation = current_observation(&device, &library)?;
         write_manifest(tx, partition, manifest)?;
         // The committed state is read inside the guards, so a peer lock after commit cannot drop this step's keys.
@@ -3490,7 +3249,7 @@ impl PersistentStore {
         admission.require(self.device_store()?.connection())?;
         let device = kernel_guard(self.device_store()?.connection())?;
         let library = kernel_guard(&self.connection)?;
-        let log = reserve_readable_log(log, cap.mode)?;
+        let log = reserve_log(log, cap.mode)?;
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
         coordinator.require(cap)?;
         if let Some(proof) = coordinator.cleanup.iter().find(|proof| proof.capability == *cap) {
@@ -3506,13 +3265,9 @@ impl PersistentStore {
         if ![&lm, &dm].iter().all(|manifest| history_validated(manifest, &[ValidationPurpose::Seal, ValidationPurpose::Cleanup])) {
             return Err(invalid("native-receive-validation-incomplete"));
         }
-        // Only a processed history is evidence for the page it came from: its exact owner finishes and
-        // acknowledges that page. A superseded one never settles its source, which starts again without it.
-        let evidence = [&lm, &dm].iter().any(|manifest| manifest.outcome != Some(Outcome::Superseded));
         let current_identity = identity_digest(&device, &library)? == cap.identity_digest;
-        // A log that cannot be read may still hold the page.
-        let retained = || cap.mode == Mode::Stored && log.as_ref().is_none_or(|log| stored_page_matches(log, &dm.origin).unwrap_or(true));
-        if evidence && ((current_identity && retained()) || !retirement_proven(&device, &library, cap, &dm)?) {
+        if (current_identity && log.as_ref().map(|log| stored_page_matches(log, &dm.origin)).transpose()?.unwrap_or(false)) ||
+            !retirement_proven(&device, &library, cap, &dm)? {
             return Ok(RetireResult::Pending);
         }
         settle_manifests(&library, &device, &mut lm, &mut dm, &roots, Phase::Settled)?;
@@ -3536,24 +3291,12 @@ impl PersistentStore {
                     return Err(invalid("native-receive-settlement-required"));
                 }
                 // Deletion is authorized only after both partitions revalidate their complete history.
-                let validated = validate_history_step(&library, Partition::Library, &mut lm, ValidationPurpose::Cleanup)
-                    .and_then(|library_done| Ok(library_done && validate_history_step(&device, Partition::Device, &mut dm, ValidationPurpose::Cleanup)?));
-                let left = match validated {
-                    Ok(complete) => {
-                        if complete { begin_cleanup(&device, &library, &mut coordinator, cap, &roots)?; }
-                        false
-                    }
-                    // Both halves are settled, so nothing needs its damaged records any more.
-                    Err(StoreError::Validation { message }) => {
-                        crate::nlog!("warn", "a finished receive history cannot be cleaned up: {}", message);
-                        coordinator.abandon(cap)?;
-                        write_coordinator(&device, &coordinator)?;
-                        true
-                    }
-                    Err(error) => return Err(error),
-                };
+                if validate_history_step(&library, Partition::Library, &mut lm, ValidationPurpose::Cleanup)? &&
+                    validate_history_step(&device, Partition::Device, &mut dm, ValidationPurpose::Cleanup)? {
+                    begin_cleanup(&device, &library, &mut coordinator, cap, &roots)?;
+                }
                 commit_pair(&admission, library, device, false)?;
-                return Ok(left);
+                return Ok(false);
             }
         }
         cleanup_step_holding(&admission, self.device_store()?.connection(), &self.connection, cap, row_limits().0)
@@ -4579,82 +4322,6 @@ mod tests {
     }
 
     #[test]
-    fn a_released_producer_admits_commits_and_its_source_is_received_again() {
-        for start in ["producing", "admitting", "finalizing", "sealed-library", "stored"] {
-            let directory = tempfile::tempdir().unwrap();
-            let logs = tempfile::tempdir().unwrap();
-            let log = stored_log(&logs.path().join("synthetic-operation-log.sqlite"));
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            let page = [("language", 0), ("additionalPrompt", 2)].map(|(field, index)| lww::Change { key: UnitKey::new(&["root", field]).unwrap(), ..input_change(index) });
-            let staged = baseline_input(&mut store, &[&page[..], &[input_change(1)]].concat(), format!("synthetic-release-{start}"));
-            let header = staged_header(&staged);
-            let source = if start == "stored" {
-                let body: String = store.device_store().unwrap().connection().query_row("SELECT body FROM lww_receive WHERE request_id=?1",
-                    [&header.request_id], |row| row.get(0)).unwrap();
-                put_stored_page(&log, &serde_json::from_str(&body).unwrap());
-                Source::Stored { header: header.clone() }
-            } else { staged.source.clone() };
-            let begin = |store: &mut PersistentStore| {
-                let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source: source.clone(), native_baseline: None };
-                let cap = request.candidate.clone();
-                (cap, if start == "stored" { store.begin_stored_native_receive(&log, &request) } else { store.begin_local_native_receive(&request) })
-            };
-            let step = |store: &PersistentStore, cap: &Capability| if start == "stored" { stored_step(store, &log, cap) } else { local_step(store, cap) };
-            let edit = |store: &mut PersistentStore| {
-                let mutations = vec![super::super::RootMutation::Set { key: "username".into(), value: serde_json::json!("Typed after the release") }];
-                store.commit(&super::super::WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(mutations), ..Default::default() })
-            };
-            let release = |store: &PersistentStore, cap: &Capability| {
-                let token = store.read_native_receive_state(cap).unwrap().progress_token;
-                store.release_native_receive(Some(&log), &ReleaseRequest { capability: cap.clone(), expected_progress_token: token })
-            };
-            if start == "admitting" { INTERRUPT_ADMISSION.with(|flag| flag.set(1)); }
-            let (cap, begun) = begin(&mut store);
-            if start == "admitting" { refused(begun, "synthetic-admission-interruption"); } else { input_state(begun.unwrap()); }
-            let reached = |store: &PersistentStore| match start {
-                "admitting" => true,
-                "finalizing" | "sealed-library" => phases(store, &cap) == (Phase::Finalizing, Phase::Finalizing),
-                _ => manifests(store, &cap).0.effect_pages > 0,
-            };
-            for _ in 0..1000 { if reached(&store) { break; } step(&store, &cap).unwrap(); }
-            assert!(reached(&store));
-            if start == "sealed-library" {
-                kernel_test::hook(7, || {});
-                first_failure(&store, &cap);
-                assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Finalizing));
-            }
-            assert!(matches!(edit(&mut store), Err(StoreError::CommitBusy)));
-            let old = ReleaseRequest { capability: cap.clone(), expected_progress_token: "0".repeat(64) };
-            assert!(matches!(store.release_native_receive(Some(&log), &old).unwrap(), ReleaseResult::Stale { .. }));
-            for _ in 0..1000 { if sealed(&store, &cap) { break; } release(&store, &cap).unwrap(); }
-            let state = store.read_native_receive_state(&cap).unwrap();
-            // A receive whose library half was sealed has received everything.
-            let processed = start == "sealed-library";
-            assert_eq!(state.outcome, Some(if processed { Outcome::Processed } else { Outcome::Superseded }), "{start}");
-            assert_eq!(source_flags(&store, &header.request_id), (processed, false));
-            assert_eq!(active_producer(&store), None);
-            edit(&mut store).unwrap();
-            if processed { continue; }
-            let roots = state.roots.unwrap();
-            let delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection: settle_evidence(&mut store) };
-            store.acknowledge_native_receive_delivery(&delivery).unwrap();
-            assert!(store.lww_finish_receive(&header).is_err(), "nothing finishes a page that was not applied");
-            assert!(matches!(store.retire_native_receive(Some(&log), &RetireRequest { capability: cap.clone(), roots }).unwrap(), RetireResult::Retired));
-            for _ in 0..1000 { if store.cleanup_native_receive(&cap).unwrap() { break; } }
-            assert!(store.recover_native_receive().unwrap().is_empty());
-            assert!(store.lww_finish_receive(&header).is_err(), "the cleaned history does not finish it either");
-            let (again, begun) = begin(&mut store);
-            input_state(begun.unwrap());
-            for _ in 0..1000 { if sealed(&store, &again) { break; } step(&store, &again).unwrap(); }
-            assert_eq!(store.read_native_receive_state(&again).unwrap().outcome, Some(Outcome::Processed));
-            assert_eq!(source_flags(&store, &header.request_id), (true, false));
-            let root = store.read_root(None).unwrap().value;
-            assert_eq!((&root["language"], &root["additionalPrompt"]), (&serde_json::json!("value-0"), &serde_json::json!("value-2")));
-            assert_eq!(root["username"], "Typed after the release");
-        }
-    }
-
-    #[test]
     fn final_dispositions_resume_across_reopen_and_deferred_wins_per_key() {
         for superseded in [false, true] {
         use risunest_sync_wire::{stamp::Stamp, unit::UnitValue};
@@ -5041,6 +4708,7 @@ mod tests {
         let delivery = DeliveryRequest { capability: cap.clone(), roots, projection: settle_evidence(&mut store) };
         assert_eq!(store.acknowledge_native_receive_delivery(&delivery).unwrap().phase, Phase::Delivered);
         refused(store.settle_native_receive_transport(&log, &header), "native-receive-finish-required");
+        refused(store.retire_native_receive(None, &retire), "native-receive-stored-guard-required");
         if obsolete {
             store.device_store().unwrap().connection().execute("UPDATE lww_clock SET binding_authority='1'", []).unwrap();
             assert!(store.lww_finish_receive(&header).is_err());
@@ -5061,9 +4729,7 @@ mod tests {
         assert!(recovered[0].finished);
         store.require_native_receive_transport(&log, &header, Some(&cap)).unwrap();
         // Local retirement leaves history whose transport page is still pending to the acknowledgment.
-        for log in [Some(&log), None] {
-            assert!(matches!(store.retire_native_receive(log, &retire).unwrap(), RetireResult::Pending));
-        }
+        assert!(matches!(store.retire_native_receive(Some(&log), &retire).unwrap(), RetireResult::Pending));
         store.settle_native_receive_transport(&log, &lww::Header { request_id: "synthetic-unrelated".into(), ..header.clone() }).unwrap();
         assert_eq!(phases(&store, &cap), (Phase::Delivered, Phase::Delivered));
         kernel_test::hook(7, || {});

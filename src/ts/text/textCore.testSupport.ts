@@ -23,7 +23,18 @@ export async function answerTextCommand(
     const chat = { ...clone(live.chats.find(({ id }) => id === conversationId)!), ...unsaved.conversation, message: [] as Message[] } as Chat
     const owner = { ...clone({ ...live, chats: [] }), ...unsaved.character, chats: [chat], chatPage: 0 } as character
     db.characters = [owner]
-    const lease = await store.acquireRevision(revision ?? await readCurrentRevision(store))
+    const acquire = async () => {
+        for (;;) {
+            try {
+                return await store.acquireRevision(revision ?? await readCurrentRevision(store))
+            } catch (error) {
+                if ((error as Error).name !== 'RevisionConflictError') throw error
+                // The core reads the revision it finds. A request that names one gets the core's own answer.
+                if (revision != null) throw { code: 'stale' }
+            }
+        }
+    }
+    const lease = await acquire()
     try {
         const total = (await lease.readConversationMetadata(characterId, conversationId))!.value.totalMessages
         for (let start = 0; start < total; start = chat.message.length) {

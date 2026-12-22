@@ -214,7 +214,17 @@ fn stage_is_single_use_and_routes_each_reply_to_the_pending_dependency() {
         for _ in 0..position { let Step::NeedsHost(request) = step else { panic!() }; step = routed.resume(reply(&request), &b).unwrap(); }
         let Step::NeedsHost(request) = step else { panic!() };
         let expected = match kind(&request) { "token" => "probe-token-reply", "summary" => "probe-summary-reply", _ => "probe-retrieval-reply" };
-        assert!(matches!(routed.resume(wrong, &b), Err(StageError::Invalid(name)) if name == expected));
+        match routed.resume(wrong, &b) {
+            // The summary received before the search is stored with the error.
+            Ok(Step::Done(output)) => {
+                assert_eq!((output.error.as_ref().and_then(Text::as_unicode), expected), (Some("[HypaV2] probe-retrieval-reply"), "probe-retrieval-reply"));
+                let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!() };
+                assert!(json::stringify(value, &b).unwrap().unwrap().as_unicode().unwrap().contains("\"text\":\"S\""));
+                assert_eq!((output.chats.len(), output.chats[0].content.as_unicode()), (6, Some("first")));
+            }
+            Err(StageError::Invalid(name)) => assert!(name == expected && position < 3),
+            _ => panic!("{expected}"),
+        }
         assert!(matches!(routed.resume(reply(&request), &b), Err(StageError::Invalid(name)) if name == "hypa-v2-not-suspended"));
     }
     // A host failure is terminal at the dependency that observed it.
@@ -256,24 +266,44 @@ fn cancellation_while_pending_or_at_return_reaches_no_dependency_and_publishes_n
 }
 
 #[test]
-fn unsupported_stored_records_decline_before_any_dependency_call() {
+fn unreadable_stored_records_end_the_run_before_any_dependency_call() {
     let b = budget();
     let main = |id: Value, b: &Budget| object(vec![("id", id), ("text", Value::Text(text("m", b))), ("chatMemos", array(Vec::new(), b))], b);
+    let record = |mains: Vec<Value>, details: Vec<Value>| object(vec![("mainChunks", array(mains, &b)), ("chunks", array(details, &b))], &b);
     let cases = [
-        (Value::Number(1.0), "hypaV2Data"),
-        (object(vec![("mainChunks", array(Vec::new(), &b))], &b), "hypaV2Data"),
-        (object(vec![("mainChunks", Value::Null), ("chunks", array(Vec::new(), &b))], &b), "hypaV2Data"),
-        (object(vec![("mainChunks", array(vec![main(Value::Text(text("1", &b)), &b)], &b)), ("chunks", array(Vec::new(), &b))], &b), "hypaV2Data.mainChunks"),
-        (object(vec![("mainChunks", array(vec![Value::Null], &b)), ("chunks", array(Vec::new(), &b))], &b), "hypaV2Data.mainChunks"),
-        (object(vec![("mainChunks", array(vec![object(vec![("id", Value::Number(1.0))], &b)], &b)), ("chunks", array(Vec::new(), &b))], &b), "hypaV2Data.mainChunks"),
-        (object(vec![("mainChunks", array(Vec::new(), &b)), ("chunks", array(vec![Value::Null], &b))], &b), "hypaV2Data.chunks"),
-        (object(vec![("mainChunks", array(Vec::new(), &b)), ("chunks", array(vec![object(vec![("text", Value::Number(1.0))], &b)], &b))], &b), "hypaV2Data.chunks"),
+        Value::Number(1.0),
+        object(vec![("mainChunks", array(Vec::new(), &b))], &b),
+        object(vec![("mainChunks", Value::Null), ("chunks", array(Vec::new(), &b))], &b),
+        record(vec![main(Value::Text(text("1", &b)), &b)], Vec::new()),
+        record(vec![Value::Null], Vec::new()),
+        record(Vec::new(), vec![Value::Null]),
     ];
-    for (stored, field) in cases {
+    for (index, stored) in cases.into_iter().enumerate() {
         let log: Log = Arc::default();
-        let mut declined = stage(Some(stored), true, &log);
-        assert!(matches!(declined.run(history(&b), &b), Err(StageError::Unsupported(name)) if name == field));
-        assert!(log.lock().unwrap().is_empty(), "{field} declines before any dependency call");
+        let mut stage = stage(Some(stored), true, &log);
+        assert!(matches!(stage.run(history(&b), &b), Err(StageError::Invalid(name)) if name == risunest_memory::record::UNREADABLE_RECORD), "{index}");
+        assert!(log.lock().unwrap().is_empty(), "{index}");
+    }
+}
+
+#[test]
+fn a_record_text_of_another_type_reads_as_text_and_stays_as_stored() {
+    let b = budget();
+    let main = |value: Value| object(vec![("id", Value::Number(1.0)), ("text", value), ("chatMemos", array(vec![Value::Text(text("first", &b))], &b)),
+        ("lastChatMemo", Value::Text(text("first", &b)))], &b);
+    for (value, shown, kept) in [(Value::Number(12.5), "12.5", "12.5"), (Value::Bool(true), "true", "true"), (array(Vec::new(), &b), "", "[]"), (Value::Null, "", "null")] {
+        let log: Log = Arc::default();
+        let stored = object(vec![("lastMainChunkID", Value::Number(1.0)), ("mainChunks", array(vec![main(value)], &b)), ("chunks", array(Vec::new(), &b))], &b);
+        let mut stage = HypaV2::new(config(1000.0, 0.0), Some(stored), Tokens { log: log.clone(), suspend: false, cancel_on: None, calls: 0 },
+            Search { log: log.clone(), suspend: false, preparing: false }, Summaries { log: log.clone(), suspend: false });
+        let step = stage.run(MemoryInput { max_context_tokens: 10_000.0, ..history(&b) }, &b);
+        let output = complete(&mut stage, step, &b);
+        assert!(output.error.is_none(), "{kept}");
+        let prompt = output.chats.iter().find_map(|chat| chat.content.as_unicode().filter(|content| content.contains("Past Events Summary"))).unwrap();
+        assert!(prompt.contains(&format!("<Past Events Summary>\n\n{shown}</Past Events Summary>")), "{prompt}");
+        let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!() };
+        let saved = json::stringify(value, &b).unwrap().unwrap();
+        assert!(saved.as_unicode().unwrap().contains(&format!("\"text\":{kept}")), "{:?}", saved.as_unicode());
     }
 }
 

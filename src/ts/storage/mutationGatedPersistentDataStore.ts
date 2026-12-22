@@ -38,7 +38,6 @@ export function createMutationGatedPersistentDataStore(
         readPage: (request) => native.readPage(prepareNativePersistenceValue(request, 'commit')),
         acknowledgeDelivery: (request) => queueReceiveWrite(request, captured => native.acknowledgeDelivery(captured)),
         finish: (header, capability) => queueReceiveWrite({ header, capability }, captured => native.finish(captured.header, captured.capability)),
-        release: (request) => queueReceiveWrite(request, captured => native.release(captured)),
         retire: (request) => queueReceiveWrite(request, captured => native.retire(captured)),
         cleanup: (capability) => queueReceiveWrite(capability, captured => native.cleanup(captured)),
     } : undefined
