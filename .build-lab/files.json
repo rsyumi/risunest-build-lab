@@ -14637,8 +14637,8 @@
     {
       "path": "src-tauri/src/native_generation/history_modes_tests.rs",
       "mode": "100644",
-      "bytes": 16024,
-      "sha256": "a15799716433127fe22b16ca9f9ed8c88a2ce5387d46f2352a4d5ff5aa02f3fc"
+      "bytes": 16201,
+      "sha256": "e1bcd888cebf6c12b7dcf7f78bd4581c85fc6dcd8068b9881eccf4d554c1c1d2"
     },
     {
       "path": "src-tauri/src/native_generation/horde_transport.rs",
@@ -15153,8 +15153,8 @@
     {
       "path": "src-tauri/src/native_generation/reply_edits_tests.rs",
       "mode": "100644",
-      "bytes": 28395,
-      "sha256": "f4b0d37483eff367ed39c94842b8a7db088fb14fd1c363eadf54dd876de127bb"
+      "bytes": 28253,
+      "sha256": "7f74e5f053866b03b342fc672d77eabb2d92b0eb6790b39d8dfb40418e96b6b9"
     },
     {
       "path": "src-tauri/src/native_generation/reply_scripts_tests.rs",
@@ -23991,8 +23991,8 @@
     {
       "path": "src/ts/plugins/pluginDatabaseAccess.ts",
       "mode": "100644",
-      "bytes": 103956,
-      "sha256": "32a5223862986c2129f4f04f575e8465f0f1f6a89914ef7467d213a55b1f7e88"
+      "bytes": 104083,
+      "sha256": "96421bbc4a8c59f91c5526a2e3e3fa5e4917842bf93be45b22a2dea19d73e94f"
     },
     {
       "path": "src/ts/plugins/pluginDeviceKeyspace.test.ts",
@@ -24177,8 +24177,8 @@
     {
       "path": "src/ts/plugins/publicSetter.generation.test.ts",
       "mode": "100644",
-      "bytes": 46933,
-      "sha256": "1c4e11f4976a57530eafd4d52d2b6af67dc234bc71013f6deb7089ceb5c12548"
+      "bytes": 46876,
+      "sha256": "7d28457fe2b1a3f0f6e01e3b3b362426c9738dacef338ed26aad9515e7eb0fce"
     },
     {
       "path": "src/ts/plugins/risunestAppLog.test.ts",
@@ -24771,14 +24771,14 @@
     {
       "path": "src/ts/process/generationConversationOperation.test.ts",
       "mode": "100644",
-      "bytes": 15752,
-      "sha256": "93a027ba2d6636552ef8181b99af8db6abef8e7642f927fa975894c3048d6cb7"
+      "bytes": 15718,
+      "sha256": "c55b81173df43864b0b150612d01c8c18dbb6f5310ef10126b2bf45de34a31a8"
     },
     {
       "path": "src/ts/process/generationConversationOperation.ts",
       "mode": "100644",
-      "bytes": 21684,
-      "sha256": "2aa027e3e7420ee92321e8d7bc8e689dd348946f47c84efdc6f775fae591b762"
+      "bytes": 22636,
+      "sha256": "9236720f2db5f8e819e48e604abd2fcf72a7e4bfb27f9247b29dfd2a83490b1a"
     },
     {
       "path": "src/ts/process/generationEnd.test.ts",
@@ -24825,8 +24825,8 @@
     {
       "path": "src/ts/process/generationResponseApplication.ts",
       "mode": "100644",
-      "bytes": 34105,
-      "sha256": "fe0b877eff523b749d0393fc8ddd2e992d3d91eb9135296dfa4a94b7e2541506"
+      "bytes": 35544,
+      "sha256": "fae0b0ef82726df00f02c676eef8fedb6150be802413908affa72256411f959b"
     },
     {
       "path": "src/ts/process/generationState.test.ts",
@@ -24849,8 +24849,8 @@
     {
       "path": "src/ts/process/historyWindowController.ts",
       "mode": "100644",
-      "bytes": 20295,
-      "sha256": "9433d471c19cbba2badf71190c00a8abdbb7a620c2548ee9bd5981c2be720f9f"
+      "bytes": 20532,
+      "sha256": "c678f908d23f5b462253bd930abd1f4bf2aeb3ecc87417a2040b581af2aafc57"
     },
     {
       "path": "src/ts/process/historyWindowGeneration.test.ts",
@@ -24927,14 +24927,14 @@
     {
       "path": "src/ts/process/index.historyWindow.integration.test.ts",
       "mode": "100644",
-      "bytes": 102692,
-      "sha256": "a5b1d8f21b9bfe39d23087475b0ee6cfb5175aebb6a1ded59c34624f905e3cb0"
+      "bytes": 133373,
+      "sha256": "3ebaf1dd009cd4b26a89d21276ba771bec3b951bc13321dedc2dd7491636004b"
     },
     {
       "path": "src/ts/process/index.historyWindow.test.ts",
       "mode": "100644",
-      "bytes": 39182,
-      "sha256": "dd8a4a505ebebe13ab81d56c95b28970d757b54e8e85df2861a19fefa33f6c61"
+      "bytes": 39249,
+      "sha256": "4b0f81851e3081a66ed99196595eb1122700f7f5abcbd9fbcd2fe91744ffd5a2"
     },
     {
       "path": "src/ts/process/index.promptHistory.test.ts",
@@ -24951,8 +24951,8 @@
     {
       "path": "src/ts/process/index.svelte.ts",
       "mode": "100644",
-      "bytes": 184643,
-      "sha256": "457458acf98ea125a3af733a4cbccf01d2f83011fdc1a5c1616dd52c17d3bff6"
+      "bytes": 189087,
+      "sha256": "4a61664011b67138d90d77313837ae448c2a9bf1ca6028113fc7f05de021cd19"
     },
     {
       "path": "src/ts/process/infunctions.ts",
@@ -26469,8 +26469,8 @@
     {
       "path": "src/ts/responseVariants.ts",
       "mode": "100644",
-      "bytes": 11224,
-      "sha256": "1a96cb31fb5f7b7bd33cfa9c37f934621732452c72f62252de614c6062472ece"
+      "bytes": 13084,
+      "sha256": "48c9b5b48a7921ed40a2ee814b665c4f31d491d573f321d8b03ad91b3f060a2b"
     },
     {
       "path": "src/ts/risuLocalUrl.test.ts",
@@ -26841,8 +26841,8 @@
     {
       "path": "src/ts/storage/activeWorkingSet.svelte.ts",
       "mode": "100644",
-      "bytes": 144234,
-      "sha256": "2cfeb15522704396eb9e253a8f01ebe088c1e9c14a06780e7562eea7b4acbfaa"
+      "bytes": 145007,
+      "sha256": "87df35f1f199fdaa25b1064c397f279ee71c6191a9bc5c22da51bc5a1d1d4a18"
     },
     {
       "path": "src/ts/storage/androidBinaryCommitBridge.ts",
@@ -28401,8 +28401,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.production.test.ts",
       "mode": "100644",
-      "bytes": 302111,
-      "sha256": "0085f3eceb9ab303cb0d2cb7805973d1f73d7015c9b6330dd44eac4d1175e287"
+      "bytes": 303098,
+      "sha256": "b59c71b05cbd72a1cf9b6510567553e15e1260d5f94363b2e8ca70ae7be3cd41"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.svelte.ts",
@@ -28863,8 +28863,8 @@
     {
       "path": "src/ts/storage/saveCoordinator.ts",
       "mode": "100644",
-      "bytes": 387441,
-      "sha256": "dd744e99e85bad247b6cfff8c08174ddcd2183d21b171a5588f71234003a22ad"
+      "bytes": 387633,
+      "sha256": "23796b15bc4a5dc54e1f9e97f966fb0ae30c437d5d2b8f22c30fd7e7ce9b7c51"
     },
     {
       "path": "src/ts/storage/saveCoordinator.windowed.test.ts",
@@ -32259,8 +32259,8 @@
     {
       "path": "tests/fixtures/rust-core/native-generation/reroll-record.expected.json",
       "mode": "100644",
-      "bytes": 179169,
-      "sha256": "bea2657579a9f94535280b7b95346eafee82c1653de7c46800fdcc5651af8b69"
+      "bytes": 178776,
+      "sha256": "8cb5ee1649b083b1fcb6e035ce8f1e0c89923d87d47e8295ba3df73ec60a6401"
     },
     {
       "path": "tests/fixtures/rust-core/native-generation/send-cbs-snapshot.txt",
@@ -33172,7 +33172,7 @@
       "path": "tests/fixtures/rust-core/reply-edits/send.expected.json",
       "mode": "100644",
       "bytes": 91082,
-      "sha256": "f7d70313cf5fbb4db69d8f0ba4b850f055f079f04ec63b2ab29be6bc1b4a418e"
+      "sha256": "949f778875d3d1d11c2f1548f7291b24f81514e02fa7df0ff9c7d794fd45a80f"
     },
     {
       "path": "tests/fixtures/rust-core/response/application.cases.json",
