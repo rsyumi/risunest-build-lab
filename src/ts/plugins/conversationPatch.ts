@@ -262,7 +262,7 @@ function planRuns(targets: PatchTarget[], source: ConversationPatchSource): Conv
         replacement.forEach((message, offset) => working.set(target.index + offset, message))
     }
     const changed = [...working]
-        .filter(([index, message]) => !jsonEqual(message, source.message(index)))
+        .filter(([index, message]) => JSON.stringify(message) !== JSON.stringify(source.message(index)))
         .sort(([left], [right]) => left - right)
     const runs: ConversationPatchRun[] = []
     for (const [index, message] of changed) {
@@ -328,14 +328,12 @@ export function livePatchSource(request: ConversationPatchRequest, messages: rea
 export async function planStoredConversationPatch(
     reader: ScopedRevisionReader,
     request: ConversationPatchRequest,
-    captureRows?: (message: (index: number) => Message) => void,
 ): Promise<ConversationPatchPlan> {
     const { characterId, conversationId } = request
     const metadata = await reader.readConversationSelection(characterId, conversationId, [], request.chatVariables.map(variable => variable.key))
     if (!metadata) return { kind: 'conflict', conflict: { target: 'conversation', reason: 'not-found' } }
     assertPinnedRevision(reader.revision, metadata.revision, 'Patch conversation')
     const source = await loadPatchMessages(reader, request, metadata.totalMessages)
-    captureRows?.(source.message)
     const planned = planConversationPatch(request, { ...source, scriptstate: metadata.scriptstate })
     if (planned.kind === 'apply' && metadata.scriptstatePresent && !metadata.scriptstateIsMap) planned.replaceVariables = true
     return planned
