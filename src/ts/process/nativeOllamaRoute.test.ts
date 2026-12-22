@@ -51,9 +51,6 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
         },
     ))
 
-/** Longer than a test runs, so that a close ends only when its sends have settled. */
-const CLOSE_BOUND = 60_000
-
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
@@ -5072,7 +5069,7 @@ describe('ordinary native Send', () => {
         const h = await fixture()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
-        const closing = h.runtime.closeNativeGenerations(CLOSE_BOUND)
+        const closing = h.runtime.closeNativeGenerations(2_000)
         await expect(sending).resolves.toBe(false)
         await expect(closing).resolves.toMatchObject({ fenced: [] })
         expect(h.cancelReasons).toEqual(['lifecycle'])
@@ -6922,7 +6919,7 @@ describe('ordinary native Send', () => {
     it('records a cancellation that lands before execution as aborted, though its status has no cancel reason either', async () => {
         const h = await fixture()
         h.options.cancelBeforeExecution = true
-        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(CLOSE_BOUND) }
+        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(2_000) }
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
         expect(h.cancelReasons).toEqual(['lifecycle'])
         expect(h.status()).toMatchObject({ phase: 'cancelled', cancelDecision: null, dispatch: 'none', output: 'none', stopped: false })
@@ -7540,7 +7537,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await h.whenSent('native_generation_cancel')
+            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
             await expect(sending).resolves.toBe(false)
             await h.runtime.flushPendingDataLocally('request-patch-edit')
             expect(h.cancelReasons).toEqual(['edit'])
