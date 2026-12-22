@@ -44,15 +44,7 @@
         indicatorStyle = `transform: translateX(${x}px); width: ${width}px;`;
     }
 
-    // Translated labels, font loading and layout changes can resize any segment.
-    $effect(() => {
-        if (!containerRef || typeof ResizeObserver === 'undefined') return;
-        void options;
-        const observer = new ResizeObserver(updateIndicator);
-        for (const button of containerRef.querySelectorAll('[data-segment-btn]')) observer.observe(button);
-        return () => observer.disconnect();
-    });
-
+    // Re-calculate indicator when activeIndex changes or on mount
     $effect(() => {
         void activeIndex;
         tick().then(() => {
@@ -85,7 +77,7 @@
         <button
             data-segment-btn
             type="button"
-            class="segmented-btn max-[24rem]:px-2"
+            class="segmented-btn"
             class:segmented-btn-active={opt.value === value}
             class:text-xs={size === 'sm'}
             class:text-sm={size === 'md'}
@@ -108,8 +100,6 @@
         position: relative;
         display: inline-flex;
         width: fit-content;
-        min-width: 0;
-        max-width: 100%;
         align-items: center;
         border-radius: 0.5rem;
         background-color: var(--risu-theme-darkbg);
@@ -147,9 +137,7 @@
         font-weight: 500;
         border-radius: 0.375rem;
         cursor: pointer;
-        min-width: min-content;
-        white-space: normal;
-        overflow-wrap: break-word;
+        white-space: nowrap;
         transition: color 0.2s ease;
         line-height: 1.4;
     }

@@ -160,7 +160,7 @@ describe('app update controller', () => {
             }),
         })
         await checkForAppUpdate(true, fixture.value)
-        expect(get(appUpdateState)).toMatchObject({ phase: 'error', popupVisible: true, error: language.fileMessages.updateUnsupported })
+        expect(get(appUpdateState)).toMatchObject({ phase: 'error', popupVisible: true })
     })
 
     it('checks at every start and waits six hours before retrying a sustained failure', async () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Chat, character, customscript } from '../storage/database.svelte'
 import { selectSingleFile } from '../util'
-import { exportRegex, importRegex } from './scripts'
+import { importRegex } from './scripts'
 import { invoke } from '@tauri-apps/api/core'
 import { nativeDisplayContext, renderDisplayNatively, type NativeDisplayContext, type NativeDisplayRunner } from '../parser/nativeDisplayRender'
 import { openDisplayHistory } from '../parser/displayHistory'
@@ -28,8 +28,7 @@ import { InMemoryWorker, StallingWorker } from '../../../tests/support/regexWork
 import { RegexWorkerClient } from './regexWorkerClient'
 import { executeRegexPlanSync, getRegexExecutionPlan } from './regexExecutionPlan'
 import { language } from '../../lang'
-import { alertNormal, alertToast } from '../alert'
-import { downloadFile } from '../globalApi.svelte'
+import { alertToast } from '../alert'
 import { bindGenerationRegexOwner, reserveGeneration } from './generationState'
 import {
     ActiveConversationSession,
@@ -285,13 +284,6 @@ const emptyResultWithAction = [
     makeScript('x', ''),
     makeScript('^$', '@@emo happy'),
 ]
-
-it.each([false, true])('reports a regex export only when the file is saved (%s)', async saved => {
-    vi.mocked(alertNormal).mockClear()
-    vi.mocked(downloadFile).mockResolvedValueOnce(saved)
-    await exportRegex([])
-    expect(vi.mocked(alertNormal).mock.calls).toEqual(saved ? [[language.successExport]] : [])
-})
 
 describe('processScriptFull result caching', () => {
     beforeEach(() => {
@@ -1463,7 +1455,7 @@ describe('live display script ordering', () => {
 
     const openRow = (characterId: string, conversationId: string) => openDisplayHistory({
         captureSelectedConversationAuthority: () => null, getActiveConversationSession: () => mocks.state.session as never,
-        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocally: async () => {},
+        peekDisplayRecordRevision: () => mocks.state.session?.storeRevision ?? 1, flushPendingDataLocallyForCheckpoint: async () => true,
     }, characterId, conversationId)
 
     function renderRow(f: ReturnType<typeof fixture>, index: number, reads: DisplayReadRecord, onScripts?: () => void) {
@@ -1733,6 +1725,32 @@ describe('live display script ordering', () => {
         } finally {
             mocks.state.runtime = null
             vi.mocked(invoke).mockReset()
+            f.cleanup()
+        }
+    })
+
+    it.each([
+        'an open session', 'an open session whose pass fails after the rules', 'a chat without a session',
+    ])('stops writing a message once ten displays in a row changed it: %s', async (kind) => {
+        const f = fixture()
+        const fails = kind.includes('fails')
+        if (kind.includes('without')) mocks.state.session = null
+        f.char.customscript = [{ ...makeScript('^x\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' }]
+        if (fails) {
+            Object.assign(mocks.database, { dynamicAssets: true, dynamicAssetsEditDisplay: true })
+            f.char.additionalAssets = [['portrait', 'portrait.png', 'png']]
+            mocks.state.onHypaAddText = () => { throw new Error('No embedding model') }
+        }
+        try {
+            for (let pass = 0; pass < 12; pass++) {
+                const shown = processScriptFull(f.char, f.chat.message[0].data, 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false })
+                if (fails) await expect(shown).rejects.toThrow('No embedding model')
+                else await shown
+            }
+            expect(f.chat.message[0].data).toBe('x++++++++++')
+        } finally {
+            Object.assign(mocks.database, { dynamicAssets: false, dynamicAssetsEditDisplay: false })
+            mocks.state.onHypaAddText = null
             f.cleanup()
         }
     })
@@ -2095,22 +2113,6 @@ describe('regex history actions over a history window', () => {
         expect(result.data).toBe('')
         expect(store[950].data).toBe('x')
         expect(store.slice(0, 900)).toEqual(historyMessages(900))
-    })
-
-    it('stops writing a message through the window once ten displays in a row changed it', async () => {
-        const { store, char, controller } = windowedCharacter([
-            { ...makeScript('^m950\\+*$', '$&+'), type: 'editdisplay' }, { ...makeScript('\\+$', '@@inject'), type: 'editdisplay' },
-        ])
-        const display = async (times: number) => {
-            for (let pass = 0; pass < times; pass++) {
-                await processScriptFull(char, store[950].data, 'editdisplay', 950, {}, { cache: 'bypass', regexWorker: false })
-            }
-        }
-        await display(12)
-        expect(store[950].data).toBe('m950++++++++++')
-        expect(controller.applyRange(50, 1, [{ ...store[950], data: 'm950' }], 'edit')).toBe(true)
-        await display(1)
-        expect(store[950].data).toBe('m950+')
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {

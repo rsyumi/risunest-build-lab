@@ -1406,8 +1406,7 @@ pub(crate) fn write_chat_text(
     if exists.is_none() {
         return Err(StoreError::Validation { message: "pinned conversation does not exist".to_owned() });
     }
-    let conversation = conversation_detail(&conversation_text(connection, generation, character_id, conversation_id)?)?;
-    let greeting = chat_greeting(connection, generation, character_id, conversation.get("fmIndex"))?;
+    let greeting = character_field(connection, generation, character_id, "firstMessage")?;
     writer.write_all(b"--")?;
     writer.write_all(name.as_bytes())?;
     writer.write_all(b"\n")?;
@@ -1492,22 +1491,6 @@ fn write_conversations(
 fn character_field(connection: &Connection, generation: &str, character_id: &str, field: &str) -> StoreResult<Option<Value>> {
     super::commit::record_field(connection, generation, super::query::character_owner(character_id), field)?
         .map(|value| serde_json::from_slice(&value).map_err(StoreError::from)).transpose()
-}
-
-/// The greeting a chat shows: the alternate greeting it selects, or the first message without one.
-fn chat_greeting(connection: &Connection, generation: &str, character_id: &str, index: Option<&Value>) -> StoreResult<Option<Value>> {
-    let index = match index {
-        None | Some(Value::Null) => Some(0),
-        Some(index) => index.as_f64()
-            .filter(|index| *index >= 0.0 && *index <= u32::MAX as f64 && index.fract() == 0.0)
-            .map(|index| index as usize),
-    };
-    if let Some(index) = index {
-        let greeting = character_field(connection, generation, character_id, "alternateGreetings")?
-            .and_then(|mut greetings| greetings.get_mut(index).map(Value::take));
-        if greeting.as_ref().is_some_and(|greeting| !greeting.is_null()) { return Ok(greeting); }
-    }
-    character_field(connection, generation, character_id, "firstMessage")
 }
 
 fn conversation_detail(serialized: &str) -> StoreResult<Map<String, Value>> {

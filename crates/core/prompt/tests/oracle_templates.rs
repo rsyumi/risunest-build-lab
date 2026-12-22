@@ -13,7 +13,7 @@ use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 use risunest_jinja::RenderOptions;
 use risunest_prompt::templates::chat_template::{apply_chat_template, ChatTemplateSettings, CHAT_TEMPLATES};
-use risunest_prompt::templates::template_check::{template_check, TemplateCheckTexts};
+use risunest_prompt::templates::template_check::template_check;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::sync::{atomic::AtomicBool, Arc};
@@ -31,7 +31,6 @@ enum Case {
     Chat { id: String, messages: Vec<Message>, settings: Settings, #[serde(default)] decline: Option<String> },
     Check {
         id: String,
-        texts: TemplateCheckTexts,
         #[serde(rename = "promptTemplate", default)]
         prompt_template: Option<serde_json::Value>,
         #[serde(default)]
@@ -146,14 +145,14 @@ fn replays_the_template_glue_oracle() {
                 let outcome = apply_chat_template(&prompt, &settings, &options, &budget);
                 compare(id, decline.as_ref(), outcome, &recorded_case.result, |text| serde_json::Value::String(string(text)))
             }
-            Case::Check { id, texts, prompt_template, decline } => {
+            Case::Check { id, prompt_template, decline } => {
                 assert_eq!(*id, recorded_case.id);
                 checks += 1;
                 let value = match prompt_template {
                     Some(json) => parse_json(&json.to_string(), &budget).expect("promptTemplate"),
                     None => Value::Undefined,
                 };
-                let outcome = template_check(&value, texts, &budget);
+                let outcome = template_check(&value, &budget);
                 compare(id, decline.as_ref(), outcome, &recorded_case.result, |warnings| warnings.iter().map(|text| serde_json::Value::String(string(text))).collect())
             }
         };

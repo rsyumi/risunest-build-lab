@@ -805,6 +805,14 @@ async function applyScriptRegex(
     let pendingEmotions: [string, string, number][] | undefined
     /** The row an `@@inject` rule of this display wrote in the operation's copy, with the text it had. */
     let injected: { row: Message, text: string, owner: () => DisplayOwner } | undefined
+    // Right before the commit, since a native send can begin while the rules run.
+    const checkInjected = () => {
+        if (!injected) return
+        const { row, text, owner } = injected
+        const { chat, selectedCharacterId } = owner()
+        const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
+        if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
+    }
     const finish = <T>(result: T): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
@@ -816,12 +824,7 @@ async function applyScriptRegex(
             windowCopy = null
         }
         if (conversationOperation && ownsConversationOperation) {
-            if (injected) {
-                const { row, text, owner } = injected
-                const { chat, selectedCharacterId } = owner()
-                const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
-                if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
-            }
+            checkInjected()
             try {
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
@@ -952,16 +955,16 @@ async function applyScriptRegex(
                                 const index = toWindowIndex(chat, chatID)
                                 if (chat.message[index]) chat.message[index].data = data
                             }
+                            else if (mode === 'editdisplay' && !conversationOperation) {
+                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
+                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, data)
+                            }
                             else if (!historyWindow) {
                                 const row = chat.message[options.promptInjectIndex ?? chatID]
                                 if (mode === 'editdisplay') {
                                     injected ??= { row, text: row.data, owner: () => captureDisplayOwner(char, selchar.chaId, chat.id) }
                                 }
                                 row.data = data
-                            }
-                            else if (mode === 'editdisplay') {
-                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
-                                    { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, data)
                             }
                             else if (!writeHistoryWindowMessage(historyWindow, chatID, (message) => ({ ...message, data }))) {
                                 throw new ConversationSessionInactiveError()
@@ -1123,6 +1126,7 @@ async function applyScriptRegex(
                 ownsConversationOperation &&
                 conversationOperation?.hasPendingMutations()
             ) {
+                checkInjected()
                 conversationOperation.commit(peekActiveConversationSession(), {
                     origin: mode === 'editdisplay' ? 'display' : undefined,
                 })
