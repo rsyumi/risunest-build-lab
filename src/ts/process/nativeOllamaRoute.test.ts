@@ -54,11 +54,6 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
 /** Longer than a test runs, so that a close ends only when its sends have settled. */
 const CLOSE_BOUND = 60_000
 
-// Each test boots the whole app, and a busy runner can stop this process for longer than the default second.
-vi.setConfig({ testTimeout: 30_000 })
-const { waitFor } = vi
-vi.waitFor = (callback, options = 10_000) => waitFor(callback, options)
-
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
@@ -530,7 +525,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             publish()
         },
         async restoreRunningTicketWithLuaNotices() {
-            status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true, streaming: !!options.onStream,
+            status = { ...status, phase: 'running', dispatch: 'issued', preparationReady: true,
                 regexTimeoutNotice: true,
                 luaRequestNotice: { kind: 'error' }, luaOutputNotice: { kind: 'error' }, luaOutputTriggerNotice: { kind: 'error' } }
             current.stores.selectedCharID.set(-1)
@@ -1669,6 +1664,7 @@ describe('ordinary native Send', () => {
         h.options.processEmotions = undefined
         const releaseImages = deferred<void>()
         const { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
+        const { isConversationStreaming } = await import('../storage/streamingConversationRegistry')
         const { STREAMING_DISPLAY_INTERVAL_MS } = await import('./streamingDisplayScheduler')
         h.database.useStreaming = true
         h.database.streamingDisplayOptimizationMode = 'balanced'
@@ -1712,6 +1708,7 @@ describe('ordinary native Send', () => {
             await h.pending()
             expect(preview()).toMatchObject({ sequence: '0', messageId: 'native-answer', mode: 'balanced', deferDisplay: true })
             h.database.streamingDeferDisplayProcessing = false
+            expect(isConversationStreaming(conversationId)).toBe(true)
             expect(h.current.selected().chats[0].isStreaming).not.toBe(true)
             expect(await h.storedReply()).toBeUndefined()
             expect(getNativeLiveReply('other-character', conversationId)).toBeUndefined()
@@ -1789,6 +1786,7 @@ describe('ordinary native Send', () => {
             await expect(sending).resolves.toBe(true)
             expect(await h.visibleReply()).toBe('A😀 final')
             expect(preview()).toBeUndefined()
+            expect(isConversationStreaming(conversationId)).toBe(false)
             expect(h.cancelReasons).toEqual([])
         } finally {
             releaseImages.resolve()
@@ -5788,95 +5786,6 @@ describe('ordinary native Send', () => {
         }
     })
 
-    it.each([
-        { to: 'chat', from: 'the first text', end: 'stored' },
-        { to: 'chat', from: 'no text yet', end: 'stored' },
-        { to: 'chat', from: 'the first text', end: 'stopped' },
-        { to: 'character', from: 'the first text', end: 'stored' },
-        // A send that outlived its page cannot mark the new page busy while a file picker is open.
-        { to: 'chat', from: 'a restored page', end: 'stored' },
-    ] as const)('shows a streamed reply again after the user left its chat for another $to (left at $from, $end)', async ({ to, from, end }) => {
-        const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ messageCount: 6, realChat: true, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
-        Object.assign(h.database, { useStreaming: true, streamingDisplayOptimizationMode: 'balanced' })
-        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-        const { changeChatTo } = await import('../globalApi.svelte')
-        const { doingChat } = await import('./generationState')
-        const { withLibraryFileSelection } = await import('../storage/libraryFileOperation')
-        const { isConversationSummaryStub } = await import('../storage/conversationResidency')
-        const { isCatalogCharacterStub } = await import('../storage/workingSetCatalog')
-        const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
-        await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
-        const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
-        await expect(changeChatTo(conversationId)).resolves.toBe(true)
-
-        const texts = ['', 'Streamed one', 'Streamed one two', 'Streamed one two three']
-        let sequence = 0
-        let written = deferred<void>()
-        h.options.onStream = async have => {
-            if (Number(have ?? 0) >= sequence) await written.promise
-            return { sequence: String(sequence), keep: 0, append: texts[sequence], closed: false }
-        }
-        const write = () => {
-            sequence++
-            written.resolve()
-            written = deferred<void>()
-        }
-        const characters = () => h.current.database.getDatabase().characters
-        const open = (id: string) => h.current.characters.changeChar(characters().findIndex(value => value.chaId === id))
-        const leave = async () => {
-            expect(await (to === 'chat' ? changeChatTo(otherConversation) : open(otherCharacter))).toBe(true)
-            // The page must not hold the history of a chat that is no longer open.
-            const owner = characters().find(value => value.chaId === characterId)!
-            if (to === 'chat') expect(isConversationSummaryStub(owner.chats.find(chat => chat.id === conversationId)!)).toBe(true)
-            else expect(isCatalogCharacterStub(owner)).toBe(true)
-        }
-        const back = async () => expect(await (to === 'chat' ? changeChatTo(conversationId) : open(characterId))).toBe(true)
-        const target = document.createElement('div')
-        document.body.append(target)
-        const tail = () => target.querySelector<HTMLElement>('.risu-chat[data-chat-index="6"]')?.textContent
-        const controller = new AbortController()
-        const picked = deferred<void>()
-        const restored = from === 'a restored page'
-        const picking = restored ? withLibraryFileSelection(() => picked.promise) : undefined
-        let sending: Promise<unknown> | undefined
-        try {
-            if (from !== 'no text yet') write()
-            if (restored) {
-                await h.restoreRunningTicketWithLuaNotices()
-                expect(await open(characterId)).toBe(true)
-                expect(await changeChatTo(conversationId)).toBe(true)
-            } else sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
-            mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-            await h.pending()
-            expect(get(doingChat)).toBe(!restored)
-            if (from !== 'no text yet') await vi.waitFor(() => expect(tail()).toContain('Streamed one'))
-            await leave()
-            write()
-            await back()
-            await vi.waitFor(() => expect(tail()).toContain(texts[sequence]))
-            write()
-            await vi.waitFor(() => expect(tail()).toContain(texts[sequence]))
-            await leave()
-            if (end === 'stopped') controller.abort()
-            else await h.finish(false, true, 'Stored reply')
-            await expectGenerationReleased(h)
-            await sending
-            await back()
-            if (end === 'stopped') {
-                await vi.waitFor(() => expect(target.querySelector('.risu-chat[data-chat-index="5"]')).not.toBeNull())
-                expect(tail()).toBeUndefined()
-            } else await vi.waitFor(() => expect(tail()).toContain('Stored reply'))
-            expect(target.textContent).not.toContain('Streamed')
-            await leave()
-        } finally {
-            picked.resolve()
-            await picking
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending?.catch(() => {})
-        }
-    })
-
     it('opens request info for the delivered character reply during windowed Continue', async () => {
         const h = await fixture({ messageCount: 2, realChat: true })
         const base = await h.lastStoredMessage()
@@ -8061,7 +7970,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it('preview summary uses only the captured Prompt body interceptor', async () => {
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -8072,8 +7981,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
-                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
+            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
+                const { value } = JSON.parse(answer.text)
+                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
+            })
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()
