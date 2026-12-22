@@ -1107,7 +1107,7 @@
       }
     },
     {
-      "id": "error-event-overloaded-without-retry-setting-is-dropped",
+      "id": "error-event-overloaded-without-retry-setting",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -1132,7 +1132,7 @@
       }
     },
     {
-      "id": "error-event-overloaded-with-retry-setting-is-dropped",
+      "id": "error-event-overloaded-with-retry-setting",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -1146,18 +1146,28 @@
         }
       ],
       "db": {
-        "antiServerOverloads": true
+        "antiServerOverloads": true,
+        "requestRetrys": 0.5
       },
-      "reply": {
-        "chunks": [
-          {
-            "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
-          }
-        ]
-      }
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n"
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "error-event-overloaded-after-text-is-dropped",
+      "id": "error-event-overloaded-after-text",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -1171,24 +1181,37 @@
         }
       ],
       "db": {
-        "antiServerOverloads": true
+        "antiServerOverloads": true,
+        "requestRetrys": 0.5
       },
-      "reply": {
-        "chunks": [
-          {
-            "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n"
-          },
-          {
-            "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"Server overload!\"}}\n\n"
-          },
-          {
-            "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"B\"}}\n\n"
-          }
-        ]
-      }
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"T\"}}\n\n"
+            },
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"B\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"T\"}}\n\ndata: {\"type\":\"error\",\"error\":{\"message\":\"Server overload!\"}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"C\"}}\n\n"
+            },
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"D\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"E\"}}\n\n"
+            },
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"F\"}}\n\n"
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "error-event-overloaded-lowercase-is-dropped",
+      "id": "error-event-overloaded-lowercase",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -1201,16 +1224,29 @@
           "content": "Hello"
         }
       ],
-      "reply": {
-        "chunks": [
-          {
-            "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"overload\"}}\n\n"
-          }
-        ]
-      }
+      "db": {
+        "antiServerOverloads": true,
+        "requestRetrys": 0.5
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"overload\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n"
+            }
+          ]
+        }
+      ]
     },
     {
-      "id": "error-event-overloaded-inside-a-sentence-is-dropped",
+      "id": "error-event-overloaded-inside-a-sentence",
       "model": "claude-opus-4-6",
       "stream": true,
       "messages": [
@@ -1223,13 +1259,140 @@
           "content": "Hello"
         }
       ],
-      "reply": {
-        "chunks": [
-          {
-            "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"The OVERLOADED server\"}}\n\n"
+      "db": {
+        "antiServerOverloads": true,
+        "requestRetrys": 0.5
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"The OVERLOADED server\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "error-event-overloaded-every-time",
+      "model": "claude-opus-4-6",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "antiServerOverloads": true,
+        "requestRetrys": 1
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"A\"}}\n\n"
+            },
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"message\":\"Overloaded\"}}\n\n"
+            },
+            {
+              "utf8": "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"B\"}}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "error-event-overloaded-without-retries",
+      "model": "claude-opus-4-6",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "antiServerOverloads": true,
+        "requestRetrys": 0
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "error-event-overloaded-then-rejected",
+      "model": "claude-opus-4-6",
+      "stream": true,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ],
+      "db": {
+        "antiServerOverloads": true,
+        "requestRetrys": 0.5
+      },
+      "replies": [
+        {
+          "chunks": [
+            {
+              "utf8": "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+            }
+          ]
+        },
+        {
+          "status": 529,
+          "json": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Overloaded"
+            }
           }
-        ]
-      }
+        }
+      ]
     },
     {
       "id": "error-event-not-overload-with-retry-setting",

@@ -318,7 +318,7 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
 }
 
 /// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool, claude: bool }
+struct SchemaSources { extract: bool, interface: bool }
 
 impl SchemaSources {
     /// The sources whose text `matches`, or none when no request can render one.
@@ -333,9 +333,7 @@ impl SchemaSources {
             let Ok(input) = Text::from_str(text, &budget) else { return true };
             risunest_prompt::templates::json_schema::is_interface(&input)
         });
-        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
-        let claude = truth(&preset["extractJson"]) && schema.is_some();
-        (extract || interface || claude).then_some(Self { extract, interface, claude })
+        (extract || interface).then_some(Self { extract, interface })
     }
 
     fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
@@ -344,7 +342,7 @@ impl SchemaSources {
             Profile::Gemini => self.extract || self.interface,
             Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
                 Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
+            Profile::Anthropic => !target.streaming && !target.batch && self.extract,
             _ => false,
         })
     }

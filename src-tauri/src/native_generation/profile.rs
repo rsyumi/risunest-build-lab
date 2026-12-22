@@ -1274,17 +1274,17 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer: &mut SchemaDeferral)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
-    let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
-        && source.get("extractJson").is_some_and(Ir::truthy) {
-        let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
-            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
-        let units: Vec<_> = format.units().collect();
-        if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
+    let extract = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) {
+        source.get("extractJson").unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0)
+    } else { None };
+    let extract = match extract {
+        Some(key) if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&key.units().collect::<Vec<_>>()) => {
             defer.defer();
             None
-        } else { Some(format) }
-    } else { None };
-    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
+        }
+        extract => extract,
+    };
+    Ok(AnthropicConfig::new(projected, extract).with_mode(mode))
 }
 
 /// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy

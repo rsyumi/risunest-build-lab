@@ -225,16 +225,17 @@ async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: Nati
 export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?: () => boolean): Promise<string | undefined> {
     try {
         const { generateAIImage } = await import('./stableDiff')
-        const { writeInlayImage, removeInlayAsset } = await import('./files/inlays')
+        const { newInlayMetadata, writeInlayImage, removeInlayAsset } = await import('./files/inlays')
         signal.throwIfAborted()
         if (ownsOutput && !ownsOutput()) return
         const options = call.orientation ? { orientation: call.orientation } : undefined
+        const metadata = newInlayMetadata()
         const generated = await generateAIImage(call.prompt, call.character, call.negative, 'inlay', options, signal)
         signal.throwIfAborted()
         if (!generated) return replacerAnswer(call.v2 ? 'null' : 'Error: Image generation failed')
         const image = new Image()
         image.src = generated
-        const id = await writeInlayImage(image, { signal })
+        const id = await writeInlayImage(image, { signal, metadata })
         if (signal.aborted) {
             await removeInlayAsset(id)
             signal.throwIfAborted()
@@ -246,8 +247,8 @@ export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?
     }
 }
 
-export type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
-export type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
+type ProviderCall = Extract<NativeHostCall, { kind: 'provider' }>
+type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'delta' | 'error'; value: string }
 
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
@@ -349,20 +350,18 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
     }
 }
 
-/** A preview must settle plugin saves and check its target before sending even the first unit, so it reads a stream to its end. */
-export async function previewProviderAnswers(call: ProviderCall, signal: AbortSignal, preview: NativePreviewHost): Promise<ProviderUnit[]> {
-    const units: ProviderUnit[] = []
-    for await (const unit of providerAnswers(call, signal, !call.collectStream, undefined, preview)) units.push(unit)
+// A preview must settle plugin saves and check its target before sending even the first provider answer.
+export async function previewProviderAnswer(call: ProviderCall, signal: AbortSignal, preview: NativePreviewHost): Promise<string> {
+    for await (const unit of providerAnswers(call, signal, true, undefined, preview)) return replacerAnswer(unit)
     signal.throwIfAborted()
-    return units
+    throw new Error('Native plugin provider finished without a reply')
 }
 
 export async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
-    buffered: boolean, options?: NativePluginHostOptions,
-    units: Iterable<ProviderUnit> | AsyncIterable<ProviderUnit> = providerAnswers(call, signal, buffered, options)): Promise<NativeHostExchange> {
+    buffered: boolean, options?: NativePluginHostOptions): Promise<NativeHostExchange> {
     const onReply = !call.preparing && !call.followUp ? options?.onProviderStart?.() : undefined
     let index = 0
-    for await (const unit of units) {
+    for await (const unit of providerAnswers(call, signal, buffered, options)) {
         if (index === 0 && !signal.aborted) onReply?.(unit.kind === 'open')
         signal.throwIfAborted()
         const chunk = !buffered && (unit.kind === 'open' || unit.kind === 'delta')

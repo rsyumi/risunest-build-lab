@@ -1,7 +1,7 @@
 //! The steps of `MCPClient`: `request`, `connectSSE`, `handshake`, `getToolList`, `callTool` and `destroy`, and the
 //! stdio start and output handler of `initializeMCPs`, each as the TS code runs it.
 
-use super::runtime::{BodyItem, Boxed, Ctx, Delivery, Head, IdKey, State};
+use super::runtime::{BodyItem, Boxed, Ctx, Delivery, Head, IdKey, State, WriteEnd, STOPPED};
 use super::{oauth, Call};
 use crate::exchange::{HttpNeed, ServiceError, Transport};
 use crate::fetch::header_value;
@@ -116,27 +116,33 @@ pub(super) async fn read_json(ctx: &Ctx, response: &Response) -> Result<Value, F
     js::response_json(&bytes, &ctx.budget())
 }
 
-/// `this.connectSSE(response.body, abortController)`, which TS never awaits: the stream runs as its own task, and a
-/// failure is an unhandled rejection.
-fn connect_sse(ctx: &Ctx, request: u64, abortable: bool) -> Result<(), Fault> {
+/// `this.connectSSE(response.body, abortController)`: the stream runs as its own task until it ends or fails. `false`
+/// for a response without a body, whose stream is closed from the start.
+fn connect_sse(ctx: &Ctx, request: u64) -> bool {
     let reader = ctx.clone();
     ctx.with(|state| {
-        if !state.claim(request) {
-            // `null.getReader()` throws before the stream is listed.
-            return state.unhandled(&utf16("TypeError: Cannot read properties of null (reading 'getReader')"));
-        }
-        state.client.sses.push(abortable.then_some(request));
+        if !state.claim(request) { return false; }
+        state.client.sses.push(request);
         state.spawn(Box::pin(async move {
             let result = read_stream(&reader, request).await;
             reader.with(|state| match result {
-                Ok(()) => {}
-                Err(Fault::Thrown(error)) => if let Err(error) = state.unhandled(&error) { state.fail(error.into()) },
+                Ok(()) | Err(Fault::Thrown(_)) => state.stream_closed(request),
                 Err(Fault::Stop(error)) => state.fail(error),
             });
         }));
-        Ok(())
-    })?;
-    Ok(())
+        true
+    })
+}
+
+/// `buffer.replace(/\r\n/g, "\n")`.
+fn join_line_ends(buffer: &mut Units) {
+    let mut kept = 0;
+    for index in 0..buffer.len() {
+        if buffer[index] == 0x0d && buffer.get(index + 1) == Some(&0x0a) { continue; }
+        buffer[kept] = buffer[index];
+        kept += 1;
+    }
+    buffer.truncate(kept);
 }
 
 /// `buffer.split("\n\n")` with the last piece kept as the buffer.
@@ -177,6 +183,7 @@ async fn read_stream(ctx: &Ctx, request: u64) -> Result<(), Fault> {
         drop(decoded);
         _held = Some(grown);
         budget.work(buffer.len() + 1)?;
+        join_line_ends(&mut buffer);
         let parts = take_parts(&mut buffer);
         for part in parts { handle_event(ctx, part).await?; }
     }
@@ -217,7 +224,7 @@ async fn handle_event(ctx: &Ctx, part: Units) -> Result<(), Fault> {
     if ping {
         let id = owned(read(Js::Value(&parsed), "id", &budget)?, &budget)?;
         let result = object(Vec::new(), &budget)?;
-        request(ctx.clone(), "response", result, Options { notifications: true, init: false }, Some(id)).await?;
+        request(ctx.clone(), "response", result, Options { notifications: true, ..Options::default() }, Some(id)).await?;
         ctx.with(|state| state.done(key))?;
         return Ok(());
     }
@@ -233,6 +240,8 @@ pub(super) struct Options {
     pub(super) notifications: bool,
     /// `initMethod: 'init'`.
     pub(super) init: bool,
+    /// The client connected again for this message.
+    reconnected: bool,
 }
 
 /// What `request` resolves with: the JSON-RPC message and `http.status`.
@@ -247,16 +256,24 @@ fn internal_error(budget: &Budget) -> Result<Rpc, Fault> {
     Ok(Rpc { rpc, status: 500 })
 }
 
+/// The answer to a request whose event stream ended before it.
+fn connection_closed(id: Value, status: u16, budget: &Budget) -> Result<Rpc, Fault> {
+    let error = object(vec![("code", Value::Number(-32000.0)), ("message", text("Connection closed", budget)?)], budget)?;
+    let rpc = object(vec![("jsonrpc", text("2.0", budget)?), ("id", id), ("error", error)], budget)?;
+    Ok(Rpc { rpc, status })
+}
+
 /// `request(method, params, options)`. `supplied` is `options.id`; without one, or with `null`, the id is a fresh
 /// `v4()`.
 pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Options, supplied: Option<Value>) -> Boxed<Result<Rpc, Fault>> {
     Box::pin(async move {
         let budget = ctx.budget();
-        let (url, legacy, session, token, stdio) = ctx.with(|state| {
+        let (url, endpoint, stream, session, token, stdio) = ctx.with(|state| {
             let client = &state.client;
-            (client.sse_endpoint.clone().unwrap_or_else(|| client.url.clone()), client.sse_endpoint.is_some(), client.session_id.clone(),
-                client.access_token.clone(), client.stdio.is_some())
+            (client.sse_endpoint.clone().unwrap_or_else(|| client.url.clone()), client.sse_endpoint.clone(), client.sse_endpoint_stream,
+                client.session_id.clone(), client.access_token.clone(), client.stdio.is_some())
         });
+        let legacy = endpoint.is_some();
         let id = match &supplied {
             Some(id) if !matches!(id, Value::Undefined | Value::Null) => copy(id, &budget)?,
             _ => text_units(&ctx.with(State::uuid)?, &budget)?,
@@ -293,35 +310,43 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
         let key = if sent_id { IdKey::of(&id) } else { IdKey::Undefined };
 
         if stdio {
+            if ctx.with(|state| state.client.destroyed) { return Err(thrown(STOPPED)); }
             body.push('\n');
             if !sent_id {
                 // A notification has no reply. The write itself completes the handshake.
-                stdio_write(&ctx, body.into_bytes()).await?;
-                return Ok(Rpc { rpc: Value::Undefined, status: 200 });
+                return match stdio_write(&ctx, body.into_bytes()).await {
+                    Ok(()) => Ok(Rpc { rpc: Value::Undefined, status: 200 }),
+                    Err(Fault::Thrown(_)) => Err(thrown("Error: Failed to send stdio MCP notification")),
+                    Err(stop) => Err(stop),
+                };
             }
             let cell = ctx.with(|state| state.listen_stdio(key))?;
-            ctx.with(|state| state.write(body.into_bytes(), false));
+            ctx.with(|state| state.write(body.into_bytes(), WriteEnd::Reject(cell)));
             return match ctx.wait(cell).await {
                 Delivery::Message(rpc) => Ok(Rpc { rpc, status: 200 }),
+                Delivery::Rejected(error) => Err(Fault::Thrown(error)),
                 _ => Err(protocol()),
             };
         }
 
         let accept = if legacy { "*/*" } else { "application/json, text/event-stream" };
         let mut headers = vec![("Content-Type", utf16("application/json")), ("Accept", utf16(accept))];
-        if let Some(session) = session.filter(|session| !session.is_empty()) { headers.push(("Mcp-Session-Id", session)); }
-        if let Some(token) = token {
+        let in_session = session.as_ref().is_some_and(|session| !session.is_empty());
+        if let Some(session) = session.clone().filter(|_| in_session) { headers.push(("Mcp-Session-Id", session)); }
+        if let Some(token) = &token {
             let mut authorization = utf16("Bearer ");
             authorization.extend(token);
             headers.push(("Authorization", authorization));
         }
-        let waiter = if legacy && !options.notifications { Some(ctx.with(|state| state.listen(key.clone()))?) } else { None };
+        let waiter = if legacy && !options.notifications { Some(ctx.with(|state| state.listen(key.clone(), stream))?) } else { None };
         let fetched = match fetch(&ctx, &url, HttpMethod::Post, &headers, Some(body.into_bytes()), ResponseKind::Sse).await {
             Ok(fetched) => fetched,
-            Err(Fault::Thrown(_)) => return internal_error(&ctx.budget()),
-            Err(stop) => {
+            Err(fault) => {
                 if let Some(cell) = waiter { ctx.with(|state| state.forget(cell)); }
-                return Err(stop);
+                return match fault {
+                    Fault::Thrown(_) => internal_error(&ctx.budget()),
+                    stop => Err(stop),
+                };
             }
         };
         let budget = ctx.budget();
@@ -331,32 +356,50 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
             let rpc = object(vec![("jsonrpc", text("2.0", &budget)?), ("id", if sent_id { copy(&id, &budget)? } else { Value::Undefined }), ("result", Value::Null)], &budget)?;
             return Ok(Rpc { rpc, status });
         }
-        if let Some(cell) = waiter {
-            if status > 299 {
-                let data = object(vec![("method", text(method, &budget)?), ("params", copy(&params, &budget)?)], &budget)?;
-                let error = object(vec![("code", Value::Number(f64::from(status))), ("message", text_units(&fetched.head.status_text, &budget)?), ("data", data)], &budget)?;
-                let message = object(vec![("jsonrpc", text("2.0", &budget)?), ("id", copy(&id, &budget)?), ("error", error)], &budget)?;
-                ctx.with(|state| state.dispatch(message))?;
+        if waiter.is_some() && status > 299 {
+            let data = object(vec![("method", text(method, &budget)?), ("params", copy(&params, &budget)?)], &budget)?;
+            let error = object(vec![("code", Value::Number(f64::from(status))), ("message", text_units(&fetched.head.status_text, &budget)?), ("data", data)], &budget)?;
+            let message = object(vec![("jsonrpc", text("2.0", &budget)?), ("id", copy(&id, &budget)?), ("error", error)], &budget)?;
+            ctx.with(|state| state.dispatch(message))?;
+        }
+        let refused = ((in_session || legacy) && status == 404) || (token.is_some() && status == 401);
+        if refused && !options.reconnected && !(legacy && options.init) {
+            ctx.with(|state| {
+                if let Some(cell) = waiter { state.forget(cell); }
+                // Another request may already have started over.
+                let client = &state.client;
+                if client.session_id == session && client.access_token == token && client.sse_endpoint == endpoint { reset(state); }
+            });
+            // A new session or access token comes from a new handshake.
+            if !options.init && !options.notifications {
+                match check_handshake(&ctx).await {
+                    Ok(()) => {}
+                    Err(Fault::Thrown(_)) => return internal_error(&ctx.budget()),
+                    Err(stop) => return Err(stop),
+                }
             }
+            return request(ctx, method, params, Options { reconnected: true, ..options }, supplied).await;
+        }
+        if let Some(cell) = waiter {
             return match ctx.wait(cell).await {
                 Delivery::Message(rpc) => Ok(Rpc { rpc, status: 200 }),
+                Delivery::Closed => connection_closed(id, 200, &ctx.budget()),
                 _ => Err(protocol()),
             };
         }
-        let retry = ctx.with(|state| {
-            let client = &state.client;
-            (client.session_id.as_ref().is_some_and(|session| !session.is_empty()) && status == 404) || (client.access_token.is_some() && status == 401)
-        });
-        if retry {
-            ctx.with(destroy);
-            return request(ctx, method, params, options, supplied).await;
+        if options.init {
+            if let Some(session) = fetched.header("Mcp-Session-Id") {
+                ctx.with(|state| state.client.session_id = Some(utf16(&session)));
+            }
         }
         let content_type = fetched.header("Content-Type").unwrap_or_default();
         if content_type.contains("text/event-stream") {
-            connect_sse(&ctx, fetched.request, true)?;
-            let cell = ctx.with(|state| state.listen(key))?;
+            let id = if sent_id { id } else { Value::Undefined };
+            if !connect_sse(&ctx, fetched.request) { return connection_closed(id, status, &budget); }
+            let cell = ctx.with(|state| state.listen(key, Some(fetched.request)))?;
             return match ctx.wait(cell).await {
                 Delivery::Message(rpc) => Ok(Rpc { rpc, status }),
+                Delivery::Closed => connection_closed(id, status, &ctx.budget()),
                 _ => Err(protocol()),
             };
         }
@@ -367,11 +410,6 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
             let rpc = object(vec![("jsonrpc", text("2.0", &budget)?), ("id", id), ("error", error)], &budget)?;
             return Ok(Rpc { rpc, status });
         }
-        if options.init {
-            if let Some(session) = fetched.header("Mcp-Session-Id") {
-                ctx.with(|state| state.client.session_id = Some(utf16(&session)));
-            }
-        }
         match read_json(&ctx, &fetched).await {
             Ok(rpc) => Ok(Rpc { rpc, status }),
             Err(Fault::Thrown(_)) => internal_error(&ctx.budget()),
@@ -380,19 +418,23 @@ pub(super) fn request(ctx: Ctx, method: &'static str, params: Value, options: Op
     })
 }
 
-/// `destroy()`.
-pub(super) fn destroy(state: &mut State) {
+/// `reset()`: forgets the session, so that the next use connects again.
+fn reset(state: &mut State) {
     state.client.initialized = false;
     state.client.session_id = None;
     state.client.access_token = None;
     state.client.sse_endpoint = None;
-    for request in std::mem::take(&mut state.client.sses).into_iter().flatten() { state.abort(request); }
+    state.client.sse_endpoint_stream = None;
+    for request in std::mem::take(&mut state.client.sses) { state.abort(request); }
     state.client.sse_id_done.clear();
-    // `onDestroy`: the stdio server is ended and its listeners removed, so what they wait for never comes.
-    if let Some(stdio) = state.client.stdio.as_mut() {
-        stdio.listeners.clear();
-        state.act(super::Action::Kill);
-    }
+}
+
+/// `destroy()`.
+fn destroy(state: &mut State) {
+    state.client.destroyed = true;
+    reset(state);
+    state.abort_open();
+    state.stop_stdio();
 }
 
 fn initialize_params(ctx: &Ctx, budget: &Budget) -> Result<Value, Error> {
@@ -409,29 +451,48 @@ pub(super) fn origin(url: &[u16], budget: &Budget) -> Result<String, Fault> {
     }
 }
 
-/// `checkHandshake()`: the server info, after a handshake unless the client is initialized.
-pub(super) fn check_handshake(ctx: &Ctx) -> Boxed<Result<Value, Fault>> {
+/// `checkHandshake()`: runs a handshake unless the client is initialized. Calls that come while one runs share it.
+fn check_handshake(ctx: &Ctx) -> Boxed<Result<(), Fault>> {
     let ctx = ctx.clone();
     Box::pin(async move {
-        let budget = ctx.budget();
-        let known = ctx.with(|state| {
-            if !state.client.initialized { return Ok(None); }
-            state.client.server_info.as_ref().map_or(Ok(Value::Undefined), |info| copy(info, &budget)).map(Some)
-        })?;
-        match known {
-            Some(info) => Ok(info),
-            None => handshake(ctx).await,
+        if ctx.with(|state| state.client.initialized) { return Ok(()); }
+        let joined = ctx.with(|state| {
+            if state.client.connecting.is_none() {
+                state.client.connecting = Some(Vec::new());
+                return None;
+            }
+            let cell = state.cell();
+            if let Some(waiting) = state.client.connecting.as_mut() { waiting.push(cell); }
+            Some(cell)
+        });
+        if let Some(cell) = joined {
+            return match ctx.wait(cell).await {
+                Delivery::Connected(None) => Ok(()),
+                Delivery::Connected(Some(error)) => Err(Fault::Thrown(error)),
+                _ => Err(protocol()),
+            };
         }
+        let result = handshake(ctx.clone(), false).await;
+        let error = match &result {
+            Ok(()) => None,
+            Err(Fault::Thrown(error)) => Some(error.clone()),
+            Err(Fault::Stop(_)) => return result,
+        };
+        ctx.with(|state| {
+            for cell in state.client.connecting.take().unwrap_or_default() { state.fill(cell, Delivery::Connected(error.clone())); }
+        });
+        result
     })
 }
 
-/// `handshake()`.
-fn handshake(ctx: Ctx) -> Boxed<Result<Value, Fault>> {
+/// `handshake(refreshed)`.
+fn handshake(ctx: Ctx, refreshed: bool) -> Boxed<Result<(), Fault>> {
     Box::pin(async move {
+        if ctx.with(|state| state.client.destroyed) { return Err(thrown(STOPPED)); }
         ctx.with(|state| state.client.protocol_version = LATEST);
         let params = initialize_params(&ctx, &ctx.budget())?;
-        let Rpc { mut rpc, mut status } = request(ctx.clone(), "initialize", params, Options { notifications: false, init: true }, None).await?;
-        if status == 404 {
+        let Rpc { mut rpc, mut status } = request(ctx.clone(), "initialize", params, Options { init: true, ..Options::default() }, None).await?;
+        if status == 404 || status == 405 {
             let (url, session, token) = ctx.with(|state| {
                 state.client.protocol_version = LEGACY;
                 (state.client.url.clone(), state.client.session_id.clone(), state.client.access_token.clone())
@@ -447,9 +508,17 @@ fn handshake(ctx: Ctx) -> Boxed<Result<Value, Fault>> {
             if connection.status != 200 {
                 return Err(thrown(&format!("Error: Failed to connect to MCP server: {} {}", connection.status, lossy(&connection.head.status_text))));
             }
-            connect_sse(&ctx, connection.request, false)?;
-            let cell = ctx.with(|state| state.listen(IdKey::Text(utf16("connected"))))?;
-            let Delivery::Message(connected) = ctx.wait(cell).await else { return Err(protocol()) };
+            let ended = || thrown("Error: MCP server closed the event stream");
+            if !connect_sse(&ctx, connection.request) { return Err(ended()); }
+            let cell = ctx.with(|state| {
+                state.client.sse_endpoint_stream = Some(connection.request);
+                state.listen(IdKey::Text(utf16("connected")), Some(connection.request))
+            })?;
+            let connected = match ctx.wait(cell).await {
+                Delivery::Message(connected) => connected,
+                Delivery::Closed => return Err(ended()),
+                _ => return Err(protocol()),
+            };
             let budget = ctx.budget();
             let endpoint = read(read(Js::Value(&connected), "result", &budget)?, "endpoint", &budget)?;
             if !endpoint.truthy() { return Err(thrown("Error: Failed to get endpoint from MCP server")); }
@@ -458,13 +527,17 @@ fn handshake(ctx: Ctx) -> Boxed<Result<Value, Fault>> {
             budget.work(endpoint_url.len() + 1)?;
             ctx.with(|state| state.client.sse_endpoint = Some(endpoint_url));
             let params = initialize_params(&ctx, &budget)?;
-            let next = request(ctx.clone(), "initialize", params, Options { notifications: false, init: true }, None).await?;
+            let next = request(ctx.clone(), "initialize", params, Options { init: true, ..Options::default() }, None).await?;
             rpc = next.rpc;
             status = next.status;
         }
         if status == 401 {
-            oauth::login(&ctx).await?;
-            return handshake(ctx).await;
+            let renewed = !refreshed && oauth::refresh(&ctx).await?;
+            if !renewed {
+                if !ctx.with(|state| state.client.may_login) { return Err(thrown("Error: The MCP server requires a login")); }
+                oauth::login(&ctx).await?;
+            }
+            return handshake(ctx, renewed).await;
         }
         let budget = ctx.budget();
         let result = optional(Js::Value(&rpc), "result", &budget)?;
@@ -476,15 +549,18 @@ fn handshake(ctx: Ctx) -> Boxed<Result<Value, Fault>> {
         };
         let info = owned(result, &budget)?;
         ctx.with(|state| state.client.server_info = Some(info));
-        request(ctx.clone(), "notifications/initialized", Value::Null, Options { notifications: true, init: false }, None).await?;
-        // `return this.serverInfo`, which a handshake that ran meanwhile may have replaced.
-        let info = ctx.with(|state| {
+        request(ctx.clone(), "notifications/initialized", Value::Null, Options { notifications: true, ..Options::default() }, None).await?;
+        ctx.with(|state| {
             if let Some(version) = version { state.client.protocol_version = version; }
             state.client.initialized = true;
-            state.client.server_info.as_ref().map_or(Ok(Value::Undefined), |info| copy(info, &state.budget))
-        })?;
-        Ok(info)
+        });
+        Ok(())
     })
+}
+
+/// `this.serverInfo`.
+fn server_info(ctx: &Ctx) -> Result<Value, Fault> {
+    Ok(ctx.with(|state| state.client.server_info.as_ref().map_or(Ok(Value::Undefined), |info| copy(info, &state.budget)))?)
 }
 
 /// `this.serverInfo.capabilities?.tools`, as a truth value.
@@ -546,39 +622,58 @@ async fn list_tools(ctx: Ctx) -> Result<Value, Fault> {
     Ok(tools)
 }
 
-/// `callTool(name, arguments)`.
+/// `callTool(name, arguments)`, which gives a failure to the model as the text of the result.
 async fn call_tool(ctx: Ctx, name: Text, arguments: Option<Value>) -> Result<Value, Fault> {
-    check_handshake(&ctx).await?;
+    let error = match call_server(&ctx, &name, arguments).await {
+        Err(Fault::Thrown(error)) => error,
+        Err(stop) => return Err(stop),
+        Ok(Rpc { rpc, status }) => {
+            let budget = ctx.budget();
+            let error = optional(Js::Value(&rpc), "error", &budget)?;
+            let content = optional(optional(Js::Value(&rpc), "result", &budget)?, "content", &budget)?;
+            if !error.truthy() && content.truthy() { return Ok(owned(content, &budget)?); }
+            let error = match owned(error, &budget)? {
+                Value::Undefined | Value::Null => object(vec![("code", Value::Number(f64::from(status))), ("message", text("No result", &budget)?)], &budget)?,
+                error => error,
+            };
+            utf16(&stringify(&error, &budget)?.unwrap_or_default())
+        }
+    };
+    let budget = ctx.budget();
+    let mut message = utf16("Error calling ");
+    message.extend(name.units());
+    message.extend(utf16(": "));
+    message.extend(error);
+    let part = object(vec![("type", text("text", &budget)?), ("text", text_units(&message, &budget)?)], &budget)?;
+    Ok(array(vec![part], &budget)?)
+}
+
+async fn call_server(ctx: &Ctx, name: &Text, arguments: Option<Value>) -> Result<Rpc, Fault> {
+    check_handshake(ctx).await?;
     if !ctx.with(has_tools)? { return Err(thrown("Error: MCP Server does not support tools")); }
     let budget = ctx.budget();
     let params = object(vec![("name", Value::Text(name.copy(&budget)?)), ("arguments", arguments.unwrap_or(Value::Undefined))], &budget)?;
-    let Rpc { rpc, .. } = request(ctx.clone(), "tools/call", params, Options::default(), None).await?;
-    let budget = ctx.budget();
-    let error = read(Js::Value(&rpc), "error", &budget)?;
-    if error.truthy() {
-        let mut message = utf16("Error calling ");
-        message.extend(name.units());
-        message.extend(utf16(": "));
-        message.extend(utf16(&stringify(&owned(error, &budget)?, &budget)?.unwrap_or_default()));
-        let part = object(vec![("type", text("text", &budget)?), ("text", text_units(&message, &budget)?)], &budget)?;
-        return Ok(array(vec![part], &budget)?);
-    }
-    let content = optional(optional(Js::Value(&rpc), "result", &budget)?, "content", &budget)?;
-    Ok(owned(content, &budget)?)
+    request(ctx.clone(), "tools/call", params, Options::default(), None).await
 }
 
 async fn stdio_write(ctx: &Ctx, bytes: Vec<u8>) -> Result<(), Fault> {
-    let cell = ctx.with(|state| state.write(bytes, true)).ok_or_else(protocol)?;
+    let cell = ctx.with(|state| {
+        let cell = state.cell();
+        state.write(bytes, WriteEnd::Report(cell));
+        cell
+    });
     match ctx.wait(cell).await {
         Delivery::Written(None) => Ok(()),
-        Delivery::Written(Some(error)) => Err(Fault::Thrown(error)),
+        Delivery::Written(Some(error)) | Delivery::Rejected(error) => Err(Fault::Thrown(error)),
         _ => Err(protocol()),
     }
 }
 
-/// The stdio start: up to ten pings a second apart until one is answered, then `checkHandshake()`.
-async fn stdio_start(ctx: &Ctx) -> Result<Value, Fault> {
-    for _ in 0..10 {
+/// The stdio start: pings until one is answered, then `checkHandshake()`. The host limits the whole start.
+async fn stdio_start(ctx: &Ctx) -> Result<(), Fault> {
+    let answered = || ctx.with(|state| state.client.stdio.as_ref().is_some_and(|stdio| stdio.got_pong));
+    let mut sent = 0;
+    while !answered() {
         let id = ctx.with(|state| -> Result<Units, Error> {
             let id = state.uuid()?;
             if let Some(stdio) = state.client.stdio.as_mut() { stdio.ping_ids.push(id.clone()); }
@@ -586,11 +681,16 @@ async fn stdio_start(ctx: &Ctx) -> Result<Value, Fault> {
         })?;
         let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"ping\"}}\n", lossy(&id));
         stdio_write(ctx, line.into_bytes()).await?;
-        let cell = ctx.with(|state| state.timer(1000.0));
-        ctx.wait(cell).await;
-        if ctx.with(|state| state.client.stdio.as_ref().is_some_and(|stdio| stdio.got_pong)) { break; }
+        if answered() { break; }
+        // The server may still be installed.
+        let cell = ctx.with(|state| {
+            let cell = state.timer(if sent < 10 { 1000.0 } else { 10_000.0 });
+            if let Some(stdio) = state.client.stdio.as_mut() { stdio.ping_wait = Some(cell); }
+            cell
+        });
+        if let Delivery::Rejected(error) = ctx.wait(cell).await { return Err(Fault::Thrown(error)); }
+        sent += 1;
     }
-    if !ctx.with(|state| state.client.stdio.as_ref().is_some_and(|stdio| stdio.got_pong)) { return Err(thrown("Error: MCP did not respond")); }
     check_handshake(ctx).await
 }
 
@@ -609,6 +709,7 @@ pub(super) fn stdio_line(state: &mut State, line: &[u8]) -> Result<(), Error> {
     if let (IdKey::Text(id), Some(stdio)) = (&key, state.client.stdio.as_mut()) {
         if stdio.ping_ids.iter().any(|ping| ping == id) {
             stdio.got_pong = true;
+            if let Some(cell) = stdio.ping_wait.take() { state.fill(cell, Delivery::Fired); }
             return Ok(());
         }
     }
@@ -623,15 +724,19 @@ pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
             && ctx.with(|state| state.client.stdio.as_mut().is_some_and(|stdio| !std::mem::replace(&mut stdio.started, true)));
         let result = match call {
             Call::Connect if start => match stdio_start(&ctx).await {
+                Ok(()) => server_info(&ctx),
                 Err(Fault::Thrown(error)) => {
                     ctx.with(destroy);
                     let mut message = utf16("Error: Failed to initialize stdio MCP: ");
                     message.extend(error);
                     Err(Fault::Thrown(message))
                 }
-                other => other,
+                Err(stop) => Err(stop),
             },
-            Call::Connect => check_handshake(&ctx).await,
+            Call::Connect => match check_handshake(&ctx).await {
+                Ok(()) => server_info(&ctx),
+                Err(fault) => Err(fault),
+            },
             Call::ListTools => list_tools(ctx.clone()).await,
             Call::CallTool { name, arguments } => call_tool(ctx.clone(), name, arguments).await,
             Call::Close => {
@@ -645,7 +750,7 @@ pub(super) fn operation(ctx: Ctx, op: u64, call: Call) -> Boxed<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::take_parts;
+    use super::{join_line_ends, take_parts};
     use crate::js::{lossy, utf16};
 
     // `buffer.split("\n\n")`, with `parts.pop() || ""` left as the buffer.
@@ -655,13 +760,28 @@ mod tests {
             ("a\n\nb", vec!["a"], "b"),
             ("a\n\n\nb\n\n", vec!["a", "\nb"], ""),
             ("\n\n\n\n", vec!["", ""], ""),
-            ("a\r\n\r\nb", vec![], "a\r\n\r\nb"),
             ("x\n", vec![], "x\n"),
         ] {
             let mut buffer = utf16(source);
             let taken: Vec<String> = take_parts(&mut buffer).iter().map(|part| lossy(part)).collect();
             assert_eq!(taken, parts, "{source:?}");
             assert_eq!(lossy(&buffer), rest, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn line_ends_are_joined_across_chunks() {
+        for (chunks, joined) in [
+            (vec!["a\r\n\r\nb"], "a\n\nb"),
+            (vec!["a\r", "\n\r", "\nb"], "a\n\nb"),
+            (vec!["\ra", "\n", "\r"], "\ra\n\r"),
+        ] {
+            let mut buffer = utf16("");
+            for chunk in &chunks {
+                buffer.extend(utf16(chunk));
+                join_line_ends(&mut buffer);
+            }
+            assert_eq!(lossy(&buffer), joined, "{chunks:?}");
         }
     }
 }

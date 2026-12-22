@@ -152,9 +152,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies, by the stored schema.
+            // Claude extracts only buffered replies.
             if overrides.schema.is_some() || streaming { fields } else {
-                provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
+                provider_fields = [fields, &["jsonSchemaEnabled", "extractJson"]].concat();
                 &provider_fields
             }
         }

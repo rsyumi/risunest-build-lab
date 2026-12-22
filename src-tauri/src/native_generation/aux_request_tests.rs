@@ -898,7 +898,8 @@ fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_
     for (label, fixture, patch, defers) in [
         ("fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},"jsonSchemaEnabled":true,"jsonSchema":schema}), true),
         ("Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,"jsonSchema":schema}), true),
-        ("Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}), true),
+        ("Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"answer","extractJson":"{{char}}"}), true),
+        ("Claude ignores the schema", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}), false),
         ("disabled schema", &openai, json!({"jsonSchemaEnabled":false,"jsonSchema":schema}), false),
         ("JSON schema", &openai, json!({"jsonSchemaEnabled":true,"jsonSchema":r#"{"description":"{{char}}"}"#}), false),
         ("Claude without a key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":schema}), false),
