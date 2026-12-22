@@ -58,6 +58,7 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
                 if (!exchange) throw new Error('Unexpected auxiliary host exchange')
                 return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
+            case 'text_cbs': return { revision: 42, texts: args!.request.texts.map(({ text }: { text: string }) => ({ text, writes: [], reads: [], untracked: false })) }
             case 'native_image_start': return { done: { outcome: { returned: args!.request.prompt }, alerts: [], emotion: null } }
             default: throw new Error('Unexpected command ' + command)
         }

@@ -51,6 +51,9 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
         },
     ))
 
+/** Longer than a test runs, so that a close ends only when its sends have settled. */
+const CLOSE_BOUND = 60_000
+
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
@@ -256,6 +259,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         if (command === 'tokenize_batch') return nativeTokenizeAnswer(args.request)
         // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
+        if (command === 'text_cbs' || command === 'text_scripts') {
+            return (await import('../text/textCore.testSupport')).answerTextCommand(command, args.request, database, runtime.store)
+        }
         commands.push(command)
         sent.get(command)?.()
         switch (command) {
@@ -5070,7 +5076,7 @@ describe('ordinary native Send', () => {
         const h = await fixture()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
-        const closing = h.runtime.closeNativeGenerations(2_000)
+        const closing = h.runtime.closeNativeGenerations(CLOSE_BOUND)
         await expect(sending).resolves.toBe(false)
         await expect(closing).resolves.toMatchObject({ fenced: [] })
         expect(h.cancelReasons).toEqual(['lifecycle'])
@@ -6920,7 +6926,7 @@ describe('ordinary native Send', () => {
     it('records a cancellation that lands before execution as aborted, though its status has no cancel reason either', async () => {
         const h = await fixture()
         h.options.cancelBeforeExecution = true
-        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(2_000) }
+        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(CLOSE_BOUND) }
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
         expect(h.cancelReasons).toEqual(['lifecycle'])
         expect(h.status()).toMatchObject({ phase: 'cancelled', cancelDecision: null, dispatch: 'none', output: 'none', stopped: false })
@@ -7538,7 +7544,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+            await h.whenSent('native_generation_cancel')
             await expect(sending).resolves.toBe(false)
             await h.runtime.flushPendingDataLocally('request-patch-edit')
             expect(h.cancelReasons).toEqual(['edit'])

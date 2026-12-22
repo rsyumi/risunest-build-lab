@@ -5,8 +5,10 @@ import {
     planChatParserHistory,
     type ChatParserHistoryClassificationInput,
 } from './chatParserHistory'
-import { captureRevisionAdvance, collectLiveChatParserUnsafeDependencies, prepareNativeSources, readsDisplayHistoryNatively } from './selectedConversationLiveParserProjection'
+import { captureRevisionAdvance, collectLiveChatParserUnsafeDependencies, prepareNativeSources } from './selectedConversationLiveParserProjection'
+import { hasCbsSyntax } from './parser/cbsSyntax'
 import { openDisplayHistory } from './parser/displayHistory'
+import { routesDisplayNatively } from './parser/nativeDisplayRouting'
 import {
     getCurrentCharacter,
     getCurrentChat,
@@ -89,7 +91,7 @@ export function captureLiveDisplayParserInputs(
         ],
     })
     return {
-        nativeHistory: readsDisplayHistoryNatively(() => database, unsafeDependencies),
+        nativeHistory: routesDisplayNatively(''),
         source: [source, createLiveChatParserSource(database, character, moduleRegex)],
         indirections: createLiveChatParserIndirections(
             database,
@@ -287,20 +289,18 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     }
     let historyAccess: CbsHistoryAccess
     let parsedSource: string | undefined
-    // The app core parses a source that names more messages than the page holds, once the projection exists.
-    const parsesNatively = native && firstPass !== undefined
-        && planChatParserHistory({ source: firstPass, indirections: inputs.indirections }).requiresFullHistory
+    // The app core parses the source once the projection exists.
+    const parsesHere = firstPass !== undefined && !native
     const parseFirst = async () => {
-        if (firstPass === undefined || parsesNatively) return
-        const { risuChatParser } = await import('./parser/parser.svelte')
+        const { risuChatParser } = await import('./text/webParser')
         parsedSource = risuChatParser(firstPass, { ...context.parserContext, db: database, chara: character, chatID, historyAccess })
         historyAccess.assertComplete()
-        if (!native) plan = planChatParserHistory({ ...inputs, source: [inputs.source, parsedSource] })
+        plan = planChatParserHistory({ ...inputs, source: [inputs.source, parsedSource] })
     }
     try {
         if (!isMetadataOnlySelectedConversation(originalChat)) {
             historyAccess = captureResidentCbsHistory(originalChat.message, plan, chatID, historyDependencies)
-            if (firstPass !== undefined) {
+            if (parsesHere) {
                 await parseFirst()
                 assertCurrent()
                 historyAccess = captureResidentCbsHistory(originalChat.message, plan, chatID, historyDependencies)
@@ -309,7 +309,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
             const windowed = createWindowedReader()
             try {
                 historyAccess = await prepareWindowed(plan, chatID, windowed.reader)
-                if (firstPass !== undefined) {
+                if (parsesHere) {
                     await parseFirst()
                     historyAccess = await prepareWindowed(plan, chatID, windowed.reader)
                 }
@@ -345,14 +345,14 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
             revision: target.storeRevision, totalMessages, chatID, projectedChatID: chatID, historyOffset: 0, messages: [],
             parsedSource, context: { ...context, parserContext: { ...context.parserContext, historyAccess, prepareHistory, displayHistory } } }
         if (!native) return { release, projection }
-        if (parsesNatively) {
+        if (firstPass !== undefined) {
+            if (!hasCbsSyntax(firstPass)) return { release, projection: { ...projection, parsedSource: firstPass } }
             const { prepareNativeDisplaySource } = await import('./parser/parser.svelte')
             const { text } = await prepareNativeDisplaySource(projection, firstPass, true, signal)
             return { release, projection: { ...projection, parsedSource: text } }
         }
-        if (firstPass !== undefined) return { release, projection }
         const [text] = [inputs.source].flat()
-        return { release, projection: await prepareNativeSources(projection, typeof text === 'string' ? text : undefined, inputs.indirections, signal) }
+        return { release, projection: await prepareNativeSources(projection, typeof text === 'string' ? text : undefined, signal) }
     } catch (error) {
         if (!signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
             if (!signal.aborted) onStale?.()

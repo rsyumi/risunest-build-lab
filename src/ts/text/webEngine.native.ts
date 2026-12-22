@@ -9,3 +9,4 @@ export const runEditDisplay: typeof Engine.runEditDisplay = unavailable
 export const activateLore: typeof Engine.activateLore = unavailable
 export const renderMarkdownTexts: typeof Engine.renderMarkdownTexts = unavailable
 export const renderPostTranslation: typeof Engine.renderPostTranslation = unavailable
+export const renderReleaseNotes: typeof Engine.renderReleaseNotes = unavailable

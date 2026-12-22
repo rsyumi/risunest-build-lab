@@ -1,9 +1,10 @@
 //! Replays `tests/fixtures/rust-core/render/markdown.*.json`, recorded from markdown-it 14.3.2 under the app's
 //! configuration by `benchmarks/rust-core-oracles/render-markdown.oracle.test.ts`.
 //!
-//! Every case renders through both engines and must give the same UTF-16 units as `md.render` and
-//! `mdHighlight.render`. A case marked `decline` must answer that `Unsupported` from both engines, and no other case may
-//! decline. A case with `caseUnicode` renders for an engine with those case tables; the others for the recording's
+//! Every case renders through each engine and must give the same UTF-16 units as `md.render`, `mdHighlight.render` and
+//! the `render` of the release notes. A case marked `decline` must answer that `Unsupported` from `md` and
+//! `mdHighlight`; the release notes may render it, since most of what declines is a rule they leave out. No other case
+//! may decline. A case with `caseUnicode` renders for an engine with those case tables; the others for the recording's
 //! Unicode 16 engine.
 
 use risunest_ir::budget::{Budget, Limits};
@@ -59,7 +60,7 @@ struct ExpectedCase { id: String, result: Recorded }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Recorded { md: Units, highlight: Units }
+struct Recorded { md: Units, highlight: Units, notes: Units }
 
 fn budget() -> Budget {
     let limits = Limits {
@@ -114,10 +115,12 @@ fn replay() {
         assert_eq!(case.id, recorded.id);
         let category = case.id.split('-').next().expect("id");
         let source = case.source.units();
-        for (engine, js) in [(Engine::Markdown, &recorded.result.md), (Engine::Highlight, &recorded.result.highlight)] {
+        let result = &recorded.result;
+        for (engine, js) in [(Engine::Markdown, &result.md), (Engine::Highlight, &result.highlight), (Engine::Notes, &result.notes)] {
             let outcome = render(&source, engine, &js_engine(case));
             let failure = match (&case.decline, outcome) {
                 (Some(name), Err(RenderError::Unsupported(found))) if found == name => None,
+                (Some(_), Ok(units)) if engine == Engine::Notes && units == js.units() => None,
                 (Some(name), other) => Some(format!("expected decline {name}, got {:?}", other.map(|units| show(&units)))),
                 (None, Err(error)) => Some(format!("{error:?}")),
                 (None, Ok(units)) => {
@@ -134,6 +137,6 @@ fn replay() {
     let compared: usize = counts.values().map(|count| count.0).sum();
     let declined: usize = counts.values().map(|count| count.1).sum();
     assert!(compared > 0 && declined > 0);
-    println!("markdown oracle: {compared} compared, {declined} declined, each through both engines");
+    println!("markdown oracle: {compared} compared, {declined} declined, each through every engine");
     for (category, (compared, declined)) in &counts { println!("  {category}: {compared} compared, {declined} declined"); }
 }
