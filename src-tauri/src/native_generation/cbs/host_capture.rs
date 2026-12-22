@@ -17,8 +17,6 @@ pub(crate) struct HostCapture {
     pub(in crate::native_generation) month_names: Option<Box<super::chat_template::MonthLabels>>,
     /// A recovery start keeps regex off, so a script run takes only the character's scripts.
     regex_excluded: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(in crate::native_generation) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
     /// Total rows in the selected, persisted window when the page can use summary-aware history.
@@ -99,19 +97,6 @@ impl HostCapture {
             || self.has_body_intercepters() || self.has_request_provider()
     }
 
-    /// Whether an emotion or image view can reach a plugin. The image request is resolved only once the page asks for it.
-    pub(in crate::native_generation) fn needs_view_exchange(&self) -> bool {
-        self.has_before_request() || self.has_after_request(false) || self.has_body_intercepters()
-            || self.plugins.as_ref().is_some_and(|report| report.settled && !report.view_providers.is_empty())
-    }
-
-    /// The same capture with the providers of the views in place of the memory summary's.
-    pub(in crate::native_generation) fn for_views(&self) -> Self {
-        let mut host = self.clone();
-        if let Some(report) = &mut host.plugins { report.aux_providers = report.view_providers.clone(); }
-        host
-    }
-
     /// `editoutput` handlers the reply runs: once on a buffered reply, and on a stream for each processed snapshot.
     pub(in crate::native_generation) fn has_edit_output(&self) -> bool {
         self.plugins.as_ref().is_some_and(|report| report.settled && report.edit_output != 0)
@@ -130,8 +115,6 @@ pub(crate) struct PluginCapture {
     pub(crate) settled: bool,
     pub(crate) edit_process: u32,
     pub(crate) edit_output: u32,
-    #[serde(default)]
-    pub(crate) edit_display: u32,
     pub(crate) replacer_before_request: u32,
     pub(crate) replacer_after_request: u32,
     pub(crate) chat_output: u32,
@@ -153,9 +136,6 @@ pub(crate) struct PluginCapture {
     /// Start triggers can choose model or submodel independently of the memory request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) script_providers: Vec<PluginProvider>,
-    /// The emotion and image views and IGP request their own models after the reply.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) view_providers: Vec<PluginProvider>,
 }
 
 /// A legacy `custom` model has no V3 descriptor.
@@ -206,7 +186,7 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, cbs: None, month_names: None, regex_excluded: false,
-            display_recovery: false, plugins: None, summary_aware_total: None, block_plugins: false,
+            plugins: None, summary_aware_total: None, block_plugins: false,
             local_mini_lm: false, emotion_mini_lm: false, local_distil_bart: false, finish_local_embedding_on_stop: false,
             hanurai_context_limit_error: None, http_error_prefix: None,
             image_view: false, page_calls: false, low_spec: false }

@@ -537,7 +537,7 @@ export const pluginV2 = {
 const pluginParticipationRegistries = {
     providers: 'reported',
     providerOptions: 'reported',
-    editdisplay: 'reported',
+    editdisplay: 'outside-route',
     editoutput: 'reported',
     editprocess: 'reported',
     editinput: 'outside-route',
@@ -605,7 +605,7 @@ function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativeP
 }
 
 export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
-    fallbackModels?: string[], nestedRequests = false): NativePluginParticipation {
+    fallbackModels?: string[], includeScriptProviders = false): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
@@ -618,15 +618,13 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const requestProvider = selected && selected !== baseModel && captureProvider(selected)
     const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel')
-    const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
+    const scriptProviders = includeScriptProviders && captureAuxProviders('model', 'submodel')
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && directLoads === 0
             && !syncReload?.pending && areV3PluginScriptsSettled()),
         editProcess: count('editprocess'),
         editOutput: count('editoutput'),
-        editDisplay: count('editdisplay'),
         replacerBeforeRequest: count('replacerbeforeRequest'),
         replacerAfterRequest: count('replacerafterRequest'),
         chatOutput: count('chatOutput'),
@@ -637,7 +635,6 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
         ...(fallbackProviders?.length && { fallbackProviders }),
         ...(auxProviders?.length && { auxProviders }),
         ...(scriptProviders && scriptProviders.length && { scriptProviders }),
-        ...(viewProviders && viewProviders.length && { viewProviders }),
     }
 }
 

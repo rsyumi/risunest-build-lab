@@ -5,7 +5,7 @@ use super::{limits, optional};
 use crate::render_display::{RenderDisplaySessions, WireText};
 use crate::render_display_cbs::history::StoreAccess;
 use crate::render_display_cbs::{DisplayHost, DisplayReadError};
-use crate::render_display_context::{DisplayContext, DisplayRow};
+use crate::render_display_context::DisplayContext;
 use crate::render_display_regex::{DisplayPass, DisplayScriptHost, DisplayScriptOutput, WireScriptReply, WireScriptStep};
 use risunest_ir::stage::{HostRequest, StageError, Step};
 use risunest_ir::Budget;
@@ -72,8 +72,6 @@ pub(super) fn start(sessions: &RenderDisplaySessions, store: &StoreAccess, reque
     let budget = &Budget::new(limits(), cancel.clone()).map_err(StageError::from)?;
     let (mut records, row) = sessions.load(&request.context, store, budget)?;
     if let Some(state) = &request.scriptstate { records.override_scriptstate(state, budget)?; }
-    // The scripts of a delivered reply never run live listeners.
-    if request.live && matches!(row, DisplayRow::Delivered(_)) { return Err(StageError::Unsupported("display-live".into()).into()); }
     let previous = optional(&request.previous_id, budget)?;
     let text = request.text.text(budget).map_err(StageError::from)?;
     let mut pass = DisplayPass::new(records, &request.host, &request.scripts, previous, request.live, budget)?;
