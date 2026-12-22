@@ -1,4 +1,3 @@
-import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { jsonByteLength, prepareNativePersistenceValue, type PayloadTooLargeKind } from './nativePersistenceValue'
 import { invoke } from '@tauri-apps/api/core'
@@ -10,7 +9,6 @@ import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import type { Chat, Database, botPreset } from './database.svelte'
 import {
     nativePersistentRevisionLease,
-    hasNativePersistentRevisionLease,
     type NativePersistentRevisionLease,
 } from './nativePersistentExport'
 import {
@@ -22,14 +20,6 @@ import {
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
-    type ArchiveHistoryWitness,
-    type NativeConflictCopyRequest,
-    type NativeConflictCopyResult,
-    type NativeConflictCopySource,
-    type NativeReceiveEvidence,
-    type NativeReceiveStore,
-    type ArchiveReconcileRequest,
-    type ArchiveReconcileResult,
     type AssetAlias,
     type AssetAliasIdentity,
     type AssetAliasKind,
@@ -66,6 +56,9 @@ import {
     type WorkingSetCommit,
     type LwwStageReceive,
     type LwwOutboxRequest, type LwwOutboxPage, type LwwReplacementRequest,
+    type LwwApplyReceive,
+    type LwwApplyResult,
+    type LwwReceiveHeader,
 } from './persistentDataStore'
 
 const MAX_STAGED_CHARACTER_COUNT = 16
@@ -86,9 +79,7 @@ interface NativeStoreError {
     actual?: number
 }
 
-export { restoreStoreError }
-
-function restoreStoreError(error: unknown, receive = false): unknown {
+function restoreStoreError(error: unknown): unknown {
     if (error instanceof Error) return error
 
     let nativeError = error
@@ -110,23 +101,19 @@ function restoreStoreError(error: unknown, receive = false): unknown {
     if ((code === 'validation' || code === 'store-error' || code === 'commit-decode' || code === 'schema-mismatch') && message !== undefined) {
         return Object.assign(new Error(message), { code })
     }
-    if (receive && code === 'local-storage-full') return { ...nativeError, kind: 'localStorageFull' }
-    // Receive commands return either a store code or a transport envelope with retry policy.
-    return receive && code ? nativeError : error
+    return error
 }
 
 async function invokeStore<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
         return args === undefined ? await invoke<T>(command) : await invoke<T>(command, args)
     } catch (error) {
-        const receive = command.startsWith('pds_native_receive_') || command === 'server_sync_lww_stage_receive' || command === 'pds_lww_finish_receive'
-        throw restoreStoreError(error, receive)
+        throw restoreStoreError(error)
     }
 }
 
 async function invokeArchiveOperation<T>(
-    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character'
-        | 'pds_hydrate_conflict_copy' | 'pds_copy_conflicted_conversation',
+    command: 'pds_archive_character' | 'pds_restore_character',
     args: Record<string, unknown>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -141,8 +128,7 @@ async function invokeArchiveOperation<T>(
     try {
         return await invokeStore<T>(command, { ...args, operationId })
     } catch (error) {
-        // A lost copy response can hide a commit even when cancellation was requested.
-        if (signal?.aborted && command !== 'pds_copy_conflicted_conversation') {
+        if (signal?.aborted) {
             throw new DOMException('Character archive operation was cancelled', 'AbortError')
         }
         throw error
@@ -554,55 +540,16 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         return invokeStore('pds_lww_stage_receive', { request })
     }
 
-    readonly nativeReceive: NativeReceiveStore = {
-        stageStored: request => invokeStore('server_sync_lww_stage_receive', { request }),
-        recover: () => invokeStore('pds_native_receive_recover'),
-        prepare: request => invokeStore('pds_native_receive_prepare', { request }),
-        begin: request => invokeStore('pds_native_receive_begin', { request }),
-        advance: request => invokeStore('pds_native_receive_advance', { request }),
-        readPage: request => invokeStore('pds_native_receive_read_page', { request }),
-        acknowledgeDelivery: request => invokeStore('pds_native_receive_acknowledge_delivery', { request }),
-        finish: (request, capability) => invokeStore('pds_lww_finish_receive', { request, capability }),
-        retire: request => invokeStore('pds_native_receive_retire', { request }),
-        cleanup: request => invokeStore('pds_native_receive_cleanup', { request }),
+    lwwApplyReceive(request: LwwApplyReceive): Promise<LwwApplyResult> {
+        return invokeStore('pds_lww_apply_receive', { request })
     }
 
-    readNativeReceiveEvidence(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence> {
-        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Receive evidence requires a native revision lease'))
-        return invokeStore('pds_read_native_receive_evidence', { lease: lease[nativePersistentRevisionLease] })
+    lwwFinishReceive(request: LwwReceiveHeader): Promise<void> {
+        return invokeStore('pds_lww_finish_receive', { request })
     }
 
-    readConflictCopySource(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource> {
-        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
-        return invokeStore('pds_read_conflict_copy_source', { lease: lease[nativePersistentRevisionLease], characterId, conversationId })
-    }
-
-    verifyConflictCopyTarget(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void> {
-        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
-        return invokeStore('pds_verify_conflict_copy_target', {
-            lease: lease[nativePersistentRevisionLease], request: prepareNativePersistenceValue(request, 'commit'),
-        })
-    }
-
-    hydrateConflictCopy(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void> {
-        return invokeArchiveOperation('pds_hydrate_conflict_copy', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
-    }
-
-    copyConflictedConversation(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult> {
-        return invokeArchiveOperation('pds_copy_conflicted_conversation', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
-    }
-
-    archiveReconcileHistories(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]> {
-        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Archive reconciliation requires a native revision lease'))
-        return invokeStore('pds_archive_reconcile_histories', { lease: lease[nativePersistentRevisionLease], characterId, conversationIds: [...conversationIds] })
-    }
-
-    hydrateArchiveReconcile(characterId: string, signal?: AbortSignal): Promise<void> {
-        return invokeArchiveOperation('pds_hydrate_archive_reconcile', { characterId }, signal)
-    }
-
-    reconcileArchivedCharacter(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult> {
-        return invokeArchiveOperation('pds_reconcile_archived_character', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
+    lwwDrainDeferred(request: LwwApplyReceive): Promise<LwwApplyResult> {
+        return invokeStore('pds_lww_drain_deferred', { request })
     }
 
     archivePreview(characterId: string): Promise<ArchivePreview> {
@@ -701,17 +648,6 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         return (revision === undefined
             ? invokeStore<Database>('pds_materialize', {})
             : invokeStore<Database>('pds_materialize', { revision })).then(projectSelectionIndexes)
-    }
-
-    rebaseConversationHistory(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping> {
-        if (!hasNativePersistentRevisionLease(request.baseline) || !hasNativePersistentRevisionLease(request.current)) {
-            throw new TypeError('Native conversation reconciliation requires native revision leases')
-        }
-        return invokeStore('pds_rebase_conversation_history', { request: {
-            baselineLease: request.baseline[nativePersistentRevisionLease], currentLease: request.current[nativePersistentRevisionLease],
-            baselineRevision: request.baseline.revision, currentRevision: request.current.revision,
-            characterId: request.characterId, conversationId: request.conversationId,
-        } })
     }
 
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
