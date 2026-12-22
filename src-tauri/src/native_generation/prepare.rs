@@ -164,11 +164,11 @@ fn start_owned_with(snapshot: &PreparationSnapshot, draws: &Draws, cache: Option
     evaluation: impl FnOnce() -> Result<(Budget, Evaluation), PreparationError>) -> Result<OwnedStart, PreparationError> {
     let db = effective_settings(snapshot)?;
     let targets = profile::send_targets(snapshot)?;
-    let (scripts, streaming, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
+    let (scripts, _, banned) = admit(snapshot, &db, &targets, AdmissionStage::Owned)?;
     let (budget, mut evaluation) = evaluation()?;
     // Previews share this preparation path without a reservation.
     let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, snapshot.record_units.is_none(), &budget)?;
-    admit_module_start(snapshot, &db, &evaluation, streaming)?;
+    admit_module_start(snapshot, &db, &evaluation)?;
     let names = names(snapshot, &db, &budget)?;
     admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
     let names = Names { prompt_info: prompt_info(&evaluation, &budget)?, tools, banned,

@@ -8,7 +8,6 @@ vi.mock('../parser/parser.svelte', () => ({}))
 vi.mock('../parser/chatVar.svelte', () => ({}))
 vi.mock('../process/scripts', () => ({}))
 vi.mock('../process/lorebook.svelte', () => ({}))
-vi.mock('../process/templates/chatTemplate', () => ({}))
 
 const parseReleaseNotes = (markdown: string) => readReleaseNotes(renderReleaseNotes(markdown))
 

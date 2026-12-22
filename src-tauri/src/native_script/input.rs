@@ -2,11 +2,13 @@
 //! before the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
-//! unpaused, and `chained` runs the rest over their text and the updated store. Each commit is fenced by the
-//! revision the WebView saved, and replaying its request id returns its first reply.
+//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that need the page, a model
+//! or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
+//! WebView saved, and replaying its request id returns its first reply.
 
 use crate::native_generation::cbs::{LuaSeed, OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
+use crate::native_generation::interaction::input_request;
 use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
@@ -40,27 +42,7 @@ use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-/// Every name a request declines with besides those of Lua screening and the `input` trigger's admission, which keep the runner's names
-/// (`trigger-effect-<type>` and the like) and add [`TOKENIZE`]. Each is decided before any effect, and the TypeScript
-/// input stage then runs.
-pub(crate) const DECLINES: [&str; 7] = [
-    // Input that starts with `/` runs `processMultiCommand` first.
-    "command",
-    // A plugin is still starting, so its hooks are unknown (plugins D2).
-    "plugins-starting",
-    // A card other than a `character`, such as a group.
-    "character-type",
-    // The effective preset the WebView shows is not stored.
-    "preset",
-    // The complete history is over the native read caps.
-    "history-limit",
-    // The history window cannot be selected natively: its memory settings or its tokenizer.
-    "history-window",
-    // The stored records cannot be read as the stage reads them.
-    "records",
-];
-
-/// The complete-history caps of the Send route's read, above which a conversation stays with TypeScript.
+/// The most history the stage reads.
 const MAX_HISTORY_ROWS: usize = 4096;
 const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 /// The replies a replay can still find.
@@ -94,7 +76,8 @@ pub(crate) struct InputHost {
 }
 
 /// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `trigger`, `handlers`, then `chained`
-/// over their text, or `stopped` when the send stopped or left the conversation while they ran.
+/// over their text, or `stopped` when the send stopped or left the conversation while they ran. An interaction takes the
+/// place of the trigger call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum InputPhase {
@@ -105,7 +88,7 @@ pub(crate) enum InputPhase {
     Trigger,
     /// Validate the target, then call the handlers through the WebView. Nothing is written.
     Handlers,
-    /// The stage after the handlers, over their text: an empty text is not a blank input.
+    /// The stage after the scripts and the handlers, over their text: an empty text is not a blank input.
     Chained,
     /// As `chained`, without the commit: only the `@@emo` matches the WebView records.
     Stopped,
@@ -162,11 +145,12 @@ pub(crate) enum InputReply {
     Committed { revision: i64, affected_unit_keys: Vec<String>, emotions: Vec<(String, String)>, #[serde(flatten)] lua: InputLua },
     /// A blank input that appends nothing or a trigger that leaves no writes.
     Unchanged { revision: i64, #[serde(flatten)] lua: InputLua },
-    /// Decided before any effect: the TypeScript input stage runs instead.
-    Declined { name: Cow<'static, str> },
+    /// Decided before any effect: the scripts need what `name` says, so they run as an interaction, which has the page
+    /// and the network. `chained` or `handlers` follows over the text it returns.
+    Interactive { name: Cow<'static, str> },
     /// The target moved past the request's revision, or a native generation owns it.
     Stale { reason: String, #[serde(flatten)] lua: InputLua },
-    /// Found while running: nothing was written. `message` is the text TypeScript shows in place of the name.
+    /// The stage cannot run, or a script failed: this call wrote nothing. `message` is the text TypeScript shows in place of the name.
     Failed { name: String, #[serde(skip_serializing_if = "Option::is_none")] message: Option<String>, #[serde(flatten)] lua: InputLua },
     /// The `handlers` call's result: the text the handlers returned.
     Chained { text: String },
@@ -174,7 +158,6 @@ pub(crate) enum InputReply {
     Cancelled { emotions: Vec<(String, String)> },
 }
 
-fn declined(name: &'static str) -> InputReply { InputReply::Declined { name: Cow::Borrowed(name) } }
 fn stale(reason: &str) -> InputReply { InputReply::Stale { reason: reason.to_owned(), lua: InputLua::default() } }
 pub(crate) fn failed(name: impl Into<String>) -> InputReply { InputReply::Failed { name: name.into(), message: None, lua: InputLua::default() } }
 
@@ -207,8 +190,8 @@ pub(crate) struct Records {
     pub snapshot: PreparationSnapshot,
 }
 
-/// The name an `input` trigger that can reach `v2Tokenize` declines with: the count needs the model's tokenizer, which
-/// the stage does not load.
+/// The name of an `input` trigger that can reach `v2Tokenize`: the count needs the model's tokenizer, which the stage
+/// does not load, so it runs as an interaction.
 const TOKENIZE: &str = "trigger-effect-v2Tokenize";
 
 // The local time offsets a capture holds, or None when the capture is not usable.
@@ -353,17 +336,11 @@ fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, Stag
     crate::script_records::selected_modules(input, budget)
 }
 
-/// `runTrigger(char, 'input', { chat })`, as `sendMain` runs it for a nonblank input.
-fn input_trigger() -> TriggerRequest {
-    TriggerRequest { mode: TriggerMode::Input, display: None, manual_name: None, display_mode: false, temp_vars: None,
-        trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
-}
-
 /// Only the initial, nonblank call admits scripts. Subsequent calls may see different settings after plugins run.
 fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, bool)>>, StageError> {
     let modules = modules(&records.input, budget)?;
     let triggers = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
-    let request = input_trigger();
+    let request = input_request();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
     lua_admission::screen_input(&records.snapshot, &triggers, &request, budget)
@@ -451,7 +428,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
-    let mut step = run.run(input_trigger(), budget)?;
+    let mut step = run.run(input_request(), budget)?;
     let mut effects = Vec::new();
     loop {
         match step {
@@ -647,7 +624,7 @@ fn budget(cancel: Arc<AtomicBool>) -> Budget {
     Budget::new(PREPARATION_LIMITS, cancel).expect("the preparation limits are valid")
 }
 
-// A decline found while reading, or a store error.
+// A reply found while reading, or a store error.
 enum ReadError { Reply(InputReply), Store(StoreError) }
 impl From<StoreError> for ReadError { fn from(error: StoreError) -> Self { Self::Store(error) } }
 
@@ -663,7 +640,7 @@ fn page(store: &PersistentStore, request: &InputRequest, lease: &str, start: usi
 
 fn add_bytes(bytes: &mut usize, row: &Value) -> Result<(), ReadError> {
     *bytes = bytes.saturating_add(serde_json::to_vec(row).map_err(StoreError::from)?.len());
-    if *bytes > MAX_HISTORY_BYTES { return Err(ReadError::Reply(declined("history-limit"))); }
+    if *bytes > MAX_HISTORY_BYTES { return Err(ReadError::Reply(failed("history-limit"))); }
     Ok(())
 }
 
@@ -671,7 +648,7 @@ fn add_bytes(bytes: &mut usize, row: &Value) -> Result<(), ReadError> {
 /// with the option on (`prepareGenerationHistoryWindow` with memory `none`).
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, budget: &Budget) -> Result<Records, ReadError> {
     let root = store.generation_root_at_lease(false, lease)?;
-    let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(declined("preset"))) };
+    let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
     let character = store.read_character(&request.character_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
     let metadata = store.read_conversation_metadata(&request.character_id, &request.conversation_id, Some(lease))?
@@ -685,8 +662,8 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     let rows_and_window = match request.history_window {
         None => None,
         Some(window) => {
-            if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(declined("history-window"))); }
-            let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(declined("history-window")))?;
+            if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(failed("history-window"))); }
+            let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(failed("history-window")))?;
             match selected {
                 None => None,
                 Some((_, counter, _)) => {
@@ -702,9 +679,9 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
                         let page = page(store, request, lease, start, last + 1 - start)?;
                         for (offset, row) in page.into_iter().enumerate().rev() {
                             if selector.next() != Some(start + offset) { return Err(ReadError::Reply(stale("history-gap"))); }
-                            if rows.len() >= MAX_HISTORY_ROWS { return Err(ReadError::Reply(declined("history-limit"))); }
+                            if rows.len() >= MAX_HISTORY_ROWS { return Err(ReadError::Reply(failed("history-limit"))); }
                             add_bytes(&mut bytes, &row)?;
-                            history_window_row(&row, &mut selector, &counter).map_err(|_| ReadError::Reply(declined("history-window")))?;
+                            history_window_row(&row, &mut selector, &counter).map_err(|_| ReadError::Reply(failed("history-window")))?;
                             rows.push(row);
                             if selector.next().is_none() { break; }
                         }
@@ -722,7 +699,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         // A blank input runs no CBS and reads only the last row's role.
         None if request.blank() =>(if total == 0 { Vec::new() } else { page(store, request, lease, total - 1, 1)? }, None),
         None => {
-            if total > MAX_HISTORY_ROWS { return Err(ReadError::Reply(declined("history-limit"))); }
+            if total > MAX_HISTORY_ROWS { return Err(ReadError::Reply(failed("history-limit"))); }
             let mut rows = Vec::with_capacity(total);
             let mut bytes = 0usize;
             while rows.len() < total {
@@ -737,8 +714,7 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
     };
     snapshot.history.messages = rows;
     snapshot.history.window = window.map(|(start, ended_at_all_before)| StoredWindow { start, ended_at_all_before });
-    records(snapshot, total, budget)
-        .map_err(|_| ReadError::Reply(declined("records")))
+    records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))))
 }
 
 /// The name a run-time failure reports: a CBS registration the stage declines keeps the Send route's name.
@@ -761,7 +737,8 @@ fn reply_for(error: StoreError) -> StoreResult<InputReply> {
     let reply = match &error {
         StoreError::RevisionConflict { .. } => stale("revision"),
         StoreError::Validation { message } => match message.strip_prefix("native-script:") {
-            Some("unsupported-character") => declined("character-type"),
+            // A group chat of an old store.
+            Some("unsupported-character") => failed("character-type"),
             Some("cancelled") => InputReply::Cancelled { emotions: Vec::new() },
             Some(code @ ("stale-authority" | "stale-owner" | "stale-messages" | "missing-conversation" | "missing-character"
                 | "protected-target" | "history-gap")) => stale(code),
@@ -785,7 +762,6 @@ impl InputLua {
     /// A new request id may retry a revision conflict only before ownership of a Lua invocation.
     fn finish(self, mut reply: InputReply) -> InputReply {
         if self.text.is_some() {
-            if matches!(reply, InputReply::Declined { .. }) { reply = failed("changed-after-lua"); }
             match &mut reply {
                 InputReply::Stale { reason, lua } => {
                     if reason == "revision" { *reason = "revision-after-lua".into(); }
@@ -802,15 +778,14 @@ impl InputLua {
 /// One request through admission, the run and the commit, with the stage's clock, `Math.random()` and message IDs.
 fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &InputRequest, rng: R, clock: Arc<dyn Clock + Send + Sync>,
     new_id: &mut dyn FnMut() -> String, budget: &Budget, running: &mut Running, lua: &mut InputLua) -> StoreResult<InputReply> {
-    if request.initial() {
-        if request.text.starts_with('/') { return Ok(declined("command")); }
-        if !request.host.plugins.settled { return Ok(declined("plugins-starting")); }
-    }
-    // Handlers may return empty text or a leading slash. Only the original composer determines the path.
+    // Without every plugin the text could miss a handler. The WebView waits for them before the call.
+    if request.initial() && !request.host.plugins.settled { return Ok(failed("plugins-starting")); }
+    // Handlers may return empty text. Only the original composer determines the path.
     let valid = match request.phase {
         InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
         InputPhase::Trigger => !request.text.is_empty() && request.host.plugins.edit_input > 0,
-        InputPhase::Handlers | InputPhase::Chained | InputPhase::Stopped => request.host.plugins.edit_input > 0,
+        InputPhase::Handlers => request.host.plugins.edit_input > 0,
+        InputPhase::Chained | InputPhase::Stopped => true,
     };
     if !valid { return Ok(failed("invalid.phase")); }
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
@@ -837,8 +812,8 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
                 Some(listeners)
             }
             Ok(None) => None,
-            Err(StageError::Unsupported(name)) => return Ok(InputReply::Declined { name }),
-            Err(_) => return Ok(declined("records")),
+            Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
+            Err(error) => return Ok(failed(failure_name(&error))),
         }
     } else { None };
     let prepared = match prepare(&mut records, request, rng, clock, new_id, listeners.as_deref(), lua, budget) {
@@ -966,8 +941,6 @@ pub(crate) fn input_in<R: Rng + Send + 'static>(store: &mut PersistentStore, req
                 // Preserve a completed or uncertain commit even if maintenance started while it was being issued.
                 reply if !matches!(reply, InputReply::Committed { .. }) && budget.check().is_err() =>
                     InputReply::Cancelled { emotions: Vec::new() },
-                // Falling back after the trigger could repeat its writes or call a plugin twice.
-                InputReply::Declined { name } if !request.initial() => failed(name),
                 reply => lua.finish(reply),
             }
         }

@@ -2191,6 +2191,7 @@ export const languageKorean = {
             loadNow: '플러그인 불러오기',
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
+            notReady: '일부 플러그인이 아직 준비되지 않아 제외하고 진행합니다.',
             reloadOnInput: '플러그인을 다시 불러오려면 화면을 클릭하세요.',
         },
         imageTranslation: {

@@ -469,6 +469,35 @@ it('sends composer text of the app that is no command over the complete conversa
     expect(mocks.command).toHaveBeenCalledOnce()
 })
 
+it('gives text that no command took to the native input stage and sends it over the complete conversation', async () => {
+    mocks.bounded = mocks.historyLimit = mocks.nativeInputAvailable = true
+    mocks.runtime = 'tauri'
+    mocks.command.mockResolvedValue(false)
+    mocks.nativeInput.mockImplementation(async () => {
+        expect(mocks.command).toHaveBeenCalledOnce()
+        return { kind: 'stored' }
+    })
+    const input = type('/shrug it off')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ text: '/shrug it off', historyWindow: false }))
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ historyLimit: false }), expect.anything())
+    expect(input.value).toBe('')
+
+    // A chat opened while an earlier command of the text ran does not get the text.
+    mocks.command.mockImplementation(async () => {
+        mocks.target = { ...mocks.target, navigationGeneration: 2 }
+        return false
+    })
+    type('/trigger press | hello')
+    send()
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(mocks.nativeInput).toHaveBeenCalledOnce()
+    expect(mocks.generate).toHaveBeenCalledOnce()
+    expect(input.value).toBe('/trigger press | hello')
+})
+
 it('runs the input step over a history window when the loading limit is on', async () => {
     mocks.historyLimit = true
     const store = stored(4)
