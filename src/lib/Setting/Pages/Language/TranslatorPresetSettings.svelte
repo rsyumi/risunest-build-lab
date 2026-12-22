@@ -5,8 +5,6 @@
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import { alertConfirm, alertError, alertInput, alertNormal } from "src/ts/alert";
     import { downloadFile } from "src/ts/globalApi.svelte";
-    import { isTauri } from "src/ts/platform";
-    import { runNativeTranslatorPresetExport, runNativeTranslatorPresetImport } from "src/ts/storage/nativeTranslatorPresetRoute";
     import { DBState } from "src/ts/stores.svelte";
     import {
         createTranslatorPreset,
@@ -14,26 +12,12 @@
         defaultTranslatorPrompt,
         encodeTranslatorPresetFile,
         getTranslatorPresetDownloadName,
-        normalizeExportedTranslatorPreset,
-        normalizeImportedTranslatorPreset,
         normalizeTranslatorPresetState,
         syncCurrentTranslatorPresetToLegacyFields,
         translatorPresetImportExtensions,
     } from "src/ts/translator/presets";
     import { selectSingleFile } from "src/ts/util";
     import { language } from "src/lang";
-
-    async function importTranslatorPreset() {
-        if (isTauri) {
-            const preset = await runNativeTranslatorPresetImport({
-                allowAllExtensions: DBState.db.allowAllExtentionFiles ?? false,
-            });
-            return preset === null ? null : normalizeImportedTranslatorPreset(preset);
-        }
-
-        const selectedFile = await selectSingleFile(translatorPresetImportExtensions);
-        return selectedFile ? decodeTranslatorPresetFile(selectedFile.data) : null;
-    }
 
     function normalizeTranslatorPresets() {
         normalizeTranslatorPresetState(DBState.db);
@@ -135,17 +119,11 @@
                 }
 
                 const preset = presets[DBState.db.translatorPresetId];
-                const fileName = getTranslatorPresetDownloadName(preset.name);
-                if (isTauri) {
-                    const result = await runNativeTranslatorPresetExport({
-                        preset: normalizeExportedTranslatorPreset(preset),
-                        fileName,
-                    });
-                    if (result === null) return;
-                } else {
-                    await downloadFile(fileName, await encodeTranslatorPresetFile(preset));
-                }
-                alertNormal(language.successExport);
+                const saved = await downloadFile(
+                    getTranslatorPresetDownloadName(preset.name),
+                    await encodeTranslatorPresetFile(preset)
+                );
+                if (saved) alertNormal(language.successExport);
             } catch (error) {
                 alertError(`${error}`);
             }
@@ -158,9 +136,11 @@
         class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer"
         onclick={async () => {
             try {
-                const newPreset = await importTranslatorPreset();
-                if (!newPreset) return;
+                const selectedFile = await selectSingleFile(translatorPresetImportExtensions);
 
+                if (!selectedFile) return;
+
+                const newPreset = await decodeTranslatorPresetFile(selectedFile.data);
                 const presets = DBState.db.translatorPresets;
 
                 presets.push(newPreset);
