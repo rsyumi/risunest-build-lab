@@ -51,7 +51,8 @@ impl Default for PluginMemoLimits {
 /// `HostRequest::Http` per text its memo does not answer and takes `HostReply::Http` back. `tokenizeChat` is counted as
 /// the product calls it, without `countThoughts`. A tokenizer this crate does not run is `Unsupported` with
 /// [`TokenizerId::decline`], and one whose [`TokenizerId::model`] is not registered ([`crate::id::model::register`]) is
-/// `Unsupported("tokenizer-model")`, both before any host request.
+/// `Unsupported("tokenizer-model")`, both before any host request. A run that an encoder's pattern cannot finish is
+/// counted in pieces, where an [`encode::Encoder`] declines the text.
 pub struct Counter {
     id: TokenizerId,
     accounting: ChatAccounting,
@@ -269,7 +270,7 @@ pub(crate) fn refused(refusal: Refusal) -> StageError {
 }
 
 fn count_builtin(encoding: Encoding, text: &Text, budget: &Budget) -> Result<usize, StageError> {
-    encoding.count(&encoder_input(text, budget)?).map_err(refused)
+    encoding.count_in_pieces(&encoder_input(text, budget)?).map_err(|special| refused(Refusal::DisallowedSpecial(special)))
 }
 
 impl TokenCounter for Counter {
@@ -286,7 +287,7 @@ impl TokenCounter for Counter {
         let model = model::admit(self.id)?;
         if let Some(model) = model.filter(|_| self.id != TokenizerId::GoogleCloud) {
             let mut total = fixed;
-            for (text, extra) in texts { total += model.encode(text, budget)?.len() as f64 + extra; }
+            for (text, extra) in texts { total += model.count(text, budget)? as f64 + extra; }
             return finish(total).map(Step::Done);
         }
         if self.id == TokenizerId::PluginMissing {

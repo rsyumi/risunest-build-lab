@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import test from "node:test";
-import { assertProductionBundle, assertMonacoBundle } from "./productionBundle.mjs";
+import { assertEngineSplit, assertProductionBundle, assertMonacoBundle } from "./productionBundle.mjs";
 
 const chunk = (modules = {}, code = "export {};") => ({
   type: "chunk",
@@ -203,6 +204,20 @@ test("rejects isolated persistence and UI probes in product chunks, workers and 
     }]), /Verification marker/);
     assert.throws(() => assertProductionBundle([chunk(), map(["/src/main.ts"], [marker])]), /Verification source text/);
   }
+});
+
+test("the engine stays out of the app and its replacement out of the web build", () => {
+  const page = (...names) => chunk(Object.fromEntries(names.map(name => [resolve(name), { renderedLength: 1 }])));
+  const worker = name => ({ ...map([`../../${name}`]), fileName: "assets/worker.js.map" });
+  const [engine, sibling] = ["src/ts/process/scripts.ts", "src/ts/process/scripts.native.ts"];
+  assertEngineSplit([page("src/main.ts", sibling)], true);
+  assertEngineSplit([page("src/main.ts", engine), worker("src/ts/process/regexWorker.ts")], false);
+  assert.throws(() => assertEngineSplit([page(sibling, engine)], true), /engine module in the page/);
+  // Not on the list of the engine, but replaced by a sibling.
+  assert.throws(() => assertEngineSplit([page(sibling, "src/ts/process/inputFallback.ts")], true), /engine module in the page/);
+  assert.throws(() => assertEngineSplit([page(sibling), worker("src/ts/process/regexWorker.ts")], true), /engine module in assets/);
+  assert.throws(() => assertEngineSplit([page(engine, sibling)], false), /Native sibling in the page/);
+  assert.throws(() => assertEngineSplit([page("src/main.ts")], true), /No native sibling/);
 });
 
 const monacoBundle = () => [

@@ -189,10 +189,6 @@ fn lift<T>(step: Step<T>, reply: fn(T) -> Reply) -> Step<Reply> {
     match step { Step::NeedsHost(request) => Step::NeedsHost(request), Step::Done(value) => Step::Done(reply(value)) }
 }
 
-fn role(role: Role) -> &'static str {
-    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
-}
-
 fn concat(parts: &[&Text], budget: &Budget) -> Result<Text, StageError> {
     let mut result = text("", budget)?;
     for part in parts { result.append(part)?; }
@@ -212,7 +208,7 @@ fn messages(chats: &[PromptMessage], positions: &[usize], budget: &Budget) -> Re
         budget.work(1)?;
         if index != 0 { input.append(&newline)?; }
         let chat = &chats[position];
-        input.append(&text(role(chat.role), budget)?)?;
+        input.append(&text(chat.role.name(), budget)?)?;
         input.append(&separator)?;
         input.append(&sanitize(&chat.content, budget)?)?;
     }

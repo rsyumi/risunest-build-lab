@@ -1238,9 +1238,7 @@ async fn fallback_send_matches_the_typescript_owner_oracle() {
         let execution = finish(task).await;
         let requests = server.requests();
         assert_eq!(requests.len(), expected.len(), "{id}: {execution:?}");
-        // A model claims its turn before its request is sent, also when no request can be built for it.
-        let turns = requests.len() + usize::from(result["thrown"].is_string());
-        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, turns, "{id}");
+        assert_eq!(harness.store.generation_execution(&ticket).unwrap().unwrap().dispatch_attempts as usize, requests.len(), "{id}");
         for (request, wire) in requests.iter().zip(expected) {
             let origin = reqwest::Url::parse(wire["url"].as_str().unwrap()).unwrap().origin().ascii_serialization();
             assert_request(request, wire, &origin, id);
