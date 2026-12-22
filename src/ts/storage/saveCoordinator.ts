@@ -56,7 +56,7 @@ import {
     createConversationSummaryStubFromChat,
     isConversationSummaryStub,
 } from './conversationResidency'
-import { readPinnedConversationSummaries } from './workingSetCatalog'
+import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { captureVariables, variableMap, variableEdits, draftVariables, writeVariables, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
 import { windowedTtsDefault } from './characterTtsConfig'
@@ -526,8 +526,16 @@ function activeSpeechFields(mode: string | undefined): readonly (keyof Character
     }
 }
 
-function boundCharacterLore({ globalLore, loreSettings, lorePlus }: CharacterDetail) {
-    return { globalLore, loreSettings, lorePlus }
+/** Character fields that the lore, display and script editors bind directly. */
+const boundCharacterFields = [
+    'globalLore', 'loreSettings', 'lorePlus',
+    'image', 'ccAssets', 'largePortrait', 'viewScreen', 'emotionImages', 'inlayViewScreen', 'newGenData',
+    'additionalAssets', 'prebuiltAssetCommand', 'prebuiltAssetStyle', 'prebuiltAssetExclude',
+    'backgroundHTML', 'customscript', 'triggerscript', 'onboarding', 'virtualscript',
+] as const satisfies readonly (keyof CharacterDetail)[]
+
+function boundCharacterDetail(detail: CharacterDetail): CharacterDetailPatch {
+    return Object.fromEntries(boundCharacterFields.map(field => [field, detail[field]]))
 }
 
 function withBoundChatFields(metadata: WindowedMetadata, source: WindowedMetadata): WindowedMetadata {
@@ -901,7 +909,7 @@ export type PersistentCharacterDetailMutation<Order extends boolean = false> = (
 export type CharacterDetailFieldsMutation = (state: { character: CharacterDetail }) => void | Promise<void>
 
 /** The in-memory record of a character that shows its committed fields, or undefined when none holds them. */
-export type ResidentCharacterRecord = () => object | undefined
+export type ResidentCharacterRecord = () => CompleteCharacter | undefined
 
 export type PersistentCompleteCharacterMutation = (
     character: CompleteCharacter,
@@ -2437,7 +2445,8 @@ export class SaveCoordinator {
             await this.flushIterations(reason, true)
             this.beginOperation(reason === 'content-update' ? 'character-update' : undefined)
             const residentAtStart = readResident()
-            const fieldsAtStart = residentAtStart ? captureCharacterDetailFields(residentAtStart) : null
+            const fieldsAtStart = residentAtStart && !isCatalogCharacterStub(residentAtStart)
+                ? captureCharacterDetailFields(residentAtStart) : null
             const result = await this.readAtCurrentHead(async (revision) => {
                 const stored = await this.dependencies.store.readCharacter(characterId)
                 if (!stored) return false
@@ -2486,7 +2495,11 @@ export class SaveCoordinator {
             }
             // The UI must not share nested values with the persisted baselines.
             const resident = readResident()
-            if (resident) {
+            if (resident && isCatalogCharacterStub(resident)) {
+                // A stub shows only catalog fields; it takes the rest from the store when it is loaded.
+                const patch = clonePatch()
+                for (const field of Object.keys(patch)) patchCatalogCharacterField(resident, patch as CharacterDetail, field)
+            } else if (resident) {
                 applyCharacterDetailPatch(resident, fieldsAtStart
                     ? unchangedCharacterDetailPatch(clonePatch(), resident, fieldsAtStart)
                     : clonePatch())
@@ -5016,10 +5029,10 @@ export class SaveCoordinator {
                 if (activationCharacter) activationCharacter[field] = value
                 else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, field]), type: 'set', value })
             }
-            const lore = boundCharacterLore(current.shell)
-            if (activationCharacter) Object.assign(activationCharacter, lore)
-            else unitMutations.push(...diffFields(['character', authority.characterId], boundCharacterLore(projectedShell), lore))
-            Object.assign(projectedShell, lore)
+            const bound = boundCharacterDetail(current.shell)
+            if (activationCharacter) Object.assign(activationCharacter, bound)
+            else unitMutations.push(...diffFields(['character', authority.characterId], boundCharacterDetail(projectedShell), bound))
+            Object.assign(projectedShell, bound)
             const config = windowedTtsDefault(projectedShell, current.shell)
             if (config) {
                 // A revision retry advances only the conversation window. Check for a competing speech edit.

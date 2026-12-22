@@ -6260,6 +6260,7 @@ describe('ordinary native Send', () => {
             })
             if (hideAtCheckpoint) {
                 const commit = h.runtime.store.commit.bind(h.runtime.store)
+                const checkpointed = deferred<void>()
                 let hidden = false
                 vi.spyOn(h.runtime.store, 'commit').mockImplementation(async request => {
                     const receipt = await commit(request)
@@ -6267,11 +6268,12 @@ describe('ordinary native Send', () => {
                     if (!hidden && stored?.value.conversation.rerollRecovery?.phase === 'prepared') {
                         hidden = true
                         transition('pagehide')
+                        checkpointed.resolve()
                     }
                     return receipt
                 })
                 reroll.click()
-                await vi.waitFor(() => expect(hidden).toBe(true))
+                await checkpointed.promise
                 await vi.waitFor(() => expect(!get(doingChat) || h.reserveRequests.length > 0).toBe(true))
                 expect(h.reserveRequests).toEqual([])
                 expect(provider).not.toHaveBeenCalled()
@@ -6969,7 +6971,7 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('keeps the original reply owner through real conversation and character navigation (history window=%s)', async windowed => {
         const otherCharacter = 'synthetic-navigation-owner'
-        const h = await fixture({ extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
+        const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId

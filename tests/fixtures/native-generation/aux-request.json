@@ -28,6 +28,843 @@
   },
   "cases": [
     {
+      "id": "schema-selected",
+      "mode": "submodel",
+      "settings": {
+        "jsonSchemaEnabled": true,
+        "strictJsonSchema": true,
+        "extractJson": "{{getvar::prefix}}{{lastmessage}}",
+        "jsonSchema": "interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}",
+        "subModel": "gpt4om"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"highTide\":\"Full tide.\"}"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "context": {
+        "chat": {
+          "scriptstate": {
+            "$prefix": "high"
+          },
+          "message": [
+            {
+              "role": "user",
+              "data": "Tide",
+              "chatId": "last"
+            }
+          ]
+        },
+        "triggerscript": [
+          {
+            "type": "request",
+            "comment": "",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "current",
+                "indent": 0
+              },
+              {
+                "type": "v2ConcatString",
+                "source1": "current",
+                "source1Type": "var",
+                "source2": " {{getvar::prefix}}{{lastmessageid}}",
+                "source2Type": "value",
+                "outputVar": "edited",
+                "indent": 0
+              },
+              {
+                "type": "v2SetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "value": "edited",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose. high0"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "response_format": {
+              "type": "json_schema",
+              "json_schema": {
+                "name": "format",
+                "strict": true,
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "highTide": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "highTide"
+                  ]
+                }
+              }
+            },
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Full tide."
+      }
+    },
+    {
+      "id": "direct-schema-selected",
+      "mode": "memory",
+      "settings": {
+        "jsonSchemaEnabled": true,
+        "strictJsonSchema": true,
+        "extractJson": "{{getvar::prefix}}{{lastmessage}}",
+        "jsonSchema": "interface Reply {\n    {{getvar::prefix}}{{lastmessage}}: string;\n}",
+        "subModel": "gpt4om",
+        "fallbackModels": {
+          "model": [],
+          "memory": [
+            "gpt4o"
+          ],
+          "emotion": [],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {},
+        "staticModel": "gpt4om",
+        "blockPlugins": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"highTide\":\"Full tide.\"}"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "context": {
+        "chat": {
+          "scriptstate": {
+            "$prefix": "high"
+          },
+          "message": [
+            {
+              "role": "user",
+              "data": "Tide",
+              "chatId": "last"
+            }
+          ]
+        },
+        "triggerscript": [
+          {
+            "type": "request",
+            "comment": "",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "current",
+                "indent": 0
+              },
+              {
+                "type": "v2ConcatString",
+                "source1": "current",
+                "source1Type": "var",
+                "source2": " {{getvar::prefix}}{{lastmessageid}}",
+                "source2Type": "value",
+                "outputVar": "edited",
+                "indent": 0
+              },
+              {
+                "type": "v2SetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "value": "edited",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      },
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "response_format": {
+              "type": "json_schema",
+              "json_schema": {
+                "name": "format",
+                "strict": true,
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "highTide": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "highTide"
+                  ]
+                }
+              }
+            },
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Full tide."
+      }
+    },
+    {
+      "id": "trigger-retry-reset",
+      "mode": "translate",
+      "settings": {
+        "requestRetrys": 1,
+        "fallbackModels": {
+          "model": [],
+          "memory": [],
+          "emotion": [],
+          "translate": [
+            "gpt4o",
+            "gpt41-nano"
+          ],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Recovered"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "context": {
+        "chat": {
+          "scriptstate": {
+            "$prefix": "high"
+          },
+          "message": [
+            {
+              "role": "user",
+              "data": "Tide",
+              "chatId": "last"
+            }
+          ]
+        },
+        "triggerscript": [
+          {
+            "type": "request",
+            "comment": "",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "outputVar": "current",
+                "indent": 0
+              },
+              {
+                "type": "v2ConcatString",
+                "source1": "current",
+                "source1Type": "var",
+                "source2": " {{getvar::prefix}}{{lastmessageid}}",
+                "source2Type": "value",
+                "outputVar": "edited",
+                "indent": 0
+              },
+              {
+                "type": "v2SetRequestState",
+                "index": "0",
+                "indexType": "value",
+                "value": "edited",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      },
+      "plugin": "replacers",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "{hello}! high0"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "{hello}! high0! high0"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-nano",
+            "messages": [
+              {
+                "role": "user",
+                "content": "{hello}! high0"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Recovered!",
+        "model": "gpt41-nano"
+      },
+      "pluginTape": [
+        {
+          "kind": "before",
+          "mode": "translate",
+          "input": [
+            {
+              "role": "user",
+              "content": "{hello}"
+            }
+          ],
+          "output": [
+            {
+              "role": "user",
+              "content": "{hello}!"
+            }
+          ]
+        },
+        {
+          "kind": "before",
+          "mode": "translate",
+          "input": [
+            {
+              "role": "user",
+              "content": "{hello}! high0"
+            }
+          ],
+          "output": [
+            {
+              "role": "user",
+              "content": "{hello}! high0!"
+            }
+          ]
+        },
+        {
+          "kind": "before",
+          "mode": "translate",
+          "input": [
+            {
+              "role": "user",
+              "content": "{hello}"
+            }
+          ],
+          "output": [
+            {
+              "role": "user",
+              "content": "{hello}!"
+            }
+          ]
+        },
+        {
+          "kind": "after",
+          "mode": "translate",
+          "input": "Recovered",
+          "output": "Recovered!"
+        }
+      ]
+    },
+    {
+      "id": "image-translation-auto",
+      "mode": "translate",
+      "settings": {
+        "subModel": "gpt4om",
+        "gptVisionQuality": "high"
+      },
+      "options": {
+        "bias": {},
+        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"type\":\"ARRAY\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"y_min\":{\"type\":\"number\"},\"x_min\":{\"type\":\"number\"},\"y_max\":{\"type\":\"number\"},\"x_max\":{\"type\":\"number\"},\"bg_hex_color\":{\"type\":\"string\"},\"text_hex_color\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"translation\":{\"type\":\"string\"}},\"required\":[\"y_min\",\"x_min\",\"y_max\",\"x_max\",\"content\",\"translation\",\"bg_hex_color\",\"text_hex_color\"]}}"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Translate into French.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extractJson": "",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "image_url",
+                    "image_url": {
+                      "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                      "detail": "high"
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "Translate into French."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "response_format": {
+              "type": "json_schema",
+              "json_schema": {
+                "name": "format",
+                "strict": true,
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "additionalProperties": false,
+                  "type": "ARRAY",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "y_min": {
+                        "type": "number"
+                      },
+                      "x_min": {
+                        "type": "number"
+                      },
+                      "y_max": {
+                        "type": "number"
+                      },
+                      "x_max": {
+                        "type": "number"
+                      },
+                      "bg_hex_color": {
+                        "type": "string"
+                      },
+                      "text_hex_color": {
+                        "type": "string"
+                      },
+                      "content": {
+                        "type": "string"
+                      },
+                      "translation": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "y_min",
+                      "x_min",
+                      "y_max",
+                      "x_max",
+                      "content",
+                      "translation",
+                      "bg_hex_color",
+                      "text_hex_color"
+                    ]
+                  }
+                }
+              }
+            },
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+      }
+    },
+    {
+      "id": "image-translation-manual",
+      "mode": "translate",
+      "settings": {
+        "jsonSchemaEnabled": true,
+        "strictJsonSchema": true,
+        "extractJson": "translation",
+        "jsonSchema": "{\"type\":\"object\",\"properties\":{\"answer\":{\"type\":\"string\"}},\"required\":[\"answer\"],\"additionalProperties\":false}",
+        "subModel": "gemini-2.5-flash",
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        }
+      },
+      "options": {
+        "bias": {},
+        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"content\":{\"type\":\"string\"},\"translation\":{\"type\":\"string\"},\"bg_hex_color\":{\"type\":\"string\"},\"text_hex_color\":{\"type\":\"string\"}},\"required\":[\"content\",\"translation\",\"bg_hex_color\",\"text_hex_color\"]}"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Translate into French.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "finishReason": "STOP",
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "{\"content\":\"Tide\",\"translation\":\"Marée\"}"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "extractJson": "",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "Translate into French."
+                  },
+                  {
+                    "inlineData": {
+                      "mimeType": "image/png",
+                      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    }
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              },
+              "response_mime_type": "application/json",
+              "response_schema": {
+                "type": "object",
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "translation": {
+                    "type": "string"
+                  },
+                  "bg_hex_color": {
+                    "type": "string"
+                  },
+                  "text_hex_color": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "content",
+                  "translation",
+                  "bg_hex_color",
+                  "text_hex_color"
+                ]
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "{\"content\":\"Tide\",\"translation\":\"Marée\"}"
+      }
+    },
+    {
+      "id": "image-translation-claude",
+      "mode": "translate",
+      "settings": {
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"type\":\"ARRAY\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"y_min\":{\"type\":\"number\"},\"x_min\":{\"type\":\"number\"},\"y_max\":{\"type\":\"number\"},\"x_max\":{\"type\":\"number\"},\"bg_hex_color\":{\"type\":\"string\"},\"text_hex_color\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"translation\":{\"type\":\"string\"}},\"required\":[\"y_min\",\"x_min\",\"y_max\",\"x_max\",\"content\",\"translation\",\"bg_hex_color\",\"text_hex_color\"]}}"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Translate into French.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+              }
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      ],
+      "extractJson": "",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages",
+          "body": {
+            "model": "claude-sonnet-4-6",
+            "messages": [
+              {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "image",
+                    "source": {
+                      "type": "base64",
+                      "media_type": "image/png",
+                      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                    }
+                  },
+                  {
+                    "type": "text",
+                    "text": "Translate into French."
+                  }
+                ]
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_k": 30,
+            "top_p": 0.9
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+      }
+    },
+    {
       "id": "schema-translate",
       "mode": "translate",
       "settings": {

@@ -6,6 +6,7 @@ import allChatsGolden from './storage/tests/fixtures/allChatsExportGolden.json'
 import type { NativeFileJobStatus } from './storage/nativeFileJobs'
 import type { CommittedApplyOutcome } from './storage/persistentDataRuntime'
 import { get } from 'svelte/store'
+import { imageFixture } from '../../tests/support/imageFixtures'
 
 const mocks = vi.hoisted(() => ({
     unexpectedNativeRuntimeAccess: () => {
@@ -59,6 +60,7 @@ const mocks = vi.hoisted(() => ({
     duplicateRuntime: null as object | null,
     yieldToUi: vi.fn(async () => {}),
     saveImage: vi.fn(async () => 'assets/synthetic.png'),
+    saveAsset: vi.fn(async () => 'assets/synthetic.png'),
     selectSingleFile: vi.fn(),
     selectMultipleFile: vi.fn(),
 }))
@@ -132,6 +134,8 @@ vi.mock('./globalApi.svelte', () => ({
     createChatCopyName: (name: string, type: string) => `${name} (${type})`,
     downloadFile: mocks.downloadFile,
     getFileSrc: vi.fn(),
+    invalidateAssetSourceCache: vi.fn(),
+    saveAsset: mocks.saveAsset,
 }))
 vi.mock('./process/inlayScreen', () => ({ updateInlayScreen: (value: unknown) => value }))
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
@@ -166,6 +170,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     invalidatePersistentNavigation: mocks.invalidatePersistentNavigation,
     markPersistentDataDirty: mocks.markPersistentDataDirty,
     mutatePersistentCharacterDetail: mocks.mutatePersistentCharacterDetail,
+    mutateCharacterDetailFields: mocks.mutatePersistentCharacterDetail,
     deletePersistentCharacter:
         mocks.deletePersistentCharacter,
     materializePersistentDatabaseSnapshotWithRevision:
@@ -276,7 +281,7 @@ describe('runtime chat identity', () => {
         else mocks.selectMultipleFile.mockReturnValueOnce(chosen.promise)
         const pending = kind === 'portrait' ? selectCharImg(0) : addCharEmotion(0)
         mocks.database.characters.reverse()
-        const file = { name: 'synthetic.png', data: new Uint8Array([1]) }
+        const file = { name: 'synthetic.png', data: imageFixture('png') }
         chosen.resolve(kind === 'portrait' ? file : [file])
         await pending
         expect(second).toMatchObject({ image: '', emotionImages: [] })
@@ -286,10 +291,33 @@ describe('runtime chat identity', () => {
         } else expect(first.emotionImages).toEqual([['synthetic', 'assets/synthetic.png']])
     })
 
+    it.each(['portrait', 'emotion'] as const)('refuses a pending %s when a replacement library has the same character ID', async kind => {
+        const original = { type: 'character', chaId: 'first', image: 'assets/old.png', emotionImages: [], chats: [] }
+        mocks.database.characters = [original]
+        const file = { name: 'synthetic.png', data: imageFixture('png') }
+        if (kind === 'portrait') mocks.selectSingleFile.mockResolvedValueOnce(file)
+        else mocks.selectMultipleFile.mockResolvedValueOnce([file])
+        const saving = deferred<void>()
+        const saved = deferred<string>()
+        const save = kind === 'portrait' ? mocks.saveImage : mocks.saveAsset
+        save.mockImplementationOnce(() => {
+            saving.resolve()
+            return saved.promise
+        })
+        const pending = kind === 'portrait' ? selectCharImg(0) : addCharEmotion(0)
+        await saving.promise
+        mocks.authorityEpoch++
+        mocks.database.characters = [structuredClone(original)]
+        saved.resolve('assets/synthetic.png')
+        await expect(pending).rejects.toThrow(language.risuSaveRevisionConflict)
+        expect(mocks.database.characters[0]).toEqual(original)
+        expect(get(addingEmotion)).toBe(false)
+    })
+
     it('releases emotion import state after a failed asset save', async () => {
         mocks.database.characters = [{ type: 'character', chaId: 'first', emotionImages: [], chats: [] }]
-        mocks.selectMultipleFile.mockResolvedValueOnce([{ name: 'synthetic.png', data: new Uint8Array([1]) }])
-        mocks.saveImage.mockRejectedValueOnce(new Error('Synthetic save failure'))
+        mocks.selectMultipleFile.mockResolvedValueOnce([{ name: 'synthetic.png', data: imageFixture('png') }])
+        mocks.saveAsset.mockRejectedValueOnce(new Error('Synthetic save failure'))
         await addCharEmotion(0)
         expect(mocks.alertError).toHaveBeenCalledWith('synthetic.png: Synthetic save failure')
         expect(mocks.database.characters[0].emotionImages).toEqual([])

@@ -765,8 +765,7 @@ export const mutateCharacterDetailFields = (
     mutate,
     () => {
         const current = getDatabase().characters.find((value) => value.chaId === characterId)
-        // A stub holds only catalog fields; it takes the rest from the store when it is loaded.
-        return current && !isWorkingSetCharacterStub(current) ? current : undefined
+        return current && !isArchivedCharacter(current) ? current : undefined
     },
 )
 export const deletePersistentCharacter = (

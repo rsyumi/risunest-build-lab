@@ -2661,14 +2661,105 @@ describe('received removal of the selected character or conversation', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it('requires complete ownership for script changes alongside windowed description edits', async () => {
+    it.each([true, false])('keeps display and script edits together and invalidates the asset manifest only on deletion (windowed=%s)', async windowed => {
+        const { store, runtime, openStore, saveFailures } = await receiveRuntime(windowed, 1)
+        const { updateInlayScreen } = await import('../process/inlayScreen')
+        const owner = { kind: 'character-additional-assets' as const, characterId: 'char-b' }
+        const head = { owner, present: true as const, manifestHash: 'ab'.repeat(32), entryCount: 1 }
+        const assets = [['face', 'assets/face.png', 'png']]
+        const script = { comment: 'Rule', type: 'editdisplay', in: 'before', out: 'after' }
+        const unitMutations: PersistentUnitMutation[] = [
+            { key: '["character","char-b","additionalAssets"]', type: 'set', value: assets },
+            { key: '["character","char-b","prebuiltAssetExclude"]', type: 'set', value: ['assets/face.png'] },
+            { key: '["character","char-b","customscript"]', type: 'set', value: [script] },
+            { key: '["character","char-b","alternateGreetings"]', type: 'set', value: ['Alternate'] },
+            { key: '["conversation","char-b","b-chat-1","fmIndex"]', type: 'set', value: 0 },
+        ]
+        await receiveNativeCommit(store, runtime, { unitMutations, assetOwnerHeads: [head] }, unitMutations.map(unit => unit.key))
+        const fullReads: { mock: { calls: unknown[][] } }[] = [vi.spyOn(store, 'readConversation')]
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            fullReads.push(vi.spyOn(lease, 'readConversation'))
+            return lease
+        })
+        const selected = getDatabase().characters[1]
+        selected.desc = 'Edited description'
+        selected.customscript[0].out = 'edited'
+        selected.viewScreen = 'emotion'
+        selected.emotionImages = [['happy', 'assets/happy.png']]
+        selected.inlayViewScreen = true
+        updateInlayScreen(selected)
+        selected.newGenData!.emotionInstructions = 'Custom emotion instructions'
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('save-display-and-script')
+        const reader = await openStore()
+        const expected = {
+            desc: 'Edited description', customscript: [{ ...script, out: 'edited' }],
+            viewScreen: 'emotion', emotionImages: [['happy', 'assets/happy.png']], inlayViewScreen: true,
+            newGenData: { emotionInstructions: 'Custom emotion instructions' },
+        }
+        expect((await reader.readCharacter('char-b'))!.value).toMatchObject({ ...expected, additionalAssets: assets })
+        expect((await reader.readAssetOwnerHead(owner))?.value).toEqual(head)
+        expect((await reader.readConversation('char-b', 'b-chat-1'))!.value.fmIndex).toBe(0)
+
+        const current = getDatabase().characters[1]
+        current.additionalAssets!.splice(0, 1)
+        current.prebuiltAssetExclude = []
+        current.chats[0].fmIndex = -1
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('remove-last-display-asset')
+        expect((await reader.readCharacter('char-b'))!.value).toMatchObject({ ...expected, additionalAssets: [], prebuiltAssetExclude: [] })
+        expect(await reader.readAssetOwnerHead(owner)).toBeNull()
+        expect((await reader.readConversation('char-b', 'b-chat-1'))!.value).toMatchObject({
+            fmIndex: -1, message: chat('b-chat-1').message,
+        })
+        const edited = getDatabase().characters[1]
+        edited.inlayViewScreen = false
+        edited.additionalAssets = undefined
+        updateInlayScreen(edited)
+        const reset = safeStructuredClone(edited.newGenData)
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('disable-empty-inlay')
+        const detail = (await reader.readCharacter('char-b'))!.value
+        expect(detail).not.toHaveProperty('additionalAssets')
+        expect(detail).toMatchObject({ inlayViewScreen: false, newGenData: reset })
+        expect((await reader.readConversation('char-b', 'b-chat-2'))!.value.message).toEqual(chat('b-chat-2').message)
+        expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+        if (windowed) expect(fullReads.flatMap(read => read.mock.calls)).toEqual([])
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('keeps a script edit made during a receive and takes the other received fields (windowed=%s)', async windowed => {
+        const { store, runtime, receive, openStore, saveFailures } = await receiveRuntime(windowed, 1)
+        const rule = (out: string) => ({ comment: 'Rule', type: 'editdisplay', in: 'before', out })
+        const set = (field: string, value: unknown): PersistentUnitMutation => ({ key: JSON.stringify(['character', 'char-b', field]), type: 'set', value })
+        await receive([set('customscript', [rule('first')]), set('emotionImages', [['happy', 'assets/happy.png']])])
+        const commit = store.commit.bind(store)
+        vi.spyOn(store, 'commit').mockImplementationOnce(request => {
+            getDatabase().characters[1].customscript[0].out = 'local'
+            runtime.markPersistentDataDirty(1)
+            return commit(request)
+        })
+        const received = { emotionImages: [['sad', 'assets/sad.png']], image: 'assets/other.png', backgroundHTML: '<p>Other</p>' }
+        await receive([set('customscript', [rule('other')]), ...Object.entries(received).map(([field, value]) => set(field, value))])
+        await runtime.flushPendingDataLocally('save-after-received-display-edit')
+        const expected = { ...received, customscript: [rule('local')] }
+        expect(getDatabase().characters[1]).toMatchObject(expected)
+        expect((await (await openStore()).readCharacter('char-b'))!.value).toMatchObject(expected)
+        expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+        expect(saveFailures).toEqual([])
+    })
+
+    it('rejects untracked folder changes alongside windowed script edits without a partial save', async () => {
         const { store, runtime } = await receiveRuntime(true, 1)
         const selected = getDatabase().characters[1]
         const before = (await store.readCharacter('char-b'))!.value
         selected.desc = 'Edited description'
         selected.customscript = [{ comment: '', type: 'editdisplay', in: 'before', out: 'after' }]
+        selected.chatFolders.push({ id: 'folder', name: 'Folder', folded: false })
         runtime.markPersistentDataDirty(1)
-        await expect(runtime.flushPendingDataLocally('unsupported-windowed-script'))
+        await expect(runtime.flushPendingDataLocally('unsupported-windowed-folders'))
             .rejects.toThrow(WindowedConversationRequiresCompatibilityError)
         expect((await store.readCharacter('char-b'))!.value).toEqual(before)
     })

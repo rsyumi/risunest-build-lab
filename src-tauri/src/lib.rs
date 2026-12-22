@@ -1044,6 +1044,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         asset_repository::commands::asset_remote_hydrate_object,
         asset_repository::commands::asset_cas_job_begin,
         asset_repository::commands::asset_cas_job_prepare,
+        asset_repository::commands::selected::asset_cas_job_prepare_selected,
         asset_repository::commands::asset_cas_job_upload_open,
         asset_repository::commands::asset_cas_job_upload_chunk,
         asset_repository::commands::asset_cas_job_upload_chunk_raw,

@@ -1859,6 +1859,30 @@
               "customscript": [
                 {
                   "type": "editprocess",
+                  "in": "greeting",
+                  "out": "@@emo warm",
+                  "flag": "g"
+                },
+                {
+                  "type": "editprocess",
+                  "in": "(greeting|answer).*MARK",
+                  "out": "@@emo seen",
+                  "flag": "g"
+                },
+                {
+                  "type": "editprocess",
+                  "in": "question.*MARK",
+                  "out": "@@emo curious",
+                  "flag": "g"
+                },
+                {
+                  "type": "editprocess",
+                  "in": "MARK",
+                  "out": "@@emo missing",
+                  "flag": "g"
+                },
+                {
+                  "type": "editprocess",
                   "in": "MARK",
                   "out": "{{setvar::marked::1}}",
                   "flag": "g"
@@ -1869,6 +1893,20 @@
               "futureCharacter": {
                 "preserve": true
               },
+              "emotionImages": [
+                [
+                  "warm",
+                  "warm.png"
+                ],
+                [
+                  "seen",
+                  "seen.png"
+                ],
+                [
+                  "curious",
+                  "curious.png"
+                ]
+              ],
               "sdData": [
                 [
                   "always",
@@ -1933,7 +1971,6 @@
               "backgroundCSS": "",
               "creation_date": 1767225600000,
               "viewScreen": "none",
-              "emotionImages": [],
               "ttsMode": "",
               "lastInteraction": 1767225600000,
               "chats": [
@@ -2024,7 +2061,14 @@
         "visibleError": null,
         "scriptstate": {
           "preserve": "value"
-        }
+        },
+        "processEmotions": [
+          "warm",
+          "seen",
+          "curious",
+          "seen",
+          "curious"
+        ]
       }
     },
     {

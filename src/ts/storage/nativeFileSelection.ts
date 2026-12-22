@@ -120,6 +120,14 @@ async function withNativeSelection<T>(options: FileSelectionOptions, consume: (f
     })
 }
 
+/** Keep all staged paths alive until the native consumer settles. */
+export function withNativeSelectedPaths<T>(
+    options: FileSelectionOptions,
+    consume: (files: NativeSelectedFile[]) => Promise<T[]>,
+): Promise<T[]> {
+    return withNativeSelection(options, files => consume(files), [])
+}
+
 export async function selectNativeFiles(options: FileSelectionOptions): Promise<File[]> {
     return (await selectNativeFileData(options)).map(file => new File([file.data], file.name, { type: file.mimeType }))
 }

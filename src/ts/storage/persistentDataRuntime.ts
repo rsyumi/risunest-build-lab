@@ -113,10 +113,10 @@ import {
 } from './persistentRecordIterator'
 import {
     createConversationSummaryFromMetadata,
-    createConversationSummaryStub,
     createConversationSummaryStubFromChat,
     getConversationSummaryStub,
     isConversationSummaryStub,
+    withConversationSummary,
     reconcileConversationSummaries,
 } from './conversationResidency'
 import { createMetadataOnlySelectedConversation, isMetadataOnlySelectedConversation } from './selectedConversationLifecycle'
@@ -760,8 +760,6 @@ function unitIntentAffectedKeys(mutations: readonly PersistentUnitMutation[], co
 }
 
 const nativeTicketId = (ticket: NativeGenerationGuardTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
-/** The conversation fields a summary stub takes from its summary. */
-const SUMMARY_STUB_FIELDS: ReadonlySet<string> = new Set(['id', 'name', 'folderId', 'bindedPersona', 'lastDate', 'fmIndex'])
 
 /**
  * Replays edits held while native committed the target by `chatId`: rows changed or
@@ -1138,13 +1136,8 @@ export function createPersistentDataRuntime(
         return () => {
             const stub = findStub()
             if (!stub) return
-            // Fields the projection patched onto the stub and its baseline stay, or the next save would undo them.
-            const live = stub.owner.chats[stub.index]
-            const refreshed = createConversationSummaryStub(createConversationSummaryFromMetadata(target.characterId,
+            stub.owner.chats[stub.index] = withConversationSummary(stub.owner.chats[stub.index], createConversationSummaryFromMetadata(target.characterId,
                 metadata.value.conversation, stub.summary.configuredIndex, metadata.value.totalMessages, stub.summary.recentAt, stub.summary))
-            for (const field of SUMMARY_STUB_FIELDS) if (!Object.hasOwn(live, field)) Reflect.deleteProperty(refreshed, field)
-            stub.owner.chats[stub.index] = Object.assign(refreshed,
-                Object.fromEntries(Object.entries(live).filter(([key]) => !SUMMARY_STUB_FIELDS.has(key))))
         }
     }
     /**
