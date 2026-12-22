@@ -544,12 +544,6 @@ impl ResponseStage {
         images.partial(budget)
     }
 
-    /// The same text for display: the page never sees the tag or the prompt of an image it is still waiting for.
-    pub fn inline_shown(&self, budget: &Budget) -> Result<Text, StageError> {
-        let Phase::Inline { images, .. } = &self.phase else { return Err(invalid("response-inline")) };
-        images.shown(budget)
-    }
-
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }
         let length = messages(&self.conversation, budget)?.len();
