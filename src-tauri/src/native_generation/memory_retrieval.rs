@@ -1,14 +1,14 @@
 use super::{
-    host_port::HostPort,
+    host_port::{HostAnswer, HostCall, HostPort},
     memory,
     memory_http::{Executor, Operation, arc_bytes},
-    ollama_decode::Cancellation,
+    ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
     preparation_owner::{admit_tool, embedding_call, http_limits, EmbeddingCaller, OwnerError},
     tools::ToolsError,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use risunest_ir::{Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{chat::{PromptMessage, Role}, Budget, Charge, OwnedVec, Text, Value};
 use risunest_ir::stage::{EmbedRequest, HostReply, HostRequest, StageError, Step};
 use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hypa_v1::{EmbeddingBatch,
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
@@ -300,6 +300,45 @@ pub(super) async fn embed(db: &serde_json::Value, local: bool, purpose: Embeddin
             Err(EmbedFailure { error: memory::shown_failure(credential.as_ref(), &message, budget), provider })
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+/// One HypaV3 summary by a chat model of the page. Stop ends the wait at once, and a page that is gone fails the
+/// summary, so the policy keeps the ones made before it.
+pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: Option<&HostPort>, operation: &Operation,
+    stop: Option<&Cancellation>) -> Result<HostReply, OwnerError> {
+    let budget = operation.budget();
+    let failed = |message: &str| -> Result<HostReply, OwnerError> { Ok(HostReply::Failed { message: Text::from_str(message, budget)? }) };
+    let stopped = || stop.is_some_and(Cancellation::is_cancelled);
+    if stopped() { return Ok(HostReply::Cancelled); }
+    let Some(port) = port else { return failed("Error: Local summary host is unavailable."); };
+    let mut rows = OwnedVec::new(budget)?;
+    for message in messages {
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
+        let mut row = Value::Object(OwnedVec::new(budget)?);
+        row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;
+        row.define(Text::from_str("content", budget)?, Value::Text(message.content), budget)?;
+        rows.push(row)?;
+    }
+    let io = Cancellation::new();
+    let pending = port.call(HostCall::LocalChat { model, messages: Value::Array(rows) }, &io, budget);
+    tokio::pin!(pending);
+    let answer = tokio::select! { biased;
+        _ = operation.cancel().cancelled() => { io.cancel_as(CancelOrigin::Owner); pending.await }
+        _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } } => {
+            io.cancel_as(CancelOrigin::Caller);
+            pending.await
+        }
+        answer = &mut pending => answer,
+    };
+    operation.check()?;
+    match answer {
+        _ if stopped() => Ok(HostReply::Cancelled),
+        HostAnswer::Value(Value::Text(text)) => Ok(HostReply::Value(Value::Text(text))),
+        HostAnswer::Failed { message } => Ok(HostReply::Failed { message }),
+        HostAnswer::Lost | HostAnswer::Cancelled => failed("Error: Local summary host is unavailable."),
+        HostAnswer::Limit => failed("Error: Local summary exchange exceeded its size limit."),
+        _ => failed("Error: Invalid local summary response."),
     }
 }
 

@@ -9,6 +9,7 @@ export const languageSpanish = {
         dataHealth: {
             upgradePending: 'Podrás verificar los datos después de cambiar el formato de la base de datos. Al iniciar, se cambia el formato.',
         },
+        pluginStartup: { notReady: 'Algunos plugins aún no están listos y se han omitido.' },
         serverSync: { localStorageFull: 'No hay suficiente espacio en este dispositivo. Libera espacio y vuelve a intentarlo.' },
         boot: {
             title: 'No se pudo iniciar RisuNest',

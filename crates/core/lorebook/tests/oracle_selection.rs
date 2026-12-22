@@ -615,14 +615,18 @@ fn variables(effects: &[Effect]) -> Vec<String> {
 const LEAD: &str = r#"{"key":"","content":"@@keep_activate_after_match\nLead.","alwaysActive":true,"insertorder":100,"comment":"Lead","id":"lead"}"#;
 const SECOND: &str = r#"{"key":"","content":"@@keep_activate_after_match\nSecond.","alwaysActive":true,"insertorder":100,"comment":"Second","id":"second"}"#;
 
+/// A regular expression that JavaScript runs and the engine declines.
+fn nested_key() -> String { format!("/{}a{}/", "(?:".repeat(300), ")".repeat(300)) }
+
 #[test]
 fn every_decline_returns_before_the_first_host_request_and_write() {
     let lead = drive(LEAD, no_regex(), plugin(), two_tokens);
     assert_eq!(lead.requests, 1);
     assert_eq!(variables(&lead.result.unwrap().effects), ["__internal_ka_lead"]);
+    let nested = format!(r#"{{"key":"{}","content":"B.","useRegex":true,"insertorder":100,"comment":"B"}}"#, nested_key());
     for (name, entry) in [
         ("cbs", r#"{"key":"","content":"{{user}}","alwaysActive":true,"insertorder":100,"comment":"B"}"#),
-        ("unicode_sets", r#"{"key":"/[a]/v","content":"B.","useRegex":true,"insertorder":100,"comment":"B"}"#),
+        ("regex_nesting_depth", nested.as_str()),
     ] {
         let driven = drive(&format!("{LEAD},{entry}"), JsPatternEngine::default(), plugin(), two_tokens);
         assert_eq!(driven.result.unwrap_err(), StageError::Unsupported(Cow::Owned(name.into())), "{entry}");
@@ -752,7 +756,7 @@ fn owned_current_count_and_writes_precede_later_unsupported_regex() {
     let case = format!(r#"{{"character":{{"globalLore":[{LEAD},
         {{"key":"","content":"@@keep_activate_after_match\n@@dont_activate_after_match\nI current.",
         "alwaysActive":true,"insertorder":100,"comment":"Current","id":"current"}},
-        {{"key":"/[a]/v","content":"Unsupported regex.","useRegex":true,"insertorder":100}}]}}}}"#);
+        {{"key":"{}","content":"Unsupported regex.","useRegex":true,"insertorder":100}}]}}}}"#, nested_key());
     for reply_kind in ["counted", "failed", "unsupported"] {
         let budget = budget();
         let mut selection = owned_case(&case, processor(&[]), &budget);
@@ -760,7 +764,7 @@ fn owned_current_count_and_writes_precede_later_unsupported_regex() {
         assert_eq!(requested_text(selection.resume(two_tokens(0), &budget).unwrap()), "I current.");
         assert_eq!(selection.failure_site(), None);
         let (reply, error, entry, phase, names): (_, _, _, _, &[&str]) = match reply_kind {
-            "counted" => (two_tokens(1), StageError::Unsupported("unicode_sets".into()), 2, LorePhase::Evaluate,
+            "counted" => (two_tokens(1), StageError::Unsupported("regex_nesting_depth".into()), 2, LorePhase::Evaluate,
                 &["__internal_ka_lead", "__internal_ka_current", "__internal_da_current"]),
             "failed" => (HostReply::Failed { message: Text::from_str("ordered count rejected", &budget).unwrap() },
                 StageError::Host(units("ordered count rejected")), 1, LorePhase::Count, &["__internal_ka_lead"]),

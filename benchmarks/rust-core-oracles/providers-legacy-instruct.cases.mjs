@@ -76,7 +76,7 @@ function writeRequests() {
     add('additional-removes-prompt', extra([['prompt', '{{none}}']]))
     add('additional-header', extra([['header::Authorization', 'Bearer other'], ['header::X-Test', 'on']]))
     add('additional-removes-content-type', extra([['header::Content-Type', '{{none}}']]))
-    add('additional-receiver-declines', { ...extra([['prompt.inner', '1']]), declines: 'additional-parameter-receiver' })
+    add('additional-receiver-throws', extra([['prompt.inner', '1']]))
     add('reverse-proxy-key-and-url', { model: 'reverse_proxy' })
     write('requests', cases)
     return cases.length

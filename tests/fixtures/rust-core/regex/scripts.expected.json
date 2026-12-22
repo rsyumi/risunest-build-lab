@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/regex-scripts.oracle.test.ts",
-  "fixtureSha256": "ec4a6d9d31c2333ce491d225cb3b3dca31da5c844c494f028dd27a1e4a2acf70",
+  "fixtureSha256": "be91d6bb2a8d938543cd5213bd75c287cd11813f6ebe9de315cc0519d12e0950",
   "tsSourceSha256": {
-    "src/ts/process/scripts.ts": "b84cb0bb3f653e883311303c6e6ec35710841fb5ab8e6833e6978e5a8c9c3b85",
+    "src/ts/process/scripts.ts": "7d41afb3e700d305d03bd5f95ae49c81db5726a0c437364cb4e5c11009910d18",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
     "src/ts/process/regexOperations.ts": "16d53048a01af2ac16e85751781a12ef7e015fe781b327e44224f88dc76b3bbc",
@@ -450,10 +450,150 @@
       ]
     },
     {
-      "id": "flags-v-unsupported",
+      "id": "flags-v",
       "result": [
         {
           "data": "AXbX XA 가X",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-empty-match",
+      "result": [
+        {
+          "data": "-a-😀--",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-case-backref",
+      "result": [
+        {
+          "data": "_ _ _",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-class-operations",
+      "result": [
+        {
+          "data": "A<lph>\na <한>\n<글>\n <b>\ne<t>\na",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-class-strings",
+      "result": [
+        {
+          "data": "<abc>\n<>\n <>\na<>\n",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-punctuation",
+      "result": [
+        {
+          "data": "a_b_c_d_e_f_g",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-emoji",
+      "result": [
+        {
+          "data": "One two three 1 ",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-emoji-kept",
+      "result": [
+        {
+          "data": "👍[👍🏽]",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-syntax-error",
+      "result": [
+        {
+          "data": "a(b",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-negated-strings",
+      "result": [
+        {
+          "data": "abc",
+          "emoChanged": false,
+          "lua": [],
+          "hooks": [],
+          "emotions": null,
+          "messages": [],
+          "reads": []
+        }
+      ]
+    },
+    {
+      "id": "flags-v-dynamic-pattern",
+      "result": [
+        {
+          "data": "_b_",
           "emoChanged": false,
           "lua": [],
           "hooks": [],
@@ -6028,7 +6168,7 @@
           "messages": [
             {
               "role": "user",
-              "data": "abc"
+              "data": "xbz"
             }
           ],
           "reads": []
@@ -7145,11 +7285,7 @@
               "data": "c3"
             }
           ],
-          "reads": [
-            {
-              "source": "c1 q2 q3"
-            }
-          ]
+          "reads": []
         },
         {
           "data": "abdq2",
@@ -7553,11 +7689,7 @@
               "data": "hook secret"
             }
           ],
-          "reads": [
-            {
-              "source": "c1 q2 q3"
-            }
-          ]
+          "reads": []
         }
       ]
     },
