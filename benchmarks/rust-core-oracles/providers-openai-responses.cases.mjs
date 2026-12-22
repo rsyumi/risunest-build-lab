@@ -5,7 +5,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/openai-responses')
 const out = process.argv[2] ?? defaultOut
@@ -249,7 +248,6 @@ function writeRequests() {
     add('empty-messages', { messages: [] })
     add('system-only', { messages: [sys('Only a system prompt.')] })
 
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
 }
 

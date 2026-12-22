@@ -53,7 +53,7 @@ import {
 import { isTauri, isTauriAndroid, isTauriDesktop, isTauriIOS } from "./platform";
 import { mobileDeferredHoldsSettled } from "./mobileBackgroundTask";
 import { installAndroidKeepRunning } from "./androidGenerationKeepAlive";
-import { nativeGenerationReleased, setGenerationBackground } from "./process/generationState";
+import { setGenerationBackground } from "./process/generationState";
 import { beginGenerationBackground } from "./process/generationBackground";
 import { registerModelDynamic } from "./model/modellist";
 import {
@@ -170,7 +170,6 @@ import {
 } from './storage/retainableReplacementFence'
 
 const NATIVE_GENERATION_EXIT_CLOSE_MILLIS = 1_500
-const NATIVE_GENERATION_EXIT_END_MILLIS = 5_000
 const appWindow = isTauri ? getCurrentWebviewWindow() : null
 let disposeLifecycleCommitListeners: (() => void) | undefined
 let disposeMacosLifecycle: (() => void) | undefined
@@ -743,8 +742,6 @@ export async function loadData() {
         const syncExitCoordinator = createSyncExitCoordinator({
             async acquireEditFence() {
                 await closeNativeGenerationsForExit()
-                // The page still takes in the end of a closed send, and the fence is refused until then.
-                await nativeGenerationReleased(NATIVE_GENERATION_EXIT_END_MILLIS)
                 const token = await runtime.capturePersistentMutationToken(
                     'normal-exit-fence',
                     { publishOfficial: false },

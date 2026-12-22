@@ -360,7 +360,7 @@ fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
         failure: TokenizerFailure::default(), google: Some(GoogleCount { cloud: Arc::new(cloud), pending: None, waiting: Arc::default() }) };
     let entry = |kind, side: Option<f64>| Multimodal { kind, data: MultimodalData::Inline(text("data:image/png;base64,AAAA")),
         width: side, height: side, extra: Vec::new() };
-    let mut message = PromptMessage::new(risunest_ir::chat::Role::User, text("Synthetic pictured question."));
+    let mut message = PromptMessage::new(Role::User, text("Synthetic pictured question."));
     message.multimodals = Some(vec![entry(MultimodalKind::Image, Some(2048.0)), entry(MultimodalKind::Audio, None)]);
     // The square image clamps to 768: 3 + 2 * 2 * 2 + 85. The audio entry has no dimensions: 3 + 0 + 85.
     let expected = 3 + 7 + (3 + 8 + 85) + (3 + 85);

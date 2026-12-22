@@ -80,15 +80,23 @@ pub(super) fn dialog_start_card() -> Value {
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
 
+/// The selected preset of a page that holds `root`, which has the sub-model of that preset.
+pub(crate) fn with_sub_model(root: &Value, mut preset: Value) -> Value {
+    if let (Some(model), None) = (root.get("subModel"), preset.get("subModel")) { preset["subModel"] = model.clone(); }
+    preset
+}
+
 pub(crate) fn database(case: &Value) -> Value {
-    let fixture = cases();
+    let mut fixture = cases();
+    // The app has loaded this root, so it has no older form.
+    fixture["root"]["formatversion"] = json!(5);
     let mut root = merge(&fixture["root"], &case["root"]);
     let mut character = merge(&fixture["character"], &case["character"]);
     let mut conversation = merge(&fixture["conversation"], &case["conversation"]);
     conversation["message"] = case.get("messages").unwrap_or(&fixture["messages"]).clone();
     character["chats"] = json!([conversation]);
     root["characters"] = json!([character]);
-    root["botPresets"] = json!([merge(&fixture["preset"], &case["preset"])]);
+    root["botPresets"] = json!([with_sub_model(&case["root"], merge(&fixture["preset"], &case["preset"]))]);
     root
 }
 
@@ -191,7 +199,8 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(snapshot.history.revision, intent.target.expected_revision);
-    assert_eq!(snapshot.root, root);
+    // The settings that the stored root lacks have their defaults.
+    for (key, value) in root.as_object().unwrap() { assert_eq!(&snapshot.root[key], value, "{key}"); }
     assert_eq!(snapshot.preset, preset);
     assert_eq!(snapshot.history.character, character);
     assert_eq!(snapshot.history.messages, conversation["message"].as_array().unwrap().clone());
@@ -203,7 +212,7 @@ fn native_preparation_reads_the_selected_records_without_writes_or_loss() {
     let mut host = lore_host();
     host.plugins = Some(Default::default());
     intent.host = Some(host);
-    let mut without_plugins = root.clone();
+    let mut without_plugins = snapshot.root.clone();
     without_plugins.as_object_mut().unwrap().shift_remove("plugins").unwrap();
     assert_eq!(store.generation_preparation_snapshot(&intent).unwrap().root, without_plugins);
     assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
@@ -1998,6 +2007,8 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
         character["chats"] = json!([view["conversation"]]);
         root["characters"] = json!([character]);
         root["botPresets"] = json!([view["preset"]]);
+        // The page held this root, so its load is behind it.
+        root["formatversion"] = json!(5);
         let (_directory, mut store, intent) = stored(&root);
         let (snapshot, draws) = pinned(case, store.generation_preparation_snapshot(&intent).unwrap());
         if view["character"]["prebuiltAssetCommand"] == true {
@@ -2020,7 +2031,7 @@ fn every_ollama_case_prepares_what_the_recorded_send_sent() {
 // in the token total and in the final recheck, which empties removable entries or fails the send.
 #[test]
 fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
-    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage};
+    use risunest_ir::chat::{MultimodalData, MultimodalKind, PromptMessage, Role};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.cases.json")).unwrap();
     let expected: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/send.expected.json")).unwrap();
@@ -2031,7 +2042,7 @@ fn lua_request_multimodals_count_as_the_recorded_send_counted_them() {
     let sent = |message: &Value| json!([message["role"], message["content"], message["multimodals"].as_array().map(|entries| entries.iter()
         .map(|entry| json!([entry["type"], entry["base64"], number(&entry["width"]), number(&entry["height"])])).collect::<Vec<_>>())]);
     let prepared = |message: &PromptMessage| {
-        let role = message.role.name();
+        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let entries = message.multimodals.as_ref().map(|entries| entries.iter().map(|entry| {
             let kind = match entry.kind {
                 MultimodalKind::Image => "image", MultimodalKind::Video => "video", MultimodalKind::Audio => "audio", MultimodalKind::Signature => "signature",

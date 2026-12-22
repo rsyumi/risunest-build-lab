@@ -11,8 +11,8 @@
 //! JSON string cannot carry into Rust.
 
 use crate::native_script::lua_thread::{display::{now, DisplayLua, ListenerRow}, Deadlines};
-use crate::persistent_store::{commands::with_store_for_read, PersistentStoreState, StoreError};
-use crate::render_display_cbs::history::{Conversations, CurrentHistory, StoreAccess};
+use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
+use crate::render_display_cbs::history::{Conversations, CurrentHistory, History, StoreAccess, StoredConversation};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
 use crate::render_display_regex::{prepare_display, DisplayListeners, DisplayPass, DisplayScriptHost, WireReads, WireScriptReply, WireScriptStep};
@@ -450,10 +450,13 @@ fn read_error(error: DisplayReadError) -> StageError {
     match error {
         DisplayReadError::Stage(error) => error,
         DisplayReadError::Missing(name) => StageError::Unsupported(name.into()),
-        // The page asks again, as after any other change that met the read.
-        DisplayReadError::Store(StoreError::CommitBusy | StoreError::RevisionConflict { .. }) => StageError::Unsupported("display-stale".into()),
         DisplayReadError::Store(_) => StageError::Invalid("display-store".into()),
     }
+}
+
+/// `error`, or the store failure that stopped the reads of `stored`.
+fn read_failure(stored: Option<&Arc<StoredConversation>>, error: StageError) -> StageError {
+    match stored { Some(stored) => read_error(stored.failure(error)), None => error }
 }
 
 fn wrong_reply() -> StageError { StageError::Unsupported("display-reply".into()) }
@@ -502,12 +505,12 @@ impl Entry {
             let assets = match &mut self.assets {
                 Some(assets) => assets,
                 None => {
-                    let input = match &mut self.scripts {
+                    let (lists, input) = match &mut self.scripts {
                         Scripts::Page => break,
-                        Scripts::Stored { records, .. } => &records.input,
-                        Scripts::Native { pass, .. } => pass.input(),
+                        Scripts::Stored { records, .. } => (records.history.as_ref().map(History::lists), &records.input),
+                        Scripts::Native { pass, .. } => (pass.history().map(History::lists), pass.input()),
                     };
-                    self.assets.insert(DisplayAssets::new(input, self.asset_settings, &self.budget)?)
+                    self.assets.insert(DisplayAssets::new(input, lists, self.asset_settings, &self.budget)?)
                 }
             };
             let found = assets.resolve(lookups, &self.budget)?;
@@ -528,7 +531,22 @@ impl Entry {
         Ok(wire)
     }
 
+    /// The conversation the row reads from the store.
+    fn stored(&mut self) -> Option<Arc<StoredConversation>> {
+        let history = match &mut self.scripts {
+            Scripts::Page => None,
+            Scripts::Stored { records, .. } => records.history.as_ref(),
+            Scripts::Native { pass, .. } => pass.history(),
+        };
+        history.map(|history| history.stored().clone())
+    }
+
     fn resume(&mut self, reply: RenderDisplayReply) -> Result<WireStep, StageError> {
+        let mut stored = self.stored();
+        self.answer(reply, &mut stored).map_err(|error| read_failure(stored.as_ref(), error))
+    }
+
+    fn answer(&mut self, reply: RenderDisplayReply, conversation: &mut Option<Arc<StoredConversation>>) -> Result<WireStep, StageError> {
         let session = self.session.as_mut().ok_or_else(wrong_reply)?;
         let budget = &self.budget;
         let step = match reply {
@@ -540,6 +558,7 @@ impl Entry {
                 let delivered = row.delivery_text(budget)?;
                 if let (Some(current), Some(native), Some(open)) = (history, &self.native, &records.history) {
                     let mut renewed = open.renew(&native.shared.conversations, &current).map_err(read_error)?;
+                    *conversation = Some(renewed.stored().clone());
                     match row {
                         DisplayRow::Stored(index) => if !renewed.is_message(index, native.chat_id.as_deref())? {
                             return Err(StageError::Unsupported("display-stale".into()));
@@ -770,7 +789,9 @@ impl RenderDisplaySessions {
                 Some(_) => return Err(StageError::Unsupported("display-history".into())),
                 None => row.delivery_text(&budget)?.ok_or(StageError::Unsupported("display-live".into()))?,
             };
-            let (text, reads) = prepare_display(records, &request.host, row.row(), &text, request.markup, &budget)?;
+            let stored = records.history.as_ref().map(|history| history.stored().clone());
+            let (text, reads) = prepare_display(records, &request.host, row.row(), &text, request.markup, &budget)
+                .map_err(|error| read_failure(stored.as_ref(), error))?;
             let text = WireText::of(&text);
             budget.check()?;
             Ok(RenderDisplayResponse::Prepared { text, reads })
@@ -853,7 +874,8 @@ impl RenderDisplaySessions {
             None => Scripts::Page,
         };
         let mut entry = Entry { session: Some(Box::new(session)), native, assets: None, asset_settings, style_target, scripts, budget, cancel: run.cancel.clone() };
-        let result = entry.advance(step);
+        let stored = entry.stored();
+        let result = entry.advance(step).map_err(|error| read_failure(stored.as_ref(), error));
         self.finish(run, entry, result)
     }
 
@@ -938,8 +960,8 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-pub(crate) fn store_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> StoreAccess {
-    Arc::new(move |read| with_store_for_read(&app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
+pub(crate) fn store_access(app: tauri::AppHandle) -> StoreAccess {
+    Arc::new(move |read| with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
 }
 
 #[tauri::command]
@@ -976,7 +998,7 @@ pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_
     crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || match session {
         Some(id) if prepared.is_some() || complete == Some(true) => {
             sessions.session_styles_with(id, &payloads, return_css_error, |target, budget| {
-                with_store_for_read(&app.state::<PersistentStoreState>(), |store| {
+                with_store_mut(app.state::<PersistentStoreState>(), |store| {
                     Ok(target.read(store, prepared, searches.unwrap_or_default(), budget))
                 })?
             })
