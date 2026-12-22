@@ -223,7 +223,6 @@ test('native HTTP and WebSocket raw entry points stay in the reviewed adapters',
   const reviewed = [
     'src-tauri/src/server_sync/client.rs',
     'src-tauri/src/server_sync/notification.rs',
-    'src-tauri/src/native_generation/text_template_transport/mancer.rs',
     'crates/network-log/src/reqwest.rs',
     'crates/tauri-plugin-updater/src/network_log.rs',
   ]

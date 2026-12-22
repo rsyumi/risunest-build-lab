@@ -228,7 +228,7 @@ describe('native MCP page entries', () => {
             ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
-            async recordProcessEmotions() {}, checkBody: async () => false,
+            async recordProcessEmotions() {},
         }
         const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
             : kind === 'input' ? startNativeInputHost('synthetic')
