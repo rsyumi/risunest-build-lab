@@ -113,8 +113,8 @@ pub(crate) fn read(input: &PromptInput, include_module_lore: bool, budget: &Budg
     let settings = Settings::derive(root, preset, budget)?;
     let character = Character::new(&input.character)?;
     let conversation = Conversation::new(&input.conversation)?;
-    let author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
-    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), conversation.get("note", budget)?, budget)?
+    let binding = risunest_records::author_note::Binding::from_records(&input.root, &input.conversation, budget)?;
+    let note = risunest_records::author_note::resolve(binding.as_ref(), conversation.get("note", budget)?, budget)?
         .map(|note| copy(note, budget)).transpose()?;
     let field = |name: &str| character.get(name, budget);
     let setting = |name: &str| settings.get(name, budget);
@@ -171,7 +171,6 @@ pub(crate) fn read(input: &PromptInput, include_module_lore: bool, budget: &Budg
             id: optional(conversation.get("id", budget)?, budget)?,
             first_message_index,
             note,
-            author_note_binding,
             variables,
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,

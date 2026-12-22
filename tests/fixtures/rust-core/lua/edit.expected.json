@@ -1,21 +1,21 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lua-edit.oracle.test.ts",
-  "fixtureSha256": "b9c323ab6999517ca7e1d3ec687de4f3e19d84b9fc1553b4262c08668a267ef5",
+  "fixtureSha256": "9cea20e4d58adac8ed7eefa62ab06dc1088ff1b637b1ab6808a9c97729ec47d2",
   "tsSourceSha256": {
-    "src/ts/process/scriptings.ts": "c8dcc5d6cacd76560e96b6e9450c58b42e61fa65e4c768223879ff857f3c72dc",
+    "src/ts/process/scriptings.ts": "31d0ad780b4c7f3bdfe3fdeed24e80b9b338e30f0440f8467314c9b779c374f1",
     "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
-    "src/ts/process/luaRuntime.ts": "7a0ad48421ce5f05abec45fa5ad867e15704e212105595ceb358c9ea81583f46",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e",
     "public/lua/json.lua": "89a5c26188288e882bbe62834102671cbb485d78e82cef69d191affc8792df29",
-    "src/ts/process/scriptConversationAccess.ts": "8c56b6dc848cd3c93aba7ca7fc84215c844527e4c4ee660991609e9c320ed0cd",
-    "src/ts/storage/activeConversationSession.ts": "7f0b1043efa412b6d5aed6b9761c362dd3706a5e611e82de80aa7f6c500f888a",
-    "src/ts/storage/saveCoordinatorHelpers.ts": "cc7678b2f01aaeced11b0cb05e7472b3656d8ed3a9e782b3eab2ccaf412d4880",
-    "src/ts/storage/indexedDbPersistentDataStore.ts": "b780e52e9a27931f899b2c1b3b80277d23cc16edcaa144b464319ae4a61d980c",
-    "src/ts/process/conversationOperationContext.ts": "04e0d1455ae70dbcc8d289815bacae4eb8bc98d1674ad095f4907f315a14eecb",
-    "src/ts/process/triggers.ts": "caa16d43c21e9024a09140fb51a178ae01fb8355b80d86619dc5a8528377e4f8",
-    "src/ts/parser/parser.svelte.ts": "c82e7761818c77a8c1301123d8c2aae979845240c2e1e4d26155dd81a67de6fe",
+    "src/ts/process/scriptConversationAccess.ts": "13503fce23556ff67059b027c3735ef82416fab56974c184a73d422f5573b51e",
+    "src/ts/storage/activeConversationSession.ts": "9d4d0b3f1da2a39798ce884657fb3f9a3dbfb86c5df4af6b9522f4dfdd5f6fa3",
+    "src/ts/storage/saveCoordinatorHelpers.ts": "940363ed788bfb97a4b089d8e4d103d98ffc6ef0456ceecc1e20e28efd044b80",
+    "src/ts/storage/indexedDbPersistentDataStore.ts": "e92c364a962c87315cb04b73d29d9b9e51b59dcbeaae22d5646f18d8b4c53eff",
+    "src/ts/process/conversationOperationContext.ts": "aae5e64a0869151c3c368aba59030457664aee45e2e4963b8643a752ba98caca",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/parser/parser.svelte.ts": "c17773969d9fecce265b0288cb1d3046632441c82827f9ed5a0b6abf5d9d502e",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
-    "src/ts/util.ts": "45e8010d4ffd99cb4b08dbf67e47688e4dc3e904ef47ffce8f3ec8676525bc05",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
     "src/ts/storage/nativePersistenceValue.ts": "4aafec4240a458b6a0d9f2fed62eacc2883250ef5fd6474795b54e5dc83b04de",
     "src/ts/authorNotePresets.ts": "6e9d8d09000e92435c4efd225c5ed7b1f6530063d1103fd14795afa4b5dcf950"
   },
@@ -1184,6 +1184,394 @@
             "data": [
               "string",
               "x"
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "listener-reached-by-a-built-name",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "x!"
+            ],
+            "scriptstate": [
+              [
+                "$built",
+                [
+                  "string",
+                  "yes"
+                ]
+              ]
+            ],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "listener-for-every-mode",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "xeditOutput"
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "listener-for-every-mode-request",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "array",
+              [
+                [
+                  "object",
+                  [
+                    [
+                      "role",
+                      [
+                        "string",
+                        "system"
+                      ]
+                    ],
+                    [
+                      "content",
+                      [
+                        "string",
+                        "main prompt"
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "object",
+                  [
+                    [
+                      "role",
+                      [
+                        "string",
+                        "user"
+                      ]
+                    ],
+                    [
+                      "content",
+                      [
+                        "string",
+                        "hello"
+                      ]
+                    ]
+                  ]
+                ],
+                [
+                  "object",
+                  [
+                    [
+                      "role",
+                      [
+                        "string",
+                        "system"
+                      ]
+                    ],
+                    [
+                      "content",
+                      [
+                        "string",
+                        "first"
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-mode-fails-the-script",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "x"
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "listener-put-in-the-list",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "x+put+list"
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "wrapped-listener-main",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "x+inner+outer"
+            ],
+            "scriptstate": [],
+            "messages": [
+              [
+                [
+                  "string",
+                  "user"
+                ],
+                [
+                  "string",
+                  "hello"
+                ],
+                [
+                  "kept",
+                  "m1"
+                ],
+                []
+              ],
+              [
+                [
+                  "string",
+                  "char"
+                ],
+                [
+                  "string",
+                  "welcome back"
+                ],
+                [
+                  "kept",
+                  "m2"
+                ],
+                []
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "names-looked-up-through-a-metatable",
+      "result": {
+        "calls": [
+          {
+            "data": [
+              "string",
+              "xmade:somethingMissing"
             ],
             "scriptstate": [],
             "messages": [

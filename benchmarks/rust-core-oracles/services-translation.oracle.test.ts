@@ -16,10 +16,6 @@ vi.mock('svelte/internal/client', async (original) => {
 // network boundaries; any other command a run invokes is recorded, and the alert is recorded instead of shown.
 const tape = vi.hoisted(() => ({ alerts: [] as string[], invokes: [] as string[] }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
-// The recorded engine is the TypeScript one, so nothing goes to the app core.
-vi.mock('../../src/ts/translator/nativeTranslation', async (original) => ({
-    ...await original<typeof import('../../src/ts/translator/nativeTranslation')>(), nativeTranslationRoute: () => false,
-}))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())
 vi.mock('@tauri-apps/api/core', async (original) => ({

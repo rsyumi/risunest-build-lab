@@ -4,6 +4,7 @@ import { hubURL } from '../characterCards'
 import { read, resumeWithAnswer, wire, type ServiceResponse, type WireText } from '../nativeServices'
 import { isTauri } from '../platform'
 import type { character, Database } from '../storage/database.svelte'
+import { getNativeOllamaGeneration } from '../storage/deviceSettings'
 import { CharEmotion } from '../stores.svelte'
 import type { ImageOrientation } from './stableDiff'
 
@@ -25,7 +26,7 @@ interface Generated {
 const commands = { resume: 'native_image_resume', resumeRaw: 'native_image_resume_raw' }
 
 export function nativeImageRoute(): boolean {
-    return isTauri
+    return isTauri && getNativeOllamaGeneration()
 }
 
 function imageSettings(db: Database) {

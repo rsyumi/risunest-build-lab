@@ -84,7 +84,7 @@ import { DeferredInlayMarkerRegistry } from '../process/files/inlayRenderSource'
 import { processScriptFull } from '../process/scripts'
 import { DisplayReadRecord } from '../process/scriptVariableReads'
 import { createLocalDeviceMarkers } from '../storage/deviceMarkers'
-import { loadDeviceSettings } from '../storage/deviceSettings'
+import { loadDeviceSettings, updateNativeDisplayRender } from '../storage/deviceSettings'
 
 const character: simpleCharacterArgument = { type: 'simple', chaId: 'route-character', customscript: [], additionalAssets: [], emotionImages: [] }
 
@@ -117,6 +117,7 @@ const stylePage = (html: string) => ({ session: null, step: {
 } })
 
 it('batches only sanitized style elements and evaluates duplicate CBS in order', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
     const dynamic = '.row{order:{{randint::1::2}}}'
     const payloads = ['p{content:"</STYLE><img src=x>"}', dynamic, '.bad{'].map(text => Buffer.from(text).toString('hex'))
     const tag = (payload: string) => `<risu-style>${payload}</risu-style>`
@@ -157,6 +158,7 @@ it('preserves distinct native styles and variable reads for repeated surviving e
 })
 
 it('waits for the native style batch when ChatBody trims mixed-case markup after rendering', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<p>row</p><RISU-STYLE>' + Buffer.from('.box{color:red}').toString('hex') + '</RISU-STYLE>')
     page.step.trim = false
     let resolveStyles: () => void
@@ -179,6 +181,7 @@ it('waits for the native style batch when ChatBody trims mixed-case markup after
 })
 
 it('uses the existing script result if native style processing is unavailable and honors cancellation', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
     const page = stylePage('<b>scripted</b><risu-style>' + Buffer.from('.box{color:red}').toString('hex') + '</risu-style>')
     const controller = new AbortController()
     respond(command => {
@@ -197,8 +200,9 @@ it('uses the existing script result if native style processing is unavailable an
         .rejects.toMatchObject({ name: 'AbortError' })
 })
 
-it('renders without a native command on the web', async () => {
-    selection.runtime = 'web'
+it.each(['tauri', 'web'] as const)('renders without a native command on %s with opt-out or web-only execution', async runtime => {
+    selection.runtime = runtime
+    expect(updateNativeDisplayRender(runtime === 'web')).toBe(true)
     serve([])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toContain('<strong>scripted</strong>')
     expect(commands()).toEqual([])
@@ -264,11 +268,11 @@ it('sanitizes the HTML the app core renders, and returns it as it is for notrim'
 })
 
 it('goes on in TS from the script result after a decline, without running the scripts again', async () => {
-    selection.runtime = 'web'
+    expect(updateNativeDisplayRender(false)).toBe(true)
     serve([])
     const expected = await ParseMarkdown('first', character, 'normal', 0)
     vi.mocked(processScriptFull).mockClear()
-    selection.runtime = 'tauri'
+    expect(updateNativeDisplayRender(true)).toBe(true)
     serve([{ session: 4, step: { kind: 'scripts', text: 'first' } }, { declined: 'markdown-x' }])
     expect(await ParseMarkdown('first', character, 'normal', 0)).toBe(expected)
     expect(vi.mocked(processScriptFull)).toHaveBeenCalledTimes(1)
@@ -338,6 +342,7 @@ it('runs CBS over the whole conversation in the app core, and shows the source w
 })
 
 it('tells the app core where TS throws on a source tag, so its decline leaves TS to throw', async () => {
+    expect(updateNativeDisplayRender(true)).toBe(true)
     selection.current = undefined
     serve([{ declined: 'asset-source' }])
     await expect(ParseMarkdown('{{source::char}}', character, 'normal', 0)).rejects.toThrow("reading 'image'")
@@ -389,12 +394,12 @@ it('makes a reactive caller track the settings the TS stages track', async () =>
         ['{{source::char}}', character], ['{{source::other}}', character], ['{{img::a}}', character, { hideAllImages: true }],
     ]
     for (const [text, char, base] of renders) {
-        selection.runtime = 'web'
+        expect(updateNativeDisplayRender(false)).toBe(true)
         const ts = await trackedSettings(text, char, base)
-        selection.runtime = 'tauri'
+        expect(updateNativeDisplayRender(true)).toBe(true)
         expect(await trackedSettings(text, char, base), `${text} ${char ? 'with' : 'without'} a character`).toEqual(ts)
     }
-    selection.runtime = 'web'
+    expect(updateNativeDisplayRender(false)).toBe(true)
     expect(await trackedSettings('{{img::a}}', character)).toEqual(['assetWidth', 'hideAllImages', 'legacyMediaFindings', 'assetMaxDifference'])
     expect(await trackedSettings('plain', null)).toEqual([])
 })

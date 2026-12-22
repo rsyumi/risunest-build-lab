@@ -13,7 +13,9 @@ import {
 } from './selectedConversationLiveParserProjection'
 import type { Chat, character, Database, Message } from './storage/database.svelte'
 import { ActiveConversationSession, createConversationSessionToken } from './storage/activeConversationSession'
+import { createLocalDeviceMarkers } from './storage/deviceMarkers'
 import { createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
+import { loadDeviceSettings, updateNativeDisplayRender } from './storage/deviceSettings'
 
 const app = vi.hoisted(() => ({ runtime: 'web' as 'web' | 'tauri' }))
 vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: app.runtime, os: 'windows' })))
@@ -23,7 +25,16 @@ vi.mock(import('./parser/parser.svelte'), () => ({
         source, text: `${markup ? 'markup' : 'text'} of ${projection.chatID}`, reads: new DisplayReadRecord(),
     })) satisfies typeof prepareNativeDisplaySource,
 } as unknown as typeof import('./parser/parser.svelte')))
-afterEach(() => { app.runtime = 'web' })
+const markers = new Map<string, string>()
+loadDeviceSettings(createLocalDeviceMarkers({
+    getItem: (key: string) => markers.get(key) ?? null,
+    setItem: (key: string, value: string) => { markers.set(key, value) },
+    removeItem: (key: string) => { markers.delete(key) },
+} as Storage))
+afterEach(() => {
+    app.runtime = 'web'
+    updateNativeDisplayRender(true)
+})
 
 const openHistory = () => ({ pass: 'live' as const, capture: () => null, settle: async () => null })
 const CHARACTER_ID = 'character-id'
@@ -355,168 +366,6 @@ describe('selected conversation live parser projection', () => {
         expect((await fresh.context.parserContext.prepareHistory!('{{previouschatlog::0}}', 7, false)).row(0)?.data).toBe('message-0')
         unsubscribe()
         h.source.dispose()
-    })
-
-    describe.each(['row', 'later pass of a row', 'greeting', 'later pass of a greeting'] as const)('a %s that reads a revision the page has not adopted yet', (reader) => {
-        async function readAhead() {
-            const h = await cachedHarness({}, 7, 1)
-            const listeners = new Set<Parameters<NonNullable<typeof h.dependencies.runtime.subscribeActiveConversationViewportSource>>[0]>()
-            h.dependencies.runtime.subscribeActiveConversationViewportSource = (listener) => {
-                listeners.add(listener)
-                return () => { listeners.delete(listener) }
-            }
-            const far = '{{previouschatlog::0}}'
-            const later = reader.startsWith('later')
-            const prepare = async (input: { signal?: AbortSignal, onStale?: () => void }) => {
-                if (reader.endsWith('greeting')) {
-                    return (await h.resolver.acquireConversationStart!({ greeting: later ? 'plain' : far, totalMessages: 8, ...input }))!.projection!
-                }
-                h.dependencies.parserSource = () => later ? '' : far
-                const projection = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8, ...input })
-                if (projection.kind !== 'bounded') throw new Error('Expected bounded projection')
-                return projection
-            }
-            const controller = new AbortController()
-            const onStale = vi.fn()
-            const input = { signal: controller.signal, onStale }
-            const retained = later ? await prepare(input) : null
-            const pass = async (projection: Awaited<ReturnType<typeof prepare>> | null, options: typeof input | {}) => projection
-                ? await projection.context.parserContext.prepareHistory!(far, reader.endsWith('greeting') ? -1 : 7, false)
-                : (await prepare(options)).context.parserContext.historyAccess!
-            let stored = 5
-            h.reads.mockImplementation(async (query) => ({ ...(await h.readWindow(query))!, revision: stored }))
-            return {
-                commit: () => { stored++ },
-                replaceSource() {
-                    h.dependencies.runtime.getActiveConversationViewportSource = () => null
-                    for (const listener of [...listeners]) listener(null)
-                },
-                leave() {
-                    h.target.navigationGeneration++
-                    this.replaceSource()
-                },
-                beforeNextRead: (action: () => void) => h.reads.mockImplementationOnce(async (query) => {
-                    action()
-                    return { ...(await h.readWindow(query))!, revision: stored }
-                }),
-                controller, onStale, listeners,
-                read: () => pass(retained, input),
-                readFresh: async () => pass(later ? await prepare({}) : null, {}),
-                adopt() {
-                    h.target.storeRevision = stored
-                    h.source.advanceUnchangedRevision(stored)
-                    for (const listener of [...listeners]) listener(h.source)
-                },
-            }
-        }
-
-        test('is prepared again once the page has it', async () => {
-            const h = await readAhead()
-            const settled = vi.fn()
-            const read = h.read().catch(settled)
-            await vi.waitFor(() => expect(h.listeners.size).toBe(1))
-            // Another change of the page does not bring the revision.
-            for (const listener of [...h.listeners]) listener(null)
-            await new Promise((resolve) => setTimeout(resolve))
-            expect(settled).not.toHaveBeenCalled()
-            expect(h.onStale).not.toHaveBeenCalled()
-            h.adopt()
-            await read
-            expect(settled).toHaveBeenCalledOnce()
-            await vi.waitFor(() => expect(h.onStale).toHaveBeenCalledOnce())
-            expect(h.listeners.size).toBe(0)
-            expect((await h.readFresh()).row(0)?.data).toBe('message-0')
-        })
-
-        test('ends quietly when its conversation is left', async () => {
-            const h = await readAhead()
-            const read = expect(h.read()).rejects.toThrow()
-            await vi.waitFor(() => expect(h.listeners.size).toBe(1))
-            // The page changes before the screen lets go of the row.
-            h.leave()
-            await new Promise((resolve) => setTimeout(resolve))
-            expect(h.listeners.size).toBe(1)
-            h.controller.abort()
-            await read
-            h.adopt()
-            await new Promise((resolve) => setTimeout(resolve))
-            expect(h.onStale).not.toHaveBeenCalled()
-            expect(h.listeners.size).toBe(0)
-        })
-
-        test.each(['while it waits', 'before its read fails'])('is prepared again at once when a complete load replaces the source %s', async (when) => {
-            const h = await readAhead()
-            const order: string[] = []
-            h.onStale.mockImplementation(() => { order.push('prepared again') })
-            if (when === 'before its read fails') h.beforeNextRead(h.replaceSource)
-            const read = h.read().catch(() => { order.push('failed') })
-            if (when === 'while it waits') {
-                await vi.waitFor(() => expect(h.listeners.size).toBe(1))
-                h.replaceSource()
-            }
-            await read
-            expect(order).toEqual(['prepared again', 'failed'])
-            expect(h.listeners.size).toBe(0)
-        })
-
-        test('fails after a while, and is prepared again when the page follows later', async () => {
-            const h = await readAhead()
-            vi.useFakeTimers()
-            try {
-                const read = expect(h.read()).rejects.toThrow('Conversation revision changed')
-                await vi.advanceTimersByTimeAsync(5_000)
-                await read
-                // Neither the next pass nor another reader waits again while the page stays where it is.
-                if (reader.startsWith('later')) await expect(h.read()).rejects.toThrow('Conversation revision changed')
-                const other = expect(h.readFresh()).rejects.toThrow('Conversation revision changed')
-                await vi.advanceTimersByTimeAsync(0)
-                await other
-                expect(h.onStale).not.toHaveBeenCalled()
-                h.adopt()
-                await vi.advanceTimersByTimeAsync(0)
-                expect(h.onStale).toHaveBeenCalledOnce()
-                expect(h.listeners.size).toBe(0)
-                // The next commit is waited for again.
-                h.commit()
-                const settled = vi.fn()
-                const next = h.readFresh().catch(settled)
-                await vi.advanceTimersByTimeAsync(1_000)
-                expect(settled).not.toHaveBeenCalled()
-                h.adopt()
-                await next
-                expect(settled).toHaveBeenCalledOnce()
-            } finally {
-                vi.useRealTimers()
-            }
-        })
-    })
-
-    test.each([false, true])('shows a streamed text that reads a revision the page has not adopted yet (later pass %s)', async (later) => {
-        const h = await cachedHarness({}, 7, 1)
-        const listeners = new Set<(source: typeof h.source) => void>()
-        h.dependencies.runtime.subscribeActiveConversationViewportSource = (listener) => {
-            listeners.add(listener)
-            return () => { listeners.delete(listener) }
-        }
-        const far = '{{previouschatlog::0}}'
-        const onStale = vi.fn()
-        const request = { message: message(8, later ? 'plain' : far), storedTotalMessages: 8, signal: new AbortController().signal, onStale }
-        const retained = later ? await h.resolver.resolveTransientTail!(request) : null
-        h.reads.mockImplementation(async (query) => ({ ...(await h.readWindow(query))!, revision: 5 }))
-        const pending = retained ? retained.context.parserContext.prepareHistory!(far, 8, false) : h.resolver.resolveTransientTail!(request)
-        const failed = vi.fn()
-        const read = pending.catch(failed)
-        await vi.waitFor(() => expect(listeners.size).toBe(1))
-        expect(onStale).not.toHaveBeenCalled()
-        h.target.storeRevision = 5
-        h.source.advanceUnchangedRevision(5)
-        for (const listener of [...listeners]) listener(h.source)
-        const shown = await read
-        // The text itself is prepared again here. A pass that already runs asks its owner.
-        await vi.waitFor(() => expect(onStale).toHaveBeenCalledTimes(later ? 1 : 0))
-        expect(failed).toHaveBeenCalledTimes(later ? 1 : 0)
-        if (!later) expect(shown).toMatchObject({ kind: 'bounded', revision: 5, chatID: 8 })
-        expect(listeners.size).toBe(0)
     })
 
     test('notifies a revision advance during an in-flight row resolve before rejecting it', async () => {
@@ -1010,8 +859,9 @@ describe('selected conversation live parser projection', () => {
             expect(h.acquire).not.toHaveBeenCalled()
         })
 
-        test('loads the conversation for scripts that run in the page', async () => {
-            app.runtime = 'web'
+        test('loads the conversation for scripts that run in the page while the setting is off', async () => {
+            app.runtime = 'tauri'
+            expect(updateNativeDisplayRender(false)).toBe(true)
             const h = await cachedHarness({ unsafeDependencies: () => ['lua'] })
             const row = await h.resolver.resolve({ row: h.source.snapshot().rowAt(7)!, totalMessages: 8 })
             expect(row.kind).toBe('complete')

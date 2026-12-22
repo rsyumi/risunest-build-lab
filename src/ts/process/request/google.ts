@@ -2,6 +2,7 @@ import { fetchNative, textifyReadableStream } from "src/ts/globalApi.svelte"
 import { LLMFlags, LLMFormat, type LLMModel } from "src/ts/model/modellist"
 import { getDatabase, setDatabase } from "src/ts/storage/database.svelte"
 import { isTauri } from "src/ts/platform"
+import { getNativeOllamaGeneration } from "src/ts/storage/deviceSettings"
 import { base64url, simplifySchema } from "src/ts/util"
 import { v4 } from "uuid"
 import { saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
@@ -437,7 +438,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         return /^gemini-3-.*-preview$/.test(modelId) || /^gemini-3\.[5678]-flash/.test(modelId)
     }
 
-    const nativeVertex = arg.modelInfo.format === LLMFormat.VertexAIGemini && isTauri
+    const nativeVertex = arg.modelInfo.format === LLMFormat.VertexAIGemini && isTauri && getNativeOllamaGeneration()
     const customKeyOnly = usesCustomModelKeyOnly(arg.aiModel) || (nativeVertex && !!arg.customURL)
     const memoryOnly = nativeVertex && !customKeyOnly
     const effectiveRegion = isVertexGlobalOnlyModel(arg.modelInfo.internalID) ? 'global' : REGION

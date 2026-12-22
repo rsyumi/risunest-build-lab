@@ -3,6 +3,7 @@ import { toStore } from 'svelte/store'
 import { language } from 'src/lang'
 import { isTauri } from '../../platform'
 import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/database.svelte'
+import { getNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { peekEffectivePresetId } from '../../storage/effectiveIdentityState'
 import { capturePluginParticipation } from '../../plugins/plugins.svelte'
 import { nativeGenerationHostInit } from '../../storage/nativeGeneration'
@@ -123,7 +124,7 @@ export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
     caller?: 'plugin',
 ): Promise<requestDataResponse | undefined> {
-    if (!isTauri) return
+    if (!isTauri || !getNativeOllamaGeneration()) return
     const direct = caller === 'plugin'
     if (!direct && arg.nativeAux !== 'stream') return sendNativeAux(arg, mode, signal, direct) as Promise<Buffered | undefined>
     // Only a plugin provider streams to `runLLMModel`, which names the provider in its reply.

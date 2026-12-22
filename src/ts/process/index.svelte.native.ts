@@ -34,8 +34,7 @@ import {
     type Message,
     type MessageGenerationInfo,
 } from '../storage/database.svelte'
-import { unsupportedReplyMessage } from './nativeRefusalMessage'
-import { getDeviceSettings } from '../storage/deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
 import { getEffectivePresetOverride, isLoadedPreset, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { registerGeneratingConversation } from '../storage/generatingConversationRegistry'
 import { nativeGenerationPresetChain, type NativeGenerationStatus } from '../storage/nativeGeneration'
@@ -359,7 +358,7 @@ export async function openSelectedHistoryWindow(options: {
     signal?: AbortSignal
 } = {}): Promise<SelectedHistoryWindow | null> {
     // Only an input the native input stage declines asks for the token window.
-    if (!options.tailStart) throw new Error(unsupportedReplyMessage())
+    if (!options.tailStart) throw new Error(language.risuNest.nativeGeneration.unsupported)
     const target = captureSelectedConversationTarget()
     if (!target) return null
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
@@ -735,9 +734,9 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         return session.residencyFallbackActive ? 'fallback' : 'complete'
     }
     // Each caller is a send the native engine does not take yet.
-    const refuse = (name?: string) => {
+    const refuse = () => {
         lifecycle.diagnosticOutcome = 'failed'
-        if (!arg.signal?.aborted && isTargetCurrent()) alertError(unsupportedReplyMessage(name))
+        if (!arg.signal?.aborted && isTargetCurrent()) alertError(language.risuNest.nativeGeneration.unsupported)
         return false
     }
     const nativeRoute = getNativeSendRoute(arg)
@@ -777,7 +776,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp()) return false
+            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -863,7 +862,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
                 })
                 if (!current()) throw new PersistentMutationFencedError()
-                if ('refused' in preview) return refuse(preview.refused)
+                if ('refused' in preview) return refuse()
                 if ('prompt' in preview) previewFormated = preview.prompt
                 if ('body' in preview) previewBody = preview.body
                 lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
@@ -1041,7 +1040,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                 if ('refused' in result) {
                     restoreStarted()
                     generationReturned = true
-                    return refuse(result.refused)
+                    return refuse()
                 }
                 generationReturned = true
                 releaseGeneration?.()
@@ -1076,7 +1075,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                     if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
                         || (autoContinueChat && followUp.unfinished))) {
                         lifecycle.responseCompleted = false
-                        if (!result.messageId) return false
+                        if (!followUp.messageId) return false
                         if (pendingEmotion) await finishEmotion(false)
                         lifecycle.responseCompleted = await sendChat({
                             chatAdditonalTokens: arg.chatAdditonalTokens,
@@ -1088,7 +1087,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             followUpIsCurrent: canFollowUp,
                             historyLimit: arg.historyLimit,
                             autoContinueTarget: {
-                                messageId: result.messageId, data: result.message,
+                                messageId: followUp.messageId, data: followUp.data,
                                 parentTicket: followUp.parentTicket,
                             },
                         }, reservation)
@@ -1118,13 +1117,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                             if (expected === undefined) return false
                             if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
                             if (expected?.chatId == null) return false
-                            const output = await runtime.store.readConversationWindow({
-                                ...outputTarget, limit: 1,
-                                ...(!imageView && continuedIndex === undefined
-                                    && { anchorMessageId: expected.chatId, before: 0, after: 0 }),
-                            })
-                            return !!output && (continuedIndex === undefined || output.value.startIndex === continuedIndex)
-                                && sameViewReply(output.value.messages[0], expected)
+                            const row = (await readOutputRow(expected.chatId))?.value.messages[0]
+                            return sameViewReply(row, expected)
                         }
                         if (!await ownsReply()) {
                             lifecycle.diagnosticOutcome = 'stale'

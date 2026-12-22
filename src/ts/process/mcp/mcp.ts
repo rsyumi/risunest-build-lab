@@ -3,7 +3,7 @@ import { approveLocalMCP, forgetLocalMCPApproval } from './stdioApproval';
 import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
 import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
 import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
-import { MCPClient, type MCPTool, type RPCToolCallContent } from "./mcplib";
+import { MCPClient, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
 import { DBState, selectedCharID } from "src/ts/stores.svelte";
 import { joinAbortSignals } from "src/ts/abortSignals";
 import type { RisuAccessTarget } from "./risuaccess/handler";
@@ -14,8 +14,10 @@ import { v4 } from "uuid";
 import { MCPClientLike } from "./internalmcp";
 import type { NativeHostCall } from "src/ts/storage/nativeGeneration";
 import { isTauriDesktop } from "src/ts/platform"
+import { sleep } from "src/ts/util";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
-import { applyNativeMCPOrder, NativeMCPClient, nativeMcpRoute, openNativeStdioMCP, openRemoteMCP, orderNativeMCPs } from "./nativeMcp";
+import { spawnMCPProcess, writeMCPMessage } from "./stdio";
+import { applyNativeMCPOrder, NativeMCPClient, nativeMcpRoute, openNativeStdioMCP, openRemoteMCP, orderNativeMCPs, pageStdio, releaseNativeStdio, releasePageStdio } from "./nativeMcp";
 
 export type MCPToolWithURL = MCPTool & {
     mcpURL: string;
@@ -151,6 +153,7 @@ export function createNativeMCPDispatch(signal: AbortSignal, origin?: RisuAccess
 }
 
 export async function initializeMCPs(additionalMCPs?:string[]) {
+    if(isTauriDesktop && !nativeMcpRoute()) await releaseNativeStdio();
     const db = getDatabase()
     const mcpUrls = getModuleMcps()
     if(additionalMCPs && additionalMCPs.length > 0) {
@@ -177,11 +180,17 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
     const selection = nativeSelection;
     const nativeOrder = selection ? await orderNativeMCPs(mcpUrls, callOnlyMCPUrlsThatIsNotInDefault) : undefined;
     const assertCurrentSelection = () => {
-        if(selection !== nativeSelection) throw new Error('MCP client changed');
+        if(selection !== nativeSelection || (selection && !nativeMcpRoute())) throw new Error('MCP client changed');
     };
     assertCurrentSelection();
     for (const clients of [MCPs, callOnlyMCPs]) {
         for (const key of Object.keys(clients)) {
+            if (key.startsWith('stdio:') && (clients[key] instanceof NativeMCPClient) !== nativeMcpRoute() && !parseStdioEntry(key).url) {
+                const previous = clients[key];
+                if (!(previous instanceof NativeMCPClient)) await releasePageStdio(key);
+                assertCurrentSelection();
+                if (clients[key] === previous) delete clients[key];
+            }
             if (key.startsWith('plugin:') && clients[key] !== registeredCustomPluginMCPs.get(key)) {
                 delete clients[key];
             }
@@ -248,10 +257,134 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                         throw new Error(`Failed to initialize stdio MCP: Error: ${language.mcpDesktopOnly}`);
                     }
 
-                    const client = await openNativeStdioMCP(mcp);
-                    assertCurrentSelection();
-                    if(client) MCPs[mcp] = client;
-                    continue;
+                    if(nativeMcpRoute()) {
+                        const client = await openNativeStdioMCP(mcp);
+                        assertCurrentSelection();
+                        if(client) MCPs[mcp] = client;
+                        continue;
+                    }
+
+                    let stop: (() => Promise<void>) | undefined;
+                    let complete: (() => void) | undefined;
+                    try {
+                        const command = MCPData.command as string;
+                        const args: string[] = Array.isArray(MCPData.args) ? MCPData.args : [MCPData.args];
+                        const env: Record<string, string> = MCPData.env || {};
+
+                        if (!await approveLocalMCP(MCPData)) continue;
+
+                        const { Command } = await import('@tauri-apps/plugin-shell');
+                        await releaseNativeStdio();
+                        if(nativeMcpRoute()) throw new Error('MCP client changed');
+                        const previous = pageStdio.get(mcp);
+                        if (previous) {
+                            await previous.ready;
+                            if (MCPs[mcp]) continue;
+                            throw new Error('MCP client stopped');
+                        }
+                        const listeners = new Set<(message: JsonRPC) => void | Promise<void>>();
+                        const cmd = Command.create(command, args, {
+                            env,
+                            // Decode non-UTF-8 diagnostics without a shell error event.
+                            encoding: 'utf-8'
+                        })
+                        let gotPong = false;
+                        let pingIds: string[] = [];
+                        cmd.stdout.on('data', ((line) => {
+                            try {
+                                const data = JSON.parse(line);
+                                if(pingIds.includes(data.id)){
+                                    gotPong = true
+                                    return
+                                }
+                                for(const listener of listeners) {
+                                    listener(data);
+                                }
+                            } catch {
+                                console.error('Failed to parse MCP JSON');
+                            }
+                        }))
+                        const client = new MCPClient(mcp);
+                        const handoff = new AbortController();
+                        let stopping: Promise<void> | undefined;
+                        let exited = false;
+                        const forget = () => {
+                            listeners.clear();
+                            if (MCPs[mcp] === client) delete MCPs[mcp];
+                            if (pageStdio.get(mcp)?.handoff === handoff) pageStdio.delete(mcp);
+                        };
+                        const closed = () => {
+                            exited = true;
+                            if (!stopping) handoff.abort();
+                            forget();
+                        };
+                        const failed = () => {
+                            if (stopping) return;
+                            handoff.abort();
+                            void stop?.().catch(() => console.error('Failed to stop stdio MCP'));
+                        };
+                        cmd.on('close', closed);
+                        cmd.on('error', failed);
+                        const starting = spawnMCPProcess(command, () => cmd.spawn());
+                        stop = () => stopping ??= starting.then(child => exited ? undefined : child.kill(), () => {}).then(forget).catch(() => {
+                            stopping = undefined;
+                            throw new Error('Failed to stop stdio MCP');
+                        });
+                        const ready = new Promise<void>(resolve => { complete = resolve });
+                        pageStdio.set(mcp, { ready, handoff, stop });
+                        const child = await starting;
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
+                        client.customTransport = {
+                            signal: handoff.signal,
+                            send: async (data) => {
+                                await writeMCPMessage(child, data)
+                            },
+                            addListener: (callback) => {
+                                listeners.add(callback);
+                            },
+                            removeListener: (callback) => {
+                                listeners.delete(callback);
+                            },
+                        }
+
+                        client.onDestroy = () => {
+                            void stop?.().catch(() => console.error('Failed to stop stdio MCP'));
+                        }
+
+                        //ping-pong before handshake, ensure MCP is ready
+                        for(let i=0;i<10;i++){
+                            if (handoff.signal.aborted) throw new Error('MCP client stopped');
+                            const pingId = v4();
+                            pingIds.push(pingId);
+                            await writeMCPMessage(child, {
+                                jsonrpc: "2.0",
+                                id: pingId,
+                                method: "ping"
+                            })
+                            await sleep(1000)
+                            if(gotPong){
+                                break;
+                            }
+                        }
+
+                        if(!gotPong){
+                            throw new Error('MCP did not respond');
+                        }
+
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
+                        await client.checkHandshake();
+                        if (handoff.signal.aborted) throw new Error('MCP client stopped');
+                        if (stopping || nativeMcpRoute()) throw new Error('MCP client changed');
+                        MCPs[mcp] = client;
+                        continue
+                    }
+                    catch (error) {
+                        await stop?.().catch(() => {});
+                        throw new Error(`Failed to initialize stdio MCP: ${error}`, { cause: error });
+                    }
+                    finally {
+                        complete?.();
+                    }
                 }
                 else {
                     throw new Error('Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL');
