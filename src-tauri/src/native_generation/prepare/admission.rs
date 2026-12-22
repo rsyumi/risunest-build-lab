@@ -1,0 +1,209 @@
+//! What a send is refused for before it starts.
+
+use super::*;
+
+/// The delivery mode, local inference, page services and record units the send needs at reservation.
+#[derive(Debug)]
+pub(crate) struct Admission {
+    pub streaming: bool,
+    pub all_streaming: bool,
+    pub local_embedding: Option<LocalEmbedding>,
+    pub local_distil_bart: bool,
+    pub page_calls: bool,
+    pub remote_mcp: bool,
+    pub preparation_only_bans: bool,
+    pub ban_characterset: Vec<String>,
+    pub record_units: Vec<RecordUnit>,
+    /// The subset the page continues to guard after preparation commits.
+    pub output_record_units: Vec<RecordUnit>,
+}
+
+pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), PreparationError> {
+    match host.and_then(|host| host.plugins.as_ref()) {
+        Some(report) if !report.settled => Err(unsupported("plugins.starting")),
+        // The page always samples its plugins. Without a report their hooks would be skipped silently.
+        None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
+            Err(PreparationError::Invalid("plugins".into())),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn inline_image(chara: &Value) -> bool {
+    chara["viewScreen"] == "imggen" && truth(&chara["inlayViewScreen"])
+}
+
+pub(super) fn admit_view_screen(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
+    let chara = &snapshot.history.character;
+    if inline_image(chara) {
+        if !page_calls(snapshot) { return Err(unsupported("inlayViewScreen")); }
+    } else if super::emotion::image_enabled(chara) && !snapshot.host.as_ref().is_some_and(|host| host.image_view) {
+        return Err(unsupported("viewScreen"));
+    }
+    Ok(())
+}
+
+pub(in crate::native_generation) fn auto_continue_settings(db: &Value) -> (f64, bool) {
+    (db["autoContinueMinTokens"].as_f64().unwrap_or(0.0), truth(&db["autoContinueChat"]))
+}
+
+// Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
+fn admit_response_prompts(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
+    let (minimum, unfinished) = auto_continue_settings(&snapshot.root);
+    if (minimum > 0.0 || unfinished) && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
+        return Err(unsupported("autoContinue.reroll"));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AdmissionStage { Reservation, Preview, Owned }
+
+// Returns the `editprocess` scripts, delivery mode and banned scripts.
+pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, targets: &[SendTarget<'_>], stage: AdmissionStage)
+    -> Result<(Vec<&'a Value>, bool, BannedScripts), PreparationError> {
+    let chara = &snapshot.history.character;
+    for target in targets { target.admit(snapshot, db)?; }
+    // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
+    // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
+    let streaming = targets.iter().any(|target| target.can_stream());
+    let scripts = edit_process_scripts(snapshot, db)?;
+    let block_output = streaming && matches!(stage, AdmissionStage::Preview);
+    if block_output && super::triggers::runs_card_effects(chara, "output") { return Err(unsupported("triggers")); }
+    plugin_participation(db, snapshot.host.as_ref())?;
+    super::memory::eligibility(snapshot, db)?;
+    admit_view_screen(snapshot)?;
+    admit_response_prompts(snapshot)?;
+    let banned = BannedScripts::compile(db)?;
+    Ok((scripts, streaming, banned))
+}
+
+pub(super) fn additional_model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<super::trigger_similarity::Model>, StageError> {
+    if !snapshot.has_additional_text() { return Ok(None); }
+    super::trigger_similarity::model(snapshot, db).map(Some)
+}
+
+// The declines the prompt machine gives from the stored records, checked without running it and in the order a run
+// meets them: building its stages, the records and messages it reads before its first host request, then the
+// `editprocess` rules and the memory summary policy, which a run checks only where it uses them. Returns whether the
+// description or start trigger uses a similarity search, whether the trigger needs the page for dialogs or model
+// calls, and the record fields it can write.
+fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, preview: bool, budget: &Budget)
+    -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), PreparationError> {
+    profile::snapshot_counter(snapshot, budget)?;
+    let check = || -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), StageError> {
+        let (input, modules) = (&evaluation.input, &evaluation.modules);
+        let trigger = super::triggers::input(input, modules, budget)?;
+        super::triggers::reaches_counts(&trigger, budget)?;
+        risunest_prompt::machine::admit_records(input, modules, budget)?;
+        let dialogs = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
+        let request_triggers = super::request_triggers::active(snapshot, evaluation);
+        let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
+        if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
+        if request_triggers { super::request_triggers::admit(snapshot, &trigger, budget)?; }
+        let records = super::triggers::record_writes(&trigger, budget)?;
+        let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
+        let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
+        RouteScripts::admit_process(&scripts, &input.character, snapshot.history.total(), budget)?;
+        super::memory::admit_summary(snapshot, db, request_triggers, budget).map(|()| (search, dialogs || llm_page, records))
+    };
+    check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
+}
+
+pub(super) fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan) -> Result<(), PreparationError> {
+    let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
+    let offset = snapshot.history.offset();
+    // The failure still keeps the writes that removed the target.
+    if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
+    if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
+    edits.rows.last().or_else(|| {
+        edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
+    }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
+    Ok(())
+}
+
+// A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.
+pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, PreparationError> {
+    match outcome {
+        PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), .. } => Err(PreparationError::Unsupported(name.into_owned())),
+        PromptOutcome::Failed { reason: PromptFailure::Memory(error), .. } => Err(PreparationError::Memory(saved_text(&error))),
+        outcome => Ok(outcome),
+    }
+}
+
+// The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
+// reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
+pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
+    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
+    super::service::admit_schema(snapshot, false)?;
+    Ok(admission)
+}
+
+pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {
+    let db = effective_settings(snapshot)?;
+    let targets = profile::send_targets(snapshot)?;
+    let (scripts, streaming, banned) = admit(snapshot, &db, &targets, stage)?;
+    let preview = matches!(stage, AdmissionStage::Preview);
+    if !preview { super::emotion::admit(snapshot, &db)?; }
+    if preview && !banned.is_empty() { return Err(unsupported("banCharacterset")); }
+    let (budget, mut evaluation) = evaluation(snapshot)?;
+    let tools = super::tool_entries::admit(snapshot, &evaluation.modules, &targets, preview, &budget)?;
+    super::igp::admit(snapshot, &db, &budget)?;
+    if preview && streaming && (evaluation.module_start || evaluation.module_output) {
+        return Err(unsupported("modules"));
+    }
+    admit_module_start(snapshot, &db, &evaluation)?;
+    let mut records = None;
+    for target in &targets { target.capture_provider(snapshot, &mut records)?; }
+    let all_streaming = targets.iter().all(|target| target.streaming);
+    // Even a streamed send can prepare buffered summaries. Keep the reserved list for page edits.
+    let preparation_only_bans = targets.iter().all(|target| target.streaming || target.profile == Profile::NovelList || target.multi_gen);
+    let ban_characterset = array(&db["banCharacterset"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    names(snapshot, &db, &budget)?;
+    let (output_page, _, output_record_units) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?;
+    // Prompt and Body previews have no response to rewrite.
+    let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
+        && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
+            == super::trigger_similarity::Model::Local;
+    let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.lua(),
+        evaluation.module_manual_targets.as_slice());
+    // Only a page that takes no calls, as that of a preview, cannot serve a dialog or an image.
+    let host_page = page_calls(snapshot);
+    if let Some(name) = lua.page.filter(|_| !host_page) { return Err(unsupported(&format!("lua-host:{name}"))); }
+    let local_lua = lua.similarity && super::trigger_similarity::model(snapshot, &db)
+            .map_err(|error| preparation_error(error, &TokenizerFailure::default()))? == super::trigger_similarity::Model::Local
+        || lua.dynamic_low_level && super::trigger_similarity::model(snapshot, &db).is_ok_and(|model| model == super::trigger_similarity::Model::Local);
+    let model_page = super::lua_models::admit(&lua.models, snapshot, &budget)?;
+    if model_page && preview { return Err(unsupported("plugins")); }
+    let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
+    let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
+    let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, preview, &budget)?;
+    let local_search = search == Some(super::trigger_similarity::Model::Local);
+    // A memory policy keeps its own Stop rule for the page's embedding calls.
+    let local_embedding = super::memory::local_embedding(snapshot, &db)
+        .or((local_search || local_lua || local_assets).then_some(LocalEmbedding::FinishOnStop));
+    let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
+    let summary_calls = super::memory::summary_page_calls(snapshot);
+    let image_page = inline_image(&snapshot.history.character);
+    let page_calls = page_calls || output_page || lua.page.is_some() || lua.dynamic && host_page || model_page || igp_page
+        || summary_calls || image_page || tools.has_page() || graphmem_page;
+    let mut record_units = record_units(snapshot, records.into_iter().chain(super::lua_admission::record_writes(&snapshot.history.character,
+        evaluation.lua(), evaluation.module_manual_targets.as_slice())));
+    for unit in &output_record_units {
+        if !record_units.contains(unit) { record_units.push(unit.clone()); }
+    }
+    Ok(Admission { streaming, all_streaming, local_embedding, local_distil_bart, page_calls, remote_mcp: tools.needs_mcp_page(),
+        preparation_only_bans, ban_characterset, record_units, output_record_units })
+}
+
+// Reserve the selected persona, even for a chat bound to another one. A removed persona's reserved unit goes unused, and
+// without a selected persona a write of its prompt fails when it is made.
+pub(super) fn record_units(snapshot: &PreparationSnapshot, fields: impl Iterator<Item = &'static str>) -> Vec<RecordUnit> {
+    let persona = selected_persona_id(&snapshot.root, &snapshot.history.conversation).or_else(|| {
+        snapshot.record_units.as_ref()?.iter().find_map(|unit| match unit { RecordUnit::Persona(id) => Some(id.as_str()), _ => None })
+    });
+    let mut units = Vec::new();
+    for unit in fields.filter_map(|field| RecordUnit::of(field, persona)) {
+        if !units.contains(&unit) { units.push(unit); }
+    }
+    units
+}

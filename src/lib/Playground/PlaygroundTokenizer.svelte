@@ -19,7 +19,7 @@
             outputLength = tokenizedNumArray.length;
             output = JSON.stringify(tokenizedNumArray);
         } catch (e) {
-            output = `${language.error}: ${e}`
+            output = `Error: ${e}`
         }
     }
 
@@ -32,7 +32,7 @@
 
 <h2 class="text-4xl text-textcolor my-6 font-black relative">{language.tokenizer}</h2>
 
-<span class="text-textcolor text-lg">{language.tokenizer}</span>
+<span class="text-textcolor text-lg">Tokenizer</span>
 
 <SelectInput bind:value={selectedTokenizer} onchange={onTokenizerChange}>
     {#each tokenizerList as [value, label]}
@@ -40,11 +40,11 @@
     {/each}
 </SelectInput>
 
-<span class="text-textcolor text-lg">{language.input}</span>
+<span class="text-textcolor text-lg">Input</span>
 
 <TextAreaInput onInput={onInput} bind:value={input} optimaizedInput={false} />
 
-<span class="text-textcolor text-lg">{language.editorText.result}</span>
+<span class="text-textcolor text-lg">Result</span>
 
 <TextAreaInput value={output} />
 
