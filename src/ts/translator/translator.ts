@@ -1,8 +1,7 @@
 import { get } from "svelte/store"
 import { untilAborted } from '../abortSignals'
 import { CbsHistoryAccessError } from '../cbsHistoryAccess'
-import { applyMarkdownToNode, parseChatML, risuChatParser } from "../text/webParser"
-import { splitChatML } from "../parser/chatMLSplit";
+import { parseChatML } from "../parser/chatML";
 import { getCurrentCharacter, getDatabase, type character, type customscript, type Database } from "../storage/database.svelte"
 import {
     defaultTranslatorPrompt,
@@ -14,15 +13,11 @@ import { isTauri } from "src/ts/platform"
 import { alertError } from "../alert"
 import { requestChatData } from "../process/request/request"
 import { doingChat, type OpenAIChat } from "../process/index.svelte"
-import type { CbsConditions, simpleCharacterArgument } from "../parser/parser.svelte"
-import { displayContextFor, displayPluginModel } from "../parser/displayContext"
-import { routesDisplayNatively } from "../parser/nativeDisplayRouting"
+import { applyMarkdownToNode, risuChatParser, type CbsConditions, type simpleCharacterArgument } from "../parser/parser.svelte"
 import { selectedCharID } from "../stores.svelte"
-import { displayScriptRunner, evaluateText, evaluateTexts, renderMarkdownTexts, runEditDisplay, selectedTextTarget } from "../text/textService"
 import { getModuleRegexScripts } from "../process/modules"
 import { getNodetextToSentence, sleep } from "../util"
-import type { ProcessScriptCaptureContext } from "../process/scripts"
-import type { BoundedLiveChatParserProjection } from "../selectedConversationLiveParserProjection"
+import { processScriptFull, type ProcessScriptCaptureContext } from "../process/scripts"
 import { displayRecoveryTarget, withDisplayWork } from "../displayRecovery.svelte"
 import localforage from "localforage"
 import sendSound from '../../etc/send.mp3'
@@ -96,8 +91,6 @@ let googleTranslateClient = 0
 
 export interface TranslateHTMLContext {
     scriptContext: ProcessScriptCaptureContext
-    /** The row the app core displays the translated text against. */
-    parserProjection?: BoundedLiveChatParserProjection
     projectedChatID?: number
     chara?: character | string
     cbsConditions?: CbsConditions
@@ -420,30 +413,6 @@ export function isExpTranslator(database: Database = getDatabase()){
     return db.translatorType === 'llm' || db.translatorType === 'deepl' || db.translatorType === 'deeplX'
 }
 
-/** The `editdisplay` scripts over a translated part of a message. */
-async function runRowDisplayScripts(
-    text: string, char: character | simpleCharacterArgument, chatID: number, captureContext?: TranslateHTMLContext, signal?: AbortSignal,
-): Promise<string> {
-    const { scriptContext, parserProjection, projectedChatID, cbsConditions } = captureContext ?? {}
-    let nativeDisplay: ReturnType<typeof displayScriptRunner> | undefined
-    if (routesDisplayNatively(text)) {
-        const renderContext = { scriptContext, parserProjection, projectedChatID }
-        const context = displayContextFor(char, chatID, renderContext, cbsConditions ?? {})
-        // The page holds only a part of a conversation the app core reads, so its own scripts would run on that part.
-        if (!context && scriptContext?.parserContext.displayHistory) return text
-        nativeDisplay = context && displayScriptRunner(text, context, displayPluginModel(renderContext), signal)
-    }
-    const { processScriptFull } = await import('../process/scripts')
-    const { data } = await processScriptFull(char, text, 'editdisplay', chatID, cbsConditions, {
-        captureContext: scriptContext,
-        projectedChatID,
-        cache: captureContext ? 'bypass' : 'normal',
-        signal,
-        nativeDisplay,
-    })
-    return data
-}
-
 export async function translateHTML(
     html: string,
     reverse:boolean,
@@ -481,8 +450,11 @@ export async function translateHTML(
     }
     let DoingChat = sharesLiveTranslation(captureContext) ? get(doingChat) : false
     const parser = captureContext?.scriptContext.parserContext
-    if (!isTauri && parser?.prepareHistory) {
-        const historyAccess = await parser.prepareHistory(edittransPatterns(alwaysExistChar, captureContext).join('\n'), chatID, false)
+    if (parser?.prepareHistory) {
+        const historyAccess = await parser.prepareHistory([
+            ...captureContext.scriptContext.presetRegex, ...captureContext.scriptContext.moduleRegexScripts,
+            ...(alwaysExistChar.customscript ?? []),
+        ].filter((script) => script.type === 'edittrans' && /<[^>]*\bcbs\b[^>]*>/.test(script.flag ?? '')).map((script) => script.in).join('\n'), chatID, false)
         captureContext = { ...captureContext, scriptContext: { ...captureContext.scriptContext,
             parserContext: { ...parser, historyAccess } } }
     }
@@ -513,7 +485,7 @@ export async function translateHTML(
             audio.play().catch(() => {});
         }
 
-        return runEdittransRegex(r, charArg, alwaysExistChar, chatID, captureContext, signal)
+        return applyEdittransRegex(r, charArg, alwaysExistChar, chatID, captureContext)
     }
     if(db.translatorType == "bergamot" && db.htmlTranslation) {
         const from = db.aiModel.startsWith('novellist') ? 'ja' : 'en'
@@ -526,7 +498,7 @@ export async function translateHTML(
  
         const translated = await bergamotTranslate(html, from, to, true)
         signal?.throwIfAborted()
-        return runEdittransRegex(translated, charArg, alwaysExistChar, chatID, captureContext, signal)
+        return applyEdittransRegex(translated, charArg, alwaysExistChar, chatID, captureContext)
     }
     let missedSessionTranslation = false
     const translateText = async (text: string) => {
@@ -596,16 +568,26 @@ export async function translateHTML(
                 return;
             }
             
-            const processedTranslated = await withDisplayWork(
+            const { data: processedTranslated } = await withDisplayWork(
                 displayRecoveryTarget(() => getCurrentCharacter(), alwaysExistChar.chaId),
-                () => isTauri && !charArg && !captureContext
-                    ? runEditDisplay(translated, undefined, signal)
-                    : runRowDisplayScripts(translated, alwaysExistChar, chatID, captureContext, signal),
+                () => processScriptFull(
+                    alwaysExistChar,
+                    translated,
+                    "editdisplay",
+                    chatID,
+                    captureContext?.cbsConditions,
+                    {
+                        captureContext: captureContext?.scriptContext,
+                        projectedChatID: captureContext?.projectedChatID,
+                        cache: captureContext ? 'bypass' : 'normal',
+                        signal,
+                    },
+                ),
             );
             // If the translation is the same, don't replace the node
             if (translated == processedTranslated) {
                 node.textContent = processedTranslated;
-                await renderNodeMarkdown(node)
+                applyMarkdownToNode(node)
                 return;
             }
 
@@ -615,7 +597,7 @@ export async function translateHTML(
             );
             newNode.innerHTML = processedTranslated;
             node.parentNode.replaceChild(newNode, node);
-            await renderNodeMarkdown(newNode);
+            applyMarkdownToNode(newNode);
         }
     }
 
@@ -702,40 +684,10 @@ export async function translateHTML(
     // Remove the outer <html|body|head> tags
     translatedHTML = translatedHTML.replace(/<\/?(html|body|head)[^>]*>/g, '');
 
-    translatedHTML = await runEdittransRegex(translatedHTML, charArg, alwaysExistChar, chatID, captureContext, signal);
+    translatedHTML = applyEdittransRegex(translatedHTML, charArg, alwaysExistChar, chatID, captureContext);
 
     // Return the translated HTML, excluding the outer <body> tags if needed
     return translatedHTML
-}
-
-async function renderNodeMarkdown(node: Node): Promise<void> {
-    if (!isTauri) return applyMarkdownToNode(node)
-    const texts: Node[] = []
-    const collect = (node: Node) => {
-        if (node.nodeType !== Node.TEXT_NODE) node.childNodes.forEach(collect)
-        else if (node.textContent) texts.push(node)
-    }
-    collect(node)
-    const rendered = await renderMarkdownTexts(texts.map((text) => text.textContent))
-    texts.forEach((text, index) => {
-        if (rendered[index] === text.textContent) return
-        const span = text.ownerDocument.createElement('span')
-        span.innerHTML = rendered[index]
-        // The text keeps the inline style of its parent.
-        const parentStyle = (text.parentNode as HTMLElement | null)?.style
-        for (let i = 0; i < (parentStyle?.length ?? 0); i++) {
-            span.style.setProperty(parentStyle[i], parentStyle.getPropertyValue(parentStyle[i]))
-        }
-        ;(text as ChildNode).replaceWith(span)
-    })
-}
-
-async function parsePromptChatML(prompt: string): Promise<OpenAIChat[] | null> {
-    if (!isTauri) return parseChatML(prompt)
-    const messages = splitChatML(prompt)
-    if (!messages) return null
-    const evaluated = await evaluateTexts(messages.map(({ content }) => ({ text: content })))
-    return messages.map((message, index) => ({ ...message, content: evaluated[index].text }))
 }
 
 function needSuperChunkedTranslate(database: Database = getDatabase()){
@@ -844,7 +796,7 @@ async function requestLLMTranslation(text:string, arg:{to:string, from:string, r
         })
         : getCurrentTranslatorPreset(db)
     let prompt = preset.prompt || defaultTranslatorPrompt
-    let parsedPrompt = await parsePromptChatML(prompt.replaceAll('{{slot::from}}', arg.from).replaceAll('{{slot}}', arg.to).replaceAll('{{solt::content}}', text).replaceAll('{{slot::content}}', text).replaceAll('{{slot::tnote}}', translatorNote))
+    let parsedPrompt = parseChatML(prompt.replaceAll('{{slot::from}}', arg.from).replaceAll('{{slot}}', arg.to).replaceAll('{{solt::content}}', text).replaceAll('{{slot::content}}', text).replaceAll('{{slot::tnote}}', translatorNote))
     if(parsedPrompt){
         formated = parsedPrompt
     }
@@ -941,72 +893,23 @@ interface pEdittransScript {
     actions: string[]
 }
 
-function regexScripts(alwaysExistChar: character | simpleCharacterArgument, captureContext?: TranslateHTMLContext): customscript[] {
-    const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
-    return [
-        ...(captureContext?.scriptContext.presetRegex ?? db.presetRegex ?? []),
-        ...(captureContext?.scriptContext.moduleRegexScripts ?? getModuleRegexScripts() ?? []),
-        ...(alwaysExistChar?.customscript ?? []),
-    ]
-}
-
-/** The patterns of the translation scripts whose CBS runs first. */
-function edittransPatterns(alwaysExistChar: character | simpleCharacterArgument, captureContext?: TranslateHTMLContext): string[] {
-    return regexScripts(alwaysExistChar, captureContext)
-        .filter((script) => script.type === 'edittrans' && /<[^>]*\bcbs\b[^>]*>/.test(script.flag ?? '')).map((script) => script.in)
-}
-
-/** `applyEdittransRegex`. In the app the core evaluates the patterns before. */
-async function runEdittransRegex(
-    text: string,
-    charArg: simpleCharacterArgument | character | string | null,
-    alwaysExistChar: character | simpleCharacterArgument,
-    chatID: number,
-    captureContext?: TranslateHTMLContext,
-    signal?: AbortSignal,
-): Promise<string> {
-    if (!isTauri || charArg === '') return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, captureContext)
-    const parser = captureContext?.scriptContext.parserContext
-    const chat = parser?.character.chats[parser.character.chatPage]
-    const patterns = new Map<string, string>()
-    await Promise.all([...new Set(edittransPatterns(alwaysExistChar, captureContext))].map(async (pattern) => {
-        try {
-            patterns.set(pattern, await evaluateText(pattern, {
-                index: chatID,
-                conditions: captureContext?.cbsConditions,
-                target: parser && {
-                    ...selectedTextTarget(),
-                    characterId: parser.character.chaId,
-                    conversationId: chat?.id,
-                    currentTime: parser.currentTime,
-                    overrides: {
-                        userName: parser.userName,
-                        personaPrompt: parser.personaPrompt,
-                        // A row of the live chat follows the variables the chat has now.
-                        scriptstate: captureContext.liveProjection ? undefined : chat?.scriptstate,
-                    },
-                },
-            }))
-        } catch (error) {
-            console.error(error)
-        }
-    }))
-    signal?.throwIfAborted()
-    return applyEdittransRegex(text, charArg, alwaysExistChar, chatID, captureContext, patterns)
-}
-
-/** `patterns` holds the evaluated pattern of each script with CBS. A script without one is left out. */
 export function applyEdittransRegex(
       text: string,
       charArg: simpleCharacterArgument | character | string | null,
       alwaysExistChar: character | simpleCharacterArgument,
       chatID = -1,
       captureContext?: TranslateHTMLContext,
-      patterns?: ReadonlyMap<string, string>,
   ): string {
       if (charArg === '') return text
 
-      const scripts = regexScripts(alwaysExistChar, captureContext)
+      const db = captureContext?.scriptContext.parserContext.database ?? getDatabase()
+      let scripts: customscript[] = []
+      scripts = [
+          ...(captureContext?.scriptContext.presetRegex ?? db.presetRegex ?? []),
+          ...(captureContext?.scriptContext.moduleRegexScripts ?? getModuleRegexScripts() ?? []),
+          ...(alwaysExistChar?.customscript ?? []),
+      ]
+
       const parsedScripts: pEdittransScript[] = []
       let orderChanged = false
 
@@ -1068,11 +971,7 @@ export function applyEdittransRegex(
               const script = pscript.script
 
               let input = script.in
-              if (pscript.actions.includes('cbs') && patterns) {
-                  input = patterns.get(input)
-                  if (input === undefined) continue
-              }
-              else if (pscript.actions.includes('cbs')) {
+              if (pscript.actions.includes('cbs')) {
                   const parser = captureContext?.scriptContext.parserContext
                   input = risuChatParser(input, parser ? {
                       chatID,

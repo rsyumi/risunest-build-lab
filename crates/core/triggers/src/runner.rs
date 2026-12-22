@@ -255,7 +255,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 
     /// The buffered Send owner has already issued its provider request. Keep completed variable writes
-    /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save.
+    /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save. Nothing is left to
+    /// stop, and nothing reads the token count of the system prompts, which this run does not make.
     /// A failed window drops its pending chat draft. Character and persona writes survive in either mode.
     pub fn for_buffered_output(mut self, keep_failed_variables: bool) -> Self {
         self.committed = true;
@@ -403,10 +404,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         };
         let Running { mode, temp_vars, .. } = self.running.take().ok_or_else(|| invalid("trigger-run"))?;
         let [start, history_end, end] = system;
-        let mut queue = queue;
+        let mut queue = if self.buffered_output { Vec::new() } else { queue };
         let counted_from = queue.len();
         for text in [&start, &history_end, &end] {
-            if text.len_units() != 0 { queue.push(text.copy(budget)?); }
+            if text.len_units() != 0 && !self.buffered_output { queue.push(text.copy(budget)?); }
         }
         // Only a manual run keeps the ID it set (`:1216-1220`, `:3062`).
         let current_trigger_id = if mode == "manual" { current_id } else { copy_text(self.input.previous_trigger_id.as_ref(), budget)? };
@@ -525,20 +526,9 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
             .flat_map(|body| &body.effects).find_map(|effect| effect.op.record_write());
         if let Some(name) = write { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
     }
-    if buffered_output {
-        // Legacy variable conditions parse the variable's value as CBS and exists can also compile a dynamic regex.
-        let dynamic_condition = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
-            .any(|body| body.conditions.iter().any(|condition| matches!(condition,
-                Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
-        if mode != "output" || dynamic_condition || reachable(&program, |op| !(dependencies.records && records(op)) && !matches!(op,
-            Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
-            Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } | Op::LastMessage { .. } |
-            Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
-            Op::GetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
-            Op::ExtractRegex { .. } | Op::RegexTest { .. } | Op::ReplaceString { .. } | Op::Tokenize { .. } |
-            Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. })) {
-            return Err(unsupported("trigger-buffered-output"));
-        }
+    // The reply's receipt has no place yet for the note or for message edits other than new text.
+    if buffered_output && (mode != "output" || reaches(|op| matches!(op, Op::SetNote { .. } | Op::CutChat { .. } | Op::Impersonate { .. }))) {
+        return Err(unsupported("trigger-buffered-output"));
     }
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
@@ -556,7 +546,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
         if reaches(|op| matches!(op, Op::RunLlm { legacy: false, .. })) { return Err(unsupported("trigger-effect-v2RunLLM")); }
         if reaches(|op| matches!(op, Op::RunLlm { legacy: true, .. })) { return Err(unsupported("trigger-effect-runLLM")); }
     }
-    if !dependencies.stop_sending && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
+    if !dependencies.stop_sending && !buffered_output && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
     if !dependencies.send_ai_prompt && reaches(|op| matches!(op, Op::SendAiPrompt)) { return Err(unsupported("trigger-send-ai-prompt")); }
     if !dependencies.page {
         let found = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
@@ -571,9 +561,6 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     let chat = Chat::new(input, &mut vars, budget)?;
     Ok(Some(Admitted { mode, display, program, top, vars, chat }))
 }
-
-/// Whether a request trigger executes this kind of effect, for owners that screen its CBS before running.
-pub fn request_effect(kind: &Text) -> bool { script::display_mode_allows(kind, TriggerMode::Request) }
 
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
 /// [`TriggerRunner::run`] would return before its first effect or host request with `dependencies`, or `Ok` when it
@@ -604,15 +591,50 @@ fn literal_pattern<'a>(regex: &'a Src, flags: &'a Src, budget: &Budget) -> Resul
     Ok(Some((regex, flags)))
 }
 
-/// Screen literal patterns before any effects. Request triggers handle syntax errors during execution.
+/// Compiles the literal patterns before any effect, so that one the engine does not support declines. A pattern JS
+/// rejects, and one a variable or CBS supplies, belongs to the run.
+fn screen_patterns(program: &Program, patterns: &mut impl PatternEngine, budget: &Budget) -> Result<(), StageError> {
+    for effect in program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        let literal = match &effect.op {
+            Op::LegacyExtract { regex, flags, .. } => Some((regex, flags)),
+            Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } =>
+                literal_pattern(regex, flags, budget)?,
+            _ => None,
+        };
+        if let Some((regex, flags)) = literal { let _ = caught(patterns.compile(regex, flags, budget))?; }
+    }
+    Ok(())
+}
+
+/// Screens a request trigger before any effect.
 pub fn admit_request(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
     -> Result<(), StageError> {
     let Some(admitted) = admission(input, request, Dependencies::default(), false, budget)? else { return Ok(()) };
-    for effect in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
-        if let Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } = &effect.op {
-            if let Some((regex, flags)) = literal_pattern(regex, flags, budget)? {
-                let _ = caught(patterns.compile(regex, flags, budget))?;
-            }
+    screen_patterns(&admitted.program, patterns, budget)
+}
+
+/// Visits the stored text of every trigger a run of `request` can reach, nested calls included, without its Lua and
+/// without the effects the event skips.
+pub fn visit_texts(input: &TriggerInput, request: &TriggerRequest, budget: &Budget,
+    visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
+    fn walk(value: &Value, visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
+        match value {
+            Value::Text(text) => visit(text),
+            Value::Array(values) => values.as_slice().iter().try_for_each(|value| walk(value, visit)),
+            Value::Object(fields) => fields.as_slice().iter().try_for_each(|(_, value)| walk(value, visit)),
+            _ => Ok(()),
+        }
+    }
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(()) };
+    let stored = input.lists.iter().flat_map(|list| list.triggers.stored_list());
+    for (stored, _) in stored.zip(&compiled.program.triggers).filter(|(_, trigger)| trigger.body.is_some()) {
+        if let Some(conditions) = stored.get(b"conditions", budget)? { walk(conditions, visit)?; }
+        for effect in stored.get(b"effect", budget)?.map_or(&[][..], Value::stored_list) {
+            let runs = match effect.get(b"type", budget)? {
+                Some(Value::Text(kind)) => !equals(kind, "triggerlua") && (!compiled.display || script::display_mode_allows(kind, request.mode)),
+                _ => false,
+            };
+            if runs { walk(effect, visit)?; }
         }
     }
     Ok(())
@@ -635,27 +657,8 @@ fn screen_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut 
     records: bool, budget: &Budget) -> Result<bool, StageError> {
     let dependencies = Dependencies { lua, page, records, stop_sending: false, ..Dependencies::default() };
     let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(false) };
-    let mut needs_page = false;
-    for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
-        for effect in &body.effects {
-            needs_page |= page_call(&effect.op).is_some();
-            // A variable or CBS expansion can produce a pattern the engine cannot run after the request.
-            let (regex, flags, catches_syntax) = match &effect.op {
-                Op::LegacyExtract { regex, flags, .. } => (regex, flags, false),
-                Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } => {
-                    let Some((regex, flags)) = literal_pattern(regex, flags, budget)? else {
-                        return Err(unsupported("trigger-buffered-output-pattern"));
-                    };
-                    (regex, flags, !matches!(&effect.op, Op::ExtractRegex { .. }))
-                }
-                _ => continue,
-            };
-            if caught(patterns.compile(regex, flags, budget))?.is_none() && !catches_syntax {
-                return Err(unsupported("trigger-buffered-output-pattern"));
-            }
-        }
-    }
-    Ok(needs_page)
+    screen_patterns(&admitted.program, patterns, budget)?;
+    Ok(reachable(&admitted.program, |op| page_call(op).is_some()))
 }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can count tokens: a trigger it can reach, through `v2RunTrigger`

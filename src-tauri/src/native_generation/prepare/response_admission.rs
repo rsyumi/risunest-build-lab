@@ -9,17 +9,14 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
 
 fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
-    super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.module_lua.as_slice(),
-        snapshot.mode.is_ordinary(), needs_live_display(snapshot, streaming))
+    super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.lua(), needs_live_display(snapshot, streaming))
 }
 
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
-    if evaluation.module_start && !snapshot.mode.is_ordinary() { return Err(unsupported("modules")); }
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
     admit_module_output(snapshot, evaluation, streaming)?;
-    super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.module_lua.as_slice(),
-        evaluation.module_manual_targets.as_slice())
+    super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.lua(), evaluation.module_manual_targets.as_slice())
 }
 
 pub(super) enum OutputScope { Preflight, EditOnly, Response }
@@ -47,9 +44,8 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
         let chara = &snapshot.history.character;
         let streaming = snapshot.streaming.unwrap_or_else(|| issued.requested_streaming());
         // Revalidate response hosts and effects only.
-        if active_triggers(&chara["triggerscript"], false) { return Err(unsupported("triggers")); }
         super::lua_admission::screen_output(chara, streaming)?;
-        if super::lua_admission::has_output_listener(chara) || super::lua_admission::has_output_trigger(chara) {
+        if super::lua_admission::has_output_listener(chara) || super::lua_admission::output_runs_lua(chara) {
             super::lua_admission::screen_history(&snapshot.history)?;
             super::lua_admission::require_thread(chara, false)?;
         }
@@ -58,7 +54,7 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
         admit_module_output(snapshot, &evaluation, streaming)?;
-        if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
+        if !evaluation.lua().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
         Ok((evaluation, trigger_page))
@@ -77,7 +73,10 @@ pub(super) fn admit_lua_hosts(snapshot: &PreparationSnapshot, db: &Value, lua: &
 // A script adopted after the request may require a port the original send did not retain.
 pub(crate) fn admit_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, trigger_page: bool,
     page: bool, embedding: bool, cache: bool) -> Result<(), StageError> {
-    let lua = super::lua_admission::output_interactions(&snapshot.history.character, evaluation.module_lua.as_slice());
+    let chara = &snapshot.history.character;
+    let lua = if evaluation.output_calls {
+        super::lua_admission::interactions(chara, evaluation.lua(), evaluation.module_manual_targets.as_slice())
+    } else { super::lua_admission::output_interactions(chara, evaluation.lua()) };
     check_output_hosts(snapshot, evaluation, trigger_page, lua, page, embedding, cache)
 }
 
@@ -142,11 +141,9 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         evaluation.dynamic_assets = truth(&db["dynamicAssets"]) && matches!(chara["type"].as_str(), Some("simple" | "character"))
             && !array(&chara["additionalAssets"]).is_empty()
             && super::scripts::has_scripts(snapshot, db, &evaluation.modules, budget)?;
-        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
-        let modules = (has_module_lua || evaluation.module_output).then_some(&evaluation.modules);
-        let requirements = if !matches!(scope, OutputScope::EditOnly) && (modules.is_some() || super::triggers::has_card_output(chara)) {
-            let lua = has_module_lua || super::lua_admission::has_output_trigger(chara);
-            super::triggers::BufferedOutput::admit_selected(&evaluation.input, modules, snapshot.host.as_ref(), lua, budget)?
+        let requirements = if !matches!(scope, OutputScope::EditOnly) && (evaluation.output_modules() || super::triggers::has_card_output(chara)) {
+            if evaluation.output_calls { super::lua_admission::screen_called(&snapshot.history).map_err(output_script_error)?; }
+            super::triggers::BufferedOutput::admit_selected(evaluation, snapshot.host.as_ref(), evaluation.output_lua(chara), budget)?
         } else { (false, false, Vec::new()) };
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
         let total = snapshot.history.total() as i64;
@@ -162,7 +159,8 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         return Err(unsupported(reason));
     }
     if matches!(scope, OutputScope::EditOnly) { return Ok((trigger_page, tokenize, Vec::new())); }
-    let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara)))?;
+    let called = if evaluation.output_calls { super::lua_admission::record_writes(chara) } else { Vec::new() };
+    let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara)).chain(called))?;
     if let Some(reserved) = &snapshot.record_units {
         // A changed script cannot acquire new units after reservation. A reselected persona keeps its own prompt.
         for unit in &units {

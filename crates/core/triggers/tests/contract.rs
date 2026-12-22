@@ -62,7 +62,7 @@ fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
 }
 
 #[test]
-fn buffered_output_screens_patterns_inside_conditional_effects_before_the_request() {
+fn buffered_output_declines_only_a_literal_pattern_the_engine_lacks() {
     let branch = r#"{"type":"v2If","source":"enabled","condition":"=","targetType":"value","target":"1","indent":0}"#;
     let end = r#"{"type":"v2EndIndent","indent":1}"#;
     let extract = r#"{"type":"v2ExtractRegex","valueType":"var","value":"reply","regexType":"value","regex":"(","flagsType":"value","flags":"",
@@ -72,8 +72,8 @@ fn buffered_output_screens_patterns_inside_conditional_effects_before_the_reques
     let replace = r#"{"type":"v2ReplaceString","sourceType":"var","source":"reply","regexType":"value","regex":"x","flagsType":"value",
         "flags":"{{getvar::flags}}","resultType":"value","result":"$&","replacementType":"value","replacement":"y","outputVar":"out","indent":1}"#;
     let unsupported = replace.replace("{{getvar::flags}}", "v");
-    let pattern = "trigger-buffered-output-pattern";
-    for (effect, reason) in [(extract, pattern), (dynamic, pattern), (replace, pattern), (unsupported.as_str(), "unicode_sets")] {
+    let declined = Err(StageError::Unsupported(Cow::Borrowed("unicode_sets")));
+    for (effect, expected) in [(extract, Ok(false)), (dynamic, Ok(false)), (replace, Ok(false)), (unsupported.as_str(), declined)] {
         let budget = budget();
         let card_trigger = trigger("output", "t", &format!("{branch},{effect},{end}"));
         let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{card_trigger}]}}}}"#), &budget);
@@ -81,7 +81,7 @@ fn buffered_output_screens_patterns_inside_conditional_effects_before_the_reques
         let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
         let event = request(TriggerMode::Output, None, None, &budget);
         let result = admit_buffered_output(&input, &event, &mut JsPatternEngine::default(), false, false, &budget);
-        assert_eq!(result, Err(StageError::Unsupported(Cow::Borrowed(reason))), "{effect}");
+        assert_eq!(result, expected, "{effect}");
     }
 }
 
@@ -744,7 +744,7 @@ fn token_counts_are_reachable_through_the_program_admission_compiles() {
 }
 
 #[test]
-fn command_admission_follows_only_start_calls_with_static_pipelines() {
+fn command_admission_follows_calls_with_static_pipelines() {
     let budget = budget();
     let check = |triggers: String, mode| {
         let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{triggers}]}}}}"#), &budget);
@@ -753,14 +753,9 @@ fn command_admission_follows_only_start_calls_with_static_pipelines() {
         admit(&input, &request(mode, None, None, &budget), Dependencies::default(), &budget)
     };
     let command = r#"{"type":"command","value":"/pass text | /setvar key=answer"}"#;
-    let decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-command")));
-    for (kind, mode) in [("input", TriggerMode::Input), ("output", TriggerMode::Output), ("manual", TriggerMode::Manual)] {
-        assert_eq!(check(trigger(kind, "t", command), mode), decline, "{kind} command must stay declined");
-    }
     let call = r#"{"type":"v2RunTrigger","target":"sub","indent":0}"#;
     let via = |kind: &str, effect: &str| format!("{},{}", trigger(kind, "t", call), trigger("manual", "sub", effect));
     assert_eq!(check(via("start", command), TriggerMode::Start), Ok(()));
-    assert_eq!(check(via("output", command), TriggerMode::Output), decline);
     let variable = r#"{"type":"v2Command","valueType":"var","value":"script","indent":0}"#;
     let v2_decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
     assert_eq!(check(via("start", variable), TriggerMode::Start), v2_decline);

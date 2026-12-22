@@ -323,23 +323,4 @@ describe('/trigger in the composer', () => {
         expect(live().scriptstate).toEqual({ $a: '1' })
         expect(run.requests[0].step.action).toEqual({ kind: 'trigger', name: 'press' })
     })
-
-    it('loads the complete conversation only for a run in TypeScript', async () => {
-        const run = native([[{ variables: { $a: '1' }, end: {} }], { kind: 'declined', name: 'command' }])
-        Object.assign(getDatabase().characters[1], { triggerscript: [{ comment: 'press', type: 'manual', conditions: [], effect: [
-            { type: 'setvar', operator: '=', var: 'last', value: '{{lastmessage}}' }] }] })
-        const reservation = reserveGeneration()!
-        const complete = vi.spyOn(runtime, 'acquireCompleteConversation')
-        const press = () => processMultiCommand('/trigger press', undefined, {
-            signal: new AbortController().signal, reservation,
-            withCompleteConversation: run => operations().withCompleteSelectedConversation('chat-command', run),
-        }, undefined, 'composer')
-        try {
-            await press()
-            expect(complete).not.toHaveBeenCalled()
-            await press()
-        } finally { reservation.release() }
-        expect(run.requests.filter(request => request.step.kind === 'start')).toHaveLength(2)
-        expect(live().scriptstate).toEqual({ $a: '1', $last: 'm2 row' })
-    })
 })

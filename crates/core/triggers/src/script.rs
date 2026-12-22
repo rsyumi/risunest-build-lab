@@ -328,13 +328,12 @@ pub(crate) fn admit(input: &TriggerInput, top: Selector, mode: TriggerMode, budg
         triggers.push(Trigger { comment: fields.optional_text("comment")?, kind: fields.optional_text("type")?, any_mode,
             low_level: raw.low_level, body: None });
     }
-    let commands_allowed = matches!(top, Selector::Mode("start"));
     let mut selectors = vec![top];
     let mut next = 0;
     while next < selectors.len() {
         for index in 0..triggers.len() {
             if triggers[index].body.is_some() || !triggers[index].selected(&selectors[next]) { continue; }
-            let body = compile(raws[index].value, triggers[index].low_level, mode, commands_allowed, budget)?;
+            let body = compile(raws[index].value, triggers[index].low_level, mode, budget)?;
             for effect in &body.effects {
                 if let Op::RunTrigger { target, .. } = &effect.op {
                     if !selectors.iter().any(|known| known.same(target)) { selectors.push(copy_selector(target, budget)?); }
@@ -356,14 +355,14 @@ fn copy_selector(selector: &Selector, budget: &Budget) -> Result<Selector, Stage
     })
 }
 
-fn compile(trigger: &Value, low_level: bool, mode: TriggerMode, commands_allowed: bool, budget: &Budget) -> Result<Body, StageError> {
+fn compile(trigger: &Value, low_level: bool, mode: TriggerMode, budget: &Budget) -> Result<Body, StageError> {
     let fields = Fields { value: trigger, budget };
     let mut body = Body { conditions: Vec::new(), effects: Vec::new() };
     for condition in fields.list("conditions")? { body.conditions.push(compile_condition(condition, budget)?); }
     for effect in fields.list("effect")? {
         let compiled = match mode {
             TriggerMode::Display | TriggerMode::Request => compile_display_effect(effect, low_level, mode, budget)?,
-            _ => compile_effect(effect, low_level, false, commands_allowed, budget)?,
+            _ => compile_effect(effect, low_level, false, budget)?,
         };
         body.effects.push(compiled);
     }
@@ -379,7 +378,7 @@ fn compile_display_effect(effect: &Value, low_level: bool, mode: TriggerMode, bu
         Some(Value::Text(kind)) => display_mode_allows(kind, mode),
         _ => false,
     };
-    if allowed { return compile_effect(effect, low_level, true, false, budget); }
+    if allowed { return compile_effect(effect, low_level, true, budget); }
     // `v2EndIndent` with `endOfLoop` looks back for a `v2Loop` header whatever the mode; only that scan reads its indent.
     if fields.is("type", "v2Loop")? { return Ok(Effect { indent: indent(&fields)?, op: Op::Loop, skip: true }); }
     Ok(Effect { indent: None, op: Op::Noop, skip: true })
@@ -417,7 +416,7 @@ fn indent(fields: &Fields<'_>) -> Result<Option<u32>, StageError> {
     if value.fract() == 0.0 && value >= 0.0 && value <= f64::from(u32::MAX) { Ok(Some(value as u32)) } else { Err(unsupported("trigger-indent")) }
 }
 
-fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allowed: bool, budget: &Budget) -> Result<Effect, StageError> {
+fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budget) -> Result<Effect, StageError> {
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let required = || indent.ok_or_else(|| unsupported("trigger-indent"));
@@ -439,9 +438,8 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
             index: src("index", "indexType")?, field: if name == "v2SetRequestStateRole" { "role" } else { "content" }, value: fields.value("value")?,
         },
         "v2GetRequestStateLength" => Op::RequestLength { output: output()? },
-        "command" if commands_allowed => command::pipeline(&fields.text("value")?, "trigger-effect-command", budget)?,
-        "command" => return Err(unsupported("trigger-effect-command")),
-        "v2Command" if commands_allowed && fields.is("valueType", "value")? =>
+        "command" => command::pipeline(&fields.text("value")?, "trigger-effect-command", budget)?,
+        "v2Command" if fields.is("valueType", "value")? =>
             command::pipeline(&fields.text("value")?, "trigger-effect-v2Command", budget)?,
         "v2Command" => return Err(unsupported("trigger-effect-v2Command")),
         "v2Header" | "v2Comment" => Op::Noop,
