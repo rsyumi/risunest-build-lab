@@ -10,7 +10,6 @@ use super::{
     profile::SendTarget,
     service,
 };
-use super::request_triggers::{RequestView, Rules};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{chat::PromptMessage, json, Budget, OwnedVec, Value as Ir};
 use serde::Deserialize;
@@ -170,8 +169,8 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     // The request worker takes the snapshot. Only fallback model IDs borrow its settings.
     let ids: Vec<_> = targets.as_slice().iter().map(|target| target.id.to_owned()).collect();
     let mut remaining = targets.zip(&ids).map(|(target, id)| {
-        let SendTarget { explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen, .. } = target;
-        SendTarget { id, explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen }
+        let SendTarget { explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen, .. } = target;
+        SendTarget { id, explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen }
     }).collect::<Vec<_>>().into_iter();
     let mut snapshot = Box::new(snapshot);
     let rendering = async {
@@ -241,9 +240,9 @@ async fn render_body<R: Future<Output = VariableRead>>(mut snapshot: Box<Prepara
                 variables.refresh(prepared.schema.as_mut(), &mut snapshot.history.conversation["scriptstate"], budget).await
                     .map_err(|failure| owner::transport_failure(&failure))?;
             }
-            let rules = Rules::capture(&snapshot, RequestView::default(), budget)
-                .map_err(|error| owner::EditFailure::Trigger(error).diagnostic())?;
-            Some(edit.finish(rules, false).await.map_err(|error| error.diagnostic())?.0)
+            let (messages, current) = edit.finish(Some(snapshot), false).await.map_err(|error| error.diagnostic())?;
+            snapshot = current.expect("request snapshot");
+            Some(messages)
         }
         Some(edit) => Some(edit.finish(None, false).await.map_err(|error| error.diagnostic())?.0),
         None => None,
