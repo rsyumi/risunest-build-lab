@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { language } from "src/lang";
   import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { type MCPToolWithURL, callMCPTool, getMCPMeta, getMCPTools, initializeMCPs } from "src/ts/process/mcp/mcp";
@@ -10,7 +9,7 @@
     let toolInputs:{[key:string]:string}= $state({});
 
     async function refresh() {
-        await initializeMCPs(undefined, true)
+        await initializeMCPs()
         metadatas = JSON.stringify(await getMCPMeta(), null, 4);
         tools = await getMCPTools()
     }
@@ -19,10 +18,10 @@
 
 <h2 class="text-4xl text-textcolor my-6 font-black relative">MCP</h2>
 
-<span class="text-textcolor text-lg">{language.editorText.metadata}</span>
+<span class="text-textcolor text-lg">Metadatas</span>
 <TextAreaInput value={metadatas} />
 
-<span class="text-textcolor text-lg">{language.tools}</span>
+<span class="text-textcolor text-lg">Tools</span>
 <div class="flex flex-col gap-2">
   {#each tools as tool}
     <div class="border border-gray-300 p-2 rounded-md">
@@ -31,14 +30,14 @@
       <div class="prose prose-gray w-full">
         <pre class="overflow-x-auto w-full">{JSON.stringify(tool.inputSchema, null, 2)}</pre>
       </div>
-      <TextAreaInput bind:value={toolInputs[tool.name]} placeholder={language.editorText.toolInput} />
+      <TextAreaInput bind:value={toolInputs[tool.name]} placeholder="Input for this tool" />
       <Button onclick={async () => {
         const x = await callMCPTool(tool.name, JSON.parse(toolInputs[tool.name]));
         alertMd(`Tool ${tool.name} executed\n\nResponse:\n\`\`\`json\n${JSON.stringify(x, null, 2)}\n\`\`\``);
-      }}>{language.run} {tool.name}</Button>
+      }}>Execute {tool.name}</Button>
     </div>
   {/each}
 </div>
 
 
-<Button onclick={refresh}>{language.editorText.refresh}</Button>
+<Button onclick={refresh}>Refresh</Button>

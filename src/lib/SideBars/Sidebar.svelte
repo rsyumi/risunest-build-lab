@@ -639,8 +639,8 @@
   {#if sideBarMode === 0}
     {#if $selectedCharID < 0 || $settingsOpen || !DBState.db.characters[$selectedCharID]}
       <div>
-        <h1 class="text-xl">{language.editorText.welcome}</h1>
-        <span class="text-xs text-textcolor2">{language.editorText.selectBot}</span>
+        <h1 class="text-xl">Welcome to RisuNest!</h1>
+        <span class="text-xs text-textcolor2">Select a bot to start chatting</span>
       </div>
     {:else if DBState.db.characters[$selectedCharID]?.chaId === '§playground'}
       <SideChatList bind:chara={DBState.db.characters[$selectedCharID]} />
@@ -667,7 +667,10 @@
       {:else if devTool}
         <DevTool />
       {:else if $botMakerMode}
-        <SelectedConversationEditor active={!hidden}>
+        <SelectedConversationEditor
+          active={!hidden}
+          allowWindowed
+        >
           <CharConfig />
         </SelectedConversationEditor>
       {:else}
