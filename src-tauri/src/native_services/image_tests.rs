@@ -148,12 +148,81 @@ fn response(bytes: &[u8]) -> WireReply {
     WireReply::Response { status: 200, headers: Vec::new(), body: STANDARD.encode(bytes) }
 }
 
+fn model_request() -> ImageRequest {
+    serde_json::from_value(json!({
+        "wavespeedModels": "synthetic-key", "url": "https://unused.invalid"
+    })).unwrap()
+}
+
+fn model_state(server: &Server) -> ImageState {
+    let port = server.port;
+    let http = NativeHttp::resolving(move |url| {
+        assert_eq!(url, "https://api.wavespeed.ai/api/v3/models");
+        local(port, url)
+    });
+    ImageState::with_server(session(), http, CAPS, Arc::new(super::super::Unserved))
+}
+
+#[tokio::test]
+async fn wavespeed_models_request_and_projection() {
+    let response = json!({"code":200,"data":[
+        {"type":"text-to-video","model_id":"video","name":"Skip","base_price":1},
+        {"type":"image-to-image","model_id":"edit","name":"Edit","base_price":0.125,
+         "api_schema":{"api_schemas":[{},{"request_schema":{"properties":{"loras":null,"prompt":"internal"}}}]}},
+        {"type":"text-to-image","model_id":"draw","name":"그림","base_price":"0.10",
+         "api_schema":{"api_schemas":[{"request_schema":{"properties":{}}}]}},
+        {"type":"text-to-image","model_id":"free","name":"Free"}
+    ]});
+    let server = Server::start(move |_| Answer::Respond { status: 200, body: serde_json::to_vec(&response).unwrap() });
+    let app = crate::test_app::mock_app();
+    app.manage(model_state(&server));
+    let result = native_image_start(app.state(), model_request(), tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap();
+    let requests = server.received();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "GET");
+    assert!(request.body.is_empty());
+    assert!(request.headers.contains(&("authorization".to_owned(), b"Bearer synthetic-key".to_vec())));
+    assert_eq!(done(result), json!({"models":[
+        {"type":"image-to-image","model_id":"edit","name":"Edit","base_price":0.125,
+         "supportsImageInput":true,"supportsLoras":true},
+        {"type":"text-to-image","model_id":"draw","name":"그림","base_price":"0.10",
+         "supportsImageInput":false,"supportsLoras":false},
+        {"type":"text-to-image","model_id":"free","name":"Free","base_price":null,
+         "supportsImageInput":false,"supportsLoras":false}
+    ]}));
+}
+
+#[tokio::test]
+async fn wavespeed_models_fail_without_echoing_provider_data() {
+    let cases = [
+        (200, r#"{"code":403,"data":[],"message":"synthetic-key"}"#, json!({"error":"invalid"})),
+        (403, r#"{"code":200,"data":[]}"#, json!({"error":"fetch"})),
+        (200, "not JSON", json!({"error":"fetch"})),
+        (200, r#""not JSON""#, json!({"error":"parse"})),
+        (200, r#"{"code":200,"data":{}}"#, json!({"error":"invalid"})),
+        (200, r#"{"code":200,"data":[{"type":"text-to-image","model_id":"m","name":"synthetic-key"}]}"#, json!({"error":"invalid"})),
+        (200, r#""{\"code\":200,\"data\":[]}""#, json!({"models":[]})),
+    ];
+    let replies = Mutex::new(cases.iter().map(|(status, body, _)| (*status, body.as_bytes().to_vec())).collect::<Vec<_>>().into_iter());
+    let server = Server::start(move |_| match replies.lock().unwrap().next() {
+        Some((status, body)) => Answer::Respond { status, body },
+        None => Answer::Close,
+    });
+    let state = model_state(&server);
+    for (_, _, expected) in &cases {
+        assert_eq!(done(state.start(model_request()).await), *expected);
+    }
+    assert_eq!(server.received().len(), cases.len());
+}
+
 #[tokio::test(start_paused = true)]
 async fn wavespeed_waits_between_polls_and_can_be_cancelled_while_waiting() {
     let Example { mut request, replies, context, .. } = example("wavespeed");
-    let mut db: Value = serde_json::from_str(&request.settings).unwrap();
+    let ImageRequest::Generate(generation) = &mut request else { panic!() };
+    let mut db: Value = serde_json::from_str(&generation.settings).unwrap();
     db["usePlainFetch"] = true.into();
-    request.settings = db.to_string();
+    generation.settings = db.to_string();
     let app = crate::test_app::mock_app();
     app.manage(webview(context));
     let (id, _) = fetch(native_image_start(app.state(), request, tauri::ipc::Channel::new(|_| Ok(()))).await.unwrap());

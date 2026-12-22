@@ -9,7 +9,7 @@
     "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/storage/database.svelte.ts": "4c741482a9981d0dec0e644d527afd5ffc2b79b99e0e763b6495544fa3728a81",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",

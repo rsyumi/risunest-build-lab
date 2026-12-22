@@ -131,10 +131,34 @@ pub(crate) fn plugin_capture(plugin: &str) -> PluginCapture {
 
 // Compare the actual port offers with the inputs received by the TS hooks. Only the page adapter's
 // wrapping of a provider result and the API v3 mode substitution happen outside the native request.
+// The page lists its client once for the offer and again before each call.
+fn risu_access_tape(case: &Json) -> Json {
+    let event = |action: &str, in_round: bool, output: Json| {
+        let mut input = json!({"kind":"mcp","entry":"internal:risuai","action":action});
+        if in_round { input["finishOnStop"] = json!(true); }
+        json!({"kind":"tool","input":input,"output":output})
+    };
+    let mut tape = vec![event("initialize", false, json!(true)), event("list", false, case["tools"].clone())];
+    for call in case["toolCalls"].as_array().into_iter().flatten() {
+        tape.extend([event("initialize", true, json!(true)), event("list", true, case["tools"].clone())]);
+        tape.push(json!({"kind":"tool","output":call["result"],"input":{
+            "kind":"mcp","entry":"internal:risuai","action":"call","name":call["name"],"arguments":call["arguments"]}}));
+    }
+    if let Some(alert) = case.get("alert") {
+        tape.push(json!({"kind":"tool","output":null,"input":{"kind":"dialog","type":"error","msg":alert}}));
+    }
+    json!(tape)
+}
+
 pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
     let consumer = uuid::Uuid::new_v4();
     let missing = json!([{"kind":"missing","output":case["result"]["result"]}]);
-    let tape = if case["id"] == "plugin-early-return" { &missing } else { &case["pluginTape"] };
+    let tools = risu_access_tape(case);
+    let tape = match () {
+        _ if case["id"] == "plugin-early-return" => &missing,
+        _ if case["risuAccess"] == true => &tools,
+        _ => &case["pluginTape"],
+    };
     let tape = tape.as_array().unwrap();
     assert!(!tape.is_empty());
     for event in tape {
@@ -154,6 +178,7 @@ pub(crate) async fn replay_plugins(port: &HostPort, case: &Json, mode: &str) {
                 output = json!({"kind":kind,"value":output["content"]});
                 json!({"kind":"provider","name":"synthetic","argument":argument})
             }
+            "tool" => event["input"].clone(),
             "missing" => {
                 output = json!({"kind":"fail","value":output});
                 json!({"kind":"provider","name":"missing","argument":null})
@@ -200,6 +225,9 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
+        "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
+        "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
+        "risu-access-not-offered",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -211,6 +239,10 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         for (key, value) in case["settings"].as_object().unwrap() { settings[key] = value.clone(); }
         let server = serve(|_, _| if case["cancel"] == "during" { vec![Reply::HoldHeaders] } else {
             case["replies"].as_array().unwrap().iter().map(|reply| {
+                if let Some(frames) = reply["frames"].as_array() {
+                    let parts = frames.iter().map(|frame| format!("data: {frame}\n\n").into_bytes()).collect();
+                    return respond("200 Fixture", &[("Content-Type", "text/event-stream")], parts, End::Finish);
+                }
                 respond(&format!("{} Fixture", reply["status"]), &[("Content-Type", "application/json")],
                     vec![serde_json::to_vec(&reply["body"]).unwrap()], End::Finish)
             }).collect()
@@ -234,6 +266,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         let (_directory, mut store, intent) = stored(&db);
         let mut options = case["options"].clone();
         if options["schema"].is_string() { options["hasSchema"] = json!(true); }
+        if case["acceptStream"] == true { options["acceptStream"] = json!(true); }
+        if case["risuAccess"] == true { options["risuAccess"] = json!(true); }
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
         if case["direct"] == true {
             options["direct"] = json!(true);
@@ -243,23 +277,20 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         let mut request = page_request(id, intent.target.expected_revision, mode, &case["messages"], &options);
         let plugin = if id == "plugin-early-return" { Some("missing") } else { case["plugin"].as_str() };
         request.host.plugins = plugin.map(plugin_capture);
+        if let (true, Some(plugins)) = (request.options.direct, &mut request.host.plugins) {
+            plugins.request_provider = plugins.aux_providers.pop();
+        }
         let registration = super::Registration::start(id, request.needs_host()).unwrap();
         let prepared = request.capture(&mut store, AGENT).unwrap();
         let mut prepared = match prepared {
             Ok(prepared) => prepared,
             Err(response) => {
-                let refusal = serde_json::to_value(response).unwrap();
-                if let Some(reason) = case.get("unsupported") {
-                    assert_eq!(refusal, json!({"unsupported":reason}), "{id}");
-                } else {
-                    assert_eq!(refusal, case["result"], "{id}");
-                    assert_eq!(case["requests"], json!([]), "{id}");
-                }
+                assert_eq!(serde_json::to_value(response).unwrap(), case["result"], "{id}");
+                assert_eq!(case["requests"], json!([]), "{id}");
                 assert!(server.requests().is_empty(), "{id}: static refusal");
                 continue;
             }
         };
-        assert!(case.get("unsupported").is_none(), "{id}: expected static refusal");
         let sent = case["requests"].as_array().unwrap();
         let cloud = settings["seperateModels"]["memory"] == "ollama-cloud";
         for target in &mut prepared.plan.targets {
@@ -351,17 +382,15 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
 }
 
 #[tokio::test]
-async fn image_translation_uses_the_literal_schema_and_current_extraction_key_with_stored_schema_off() {
+async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-manual").unwrap();
     let mut settings = fixture["defaults"].clone();
     settings["subModel"] = json!("gpt4om");
-    settings["jsonSchemaEnabled"] = json!(false);
-    settings["jsonSchema"] = json!("interface Ignored {\n    content: string;\n}");
-    settings["extractJson"] = json!("{{char}}");
-    let mut db = database(&records(&settings));
-    db["characters"][0]["name"] = json!("translation");
-    let (_directory, mut store, intent) = stored(&db);
+    settings["jsonSchemaEnabled"] = json!(true);
+    settings["jsonSchema"] = json!("interface Ignored {\n    {{axmodel}}: string;\n}");
+    settings["extractJson"] = json!("translation");
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let mut options = case["options"].clone();
     options["hasSchema"] = json!(true);
     let request = page_request("image-extract", intent.target.expected_revision, "translate", &case["messages"], &options);
@@ -377,7 +406,7 @@ async fn image_translation_uses_the_literal_schema_and_current_extraction_key_wi
     let [sent] = requests.as_slice() else { panic!("expected one image translation") };
     let body: Json = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["response_format"]["json_schema"]["schema"], serde_json::from_str::<Json>(options["schema"].as_str().unwrap()).unwrap());
-    assert_eq!(response["result"], result["translation"]);
+    assert_eq!(response["result"], json!(result.to_string()));
 }
 
 #[test]
@@ -391,12 +420,88 @@ fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
     request.options.direct = true;
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("direct schema");
     assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    let mut dynamic = options.clone();
+    dynamic["schema"] = json!("interface Region {\n    {{char}}: string;\n}");
+    let request = page_request("dynamic-schema", intent.target.expected_revision, "translate", &case["messages"], &dynamic);
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
     for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
-        let mut messages = case["messages"].clone();
-        messages[0]["multimodals"][0]["base64"] = json!(url);
-        let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, &options);
-        let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
-        assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}), "{url}");
+        for options in [&options, &json!({"noMultiGen":true})] {
+            let mut messages = case["messages"].clone();
+            messages[0]["multimodals"][0]["base64"] = json!(url);
+            let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, options);
+            let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
+            assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}), "{url} {options}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_stream_shows_its_text_before_the_provider_ends() {
+    let settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","useStreaming":true});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let frame = json!({"choices":[{"index":0,"delta":{"content":"Low tide"}}]});
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")],
+        vec![format!("data: {frame}\n\n").into_bytes()], End::Hold)]).await;
+    let mut request = page_request("page-stream", intent.target.expected_revision, "submodel",
+        &json!([{"role":"user","content":"Hi"}]), &json!({"useStreaming":true,"acceptStream":true}));
+    let (sender, mut shown) = tokio::sync::mpsc::unbounded_channel();
+    request.progress = Some(Arc::new(move |text| { let _ = sender.send(text); }));
+    let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("page stream");
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let cancel = Cancellation::new();
+    let pending = prepared.execute(&cancel, None);
+    tokio::pin!(pending);
+    let first = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            reply = &mut pending => panic!("settled before the provider ended: {}", json!(reply)),
+            text = shown.recv() => text,
+        }
+    }).await.expect("no text while the provider was sending");
+    assert_eq!(first.as_deref(), Some("Low tide"));
+    cancel.cancel();
+    assert_eq!(json!(pending.await), json!({"type":"fail","result":"Aborted"}));
+}
+
+#[tokio::test]
+async fn a_request_that_ran_a_tool_is_not_sent_again() {
+    let chat = |message: Json| json!({"choices":[{"message":message}]});
+    let claude = |content: Json| json!({"type":"message","role":"assistant","content":content,"stop_reason":"tool_use"});
+    let failure = json!({"error":{"message":"Synthetic failure"}});
+    for (model, first, follow_up, kind) in [
+        // A blank reply would move on to the fallback model, and a failed one would first be tried again.
+        ("gpt4om", chat(json!({"role":"assistant","content":"","tool_calls":[
+            {"id":"call_1","type":"function","function":{"name":"synthetic","arguments":"{}"}}]})), (200, chat(json!({"role":"assistant","content":""}))), "success"),
+        ("claude-sonnet-4-6", claude(json!([{"type":"tool_use","id":"toolu_1","name":"synthetic","input":{}}])), (400, failure), "fail"),
+    ] {
+        let settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","claudeAPIKey":"synthetic","requestRetrys":1,
+            "fallbackWhenBlankResponse":true,"fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":[],"otherAx":[model,"gpt4o"]}});
+        let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+        let server = serve(|_, _| {
+            // The spare reply is for a family that tries its own follow-up again.
+            let replies = [(200, first.clone()), follow_up.clone(), follow_up.clone()];
+            replies.into_iter().map(|(status, body)| respond(&format!("{status} Fixture"), &[("Content-Type", "application/json")],
+                vec![body.to_string().into_bytes()], End::Finish)).collect()
+        }).await;
+        let request = page_request("tool-once", intent.target.expected_revision, "otherAx", &json!([{"role":"user","content":"Hi"}]),
+            &json!({"noMultiGen":true,"risuAccess":true}));
+        assert!(request.needs_host());
+        let port = HostPort::default().with_mcp();
+        let mut prepared = request.capture(&mut store, AGENT).unwrap().ok().expect("tool request");
+        for target in &mut prepared.plan.targets {
+            let super::Attempt::Compatible(provider) = &mut target.attempt else { panic!("{model}: provider") };
+            point(provider, &server.origin);
+        }
+        let port = Arc::new(port);
+        let case = json!({"id":"tool-once","risuAccess":true,"tools":[{"name":"synthetic","description":"","inputSchema":{"type":"object"}}],
+            "toolCalls":[{"name":"synthetic","arguments":{},"result":[{"type":"text","text":"done"}]}]});
+        let cancel = Cancellation::new();
+        let (reply, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(prepared.execute(&cancel, Some(port.clone())), replay_plugins(&port, &case, "otherAx"))
+        }).await.unwrap_or_else(|_| panic!("{model}: the tool was offered again"));
+        assert_eq!(json!(reply)["type"], kind, "{model}");
+        let offers: Vec<Json> = server.requests().iter().map(|request| serde_json::from_slice(&request.body).unwrap()).collect();
+        assert_eq!(offers.iter().filter(|body| body["messages"].as_array().unwrap().len() == 1).count(), 1, "{model}: {offers:?}");
     }
 }
 
@@ -518,10 +623,25 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
         ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
+        ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
         ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -535,7 +655,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
-        ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), "tools"),
+        ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
         ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
             json!({}), json!({}), "model"),
         ("live single choice", json!({"genTime":5}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":1}),
@@ -577,7 +697,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
         ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
-            json!({}), json!({}), json!({}), "tools"),
+            json!({}), json!({}), json!({}), ""),
         ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
@@ -596,6 +716,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
     }
+
+    // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
+    let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
+        "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
+        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"cbs"}));
 }
 
 #[test]

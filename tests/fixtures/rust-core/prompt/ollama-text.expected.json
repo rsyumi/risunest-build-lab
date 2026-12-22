@@ -1,34 +1,36 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "12551f236b59d3a453737f5997a279b70cb4541e1b2897bf2003b07b4c0a4a53",
+  "fixtureSha256": "9842217eb81b82f4811a40964ee8e272818f5ebf60d391d0160490764957dca8",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "ac5d9762b9326021cac9519e7b5f44a7b5bac84b242032216c08a5f9f80cbaf9",
+    "src/ts/process/index.svelte.ts": "62f47ffa2bf058d246b86fd9aa18746ee28c69806f7c6ec82a1f66231fcebb07",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "8e463cdc7a708aeb8c342c869ec865c4b21b4940cc02a25c8b8661ca6cf5fca5",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",
-    "src/ts/process/scripts.ts": "3ded208ce89d6b9136e83d1c63a9cd7892d48e7b61bc8ec9d5500817b44a9f6e",
+    "src/ts/process/scripts.ts": "02c2bb9bad71362ea055f199da5bec3c7da1bca189dcad5fa92b75f5ade7e205",
     "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/parser/chatML.ts": "4dc3d5f3f47f6d5a45f16806492ab14cda4ae4e1844e49bf1579f6e454e5b03a",
-    "src/ts/parser/parser.svelte.ts": "cf1ef8bf480ad25318dbf9770ff0fda4e3d8847be1531b37f4190b90f7f1e93e",
+    "src/ts/parser/parser.svelte.ts": "92625760fc504cda4fa5aaa725125945f14321c1676e46b83d82738c8b0ecd7b",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
     "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
     "src/ts/tokenizer.ts": "d291d908b2733586f54c0b8629dae8619b7d2690a27d2effc4c0e05b3c175b13",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
-    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
-    "src/ts/characters.ts": "4960fbff74e7ee572dc9abad492519aca2e87da55170ae8fbfd84d0c3ca843e3",
+    "src/ts/storage/database.svelte.ts": "4c741482a9981d0dec0e644d527afd5ffc2b79b99e0e763b6495544fa3728a81",
+    "src/ts/characters.ts": "0b467fdd4a8fbc82b826d751133c413eaa5febcdb13f876f69908a08559205c8",
     "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0",
-    "src/ts/process/nativeHostCapture.ts": "62fdd24ce54586ff262e3a7c76a4ff1f591c07d514f7548cf5fbb595f08ebf65",
+    "src/ts/process/nativeHostCapture.ts": "a365e776796835cb831857e3af936cf2ef35021ca708527cdb1997e16485c51f",
     "src/ts/process/regexExecutionPlan.ts": "29c845dc502c26056253312bcac7f527663e07d292e0b1db78c0dad539372075",
-    "src/ts/process/lorebook.svelte.ts": "e998c74546f590f9d76429719e7337c27e005385ec15d5f0150b5a7da0f8905d",
+    "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
     "src/ts/storage/deviceSettings.ts": "9498fd78719a69562089753d3b933dcd8c6a471384fd50dd4c59cacf5de99005",
     "src/ts/storage/recoveryMode.svelte.ts": "44119e48854ad12f3987c0810e163d299a6f3f76a3b00efed95cc1d752838e76",
     "src/ts/process/historyWindowGeneration.ts": "e65dfe7fb4bc57ecc47463bd6faa6da0752285af83576128598db4dd4aea913e",
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
-    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e"
+    "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
+    "src/ts/process/command.ts": "775888024b8fbb4cdfaaf2c90597d9e955944304c93a5a31667489257426295f",
+    "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -7969,7 +7971,7 @@
             "id": "preset-a",
             "name": "Synthetic preset",
             "aiModel": "ollama-hosted",
-            "mainPrompt": "Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}.",
+            "mainPrompt": "Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}.\nAll {{history}}\nUsers {{userhistory}}\nCharacters {{charhistory}}",
             "jailbreak": "Synthetic jailbreak.",
             "globalNote": "Synthetic global note.",
             "maxContext": 4000,
@@ -8001,7 +8003,7 @@
             "desc": "Synthetic description.",
             "firstMessage": "Synthetic greeting.",
             "alternateGreetings": [
-              "Alternate greeting."
+              "Welcome {{user}}."
             ],
             "bias": [],
             "globalLore": [],
@@ -8083,7 +8085,7 @@
             "id": "conversation",
             "name": "Synthetic conversation",
             "note": "Synthetic author note.",
-            "fmIndex": -1,
+            "fmIndex": 0,
             "localLore": [],
             "scriptstate": {
               "preserve": "value"
@@ -8102,6 +8104,12 @@
                 }
               },
               {
+                "role": "user",
+                "data": "Skipped.",
+                "chatId": "skipped",
+                "disabled": true
+              },
+              {
                 "role": "char",
                 "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
                 "chatId": "message-b"
@@ -8115,7 +8123,7 @@
           },
           "rootChanges": {
             "set": {
-              "mainPrompt": "Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}.",
+              "mainPrompt": "Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}.\nAll {{history}}\nUsers {{userhistory}}\nCharacters {{charhistory}}",
               "jailbreakToggle": false,
               "promptPreprocess": false
             },
@@ -8128,7 +8136,7 @@
         "messages": [
           {
             "role": "system",
-            "content": "Position -1|-1|0|-1|null|[]|[]|<Thoughts>Previous hidden thought.</Thoughts> First answer. |<Thoughts>Previous hidden thought.</Thoughts> First answer. ."
+            "content": "Position -1|-1|0|0|null|[]|[]|<Thoughts>Previous hidden thought.</Thoughts> First answer. |<Thoughts>Previous hidden thought.</Thoughts> First answer. .\nAll [\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"Welcome Synthetic user.\\\"}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" First question. \\\",\\\"chatId\\\":\\\"message-a\\\",\\\"futureMessage\\\":{\\\"preserve\\\":true}}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Skipped.\\\",\\\"chatId\\\":\\\"skipped\\\",\\\"disabled\\\":true}\",\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"<Thoughts>Previous hidden thought.</Thoughts> First answer. \\\",\\\"chatId\\\":\\\"message-b\\\"}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" Second question. \\\",\\\"chatId\\\":\\\"message-c\\\"}\"]\nUsers [\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" First question. \\\",\\\"chatId\\\":\\\"message-a\\\",\\\"futureMessage\\\":{\\\"preserve\\\":true}}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Skipped.\\\",\\\"chatId\\\":\\\"skipped\\\",\\\"disabled\\\":true}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" Second question. \\\",\\\"chatId\\\":\\\"message-c\\\"}\"]\nCharacters [\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"<Thoughts>Previous hidden thought.</Thoughts> First answer. \\\",\\\"chatId\\\":\\\"message-b\\\"}\"]"
           },
           {
             "role": "system",
@@ -8144,7 +8152,7 @@
           },
           {
             "role": "assistant",
-            "content": "Synthetic greeting."
+            "content": "Welcome Synthetic user."
           },
           {
             "role": "user",
@@ -8168,7 +8176,7 @@
           }
         ],
         "generation": {
-          "inputTokens": 112,
+          "inputTokens": 337,
           "outputTokens": 64,
           "maxContext": 4000
         },
@@ -8176,8 +8184,8 @@
         "errors": [],
         "tokens": [
           [
-            "Position -1|-1|0|-1|null|[]|[]|<Thoughts>Previous hidden thought.</Thoughts> First answer. |<Thoughts>Previous hidden thought.</Thoughts> First answer. .",
-            45
+            "Position -1|-1|0|0|null|[]|[]|<Thoughts>Previous hidden thought.</Thoughts> First answer. |<Thoughts>Previous hidden thought.</Thoughts> First answer. .\nAll [\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"Welcome Synthetic user.\\\"}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" First question. \\\",\\\"chatId\\\":\\\"message-a\\\",\\\"futureMessage\\\":{\\\"preserve\\\":true}}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Skipped.\\\",\\\"chatId\\\":\\\"skipped\\\",\\\"disabled\\\":true}\",\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"<Thoughts>Previous hidden thought.</Thoughts> First answer. \\\",\\\"chatId\\\":\\\"message-b\\\"}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" Second question. \\\",\\\"chatId\\\":\\\"message-c\\\"}\"]\nUsers [\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" First question. \\\",\\\"chatId\\\":\\\"message-a\\\",\\\"futureMessage\\\":{\\\"preserve\\\":true}}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Skipped.\\\",\\\"chatId\\\":\\\"skipped\\\",\\\"disabled\\\":true}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\" Second question. \\\",\\\"chatId\\\":\\\"message-c\\\"}\"]\nCharacters [\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"<Thoughts>Previous hidden thought.</Thoughts> First answer. \\\",\\\"chatId\\\":\\\"message-b\\\"}\"]",
+            270
           ],
           [
             "Synthetic global note.",
@@ -8196,7 +8204,7 @@
             4
           ],
           [
-            "Synthetic greeting.",
+            "Welcome Synthetic user.",
             4
           ],
           [
@@ -15336,6 +15344,10 @@
             "futurePreset": {
               "preserve": true
             },
+            "promptSettings": {
+              "sendName": true
+            },
+            "namedMessageRole": "assistant",
             "localNetworkMode": false,
             "localNetworkTimeoutSec": 600
           },
@@ -15503,6 +15515,7 @@
                 "role": "user",
                 "data": " First question. ",
                 "chatId": "message-a",
+                "saying": "char-z",
                 "futureMessage": {
                   "preserve": true
                 }
@@ -15510,7 +15523,8 @@
               {
                 "role": "char",
                 "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
-                "chatId": "message-b"
+                "chatId": "message-b",
+                "saying": "char-z"
               },
               {
                 "role": "user",
@@ -15524,6 +15538,11 @@
               "mainPrompt": "  Synthetic main.  ",
               "jailbreakToggle": false,
               "loreBookToken": 200,
+              "promptSettings": {
+                "sendName": true,
+                "maxThoughtTagDepth": -1
+              },
+              "namedMessageRole": "assistant",
               "promptPreprocess": false,
               "promptTemplate": [
                 {
@@ -15585,19 +15604,19 @@
           },
           {
             "role": "assistant",
-            "content": "Synthetic greeting."
-          },
-          {
-            "role": "user",
-            "content": "First question."
+            "content": "Synthetic character: Synthetic greeting."
           },
           {
             "role": "assistant",
-            "content": "First answer."
+            "content": "<Synthetic character's Message>\n First question. \n</Synthetic character's Message>"
           },
           {
-            "role": "user",
-            "content": "Second question."
+            "role": "assistant",
+            "content": "<Synthetic character's Message>\n First answer. \n</Synthetic character's Message>"
+          },
+          {
+            "role": "assistant",
+            "content": "<Synthetic character's Message>\n Second question. \n</Synthetic character's Message>"
           },
           {
             "role": "assistant",
@@ -15605,7 +15624,7 @@
           }
         ],
         "generation": {
-          "inputTokens": 83,
+          "inputTokens": 131,
           "outputTokens": 64,
           "maxContext": 4000
         },
@@ -15649,36 +15668,24 @@
             9
           ],
           [
-            "Synthetic greeting.",
-            4
+            "Synthetic character: Synthetic greeting.",
+            7
           ],
           [
-            " First question. ",
-            4
+            "<Synthetic character's Message>\n First question. \n</Synthetic character's Message>",
+            18
           ],
           [
-            " First answer. ",
-            4
+            "<Synthetic character's Message>\n First answer. \n</Synthetic character's Message>",
+            18
           ],
           [
-            " Second question. ",
-            4
+            "<Synthetic character's Message>\n Second question. \n</Synthetic character's Message>",
+            18
           ],
           [
             "[Start a new chat]",
             6
-          ],
-          [
-            "First question.",
-            3
-          ],
-          [
-            "First answer.",
-            3
-          ],
-          [
-            "Second question.",
-            3
           ],
           [
             "Synthetic response.",
@@ -25097,8 +25104,15 @@
                 "effect": [
                   {
                     "type": "command",
-                    "value": "/setvar key=commandRan yes"
-                  },
+                    "value": "/setvar key=commandRan yes | /trigger mark"
+                  }
+                ]
+              },
+              {
+                "comment": "mark",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
                   {
                     "type": "v2SetVar",
                     "operator": "=",
@@ -26015,6 +26029,15 @@
                     "var": "requestTemp",
                     "valueType": "value",
                     "value": "yes",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SplitString",
+                    "source": "one,two",
+                    "sourceType": "value",
+                    "delimiter": "/,/",
+                    "delimiterType": "regex",
+                    "outputVar": "parts",
                     "indent": 0
                   },
                   {
@@ -31573,7 +31596,19 @@
               "Alternate greeting."
             ],
             "bias": [],
-            "globalLore": [],
+            "globalLore": [
+              {
+                "comment": "brief",
+                "key": "snowfall",
+                "secondkey": "",
+                "insertorder": 100,
+                "mode": "normal",
+                "selective": false,
+                "alwaysActive": false,
+                "content": "as {{char}}",
+                "bookVersion": 2
+              }
+            ],
             "customscript": [],
             "triggerscript": [],
             "newGenData": {},
@@ -31653,7 +31688,18 @@
             "name": "Synthetic conversation",
             "note": "Synthetic author note.",
             "fmIndex": -1,
-            "localLore": [],
+            "localLore": [
+              {
+                "comment": "brief",
+                "key": "snowfall",
+                "secondkey": "",
+                "insertorder": 100,
+                "mode": "normal",
+                "selective": false,
+                "alwaysActive": false,
+                "content": "{{getvar::requestModule}} scene"
+              }
+            ],
             "scriptstate": {
               "preserve": "value"
             },
@@ -31688,6 +31734,23 @@
               "jailbreakToggle": false,
               "modules": [
                 {
+                  "id": "lua-module-brief",
+                  "name": "Voice notes",
+                  "description": "",
+                  "lorebook": [
+                    {
+                      "comment": "brief",
+                      "key": "snowfall",
+                      "secondkey": "",
+                      "insertorder": 100,
+                      "mode": "normal",
+                      "selective": false,
+                      "alwaysActive": false,
+                      "content": "for {{user}}"
+                    }
+                  ]
+                },
+                {
                   "id": "lua-module-listener",
                   "name": "Lua request module",
                   "description": "",
@@ -31700,7 +31763,7 @@
                       "effect": [
                         {
                           "type": "triggerlua",
-                          "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"
+                          "code": "function onStart(id)\n  setChatVar(id, \"briefCount\", cbs(\"{{arraylength::{{lorebook}}}}\"))\nend\nlistenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  local brief = getLoreBooks(id, \"brief\")\n  value[#value].content = value[#value].content .. \" [selected module request] \" .. cbs(\"{{getvar::briefCount}}\") .. \": \" .. brief[1].content .. \" / \" .. brief[2].content .. \" / \" .. brief[3].content .. \" / \" .. getPersonaDescription(id)\n  return value\nend)\n"
                         }
                       ]
                     }
@@ -31708,7 +31771,8 @@
                 }
               ],
               "enabledModules": [
-                "lua-module-listener"
+                "lua-module-listener",
+                "lua-module-brief"
               ],
               "promptPreprocess": false
             },
@@ -31757,11 +31821,11 @@
           },
           {
             "role": "system",
-            "content": "Synthetic author note. [selected module request]"
+            "content": "Synthetic author note. [selected module request] 3: selected scene / as Synthetic character / for Synthetic user / Synthetic persona."
           }
         ],
         "generation": {
-          "inputTokens": 76,
+          "inputTokens": 93,
           "outputTokens": 64,
           "maxContext": 4000
         },
@@ -31821,8 +31885,8 @@
             3
           ],
           [
-            "Synthetic author note. [selected module request]",
-            10
+            "Synthetic author note. [selected module request] 3: selected scene / as Synthetic character / for Synthetic user / Synthetic persona.",
+            27
           ],
           [
             "Synthetic response.",
@@ -31989,6 +32053,23 @@
               "jailbreakToggle": false,
               "modules": [
                 {
+                  "id": "lua-module-brief",
+                  "name": "Voice notes",
+                  "description": "",
+                  "lorebook": [
+                    {
+                      "comment": "brief",
+                      "key": "snowfall",
+                      "secondkey": "",
+                      "insertorder": 100,
+                      "mode": "normal",
+                      "selective": false,
+                      "alwaysActive": false,
+                      "content": "for {{user}}"
+                    }
+                  ]
+                },
+                {
                   "id": "lua-module-listener",
                   "name": "Lua request module",
                   "description": "",
@@ -32001,7 +32082,7 @@
                       "effect": [
                         {
                           "type": "triggerlua",
-                          "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"
+                          "code": "function onStart(id)\n  setChatVar(id, \"briefCount\", cbs(\"{{arraylength::{{lorebook}}}}\"))\nend\nlistenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  local brief = getLoreBooks(id, \"brief\")\n  value[#value].content = value[#value].content .. \" [selected module request] \" .. cbs(\"{{getvar::briefCount}}\") .. \": \" .. brief[1].content .. \" / \" .. brief[2].content .. \" / \" .. brief[3].content .. \" / \" .. getPersonaDescription(id)\n  return value\nend)\n"
                         }
                       ]
                     }
@@ -33261,6 +33342,317 @@
           [
             "Second question.",
             3
+          ],
+          [
+            "Synthetic response.",
+            4
+          ]
+        ]
+      }
+    },
+    {
+      "id": "trigger-command-pipeline",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "  Synthetic main.  ",
+            "jailbreak": "Synthetic jailbreak.",
+            "globalNote": "Synthetic global note.",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "promptTemplate": null,
+            "promptPreprocess": false,
+            "formatingOrder": [
+              "main",
+              "description",
+              "personaPrompt",
+              "chats",
+              "lastChat",
+              "jailbreak",
+              "lorebook",
+              "globalNote",
+              "authorNote"
+            ],
+            "futurePreset": {
+              "preserve": true
+            },
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Synthetic description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [
+              "Alternate greeting."
+            ],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "command",
+                    "value": "/setvar key=delta 2"
+                  },
+                  {
+                    "type": "v2Command",
+                    "valueType": "value",
+                    "value": "/getvar key=delta | /addvar key=hp | /getvar key=hp | /setvar key=seen",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SystemPrompt",
+                    "location": "promptend",
+                    "value": "seen",
+                    "valueType": "var",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "newGenData": {},
+            "futureCharacter": {
+              "preserve": true
+            },
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundHTML": "",
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "emotionImages": [],
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "Synthetic author note.",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "preserve": "value",
+              "$hp": "4"
+            },
+            "futureConversation": {
+              "preserve": true
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": " First question. ",
+                "chatId": "message-a",
+                "futureMessage": {
+                  "preserve": true
+                }
+              },
+              {
+                "role": "char",
+                "data": "<Thoughts>Previous hidden thought.</Thoughts> First answer. ",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": " Second question. ",
+                "chatId": "message-c"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "mainPrompt": "  Synthetic main.  ",
+              "jailbreakToggle": false,
+              "promptPreprocess": false
+            },
+            "removed": [
+              "chainOfThought"
+            ]
+          }
+        },
+        "sent": true,
+        "messages": [
+          {
+            "role": "system",
+            "content": "Synthetic main."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic description."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic persona."
+          },
+          {
+            "role": "system",
+            "content": "[Start a new chat]"
+          },
+          {
+            "role": "assistant",
+            "content": "Synthetic greeting."
+          },
+          {
+            "role": "user",
+            "content": "First question."
+          },
+          {
+            "role": "assistant",
+            "content": "First answer."
+          },
+          {
+            "role": "user",
+            "content": "Second question."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic global note."
+          },
+          {
+            "role": "system",
+            "content": "Synthetic author note."
+          },
+          {
+            "role": "system",
+            "content": "6"
+          }
+        ],
+        "generation": {
+          "inputTokens": 75,
+          "outputTokens": 64,
+          "maxContext": 4000
+        },
+        "lastMemory": "NewChat",
+        "errors": [],
+        "tokens": [
+          [
+            "Synthetic main.",
+            4
+          ],
+          [
+            "Synthetic global note.",
+            5
+          ],
+          [
+            "Synthetic author note.",
+            5
+          ],
+          [
+            "Synthetic description.",
+            4
+          ],
+          [
+            "Synthetic persona.",
+            4
+          ],
+          [
+            "Synthetic greeting.",
+            4
+          ],
+          [
+            "6\n\n",
+            2
+          ],
+          [
+            " First question. ",
+            4
+          ],
+          [
+            " First answer. ",
+            4
+          ],
+          [
+            " Second question. ",
+            4
+          ],
+          [
+            "[Start a new chat]",
+            6
+          ],
+          [
+            "First question.",
+            3
+          ],
+          [
+            "First answer.",
+            3
+          ],
+          [
+            "Second question.",
+            3
+          ],
+          [
+            "6",
+            1
           ],
           [
             "Synthetic response.",

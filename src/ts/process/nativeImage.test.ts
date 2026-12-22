@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.testSupport')).pluginFsModule({
     readFile: vi.fn<typeof import('@tauri-apps/plugin-fs').readFile>(),
@@ -16,15 +16,19 @@ vi.mock('@tauri-apps/api/core', async original => ({
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 
 import { invoke } from '@tauri-apps/api/core'
+import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
 import { loadDeviceSettings } from '../storage/deviceSettings'
+import { loadWavespeedModels } from './wavespeedModels'
 import { generateAIImage } from './stableDiff'
 import { startNativePluginHost } from './nativePluginHost'
 import { configureActiveBlobStore, getBlobStore } from '../storage/platformBlobStore'
 import { createStorageMutationGate } from '../storage/storageMutationGate'
 import { deferred } from '../storage/saveCoordinator.testSupport'
+import { language } from 'src/lang'
+import OtherBotSettings from 'src/lib/Setting/Pages/OtherBotSettings.svelte'
 
 const char = { chaId: 'synthetic', image: 'assets/synthetic.png' } as character
 const image = 'data:image/png;base64,AP8='
@@ -64,6 +68,171 @@ afterEach(() => {
     localStorage.removeItem('fallbackRisuToken')
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+})
+
+describe('WaveSpeed model refresh', () => {
+    const edit = { model_id: 'a/edit', name: 'Zoom', base_price: '0.10', type: 'image-to-image', supportsImageInput: true, supportsLoras: true }
+    const draw = { model_id: 'z/draw', name: 'Draw', base_price: 0, type: 'text-to-image', supportsImageInput: false, supportsLoras: false }
+
+    function button(label: string) {
+        return [...document.querySelectorAll('button')].find(node => node.textContent.trim() === label)!
+    }
+
+    function option(id: string) {
+        return document.querySelector<HTMLOptionElement>(`option[value="${id}"]`)
+    }
+
+    async function enter(previous: string, value: string) {
+        const input = [...document.querySelectorAll('input')].find(field => field.value === previous)!
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await tick()
+    }
+
+    const saved = [1, 2, 3, 4].map(i => ({ path: `owner/lora-${i}`, scale: i / 10 }))
+
+    async function openSettings(model = '') {
+        const db = getDatabase()
+        db.supaModelType = 'none'
+        db.sdProvider = 'wavespeed'
+        db.wavespeedImage = {
+            key: 'synthetic-key', model,
+            loras: structuredClone(saved),
+            reference_mode: 'character', reference_image: char.image, reference_base64image: 'AP8=',
+        }
+        const settings = mount(OtherBotSettings, { target: document.body })
+        onTestFinished(() => unmount(settings))
+        await tick()
+        return db.wavespeedImage
+    }
+
+    it('preserves saved WaveSpeed inputs until selecting a model without support', async () => {
+        core(() => ({ done: { models: [{ ...edit, base_price: null }, draw] } }))
+        const config = await openSettings(edit.model_id)
+        expect(config.loras).toEqual(saved)
+
+        button(language.imageGeneration).click()
+        await tick()
+        button('Refresh Models').click()
+        await vi.waitFor(() => expect(option(draw.model_id)).not.toBeNull())
+        alertStore.set({ type: 'none', msg: '' })
+        expect(option(draw.model_id).textContent).toContain('price: 0')
+        expect(option(edit.model_id).textContent).not.toContain('price:')
+        await enter(saved[0].path, 'owner/updated')
+        const edited = [{ ...saved[0], path: 'owner/updated' }, ...saved.slice(1)]
+        expect(config.loras).toEqual(edited)
+
+        const selector = option(edit.model_id).closest('select')!
+        // Happy DOM implements :checked for inputs only. Svelte queries it on select elements.
+        const querySelector = selector.querySelector.bind(selector)
+        vi.spyOn(selector, 'querySelector').mockImplementation(query => query === ':checked'
+            ? [...selector.options].find(option => option.selected) ?? null
+            : querySelector(query))
+        for (const model of ['', edit.model_id, draw.model_id]) {
+            selector.value = model
+            selector.dispatchEvent(new Event('change', { bubbles: true }))
+            await tick()
+            expect(config.model).toBe(model)
+            if (model !== draw.model_id) {
+                expect(config).toMatchObject({
+                    loras: edited, reference_mode: 'character', reference_image: char.image, reference_base64image: 'AP8=',
+                })
+            }
+        }
+        expect(config.loras).toBeUndefined()
+        expect(config.reference_mode).toBe('')
+        expect(config.reference_image).toBeUndefined()
+        expect(config.reference_base64image).toBeUndefined()
+    })
+
+    it('allows a new WaveSpeed key to refresh without a stale list or alert', async () => {
+        const started = deferred<void>()
+        const pending = deferred<unknown>()
+        core((command, args) => {
+            if (command !== 'native_image_start') return
+            if (args.request.wavespeedModels === 'synthetic-key') {
+                started.resolve()
+                return pending.promise
+            }
+            return { done: { models: [draw] } }
+        })
+        await openSettings()
+        button(language.imageGeneration).click()
+        await tick()
+        const refresh = button('Refresh Models')
+        refresh.click()
+        await started.promise
+        expect(refresh.disabled).toBe(true)
+        await enter('synthetic-key', 'second-key')
+        expect(refresh.disabled).toBe(false)
+        refresh.click()
+        await vi.waitFor(() => expect(option(draw.model_id)).not.toBeNull())
+        expect(get(alertStore).type).toBe('normal')
+        alertStore.set({ type: 'none', msg: '' })
+
+        pending.resolve({ done: { models: [edit] } })
+        await new Promise<void>(resolve => setImmediate(resolve))
+        expect(get(alertStore).type).toBe('none')
+        expect(option(edit.model_id)).toBeNull()
+        expect(option(draw.model_id)).not.toBeNull()
+        await enter('second-key', 'third-key')
+        expect(option(draw.model_id)).toBeNull()
+    })
+
+    it('sends only the WaveSpeed key and sorts the projected models', async () => {
+        let request: unknown
+        core((command, args) => {
+            if (command === 'native_image_start') request = args.request
+            return { done: { models: [edit, draw] } }
+        })
+        const result = await loadWavespeedModels('synthetic-key', new AbortController().signal)
+        expect(request).toEqual({ wavespeedModels: 'synthetic-key' })
+        expect(result).toEqual({ models: [draw, edit] })
+    })
+
+    it('keeps the browser model projection when Native Send is off', async () => {
+        nativeSetting(false)
+        getDatabase().usePlainFetch = true
+        let sent: Request
+        vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            sent = new Request(url, init)
+            return Response.json({ code: 200, data: [
+                { model_id: edit.model_id, name: edit.name, base_price: edit.base_price, type: edit.type,
+                    api_schema: { api_schemas: [{}, { request_schema: { properties: { loras: null } } }] } },
+                { type: 'text-to-video' },
+                { model_id: draw.model_id, name: draw.name, base_price: draw.base_price, type: draw.type },
+            ] })
+        })
+        const result = await loadWavespeedModels('synthetic-key', new AbortController().signal)
+        expect(result).toEqual({ models: [draw, edit] })
+        expect(sent.url).toBe('https://api.wavespeed.ai/api/v3/models')
+        expect(sent.method).toBe('GET')
+        expect(sent.headers.get('authorization')).toBe('Bearer synthetic-key')
+    })
+
+    it('hides IPC errors without retrying in the page', async () => {
+        getDatabase().usePlainFetch = true
+        const network = vi.fn()
+        vi.stubGlobal('fetch', network)
+        core(() => { throw new Error('synthetic-key') })
+        await expect(loadWavespeedModels('synthetic-key', new AbortController().signal)).resolves.toEqual({ error: 'fetch' })
+        expect(network).not.toHaveBeenCalled()
+    })
+
+    it('cancels a refresh that publishes its session after navigation', async () => {
+        const controller = new AbortController()
+        let cancelled: unknown
+        core((command, args) => {
+            if (command === 'native_image_start') {
+                controller.abort()
+                args.onStarted.onmessage(42)
+                return { done: { models: [] } }
+            }
+            if (command === 'native_image_cancel') cancelled = args
+        })
+        await expect(loadWavespeedModels('synthetic-key', controller.signal)).rejects.toBe(controller.signal.reason)
+        expect(cancelled).toEqual({ session: 42 })
+    })
 })
 
 describe('native image generation', () => {

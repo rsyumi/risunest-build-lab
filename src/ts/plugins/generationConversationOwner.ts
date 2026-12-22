@@ -1,17 +1,18 @@
 import type { GenerationOutputPhase } from '../process/generationOutputPhase'
 import { valuesEqual } from '../process/conversationOperationContext'
 import { safeStructuredClone } from '../safeStructuredClone'
-import { cloneConversationMetadata, replaceConversationMetadata, type ActiveConversationOperationRange, type ActiveConversationSession } from '../storage/activeConversationSession'
+import { cloneConversationMetadata, captureConversationMetadata, conversationMetadataEqual, type ActiveConversationOperationRange, type ActiveConversationSession } from '../storage/activeConversationSession'
 import type { SelectedConversationTarget, WindowedConversationRowEdit } from '../storage/activeWorkingSet.svelte'
 import type { Chat, Message } from '../storage/database.svelte'
-import { RevisionConflictError, type PersistentDataStore } from '../storage/persistentDataStore'
+import { RevisionConflictError } from '../storage/persistentDataStore'
 import { withPersistentRevisionLease } from '../storage/persistentRecordIterator'
+import type { ScopedPersistentDataStore } from '../storage/storeSelectors'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
 import type { WindowedConversationOverlay } from '../storage/windowedConversationOverlay'
 
 /** Freeze the shell and the sparse row projection together at admission, then load its base in bounded pages. */
-export async function readGenerationConversation(target: SelectedConversationTarget, shell: Chat, store: PersistentDataStore, runtime: PersistentDataRuntime): Promise<Chat> {
+export async function readGenerationConversation(target: SelectedConversationTarget, shell: Chat, store: Pick<ScopedPersistentDataStore, 'acquireRevision'>, runtime: PersistentDataRuntime): Promise<Chat> {
     const session = runtime.getActiveConversationSession()
     if (session?.matchesConversation(target.characterId, shell)) return safeStructuredClone(shell)
     const source = runtime.getActiveConversationViewportSource()
@@ -41,8 +42,8 @@ export function applyGenerationConversationRanges(
     target: SelectedConversationTarget, shell: Chat, phase: GenerationOutputPhase,
     ranges: readonly WindowedConversationRowEdit[], metadata: Record<string, unknown>, runtime: PersistentDataRuntime,
 ): boolean {
-    const expectedMetadata = cloneConversationMetadata(shell)
-    if (!ranges.length && valuesEqual(metadata, expectedMetadata)) return true
+    const expectedMetadata = captureConversationMetadata(shell)
+    if (!ranges.length && conversationMetadataEqual(expectedMetadata, metadata)) return true
     const session = runtime.getActiveConversationSession()
     if (session?.matchesConversation(target.characterId, shell)) {
         const previousVersion = session.version
@@ -107,7 +108,11 @@ function applyWindowedRanges(
     const controller = runtime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
     if (!controller) return false
     try {
-        if (metadata) replaceConversationMetadata(chat, metadata)
+        if (metadata) {
+            const record = chat as unknown as Record<string, unknown>
+            for (const key of Object.keys(expectedMetadata)) if (!Object.hasOwn(metadata, key)) delete record[key]
+            Object.assign(record, metadata)
+        }
         return controller.applyAbsoluteRanges?.(ranges) ?? false
     } finally {
         controller.release()
@@ -145,7 +150,7 @@ export async function rollbackGenerationMessage(
             overlay.count === pending.index + 1) {
             const row = overlay.row(pending.index)
             if (row && 'message' in row && row.message.chatId === messageId &&
-                applyWindowedRanges(target, cloneConversationMetadata(chat),
+                applyWindowedRanges(target, captureConversationMetadata(chat),
                     [{ start: pending.index, before: [row.message], messages: [] }], runtime)) return
         }
         const changed = () => {
@@ -174,7 +179,7 @@ export async function rollbackGenerationMessage(
         const selected = runtime.captureSelectedConversationTarget()
         if (!found || !selected || selected.navigationGeneration !== target.navigationGeneration ||
             selected.characterId !== target.characterId || selected.conversationId !== target.conversationId) return
-        applyWindowedRanges(selected, cloneConversationMetadata(live),
+        applyWindowedRanges(selected, captureConversationMetadata(live),
             [{ start: found.index, before: [found.message], messages: [] }], runtime)
         return
     }

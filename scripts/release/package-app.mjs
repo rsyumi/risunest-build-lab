@@ -1,14 +1,18 @@
 import {
+  closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
@@ -60,7 +64,36 @@ export function validateIosArchiveEntries(entries) {
   if (normalized.some((entry) => entry !== "Payload/" && entry !== "Payload/RisuNest.app/" && !entry.startsWith("Payload/RisuNest.app/")))
     throw new Error("IPA must contain only the Payload/RisuNest.app bundle.");
   if (!seen.has("Payload/RisuNest.app/Info.plist")) throw new Error("IPA is missing Payload/RisuNest.app/Info.plist.");
+  if (!seen.has(`Payload/RisuNest.app/${IOS_LIVE_ACTIVITY_EXTENSION}/Info.plist`))
+    throw new Error(`IPA is missing the Live Activity extension ${IOS_LIVE_ACTIVITY_EXTENSION}.`);
   return normalized.sort();
+}
+
+export const IOS_LIVE_ACTIVITY_EXTENSION = "PlugIns/RisuNestLiveActivity.appex";
+
+/** The widget extension must carry the app's version and identifier prefix, or iOS refuses to install the app. */
+export function assertIosExtensionMetadata(extension, app, tauriConfig) {
+  const expected = {
+    identifier: `${tauriConfig.identifier}.liveactivity`,
+    platforms: ["iPhoneOS"],
+    version: app.CFBundleShortVersionString,
+    build: app.CFBundleVersion,
+    point: "com.apple.widgetkit-extension",
+    liveActivities: true,
+  };
+  const actual = {
+    identifier: extension.CFBundleIdentifier,
+    platforms: extension.CFBundleSupportedPlatforms,
+    version: extension.CFBundleShortVersionString,
+    build: extension.CFBundleVersion,
+    point: extension.NSExtension?.NSExtensionPointIdentifier,
+    liveActivities: app.NSSupportsLiveActivities,
+  };
+  if (!isDeepStrictEqual(actual, expected))
+    throw new Error(`IPA Live Activity extension metadata does not match the app: ${JSON.stringify(actual)}`);
+  if (typeof extension.CFBundleExecutable !== "string" || !extension.CFBundleExecutable)
+    throw new Error("IPA Live Activity extension does not name an executable.");
+  return { ...actual, executable: extension.CFBundleExecutable };
 }
 
 function expectedIosDocuments(tauriConfig) {
@@ -133,6 +166,51 @@ function countBytes(bytes, needle) {
   let count = 0;
   for (let offset = 0; (offset = bytes.indexOf(needle, offset)) !== -1; offset += needle.length) count += 1;
   return count;
+}
+
+function compareVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference) return Math.sign(difference);
+  }
+  return 0;
+}
+
+// `files` pairs each packaged ELF path with its `readelf --version-info` output.
+export function assertGlibcFloor(depends, label, files) {
+  const minimum = /(?:^|,)\s*libc6 \(>= (\d+(?:\.\d+)+)\)/.exec(depends)?.[1];
+  if (!minimum) throw new Error("Debian package declares no libc6 minimum.");
+  let highest = "0";
+  for (const { path, versionInfo } of files) {
+    for (const [, version] of versionInfo.matchAll(/\bGLIBC_(\d+(?:\.\d+)+)\b/g)) {
+      if (compareVersions(version, minimum) > 0)
+        throw new Error(`${label} ${path} requires GLIBC_${version}, newer than the Debian libc6 minimum ${minimum}.`);
+      if (compareVersions(version, highest) > 0) highest = version;
+    }
+  }
+  return highest;
+}
+
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+
+function isElfFile(path) {
+  if (!lstatSync(path).isFile()) return false;
+  const descriptor = openSync(path, "r");
+  try {
+    const magic = Buffer.alloc(ELF_MAGIC.length);
+    return readSync(descriptor, magic, 0, magic.length, 0) === magic.length && magic.equals(ELF_MAGIC);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+function glibcRequirements(directory) {
+  return walk(directory).filter(isElfFile).map((path) => ({
+    path: relative(directory, path),
+    versionInfo: run("readelf", ["--version-info", "--wide", path], true),
+  }));
 }
 
 function assertBundleSelection(path, expected) {
@@ -217,20 +295,25 @@ function desktopAssets({ os, arch, bundleDirectory, binary, output, releaseInput
   if (os === "linux") {
     const deb = unique(bundleDirectory, (path) => path.endsWith(".deb"), "Debian package");
     const appimage = unique(bundleDirectory, (path) => path.endsWith(".AppImage"), "AppImage");
+    const depends = run("dpkg-deb", ["--field", deb, "Depends"], true);
     const stage = mkdtempSync(join(output, ".deb-proof-"));
     run("dpkg-deb", ["--extract", deb, stage]);
     const installed = unique(stage, (path) => basename(path) === "RisuNest", "installed Debian app executable");
     assertBinaryArchitecture(installed, arch, "elf");
     assertBundleSelection(installed, "DEB");
+    const debGlibc = assertGlibcFloor(depends, "DEB", glibcRequirements(stage));
     const debProof = join(output, "deb-app-proof");
     copyFileSync(installed, debProof);
     rmSync(stage, { recursive: true, force: true });
     assertBinaryArchitecture(appimage, arch, "elf");
     const appImageStage = mkdtempSync(join(output, ".appimage-proof-"));
     run(appimage, ["--appimage-extract"], false, appImageStage);
-    const appImageBinary = unique(join(appImageStage, "squashfs-root"), (path) => basename(path) === "RisuNest", "packaged AppImage executable");
+    const appImageRoot = join(appImageStage, "squashfs-root");
+    const appImageBinary = unique(appImageRoot, (path) => basename(path) === "RisuNest", "packaged AppImage executable");
     assertBinaryArchitecture(appImageBinary, arch, "elf");
     assertBundleSelection(appImageBinary, "APP");
+    const appImageGlibc = assertGlibcFloor(depends, "AppImage", glibcRequirements(appImageRoot));
+    console.log(`Linux ${arch} packages require GLIBC ${debGlibc} (DEB) and ${appImageGlibc} (AppImage).`);
     const appImageProof = join(output, "appimage-app-proof");
     copyFileSync(appImageBinary, appImageProof);
     rmSync(appImageStage, { recursive: true, force: true });
@@ -307,19 +390,27 @@ function iosAssets({ arch, packagePath, releaseInput, output, tauriConfig, iosCo
     const metadata = assertIosBundleMetadata(info, releaseInput, tauriConfig, iosConfig);
     const binary = join(app, metadata.executable);
     if (!entries.includes(`Payload/RisuNest.app/${metadata.executable}`)) throw new Error("IPA is missing its declared executable.");
-    const platform = run("xcrun", ["vtool", "-show-build", binary], true);
-    if (!/platform IOS\b/.test(platform) || /IOSSIMULATOR/.test(platform))
-      throw new Error("IPA binary is not an iPhoneOS device build.");
-    if (existsSync(join(app, "_CodeSignature")) || existsSync(join(app, "embedded.mobileprovision")))
-      throw new Error("Unsigned IPA contains signing material.");
-    const signing = spawnSync("codesign", ["-d", binary], { stdio: "ignore", windowsHide: true });
-    if (signing.status === 0) throw new Error("IPA executable is code signed.");
+    const extensionDirectory = join(app, ...IOS_LIVE_ACTIVITY_EXTENSION.split("/"));
+    const extensionInfo = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", join(extensionDirectory, "Info.plist")], true));
+    const extension = assertIosExtensionMetadata(extensionInfo, info, tauriConfig);
+    if (!entries.includes(`Payload/RisuNest.app/${IOS_LIVE_ACTIVITY_EXTENSION}/${extension.executable}`))
+      throw new Error("IPA Live Activity extension is missing its declared executable.");
+    for (const [directory, executable] of [[app, binary], [extensionDirectory, join(extensionDirectory, extension.executable)]]) {
+      const platform = run("xcrun", ["vtool", "-show-build", executable], true);
+      if (!/platform IOS\b/.test(platform) || /IOSSIMULATOR/.test(platform))
+        throw new Error("IPA binary is not an iPhoneOS device build.");
+      if (existsSync(join(directory, "_CodeSignature")) || existsSync(join(directory, "embedded.mobileprovision")))
+        throw new Error("Unsigned IPA contains signing material.");
+      const signing = spawnSync("codesign", ["-d", executable], { stdio: "ignore", windowsHide: true });
+      if (signing.status === 0) throw new Error("IPA executable is code signed.");
+    }
     const proofBinary = join(output, "ios-app-proof");
     copyFileSync(binary, proofBinary);
     writeJson(join(output, "ios-package-inventory.json"), {
       schema: "risunest-ios-package-inventory/v1",
       entries,
       metadata,
+      extension,
     });
     return [{
       download: { product: "app", variant: "mobile", os: "ios", arch, format: "ipa" },

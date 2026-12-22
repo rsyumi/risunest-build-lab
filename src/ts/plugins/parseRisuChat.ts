@@ -9,7 +9,7 @@ import { getRegexExecutionPlan } from '../process/regexExecutionPlan'
 import { createLiveChatParserIndirections } from '../liveDisplayParserLease'
 import { captureResidentCbsHistory, prepareCbsHistory } from '../prepareCbsHistory'
 import { getModuleLorebooks, getModuleRegexScripts, getModules } from '../process/modules'
-import type { ConversationWindowQuery, PersistentRevisionReader } from '../storage/persistentDataStore'
+import type { ConversationMutation, ConversationWindowQuery, PersistentRevisionReader } from '../storage/persistentDataStore'
 import type { NativeGenerationPatchScope } from '../storage/nativeGeneration'
 import { captureNativeOutputRow, withNativeOutputVariables } from '../process/generationRequestPhase'
 import { findActiveHistoryWindow } from '../process/historyWindowIndex'
@@ -174,17 +174,13 @@ async function parseAtTarget(
         const revision = await getPersistentDataRuntime().commitPreparedUnitIntent('plugin-parse-risu-chat', async (reader) => {
             assertPersistentMutationAllowed(epoch)
             assertWritable()
-            const metadata = await reader.readConversationMetadata(characterId, conversationId)
+            // Only a native output patch compares the stored values.
+            const metadata = await reader.readConversationSelection(characterId, conversationId, [],
+                scope ? [...variables.keys()].map(key => '$' + key) : [])
             if (!metadata) throw new PluginParserTargetChangedError()
             assertWritable()
-            const scriptstate = { ...metadata.value.conversation.scriptstate }
-            let changed = false
-            for (const [key, value] of variables) {
-                if (scriptstate['$' + key] !== value) changed = true
-                scriptstate['$' + key] = value
-            }
-            if (scope && !changed) return null
-            const conversations = []
+            if (scope && [...variables].every(([key, value]) => metadata.scriptstate['$' + key] === value)) return null
+            const conversations: Extract<ConversationMutation, { type: 'replace-range' }>[] = []
             for (const [index, { expected, data }] of messages) {
                 let storedIndex = injectSlot && 'storedIndex' in injectSlot ? injectSlot.storedIndex : index
                 if (authority && reader.revision !== authority.storeRevision) {
@@ -203,11 +199,14 @@ async function parseAtTarget(
                 conversations.push({ type: 'replace-range' as const, characterId, conversationId,
                     start: storedIndex, deleteCount: 1, messages: [{ ...message, data }] })
             }
-            return {
-                unitMutations: variables.size ? [{ type: 'set' as const,
-                    key: JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']), value: scriptstate }] : [],
-                conversations,
+            if (variables.size) {
+                if (!conversations.length) conversations.push({ type: 'replace-range', characterId, conversationId, start: 0, deleteCount: 0, messages: [] })
+                const set = [...variables].map(([key, value]): [string, unknown] => ['$' + key, value])
+                conversations.at(-1)!.patch = metadata.scriptstatePresent && !metadata.scriptstateIsMap
+                    ? { set: [['scriptstate', Object.fromEntries(set)]], delete: [] }
+                    : { set: [], delete: [], scriptstate: { set, delete: [] } }
             }
+            return { unitMutations: [], conversations }
         }, undefined, scope ? {
             nativeGenerationPatch: { ...scope, assertCurrent: assertWritable, mergePendingMessage: (_before, _after, current) => current },
             committed() {},
