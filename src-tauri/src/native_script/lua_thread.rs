@@ -1,7 +1,7 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
+pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, MAX_PENDING, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
@@ -14,9 +14,6 @@ use risunest_ir::{Budget, Value};
 use risunest_native_lua_experimental::{Cancellation, Limits};
 use std::{cell::RefCell, collections::VecDeque, ops::ControlFlow, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{mpsc, Arc, Mutex}, thread::{self, JoinHandle}};
-
-#[path = "lua_display.rs"]
-pub(crate) mod display;
 
 /// The Lua thread's stack. A Lua call nests C frames up to `LUAI_MAXCCALLS`, which the default 2 MiB of a spawned thread
 /// does not cover on every target.
@@ -83,7 +80,6 @@ struct Turn {
     index: usize,
     listeners: Listeners,
     overlay: Option<OwnedOverlay>,
-    display: Option<display::DisplayTurn>,
 }
 
 impl Turn {
@@ -208,13 +204,11 @@ impl LuaThread {
     }
 
     /// Queues a request; the receiver gets its one response. Returns the job when the host has stopped.
-    pub(crate) fn submit(&self, job: LuaJob) -> Result<mpsc::Receiver<LuaResponse>, Box<LuaJob>> { self.queue(job, None) }
-
-    fn queue(&self, job: LuaJob, display: Option<display::DisplayTurn>) -> Result<mpsc::Receiver<LuaResponse>, Box<LuaJob>> {
+    pub(crate) fn submit(&self, job: LuaJob) -> Result<mpsc::Receiver<LuaResponse>, Box<LuaJob>> {
         let mut queue = self.shared.lock().unwrap();
         if queue.shutdown.is_cancelled() { return Err(Box::new(job)); }
         let (reply, response) = mpsc::channel();
-        let turn = Box::new(Turn { job, index: 0, listeners: Listeners::default(), overlay: None, display });
+        let turn = Box::new(Turn { job, index: 0, listeners: Listeners::default(), overlay: None });
         queue.pending.push_back((turn.key(), Envelope { turn, reply }));
         queue.dispatch(&self.shared);
         Ok(response)
@@ -272,7 +266,6 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
             Err(reason) => return ControlFlow::Break(Err(LuaFailure::plain(reason))),
         }
     };
-    if turn.display.is_some() { return display::listener(host, turn); }
     if turn.job.triggers.len() > 1 {
         if let HostRequest::Lua { trigger: LuaTrigger::Edit { index }, mode, .. } = &turn.job.request {
             if let Some(mode) = EditMode::from_mode(*mode) {
@@ -538,7 +531,7 @@ mod tests {
     }
 
     fn waiting(thread: &LuaThread, mut job: LuaJob) -> (NestedCall, mpsc::Receiver<LuaResponse>) {
-        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
         job.calls = Some(calls);
         let response = thread.submit(job).ok().unwrap();
         let call = nested.recv_timeout(Duration::from_secs(10)).expect("the engine did not reach its owner");
@@ -564,7 +557,7 @@ mod tests {
         view.effects.push(Effect::ChatVariable { name: text("seed"), value: Value::Text(text("one")) });
         job.interactions = true;
         job.output_waits = true;
-        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
         job.calls = Some(calls);
         let response = thread.submit(job).ok().unwrap();
         for expected in [&["seed", "first"][..], &["answer"][..]] {
@@ -596,7 +589,7 @@ mod tests {
         let HostRequest::Lua { trigger: LuaTrigger::Effect { call, .. }, .. } = &mut job.request else { unreachable!() };
         call.low_level = true;
         job.interactions = true;
-        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
         job.calls = Some(calls);
         let (entered, _running) = tokio::sync::oneshot::channel();
         let (release, held) = mpsc::channel();

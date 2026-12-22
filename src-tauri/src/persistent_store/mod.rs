@@ -23,7 +23,6 @@ pub(crate) mod held_binary;
 mod message_pages;
 #[cfg(test)]
 mod message_pages_copied_database_tests;
-pub(crate) mod named_fields;
 #[cfg(test)]
 pub(crate) mod hash_work;
 pub(crate) mod content_change_index;
@@ -2208,9 +2207,6 @@ impl PersistentStore {
         let generation = active_generation(&self.connection).ok()?;
         Some(root_store::read_header(&self.connection, &generation).ok()??.byte_size)
     }
-
-    /// Names this opening of the store. A store opened again can hold another library at the same revision.
-    pub(crate) fn instance(&self) -> &str { &self.gc_instance }
 
     pub(crate) fn read_root(&self, lease: Option<&str>) -> StoreResult<Versioned<Value>> {
         let (connection, target) = self.read_view(lease)?;

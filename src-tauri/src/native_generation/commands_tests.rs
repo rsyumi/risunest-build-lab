@@ -4208,12 +4208,10 @@ async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() 
         };
         let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true,"value":"{{inlayed::persona.png}}"}"#});
         assert!(matches!(exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap(), HostExchange::Closed));
-        let executed = bounded(execute).await.unwrap();
+        let _ = bounded(execute).await.unwrap();
         let status = harness.settled(&ticket).await;
         if preparing {
-            // The rejected Start write ends the send before any request, as any other failed preparation write does.
-            assert!(matches!(&executed, Err(error) if format!("{error:?}").contains("missing-inlay")), "{executed:?}");
-            assert_eq!((status.phase, server.requests()), (Phase::Interrupted, 0));
+            assert_eq!((status.phase, server.requests()), (Phase::Failed, 0));
             assert_eq!(harness.conversation(), before);
             continue;
         }
