@@ -703,8 +703,6 @@ export function failureReason(code: string, direction: 'import' | 'export' = 'im
             return copy.reasonAssetMissing
         case 'sync-unavailable':
             return language.risuNest.backup.syncUnavailable
-        case 'sync-paused':
-            return language.risuNest.backup.syncPaused
         default:
             return copy.reasonUnknown
     }

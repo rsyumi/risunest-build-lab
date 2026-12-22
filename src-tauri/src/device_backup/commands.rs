@@ -14,9 +14,15 @@ fn release_native_restore_pins(
     }
     // The running restore job keeps its journal through the missing-body transfer
     // and seals and releases it itself.
-    let open_error = |failure| storage_error(failure, "Native portable recovery could not open durable asset pins");
-    if durable_cas_job_held(root, &session.job_id).map_err(open_error)? {
-        return Ok(());
+    match durable_cas_job_held(root, &session.job_id) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(_) => {
+            return Err(error(
+                "device-storage-failed",
+                "Native portable recovery could not open durable asset pins",
+            ))
+        }
     }
     match DurableCasJob::open(root, &session.job_id) {
         Ok(mut pins) => {
@@ -27,10 +33,18 @@ fn release_native_restore_pins(
             } else {
                 CasReleaseOutcome::Aborted
             };
-            pins.release(outcome).map_err(|failure| storage_error(failure, "Native portable recovery could not release durable asset pins"))
+            pins.release(outcome).map_err(|_| {
+                error(
+                    "device-storage-failed",
+                    "Native portable recovery could not release durable asset pins",
+                )
+            })
         }
         Err(failure) if failure.kind() == ErrorKind::NotFound => Ok(()),
-        Err(failure) => Err(open_error(failure)),
+        Err(_) => Err(error(
+            "device-storage-failed",
+            "Native portable recovery could not open durable asset pins",
+        )),
     }
 }
 
@@ -131,9 +145,17 @@ pub(crate) fn native_device_backup_bootstrap(
             sweep_settled_cas_jobs(&app);
             return state.bootstrap_for_entry();
         }
-        if session.resumes_library() {
+        if matches!(
+            session.phase.as_str(),
+            "prepared" | "applying-device" | "committing-library"
+        ) {
             let mut store = crate::persistent_store::PersistentStore::open(state.repository_root())
-                .map_err(|failure| storage_error(failure, "Native portable recovery could not open persistent storage"))?;
+                .map_err(|_| {
+                    error(
+                        "device-storage-failed",
+                        "Native portable recovery could not open persistent storage",
+                    )
+                })?;
             resume_journaled_native_restore(&state, &session.session_id, &mut store)?;
             let decision = state.bootstrap_for_entry()?;
             decision.session.as_ref().ok_or_else(|| {

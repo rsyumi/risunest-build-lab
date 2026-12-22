@@ -226,29 +226,6 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     assert_eq!(server.requests(), 0);
 }
 
-#[tokio::test]
-async fn auxiliary_retries_end_with_the_page_that_asked() {
-    // A reply in an excluded script is asked again without a limit. The second attempt gets no reply.
-    let server = serve("200 OK", &reply(json!("Latin")), true).await;
-    server.release_through(1);
-    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","banCharacterset":["Latin"]}), None);
-    let request = serde_json::from_value(json!({
-        "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
-        "options":{"banCharacterset":["Latin"]},
-        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
-        "messages":[{"role":"user","content":"Suggest a reply."}], "host":page_host(false)
-    })).unwrap();
-    let (answer, ()) = bounded(async {
-        tokio::join!(commands::auxiliary(harness.handle(), request), async {
-            server.requested(2).await;
-            harness.state().reset_renderer_session().unwrap();
-        })
-    }).await;
-    assert_eq!(json!(answer.unwrap()), json!({"type":"fail","result":"Aborted"}));
-    server.closed_by_client(1).await;
-    assert_eq!(server.requests(), 2);
-}
-
 fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-text.json")).unwrap()
 }
@@ -1944,6 +1921,10 @@ async fn assert_inline_images(streamed: bool, outcome: Phase) {
         let text = if key == "rain" { first } else { primary };
         assert_eq!(held["message"][before.len()]["data"], format!("{text}{}", if streamed { last } else { "" }), "{key}");
         if streamed {
+            // The page shows a placeholder while the saved reply keeps the tag.
+            let update = commands::stream(harness.handle(), ticket.clone(), None, Some(0), None).await.unwrap();
+            let done = if key == "rain" { "First [Generating...]." } else { primary };
+            assert_eq!(serde_json::to_value(&update).unwrap()["append"], format!("{done} Last [Generating...]."), "{key}");
             assert_eq!(held["scriptstate"]["$seen"], format!("{first}{last}"), "image requested before terminal onOutput");
         } else {
             assert_eq!(held["scriptstate"]["$ownedPrefix"], "kept");

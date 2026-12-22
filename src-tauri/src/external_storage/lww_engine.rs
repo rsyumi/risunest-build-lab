@@ -64,11 +64,6 @@ fn page_break(used: usize, length: usize, budget: usize, empty: bool) -> bool {
 fn change_length(change: &Change) -> Result<usize> {
     Ok(serde_json::to_vec(change).map_err(|_| segment::corrupt())?.len() + 1)
 }
-pub(super) fn requires_control_catalog(key: &risunest_sync_wire::unit::UnitKey, value: &UnitValue) -> bool {
-    matches!(value, UnitValue::Object { descriptor, .. }
-        if crate::persistent_store::external_capture::is_large_unit(key)
-            && crate::persistent_store::value_parts::dependencies_are_controls(key, descriptor))
-}
 /// Splits changes in order into pages within the page budget. There is
 /// always at least one page, so a group without changes still carries its
 /// progress.
@@ -290,8 +285,6 @@ impl StagedControls {
                 digest.update(&buffer[..count]); length += count as u64;
             }
             if hex::encode(digest.finalize()) != hash { return Err(segment::corrupt()); }
-            #[cfg(test)]
-            cycle_keys::observe(|work| work.control_read_bytes += length);
             length
         } else {
             let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| segment::corrupt())?;
@@ -299,8 +292,6 @@ impl StagedControls {
             bytes.len() as u64
         };
         file.sync_all().map_err(transient)?;
-        #[cfg(test)]
-        cycle_keys::observe(|work| work.frozen_control_bytes += byte_length);
         Ok(FrozenControl { content_hash: hash.into(), byte_length, source })
     }
     fn keep(&mut self) {
@@ -324,17 +315,7 @@ enum Settlement {
     Conflict,
 }
 pub(crate) fn store_error(error: crate::persistent_store::StoreError) -> ProviderError {
-    match error {
-        crate::persistent_store::StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull),
-        _ => segment::corrupt(),
-    }.caused(&error)
-}
-// A pause leaves the binding authority intact. Check it between transfers, never while committing a receipt.
-pub(super) fn check_sync_active(store: &PersistentStore) -> Result<()> {
-    if store.external_selection().map_err(store_error)?.paused {
-        return Err(ProviderError::new(ErrorKind::Cancelled));
-    }
-    Ok(())
+    segment::corrupt().caused(&error)
 }
 fn transient(error: impl std::fmt::Display) -> ProviderError {
     ProviderError::new(ErrorKind::Transient).caused(&error)
@@ -632,8 +613,6 @@ pub(crate) mod cycle_keys {
         pub failed_operations: usize,
         pub pending_operations: usize,
         pub buffered_control_bytes: usize,
-        pub control_read_bytes: u64,
-        pub frozen_control_bytes: u64,
     }
     impl CycleKeys {
         pub(crate) fn complete(&self) -> bool {
@@ -900,7 +879,6 @@ impl ExternalLwwEngine {
         let writer = store.lww_clock_state().map_err(store_error)?.writer_id;
         loop {
             cancel.check()?;
-            check_sync_active(store)?;
             let upper = self
                 .admitted_upper()?
                 .checked_add(300_000)
@@ -1307,7 +1285,6 @@ impl ExternalLwwEngine {
                 }
             }
             if publication.data_catalogs.is_empty() && !publication.controls.is_empty() {
-                check_sync_active(store)?;
                 let mut journal=super::journal::TransferJournal::open(
                     &root.join("external-storage").join("lww-publications").join(&job.job_id).join("data"),job.clone(),
                 ).map_err(transient)?;
@@ -1370,7 +1347,6 @@ impl ExternalLwwEngine {
                         content_hash: asset.content_hash.clone(), byte_length: asset.byte_length, source,
                     });
                 }
-                check_sync_active(store)?;
                 let completed = super::packaging::package_and_upload_asset_catalog(
                     sources, &root,
                     &self.connection_root.join("external-storage").join("package-cache").join(&self.connection_id),
@@ -1389,7 +1365,6 @@ impl ExternalLwwEngine {
         use futures::{stream::FuturesUnordered, StreamExt};
         let mut next_body = 0;
         while next_body < publication.bodies.len() {
-            check_sync_active(store)?;
             let limit = self.provider.transfer_concurrency().max(1);
             let end = (next_body + limit).min(publication.bodies.len());
             let mut ready = Vec::new();
@@ -1448,7 +1423,6 @@ impl ExternalLwwEngine {
                 ready.push((index, intent, source, resume));
             }
             let mut active = FuturesUnordered::new();
-            check_sync_active(store)?;
             for (index, intent, source, resume) in ready {
                 active.push(async move {
                     let outcome = self.provider.create_object(&self.repository, &intent, &source,
@@ -1524,7 +1498,6 @@ impl ExternalLwwEngine {
         };
         if !publication.complete {
             Self::check_publication_authority(store, &publication)?;
-            check_sync_active(store)?;
             if let Some((owner, context)) = protection {
                 owner.renew_if_due(context, cancel).await?;
                 if let Some(reason) = owner.recheck(context, cancel).await? {
@@ -1541,7 +1514,6 @@ impl ExternalLwwEngine {
                     .external_lww_persist(&publication, &sealed)
                     .map_err(store_error)?;
             }
-            check_sync_active(store)?;
             publication.dispatched = true;
             store
                 .external_lww_persist(&publication, &sealed)
@@ -1577,9 +1549,17 @@ impl ExternalLwwEngine {
         store
             .external_lww_verify_versions(&self.target_scope(), &publication.writer, publication.seq.0, &payload.changes)
             .map_err(store_error)?;
-        self.admit_objects(store, &payload, &publication.object_id, true, cancel).await?;
+        self.admit_objects(store, &payload, &publication.object_id, cancel).await?;
         if let Some(rooted_at_ms)=self.trusted_control_time() {
             self.authorize_dependencies(store,&payload,rooted_at_ms)?;
+        }
+        for hash in payload
+            .message_pages
+            .keys()
+        {
+            store
+                .external_lww_witness_object(&self.target_scope(), hash)
+                .map_err(store_error)?;
         }
         store
             .external_lww_finish_publication(&publication, &sealed, &references)
@@ -1798,12 +1778,11 @@ impl ExternalLwwEngine {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let corrected = DecimalU64(self.admitted_upper()?);
         store
             .lww_record_unpublished_proof(&header, &proof, &acks)
             .map_err(store_error)?;
         store
-            .lww_retry_unpublished(&header, &proof, corrected)
+            .lww_retry_unpublished(&header, &proof, DecimalU64(self.admitted_upper()?))
             .map_err(super::clock::repair_failure)?;
         Ok(())
     }
@@ -1996,9 +1975,9 @@ impl ExternalLwwEngine {
     ) -> Result<Vec<String>> {
         let mut fresh = Vec::new();
         let mut hashes = BTreeSet::new();
-        // Put even a single changed part in a catalog so a later edit can
-        // reference it without reading its bytes again.
-        let raw_controls = requires_control_catalog(key, value);
+        // The parts of a structured plugin value travel as raw bytes in a
+        // control catalog, whatever their size.
+        let parts = crate::persistent_store::external_capture::plugin_value_parts(key, value);
         if let UnitValue::Object { descriptor, .. } = value {
             hashes.insert(descriptor.object_hash.clone());
             hashes.extend(descriptor.dependencies.iter().cloned());
@@ -2013,8 +1992,6 @@ impl ExternalLwwEngine {
                             .ok_or(risunest_sync_wire::WireError("object-missing"))?;
                         #[cfg(test)]
                         segment::observe_hash_input("publish-reference-tree.page", bytes.len());
-                        #[cfg(test)]
-                        cycle_keys::observe(|work| work.control_read_bytes += bytes.len() as u64);
                         Ok(bytes)
                     },
                     |hash, _| {
@@ -2045,7 +2022,7 @@ impl ExternalLwwEngine {
                 continue;
             }
             fresh.push(hash.clone());
-            if raw_controls || store.external_lww_object_is_control(&hash).map_err(store_error)? {
+            if store.external_lww_object_is_control(&hash).map_err(store_error)? {
                 if let Some(now)=self.trusted_control_time() {
                     if let Some(proof)=store.external_lww_reusable_control_catalog(&self.target_scope(),&hash,now).map_err(store_error)? {
                         if let Some(previous)=payload.data_catalogs.iter().find(|root|root.header.object_id==proof.catalog.header.object_id) {
@@ -2055,7 +2032,7 @@ impl ExternalLwwEngine {
                         continue;
                     }
                 }
-                if raw_controls
+                if parts.contains(&hash)
                     || store.lww_native_object(&hash).map_err(store_error)?.is_some_and(|body| body.len() as usize > 8 * 1024 * 1024)
                 {
                     // An empty entry asks the accepted publication to freeze the native body directly.
@@ -2063,8 +2040,6 @@ impl ExternalLwwEngine {
                     continue;
                 }
                 let bytes = store.lww_object_body(&hash).map_err(store_error)?.ok_or_else(segment::corrupt)?;
-                #[cfg(test)]
-                cycle_keys::observe(|work| work.control_read_bytes += bytes.len() as u64);
                 let encoded=URL_SAFE_NO_PAD.encode(&bytes);
                 if bytes.len()>segment::SMALL_BODY_BYTES { controls.insert(hash,encoded); }
                 else { payload.message_pages.insert(hash,encoded); }
@@ -2157,24 +2132,24 @@ impl ExternalLwwEngine {
         store: &mut PersistentStore,
         payload: &Segment,
         physical_segment: &str,
-        published_here: bool,
         cancel: &Cancellation,
     ) -> Result<()> {
         for (hash, encoded) in &payload.message_pages {
-            if !published_here {
-                let bytes = URL_SAFE_NO_PAD
-                    .decode(encoded)
-                    .map_err(|_| segment::corrupt())?;
-                store.lww_put_object(hash, &bytes).map_err(store_error)?;
-            }
+            let bytes = URL_SAFE_NO_PAD
+                .decode(encoded)
+                .map_err(|_| segment::corrupt())?;
+            store.lww_put_object(hash, &bytes).map_err(store_error)?;
             store
                 .external_lww_witness_object(&self.target_scope(), hash)
                 .map_err(store_error)?;
         }
-        super::snapshot_restore::admit_data_catalogs(
-            &payload.data_catalogs,(!published_here).then_some(payload.changes.as_slice()),store,&self.target_scope(),&self.root_key,
+        let hashes=super::snapshot_restore::admit_data_catalogs(
+            &payload.data_catalogs,store,&self.target_scope(),&self.root_key,
             Some(&super::runtime::connection_directory(&self.connection_root,&self.connection_id).join("package-cache")),self.provider.as_ref(),&self.repository,cancel,
         ).await?;
+        for hash in hashes {
+            store.external_lww_witness_object(&self.target_scope(),&hash).map_err(store_error)?;
+        }
         super::snapshot_restore::admit_asset_catalogs(
             &payload.asset_catalogs, store, &self.target_scope(), &self.library, physical_segment, &self.connection_id,
             &self.connection_root, &self.root_key, self.provider.as_ref(), &self.repository, cancel,
@@ -2323,14 +2298,12 @@ impl ExternalLwwEngine {
         let progress=store.lww_receive_progress(authority).map_err(store_error)?;
         let current=progress.into_iter().filter(|p|p.kind=="external").filter_map(|p|p.writer_id.map(|w|(w,p.cursor))).collect::<BTreeMap<_,_>>();
         let mut covered=BTreeMap::new();
-        check_sync_active(store)?;
         for snapshot in self.checkpoint_summaries(checkpoints, cancel).await? {
             for (writer,prefix) in snapshot.covered_prefixes {
                 let value=covered.entry(writer).or_insert(DecimalU64(0));
                 *value=(*value).max(prefix);
             }
         }
-        check_sync_active(store)?;
         let groups = segment_groups(self.listing(cancel).await?)?;
         store
             .external_lww_observe_listing(&target, &groups.keys().cloned().collect(), &covered)
@@ -2350,7 +2323,6 @@ impl ExternalLwwEngine {
             }
             offered.clear();
         }
-        check_sync_active(store)?;
         self.receive_published(store, authority, &current, &mut offered, cancel).await?;
         store.external_lww_retain_receives(&target, &offered.iter().cloned().collect()).map_err(store_error)?;
         Ok(ReceiveBatch { pages: offered, more: false })
@@ -2389,7 +2361,6 @@ impl ExternalLwwEngine {
             if seq != prefix.checked_add(1).ok_or_else(segment::corrupt)? {
                 continue;
             }
-            check_sync_active(store)?;
             let bytes = read_bytes(self.provider.as_ref(), &self.repository, &receipt.locator, cancel).await?;
             if segment::digest(&bytes) != hash {
                 return Err(segment::corrupt());
@@ -2405,7 +2376,7 @@ impl ExternalLwwEngine {
             store
                 .external_lww_verify_versions(&target, &writer, seq, &payload.changes)
                 .map_err(store_error)?;
-            self.admit_objects(store, &payload, &segment_object_id(&writer, seq, &hash)?, false, cancel).await?;
+            self.admit_objects(store, &payload, &segment_object_id(&writer, seq, &hash)?, cancel).await?;
             let references = segment_references(bytes.len() as u64, &payload)?;
             drop(bytes);
             store

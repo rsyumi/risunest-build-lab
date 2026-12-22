@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { get, writable } from 'svelte/store'
 import type { Chat } from './storage/database.svelte'
 import type { PreparedUnitIntent } from './storage/saveCoordinator'
-import type { ScopedRevisionReader } from './storage/storeSelectors'
+import type { PersistentRevisionReader } from './storage/persistentDataStore'
 import type { ConversationBindingPatch } from './storage/conversationBinding'
 import { cloneConversationMetadata, createMetadataOnlySelectedConversation } from './storage/selectedConversationLifecycle'
 import { ActiveConversationSession } from './storage/activeConversationSession'
@@ -48,12 +48,12 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
         captureSelectedConversationAuthority: () => state.selection && !state.session ? { sessionToken: 1 } : null,
         commitPreparedUnitIntent: async (
             _reason: string,
-            prepare: (reader: Pick<ScopedRevisionReader, 'readConversationSelection'>) => Promise<PreparedUnitIntent | null>,
+            prepare: (reader: Pick<PersistentRevisionReader, 'readConversationMetadata'>) => Promise<PreparedUnitIntent | null>,
         ) => {
             state.intent = await prepare({
-                readConversationSelection: async () => ({
-                    revision: 1, totalMessages: 12, fields: {}, scriptstate: {},
-                    scriptstatePresent: !!selectedChat().scriptstate, scriptstateIsMap: !!selectedChat().scriptstate,
+                readConversationMetadata: async (characterId, conversationId) => ({
+                    revision: 1,
+                    value: { characterId, conversationId, conversation: cloneConversationMetadata(selectedChat()), totalMessages: 12 },
                 }),
             })
             return state.intent ? 2 : null
@@ -343,12 +343,11 @@ it('writes onboarding answers without promoting a windowed chat and refreshes it
         const result = await finishOnboarding(captureOnboardingTarget()!, new Map([['route', 'a'], ['tags', '["x","y"]']]))
         expect(selectedChat(), 'onboarding keeps the selected window').toBe(shell)
         expect(result).toBe('applied')
-        // Only the answered variables are written, so the others keep their stored values.
-        expect(state.intent).toEqual({ unitMutations: [], conversations: [{
-            type: 'replace-range', characterId: 'character', conversationId: 'chat', start: 0, deleteCount: 0, messages: [],
-            patch: { set: [['onboardingDone', true]], delete: [],
-                scriptstate: { set: [['$route', 'a'], ['$tags', '["x","y"]']], delete: [] } },
-        }] })
+        expect(state.intent?.unitMutations).toEqual(expect.arrayContaining([
+            { type: 'set', key: '["conversation","character","chat","scriptstate"]',
+                value: { $route: 'a', $tags: '["x","y"]', $count: 2, $visible: false } },
+            { type: 'set', key: '["conversation","character","chat","onboardingDone"]', value: true },
+        ]))
         await vi.waitFor(() => expect(get(ReloadChatPointer)).toEqual({ 3: 1 }))
     } finally {
         row.dispose()

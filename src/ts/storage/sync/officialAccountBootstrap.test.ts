@@ -29,8 +29,7 @@ function makeHarness(input: {
     if (input.syncRequested) markers.set('dosync', 'sync')
     const getMarker = vi.fn((key: string) => markers.get(key) ?? null)
     const events: string[] = []
-    // Startup installs the local working set before the account bootstrap runs.
-    let installed: Database = local
+    let installed: Database | undefined
     const publication = {
         publish: vi.fn(async () => { events.push('push') }),
         dispose: vi.fn(async () => { events.push('dispose') }),
@@ -78,7 +77,7 @@ function makeHarness(input: {
         }),
         initializeWorkingSet: vi.fn(async () => { events.push('initialize') }),
         disableAccountSync: vi.fn(() => {
-            if (installed.account) installed.account.useSync = false
+            if (installed?.account) installed.account.useSync = false
             events.push('sync:off')
         }),
         onRemoteError: vi.fn((error) => { events.push(`error:${(error as Error).message}`) }),
@@ -146,6 +145,7 @@ describe('official account production bootstrap', () => {
         expect(harness.events).toEqual([
             'publisher:off',
             'asset:off',
+                        'install',
             'initialize',
         ])
     })
@@ -162,12 +162,13 @@ describe('official account production bootstrap', () => {
         expect(harness.dependencies.readRemoteDatabase).not.toHaveBeenCalled()
         expect(harness.adapter.pull).not.toHaveBeenCalled()
         expect(harness.adapter.pin).not.toHaveBeenCalled()
-        expect(harness.dependencies.installDatabase).not.toHaveBeenCalled()
+        expect(harness.dependencies.installDatabase).toHaveBeenCalledWith(harness.local)
         expect(harness.dependencies.initializeWorkingSet).toHaveBeenCalledWith(harness.local)
         expect(harness.dependencies.accountMode.isAccount).toBe(false)
         expect(harness.events).toEqual([
             'publisher:off',
             'asset:off',
+                        'install',
             'initialize',
         ])
     })
@@ -219,6 +220,7 @@ describe('official account production bootstrap', () => {
             'skip:true',
             'publisher:on',
             'asset:on',
+                        'install',
             'initialize',
         ])
     })
@@ -310,6 +312,7 @@ describe('official account production bootstrap', () => {
             'publisher:off',
             'asset:off',
             'marker:dosync',
+            'install',
             'initialize',
             'sync:off',
         ])
@@ -353,7 +356,7 @@ describe('official account production bootstrap', () => {
         expect(harness.markers.has('accountst')).toBe(false)
         expect(harness.dependencies.accountMode.isAccount).toBe(false)
         expect(harness.dependencies.onRemoteError).toHaveBeenCalledOnce()
-        expect(harness.events.slice(-2)).toEqual(['error:remote unavailable', 'initialize'])
+        expect(harness.events.slice(-2)).toEqual(['install', 'initialize'])
     })
 
     it('keeps an existing marker but disables current-session account routes after pull failure', async () => {
@@ -371,6 +374,7 @@ describe('official account production bootstrap', () => {
             'publisher:off',
             'asset:off',
             'error:account offline',
+                        'install',
             'initialize',
         ])
     })

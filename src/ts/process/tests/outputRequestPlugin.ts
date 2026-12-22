@@ -5,7 +5,6 @@ import type { ConversationPatchRequest, ConversationPatchResult } from '../../pl
 import type { PluginIframeSnapshot } from '../../plugins/pluginDatabaseAccess'
 import type { GenerationEndEvent } from '../../plugins/generationEndEvents'
 import { attachPluginReadProvenance } from '../../plugins/pluginReadBaselines'
-import { createPluginSnapshotPartDecoder } from '../../plugins/pluginSnapshotStream'
 import type { Chat, Database, Message } from '../../storage/database.svelte'
 import type { IndexedDbPersistentDataStore } from '../../storage/indexedDbPersistentDataStore'
 import type { PersistentDataRuntime } from '../../storage/persistentDataRuntime'
@@ -67,18 +66,12 @@ export async function runNestedRequest(tools: MCPTool[] | 'discover' = []) {
 export async function readPluginChat(api: OutputRequestPlugin) {
     const snapshot = await api.getChatFromIndex(0, 0)
     const reader = snapshot.value.getReader()
-    const parts = createPluginSnapshotPartDecoder()
     let chat: Chat
     try {
         for (;;) {
             const { done, value } = await reader.read()
-            if (done) {
-                if (parts.open) throw new Error('Incomplete plugin snapshot value')
-                return chat!
-            }
-            for (const frame of value.type === 'batch' ? value.chunks : [value]) {
-                const chunk = parts.accept(frame)
-                if (!chunk) continue
+            if (done) return chat!
+            for (const chunk of value.type === 'batch' ? value.chunks : [value]) {
                 if (chunk.type === 'conversationStart') chat = { ...chunk.value as Chat, message: [] }
                 if (chunk.type === 'message') chat!.message.push(chunk.value as Message)
                 if (chunk.type === 'provenance') attachPluginReadProvenance({ characters: [{ chats: [chat!] }] }, chunk.entries)

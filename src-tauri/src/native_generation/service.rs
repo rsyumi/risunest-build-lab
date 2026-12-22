@@ -72,19 +72,14 @@ impl PreparationDiagnostic {
 
 // Known diagnostics remain in the awaiting owner even if the whole blocking task panics.
 // A diagnostic first discovered inside is handed back independently of the store acknowledgement.
-async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore>, known: Option<PreparationError>,
+async fn preparing_segment<T: Send + 'static>(access: &Arc<dyn owner::OwnerStore>, receive: &Arc<owner::ReceiveWait>, known: Option<PreparationError>,
     work: impl FnOnce(&mut PersistentStore, &mut PreparationDiagnostic) -> StoreResult<T> + Send + 'static)
     -> PreparationServiceResult<T> {
-    let access = access.clone();
+    let (access, receive) = (access.clone(), receive.clone());
     let already_known = known.is_some();
     let handle = tokio::task::spawn_blocking(move || {
         let mut diagnostic = PreparationDiagnostic { known: already_known, discovered: None };
-        let mut work = Some(work);
-        let mut output = None;
-        let access_result = access.segment(&mut |store| {
-            if let Some(work) = work.take() { output = Some(work(store, &mut diagnostic)); }
-        });
-        let result = access_result.and_then(|()| output.unwrap_or_else(|| Err(StoreError::Validation { message: "native-generation:segment-skipped".into() })));
+        let result = receive.run(&*access, |store, _| work(store, &mut diagnostic));
         (result, diagnostic.discovered)
     });
     let (result, discovered) = match handle.await {
@@ -320,55 +315,30 @@ pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Resul
 // RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
 // Recheck the active transports on reopen. After preparation the owner uses the captured schema.
 fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTarget<'_>]) -> bool {
+    use super::inputs::truth;
     use risunest_cbs_experimental::cbs::parser::has_cbs_syntax;
+    use risunest_ir::{Budget, Text};
+
+    let preset = &snapshot.preset;
+    if !truth(&preset["jsonSchemaEnabled"]) { return false; }
     let dynamic = |text: &str| has_cbs_syntax(&text.encode_utf16().collect::<Vec<_>>());
-    let Some(sources) = SchemaSources::select(&snapshot.preset, dynamic) else { return false };
-    sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
-}
-
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
-}
-
-/// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool, claude: bool }
-
-impl SchemaSources {
-    /// The sources whose text `matches`, or none when no request can render one.
-    fn select(preset: &Value, matches: impl Fn(&str) -> bool) -> Option<Self> {
-        use super::inputs::truth;
-        use risunest_ir::{Budget, Text};
-        if !truth(&preset["jsonSchemaEnabled"]) { return None; }
-        let extract = preset["extractJson"].as_str().is_some_and(&matches);
-        let schema = preset["jsonSchema"].as_str().filter(|text| matches(text));
-        let interface = schema.is_some_and(|text| {
-            let Ok(budget) = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()) else { return true };
-            let Ok(input) = Text::from_str(text, &budget) else { return true };
-            risunest_prompt::templates::json_schema::is_interface(&input)
-        });
+    let extract = preset["extractJson"].as_str().is_some_and(dynamic);
+    let schema = preset["jsonSchema"].as_str().filter(|text| dynamic(text));
+    let interface = schema.is_some_and(|text| {
+        let Ok(budget) = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()) else { return true };
+        let Ok(input) = Text::from_str(text, &budget) else { return true };
+        risunest_prompt::templates::json_schema::is_interface(&input)
+    });
+    let mut records = None;
+    targets.iter().any(|target| match target.profile.transport(&snapshot.root) {
+        Profile::Gemini => extract || interface,
+        Profile::OpenAiCompatible => extract || interface && !matches!(target.capture_provider(snapshot, &mut records),
+            Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
         // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
-        let claude = truth(&preset["extractJson"]) && schema.is_some();
-        (extract || interface || claude).then_some(Self { extract, interface, claude })
-    }
-
-    fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
-        let mut records = None;
-        targets.iter().any(|target| match target.profile.transport(&snapshot.root) {
-            Profile::Gemini => self.extract || self.interface,
-            Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
-                Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
-            _ => false,
-        })
-    }
+        Profile::Anthropic => !target.streaming && !target.batch && truth(&preset["extractJson"]) && schema.is_some(),
+        _ => false,
+    }) || (extract || interface || truth(&preset["extractJson"]) && schema.is_some())
+        && super::memory::hypa_v3_summary_needs_history(snapshot, db)
 }
 
 // A live response may see newly enabled scripts. Recheck only those consumers, independently
@@ -999,7 +969,10 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
 
 async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, access: Arc<dyn owner::OwnerStore>,
     embedding: Option<Arc<super::host_port::HostPort>>, plugins: Option<Arc<super::host_port::HostPort>>) -> PreparationServiceResult<ReadyPreparation> {
-    let captured = preparing_segment(&access, None, move |store, diagnostic| {
+    // Later segments carry paid summaries and script effects, so each waits for a receive to end.
+    let stops = std::iter::once(session.lifecycle.preparing_cancel()).chain(session.lifecycle.preparing_user_stop()).collect();
+    let receive = owner::ReceiveWait::new(stops, owner::RECEIVE_WAIT);
+    let captured = preparing_segment(&access, &receive, None, move |store, diagnostic| {
         store.waiting_for_admission(|store| {
             let preparing = joined_preparing_control(store, &session)?;
             if preparing.is_some_and(|preparing| preparing.hard_cancel) {
@@ -1045,7 +1018,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         Ok(resources) => resources,
         Err(error) => {
             let error = owner_error(&super::preparation_owner::OwnerError::Http(error));
-            return preparing_segment(&access, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
+            return preparing_segment(&access, &receive, Some(error.clone()), move |store, diagnostic| finish_initial_failure(store, session, error, diagnostic)).await;
         }
     };
     // A document change loses the page's dialog; the send then ends as when the page gives up its authority.
@@ -1054,7 +1027,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (value, retention) = super::preparation_owner::prepare(snapshot, resources).await.into_parts();
     let payload = PreparationPayload { value, retention };
     let diagnostic = completion_diagnostic(&payload.value);
-    let completed = preparing_segment(&access, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
+    let completed = preparing_segment(&access, &receive, diagnostic, move |store, diagnostic| store.waiting_for_admission(|store| finish_completion(store, session, payload, diagnostic))).await?;
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
@@ -1062,7 +1035,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
             // and reuse the preparation cache when either stage also runs a similarity search.
             let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
             let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
-            let mut result = preparing_segment(&access, completion_diagnostic(&payload.value), move |store, _|
+            let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
             if output_search {
                 if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }

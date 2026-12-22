@@ -180,6 +180,14 @@ describe('runNativeInput', () => {
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'declined', name: 'generation-guard' })
         expect(native.invoke).not.toHaveBeenCalled()
     })
+
+    it('keeps the input and says why while a receive without its connection holds the library', async () => {
+        const { runtime } = await inputRuntime()
+        vi.spyOn(runtime, 'receiveInterrupted').mockResolvedValue(true)
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
+            message: language.risuNest.nativeGeneration.receiveInterrupted })
+        expect(native.invoke).not.toHaveBeenCalled()
+    })
 })
 
 describe('runNativeInput with editinput plugin handlers', () => {
