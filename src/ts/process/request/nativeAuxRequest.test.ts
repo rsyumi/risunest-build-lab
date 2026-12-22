@@ -30,6 +30,7 @@ import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setL
 import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
 import { requestChatData } from './request'
+import { requestChatData as requestWithoutEngine } from './request.native'
 
 const input = () => ({ nativeAux: true, formated: [{ role: 'user' as const, content: 'sky' }], bias: {} })
 const success = { type: 'success', result: 'native reply', model: 'synthetic' }
@@ -84,6 +85,18 @@ afterEach(async () => {
     selectedCharID.set(-1)
     runtime.tauri = false
     vi.restoreAllMocks()
+})
+
+it('fails what the native engine does not answer where the app has no other engine', async () => {
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+    const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
+    bridge(() => ({ unsupported: 'synthetic' }))
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
+    // A caller that waits for a stream would show a buffered reply as an error, so nothing is sent for it.
+    await expect(requestWithoutEngine({ ...input(), nativeAux: undefined, useStreaming: true }, 'model')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
 })
 
 it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
@@ -295,12 +308,9 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     else expect(schema.required).toEqual(text)
 })
 
-it.each([
-    ['another image input', 'data:,', ''],
-    ['a schema read through the stored extraction key', canvasPng, undefined],
-])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
-    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+it('keeps other image inputs on the TypeScript path even with a translation schema', async () => {
+    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', 'data:,')
+    await expect(requestChatData(arg, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 

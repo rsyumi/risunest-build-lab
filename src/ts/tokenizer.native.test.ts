@@ -1,0 +1,70 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const harness = vi.hoisted(() => ({ invoke: vi.fn(), db: {} as Record<string, unknown> }))
+
+vi.mock('./platform', async () => (await import('./platform.testSupport')).platformModule(() => ({ runtime: 'tauri', os: 'windows' })))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: harness.invoke }))
+vi.mock('./storage/database.svelte', () => ({ getCurrentCharacter: vi.fn(), getDatabase: () => harness.db }))
+vi.mock('./process/transformers', () => ({ tokenizeTransformers: vi.fn() }))
+vi.mock('./model/modellist', async () => {
+    const { LLMTokenizer } = await import('./model/types')
+    return { LLMTokenizer, getModelInfo: () => ({ tokenizer: LLMTokenizer.Unknown, internalID: 'synthetic' }) }
+})
+vi.mock('./plugins/plugins.svelte', () => ({ pluginV2: { providerOptions: new Map() } }))
+vi.mock('./process/files/inlays', () => ({ supportsInlayImage: () => false }))
+vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule({}))
+vi.mock('./globalApi.svelte', () => ({ globalFetch: vi.fn() }))
+vi.mock('./alert', () => ({ alertError: vi.fn(), alertNormal: vi.fn() }))
+
+import { pluginV2 } from './plugins/plugins.svelte'
+import type { character, Chat } from './storage/database.svelte'
+import { nativeTokenizeAnswer } from './tokenizer.testSupport'
+import * as engine from './tokenizer'
+import { countTogether, encodeWithTokenizer, getCharToken, getChatToken, tokenize, tokenizerList } from './tokenizer.native'
+
+type Request = Parameters<typeof nativeTokenizeAnswer>[0] & { tokenizer_id: string }
+const requests = () => harness.invoke.mock.calls.map(([, { request }]) => request as Request)
+
+beforeEach(() => {
+    harness.db = { aiModel: 'reverse_proxy', customTokenizer: 'cohere', currentPluginProvider: 'synthetic' }
+    harness.invoke.mockImplementation(async (_command: string, { request }: { request: Request }) => nativeTokenizeAnswer(request))
+})
+
+afterEach(() => {
+    pluginV2.providerOptions.clear()
+    vi.unstubAllGlobals()
+    harness.invoke.mockReset()
+})
+
+it('lists the tokenizers the web build lists', () => {
+    expect(tokenizerList).toEqual(engine.tokenizerList)
+})
+
+it('counts a character, a chat and a text with the model\'s tokenizer in one request', async () => {
+    const char = {
+        name: 'Aki', desc: '{{char}} sings', personality: 'calm', scenario: '',
+        globalLore: [{ content: '@@depth 1\n<char> hides' }, { content: 'a lake' }],
+    } as unknown as character
+    const chat = { message: [{ data: 'hello' }, { data: 'good night' }] } as unknown as Chat
+    const ours = await countTogether(harness.db as never, () => getCharToken(char), () => getChatToken(chat), () => tokenize('one text'))
+    expect(requests().map(({ tokenizer_id, texts }) => [tokenizer_id, texts])).toEqual([
+        ['cohere', ['Aki sings', 'calm', '', 'Aki hides', 'a lake', 'hello', 'good night', 'one text']],
+    ])
+    expect(ours).toEqual([await engine.getCharToken(char), await engine.getChatToken(chat), await engine.tokenize('one text')])
+})
+
+it('counts a lone surrogate as the replacement character', async () => {
+    await expect(tokenize('a\ud800b')).resolves.toBe(await tokenize('a\ufffdb'))
+})
+
+it('fails a text the native tokenizer refuses', async () => {
+    harness.invoke.mockRejectedValue({ code: 'tokenizer_regex_limit', index: 0, message: 'synthetic' })
+    await expect(encodeWithTokenizer('text', 'claude')).rejects.toThrow('The tokenizer could not read this text')
+})
+
+it('counts with the tokenizer a provider plugin brings', async () => {
+    harness.db = { aiModel: 'custom', currentPluginProvider: 'synthetic' }
+    pluginV2.providerOptions.set('synthetic', { tokenizer: 'custom', tokenizerFunc: (text: string) => [...text].map((_, index) => index) })
+    await expect(tokenize('four')).resolves.toBe(4)
+    expect(harness.invoke).not.toHaveBeenCalled()
+})
