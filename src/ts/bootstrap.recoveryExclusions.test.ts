@@ -131,7 +131,7 @@ import { createSyncExitCoordinator } from './storage/syncExitCoordinator'
 import { getExternalStorageBridge } from './storage/sync/external/bridge'
 import { beginDisplayWork, installDisplayRecovery, isDisplayRecoveryMarked } from './displayRecovery.svelte'
 import { characterURLImport, registerOpenedFileImports } from './characterCards'
-import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration } from './process/generationState'
+import { allowNativeGenerationNavigation, isGenerationReserved, noteNativeSend, reserveGeneration, setGenerationBackground } from './process/generationState'
 
 beforeEach(() => {
     vi.clearAllMocks()
@@ -634,6 +634,7 @@ describe('native generation normal exit', () => {
                 selection: { kind: 'none', selectionEpoch: '1', connectionId: null, paused: false } }),
         } as never)
         await loadData()
+        setGenerationBackground(undefined)
         const dependencies = vi.mocked(createSyncExitCoordinator).mock.calls.at(-1)![0]
         const real = await vi.importActual<typeof import('./storage/syncExitCoordinator')>('./storage/syncExitCoordinator')
         const exit = real.createSyncExitCoordinator(dependencies)
