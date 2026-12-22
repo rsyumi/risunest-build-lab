@@ -8077,7 +8077,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return text + ' on page'
             })
             settlePlugin()
-            previewPort(h, before, answer => {
+            previewPort(h, before, (answer): NativeHostCall | NativeGenerationPreviewReply => {
                 const reply = JSON.parse(answer.text)
                 if (answer.id === '1') return { kind: 'previewBody', body: 'first ' + reply.value[0].content, processEmotions: ['Happy', 'Sad'] }
                 if (answer.id === '3') return { kind: 'previewBody', body: 'next ' + reply.value[0].content }

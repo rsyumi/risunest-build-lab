@@ -4983,8 +4983,8 @@
     {
       "path": "crates/core/services/src/image/mod.rs",
       "mode": "100644",
-      "bytes": 29773,
-      "sha256": "1925d29064efa77e8ed2df8f6df3fe24e145190f8d4edc5975d33a0465f9fcd1"
+      "bytes": 29711,
+      "sha256": "f46d7c0a3f9998d93de7d69e473af706c32c0f5721e8e110e3eb8ab60e2f4653"
     },
     {
       "path": "crates/core/services/src/image/novelai.rs",
@@ -5013,8 +5013,8 @@
     {
       "path": "crates/core/services/src/image/wavespeed.rs",
       "mode": "100644",
-      "bytes": 19864,
-      "sha256": "3687c5aaab7cb6f42093de652a9bffc00ac80e3af892db036ee0d39b2240530e"
+      "bytes": 15582,
+      "sha256": "08b38abe6c17403ae35165dde2d732d8b381c77d69d3c0d5c288e37a5e50e575"
     },
     {
       "path": "crates/core/services/src/image/wire.rs",
@@ -14697,14 +14697,14 @@
     {
       "path": "src-tauri/src/native_services/image.rs",
       "mode": "100644",
-      "bytes": 13340,
-      "sha256": "acbd19463b859334ba41ccb15cf88a0029e46fe2535803fd14e81367f59071b1"
+      "bytes": 10033,
+      "sha256": "f981b3b1575c71cda540dd431322f861dc1cda92c5a7abba77af878bf08d1091"
     },
     {
       "path": "src-tauri/src/native_services/image_tests.rs",
       "mode": "100644",
-      "bytes": 18089,
-      "sha256": "6427a45cc008abdfd64f9ab76c85d5cfa4d2f9f5c8365cc60a0ea85600911fa6"
+      "bytes": 14596,
+      "sha256": "47f72e5f8c55335eb7c1719bd87f765e1429bb1da55a7fb1f857e86c4bdfa57d"
     },
     {
       "path": "src-tauri/src/native_services/lua_request.rs",
@@ -17463,14 +17463,14 @@
     {
       "path": "src/lib/Others/QuickSettingsGUI.svelte",
       "mode": "100644",
-      "bytes": 1564,
-      "sha256": "1679f91fd3d81be8fd87d044cbeba16e107e293057be207ca7fc5629dfb79373"
+      "bytes": 1505,
+      "sha256": "dbd5da2a867c0c599b34d492f4f0153d0b53217534548473a7bc85795f064d3b"
     },
     {
       "path": "src/lib/Others/QuickSettingsGUI.svelte.test.ts",
       "mode": "100644",
-      "bytes": 4592,
-      "sha256": "6051b4d7dec31b63b20fd7d26f9f3bd5c3f82310e40a7116a08e6caba6b694f4"
+      "bytes": 4559,
+      "sha256": "96e1edc2175b8cb5cc2ab788c72060645507f08d2e22671fb3ae0fd78d8caed7"
     },
     {
       "path": "src/lib/Others/RecoveryShell.svelte",
@@ -18009,8 +18009,8 @@
     {
       "path": "src/lib/Setting/Pages/OtherBotSettings.svelte",
       "mode": "100644",
-      "bytes": 74561,
-      "sha256": "79b49a80fb06f936897c35237a164e30910b957f13b395bf2bbc033127b0484f"
+      "bytes": 74665,
+      "sha256": "9d9f11f4736606f7ed080b889e1b50723411f3ea4a345119e27123d76ba1c670"
     },
     {
       "path": "src/lib/Setting/Pages/OtherBotSettings.svelte.test.ts",
@@ -23343,8 +23343,8 @@
     {
       "path": "src/ts/process/nativeImage.test.ts",
       "mode": "100644",
-      "bytes": 28995,
-      "sha256": "ff91184ecfce20e5335befee55746b3079d450ad6ae78c2d858c6df441d5ca4e"
+      "bytes": 21138,
+      "sha256": "a9612902447d39dab4d590b13673da55acf5e370f3ec31729403f7fe69f0d2d7"
     },
     {
       "path": "src/ts/process/nativeImage.ts",
@@ -23361,8 +23361,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 508751,
-      "sha256": "e88e356e2fa8b3b20acb14e5a11b3cb451e5cfc1e8f21541cc348e9fc95e37df"
+      "bytes": 508800,
+      "sha256": "748544d43bfee488a284a4970ecc3f7f8f7a3f3cfb998feb051d742d524f46fb"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
@@ -23373,8 +23373,8 @@
     {
       "path": "src/ts/process/nativePluginHost.test.ts",
       "mode": "100644",
-      "bytes": 63117,
-      "sha256": "0778e3a0c3f00c490bc04de238505741768559c2a2df1ebc06b42bdad1363972"
+      "bytes": 63147,
+      "sha256": "b8191df900eb627dbc1bde6749b80dbfff85abeea057873ac176064b4e0a065e"
     },
     {
       "path": "src/ts/process/nativePluginHost.ts",
@@ -24017,12 +24017,6 @@
       "mode": "100644",
       "bytes": 3357,
       "sha256": "a2336e06faddacb10bdc67851c596428269983d9d82ae7edf0e9271add464a70"
-    },
-    {
-      "path": "src/ts/process/wavespeedModels.ts",
-      "mode": "100644",
-      "bytes": 3026,
-      "sha256": "fac9f1112fda4d98cf51a115dddbb10626fbbf2b4ddde4364949336654b20d4d"
     },
     {
       "path": "src/ts/process/webllm.ts",
@@ -26019,8 +26013,8 @@
     {
       "path": "src/ts/storage/persistentDataStore.testSupport.ts",
       "mode": "100644",
-      "bytes": 5093,
-      "sha256": "172eb2faa7e3af1890e48cd705c5cf09606cc910e2bc1217f967044d7606b330"
+      "bytes": 5135,
+      "sha256": "0da9ab9b3d8bb10441e341ee6bfd753aaa7cbdab9b5cb88f2a3b82903936cba7"
     },
     {
       "path": "src/ts/storage/persistentDataStore.ts",
@@ -31317,8 +31311,8 @@
     {
       "path": "tests/nativeCommands.node-test.mjs",
       "mode": "100644",
-      "bytes": 14754,
-      "sha256": "61e4f91b1c9b6793dff0079da2c8ff992d55ff083a81e9cef3740f0abb31be77"
+      "bytes": 14827,
+      "sha256": "68223c8ea086c61e301afe46b4fdbd6aa2103008184d152052dbb25ad3437a21"
     },
     {
       "path": "tests/pathBoundary.node-test.mjs",

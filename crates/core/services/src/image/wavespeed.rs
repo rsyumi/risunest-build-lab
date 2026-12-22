@@ -5,107 +5,12 @@
 use super::comfy::caught;
 use super::wire::{base64, global_fetch, json_text, kept, raw_fetched, RawData, Request, MAX_RESPONSE_BYTES};
 use super::{concat, copy, is, stored_string, Finish, Flow, Generation, Session, Waiting};
-use crate::exchange::{Need, Reply, ServiceError, Step, Transport};
+use crate::exchange::{Need, Reply, ServiceError, Transport};
 use crate::js::{lossy, read, response_json, text, thrown, trim, units, utf16, Fault, Js, Units};
 use risunest_ir::budget::{Charge, OwnedVec};
 use risunest_ir::chat::AssetRef;
 use risunest_ir::provider::HttpMethod;
 use risunest_ir::{json, Budget, Error, Text, Value};
-
-/// The selectable part of a WaveSpeed model. The page sorts and searches these rows.
-pub struct ImageModel {
-    pub model_id: Text,
-    pub name: Text,
-    pub base_price: Value,
-    pub kind: &'static str,
-    pub supports_loras: bool,
-}
-
-pub enum ModelList {
-    Models(OwnedVec<ImageModel>),
-    Fetch,
-    Parse,
-    Invalid,
-}
-
-fn supports_loras(model: &Value, budget: &Budget) -> Result<bool, Error> {
-    let Some(api) = model.get(b"api_schema", budget)? else { return Ok(false) };
-    let Some(Value::Array(schemas)) = api.get(b"api_schemas", budget)? else { return Ok(false) };
-    for schema in schemas.as_slice() {
-        let Some(request) = schema.get(b"request_schema", budget)? else { continue };
-        let Some(properties) = request.get(b"properties", budget)? else { continue };
-        if properties.get(b"loras", budget)?.is_some() { return Ok(true); }
-    }
-    Ok(false)
-}
-
-/// The model picker always uses the fixed endpoint and native transport. Only the projection crosses IPC.
-pub struct WavespeedModels {
-    key: Text,
-}
-
-impl WavespeedModels {
-    pub fn new(key: Text) -> Self { Self { key } }
-
-    pub fn request(&self, budget: &Budget) -> Result<Step<ModelList>, ServiceError> {
-        let key = units(&self.key);
-        if trim(&key).is_empty() { return Ok(Step::Done(ModelList::Fetch)); }
-        let headers = [("Authorization", concat(&[&utf16("Bearer "), &key]))];
-        Ok(match global_get("https://api.wavespeed.ai/api/v3/models", &headers, false, budget)? {
-            Request::Need(need) => Step::Need(need),
-            Request::Failed(_) => Step::Done(ModelList::Fetch),
-        })
-    }
-
-    pub fn response(&self, reply: Reply, budget: &Budget) -> Result<ModelList, ServiceError> {
-        if matches!(reply, Reply::Cancelled) { return Err(ServiceError::Cancelled); }
-        let data = match status_fetched(reply, budget) {
-            Ok(status) if status.ok && status.data.truthy() => status.data,
-            Err(Fault::Stop(error)) => return Err(error),
-            _ => return Ok(ModelList::Fetch),
-        };
-        let data = if let Value::Text(source) = data {
-            match json::parse_json_text(&source, budget) {
-                Ok(value) => value,
-                Err(Error::Syntax { .. }) => return Ok(ModelList::Parse),
-                Err(error) => return Err(error.into()),
-            }
-        } else { data };
-        let Some(&Value::Number(code)) = data.get(b"code", budget)? else { return Ok(ModelList::Invalid) };
-        if code != 200.0 { return Ok(ModelList::Invalid); }
-        let Some(Value::Array(rows)) = data.get(b"data", budget)? else { return Ok(ModelList::Invalid) };
-        let mut models = OwnedVec::new(budget)?;
-        let secret = self.key.trim(budget)?;
-        for row in rows.as_slice() {
-            let kind = match row.get(b"type", budget)? {
-                Some(Value::Text(kind)) if kind.equals_ascii(b"text-to-image") => "text-to-image",
-                Some(Value::Text(kind)) if kind.equals_ascii(b"image-to-image") => "image-to-image",
-                _ => continue,
-            };
-            let Some(Value::Text(model_id)) = row.get(b"model_id", budget)? else { continue };
-            let Some(Value::Text(name)) = row.get(b"name", budget)? else { continue };
-            if model_id.len_units() == 0 || name.len_units() == 0 { continue; }
-            let base_price = match row.get(b"base_price", budget)? {
-                Some(Value::Number(price)) if price.is_finite() => Value::Number(*price),
-                Some(Value::Text(price)) => Value::Text(price.copy(budget)?),
-                _ => Value::Null,
-            };
-            if secret.len_units() >= 8 {
-                for field in [model_id, name].into_iter().chain(match &base_price {
-                    Value::Text(price) => Some(price),
-                    _ => None,
-                }) {
-                    if field.index_of(&secret, budget)?.is_some() { return Ok(ModelList::Invalid); }
-                }
-            }
-            models.push(ImageModel {
-                model_id: model_id.copy(budget)?, name: name.copy(budget)?, base_price, kind,
-                supports_loras: supports_loras(row, budget)?,
-            })?;
-        }
-        Ok(ModelList::Models(models))
-    }
-}
 
 /// `MAX_WAIT_TIME`: the poll stops once more than this has passed since the task was submitted.
 const MAX_WAIT_MS: f64 = 600_000.0;
