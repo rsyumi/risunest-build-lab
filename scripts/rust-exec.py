@@ -126,21 +126,23 @@ def command_collect(args):
     git('add', '--all', '--', '.')
     scope = ['--cached', '--no-renames', base, '--', '.', ':(exclude).build-lab']
     fields = git('diff', '--raw', '--no-abbrev', '-z', *scope).decode('utf-8').split('\0')
-    changes, repositories = [], []
+    # Files of the repository that the snapshot leaves out: a build that writes one has not added it.
+    absent = {record['path'] for record in json.loads(Path('.build-lab/files.json').read_text(encoding='utf-8'))['excluded']}
+    changes, left_out = [], []
     for header, path in zip(fields[0::2], fields[1::2]):
         _, mode, _, blob, status = header.split(' ')
-        if mode == '160000':
-            repositories.append(path)
+        if mode == '160000' or path in absent:
+            left_out.append((path, 'a nested repository' if mode == '160000' else 'the snapshot does not hold the original'))
             continue
         changes.append(dict(path=path, status=status, mode=mode, blob=blob))
-    scope += [f':(exclude,literal){path}' for path in repositories]
+    scope += [f':(exclude,literal){path}' for path, _ in left_out]
     (out / 'changes.patch').write_bytes(git('diff', '--binary', '--full-index', *scope))
     write_json(out / 'changes.json', changes)
     print(f'{len(changes)} changed files')
     for change in changes[:200]:
         print(f"  {change['status']} {change['path']}")
-    for path in repositories:
-        print(f'  left out the nested repository {path}')
+    for path, reason in left_out:
+        print(f'  left out {path}: {reason}')
 
 
 def main():
