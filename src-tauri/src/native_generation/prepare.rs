@@ -27,7 +27,11 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
 // One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
-const LEGACY_QUERY_MEMO_DIAGNOSTIC: &str = "Legacy Hypa could not form the embedding query because a chat ID was not text.";
+
+fn memory_failure(error: &StageError) -> Option<PreparationError> {
+    let StageError::Invalid(name) = error else { return None };
+    super::memory::diagnostic(name).map(|message| PreparationError::Memory(message.into()))
+}
 
 // The interaction writes a fresh counter when the stored container is malformed.
 pub(crate) fn next_statics(root: &Value) -> Result<Value, PreparationError> {
@@ -911,9 +915,7 @@ impl MachineTrace {
         match error {
             StageError::Host(_) if self.lua_init_failed => PreparationError::Invalid("trigger-error".into()),
             StageError::Host(message) if self.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(&message)),
-            StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
-            StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.into_owned()),
-            error => preparation_error(error, &self.failure),
+            error => match memory_failure(&error) { Some(failure) => failure, None => preparation_error(error, &self.failure) },
         }
     }
 }
@@ -1033,9 +1035,7 @@ impl RawMachineCompletion {
             Err(error) => Some(match error {
                 StageError::Unsupported(name) => PreparationError::Unsupported(name.to_string()),
                 StageError::Host(message) if self.trace.memory_cut.started() => PreparationError::Memory(String::from_utf16_lossy(message)),
-                StageError::Invalid(name) if name == LEGACY_QUERY_MEMO => PreparationError::Memory(LEGACY_QUERY_MEMO_DIAGNOSTIC.into()),
-                StageError::Invalid(name) if name == "supa-memory-no-progress" => PreparationError::Memory(name.to_string()),
-                StageError::Invalid(name) => PreparationError::Invalid(name.to_string()),
+                StageError::Invalid(name) => memory_failure(error).unwrap_or_else(|| PreparationError::Invalid(name.to_string())),
                 StageError::Limit(name) => PreparationError::Invalid(format!("limit:{name}")),
                 StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
                 _ => PreparationError::Invalid("stage".into()),

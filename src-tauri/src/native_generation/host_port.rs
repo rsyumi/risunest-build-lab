@@ -12,6 +12,8 @@ const MAX_PART_UNITS: usize = 262_144;
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
+// Questions the page keeps open at once. It shows only the latest.
+const MAX_DIALOGS: usize = 32;
 
 pub(super) struct StreamRow {
     pub(super) index: usize,
@@ -811,7 +813,7 @@ impl HostPort {
         let nested = state.stream.is_some() && script;
         let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
         if busy { return Err(HostAnswer::Invalid); }
-        if opened.is_some() && state.dialogs.len() >= crate::native_script::lua_thread::MAX_PENDING {
+        if opened.is_some() && state.dialogs.len() >= MAX_DIALOGS {
             return Err(HostAnswer::Limit);
         }
         state.last_id = state.last_id.checked_add(1).ok_or(HostAnswer::Limit)?;
