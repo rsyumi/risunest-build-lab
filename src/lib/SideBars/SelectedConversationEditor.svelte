@@ -75,9 +75,9 @@
     const editorMode = $derived(!metadataOnly ? 'complete' : allowWindowed ? 'windowed' : 'promote')
     let mountedMode = $state<typeof editorMode>()
     // A full editor stays mounted across promotion of another chat. A windowed
-    // editor stays mounted when another feature promotes its chat.
+    // editor stays mounted while another feature holds its whole chat, and after.
     const sameEditor = $derived(mountedMode === editorMode ||
-        (mountedMode === 'windowed' && editorMode === 'complete' && allowWindowed) ||
+        (allowWindowed && mountedMode !== undefined) ||
         (mountedMode === 'complete' && editorMode === 'promote') ||
         (mountedMode === 'promote' && editorMode === 'complete'))
 
@@ -146,7 +146,8 @@
                 settle(false)
                 return
             }
-            if (mode === 'windowed' && runtime.captureSelectedConversationAuthority()?.overlay) {
+            // A chat that is complete already belongs to another feature, which alone keeps it so.
+            if (allowWindowed && (mode === 'complete' || runtime.captureSelectedConversationAuthority()?.overlay)) {
                 settle(true)
                 return
             }
