@@ -231,7 +231,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         -> Result<Result<Box<State>, MemoryOutput>, StageError> {
         budget.check()?;
         let config = &self.config;
-        if config.use_experimental_impl && (matches!(config.prepared, Some(HypaV3PreparedHistory::Boundary { .. }))
+        if config.use_experimental_impl && (self.uses_summary_boundary()
             || config.contextual_embedding && config.similar_memory_ratio > 0.0) {
             return Err(decline("hypa-v3-experimental"));
         }
@@ -904,10 +904,8 @@ fn shuffle<G: Rng>(order: &mut [usize], rng: &mut G, budget: &Budget) -> Result<
 }
 
 impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: Rng + Send> MemoryStage for HypaV3<T, R, S, G> {
-    fn summary_boundary(&self) -> Option<usize> {
-        let Some(HypaV3PreparedHistory::Boundary { boundary_memo, effective_memos, .. }) = &self.config.prepared else { return None };
-        // Every enabled message has a memo here, in stored order.
-        Some(effective_memos.iter().position(|memo| memo.equals(boundary_memo)).map_or(0, |at| at + 1))
+    fn uses_summary_boundary(&self) -> bool {
+        matches!(self.config.prepared, Some(HypaV3PreparedHistory::Boundary { .. }))
     }
 
     fn run_with_history(&mut self, input: MemoryInput, raw_memos: OwnedVec<(usize, Value)>, start: usize, budget: &Budget)
