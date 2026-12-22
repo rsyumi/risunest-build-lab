@@ -6,7 +6,7 @@ use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, uns
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
-    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API,
+    LuaResponse, LuaThread, LuaThreadConfig, NestedCall, RequestListenerNoticeSink, CALL_QUEUE, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, REDRAW_API,
     WRAPPER};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaMode, LuaTrigger, LuaView, PageCall, ScriptMode, StageError, TriggerMode, TriggerRequest};
@@ -181,14 +181,19 @@ fn helpers(prelude: &'static str) -> Vec<(&'static str, Vec<&'static str>)> {
 /// serve, and every prelude helper that reaches one.
 struct Profile { declined: HashMap<&'static str, &'static str> }
 
-fn profile(low_level: bool, interactions: bool) -> &'static Profile {
+fn profile(low_level: bool, route: &Route) -> &'static Profile {
     static SEND: OnceLock<[Profile; 2]> = OnceLock::new();
     static INPUT: OnceLock<[Profile; 2]> = OnceLock::new();
-    let profiles = if interactions { &SEND } else { &INPUT };
+    static PRESS: OnceLock<[Profile; 2]> = OnceLock::new();
+    let (profiles, interactions, redraws) = match route {
+        Route::Input => (&INPUT, false, false),
+        Route::Send { .. } => (&SEND, true, false),
+        Route::Press => (&PRESS, true, true),
+    };
     let build = |low_level: bool| {
         let mut declined: HashMap<&'static str, &'static str> = HOST_API.iter()
             .filter(|(name, _, gate)| {
-                let owner = *name == "sleep" || (interactions && OWNER_API.contains(name));
+                let owner = *name == "sleep" || (interactions && OWNER_API.contains(name)) || (redraws && REDRAW_API.contains(name));
                 !(route_serves(*gate, low_level) || owner)
             })
             .map(|(name, ..)| (*name, *name)).collect();
@@ -217,12 +222,12 @@ fn screen_code(code: &str, low_level: bool, output_trigger: bool, restrict_recor
     screen_source(code, low_level, Route::Send { output_trigger, restrict_records })
 }
 
-enum Route { Input, Send { output_trigger: bool, restrict_records: bool } }
+enum Route { Input, Send { output_trigger: bool, restrict_records: bool }, Press }
 
 fn screen_source(code: &str, low_level: bool, route: Route) -> Result<(), PreparationError> {
     // The host compiles the prelude and the code under its source limit, which TS does not have.
     if code.len() > Limits::default().source_bytes { return Err(lua_host("source-bytes")); }
-    let profile = profile(low_level, matches!(route, Route::Send { .. }));
+    let profile = profile(low_level, &route);
     let restrict_records = matches!(route, Route::Send { restrict_records: true, .. });
     let mut listener_literal = None;
     let mut non_code = non_code_ranges(code.as_bytes()).peekable();
@@ -526,6 +531,25 @@ pub(crate) fn screen_input(snapshot: &PreparationSnapshot, triggers: &TriggerInp
     }).collect()))
 }
 
+/// Screen the scripts a press can run and the global names it calls in them, before anything runs. `name` is the
+/// global a manual trigger's scripts call. The answer is what the scripts need of their owner.
+pub(super) fn screen_press(snapshot: &PreparationSnapshot, sources: &[LuaSource], name: Option<&Text>) -> Result<Interactions, PreparationError> {
+    let mut needs = Interactions::default();
+    if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(needs); }
+    let privileged = sources.iter().any(|source| matches!(source, LuaSource::Script { low_level: true, .. }));
+    let codes = sources.iter().map(|source| match source {
+        LuaSource::Script { code, low_level, .. } => (source_text(code), *low_level),
+        LuaSource::Manual(entry) => (source_text(entry), privileged),
+    }).chain(name.map(|name| (source_text(name), privileged))).collect::<Vec<_>>();
+    for (code, low_level) in &codes {
+        screen_source(code, *low_level, Route::Press)?;
+        needs.scan(code, *low_level, TokenScope::All);
+    }
+    sources_fit(codes.into_iter().map(|(code, _)| code), &snapshot.history, Limits::default())?;
+    require_thread(&snapshot.history.character, true)?;
+    Ok(needs)
+}
+
 pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text, bool)], ordinary: bool, live_display: bool)
     -> Result<(), PreparationError> {
     if modules.is_empty() { return Ok(()); }
@@ -678,12 +702,16 @@ pub(super) fn edit_triggers(character: &Value) -> Vec<String> {
 pub(crate) struct LuaRecords {
     cached: Option<(Arc<ConversationSnapshot>, Charge)>,
     record_writes: bool,
+    /// The user started the calls, so what they wrote is handed over before each wait.
+    press: bool,
     failed_records: Option<Vec<Effect>>,
     seed: Option<super::cbs::LuaSeed>,
 }
 
 impl LuaRecords {
     pub(crate) fn preparation() -> Self { Self { record_writes: true, ..Self::default() } }
+
+    pub(super) fn press() -> Self { Self { press: true, ..Self::preparation() } }
 
     pub(super) fn buffered_output() -> Self { Self { failed_records: Some(Vec::new()), ..Self::preparation() } }
 
@@ -826,6 +854,7 @@ pub(crate) fn shutdown() {
     let thread = registry().lock().unwrap_or_else(PoisonError::into_inner).take();
     // The owner may still be waiting for a page to acknowledge its first delivery.
     super::commands::shutdown_host_ports();
+    super::interaction::reset();
     if let Some(mut thread) = thread { thread.shutdown(); }
 }
 
@@ -907,6 +936,7 @@ impl<'a> Services<'a> {
             HostCall::Page(page) => page,
             HostCall::Sleep { .. } => return serve_timers(call),
             HostCall::OutputWait(..) => return Served::Failed(StageError::Invalid("lua-output-wait".into())),
+            HostCall::Redraw(_) => return Served::Failed(StageError::Invalid("lua-redraw".into())),
             HostCall::Tokens(text) => return Served::Pending(Box::pin(super::lua_tokens::count(
                 self.snapshot, text, self.budget, self.cancel, self.transport))),
             HostCall::Request(url) => {
@@ -957,7 +987,7 @@ impl<'a> Services<'a> {
 /// `setTimeout` would run.
 pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
     match call {
-        HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::OutputWait(..) =>
+        HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::Redraw(_) | HostCall::OutputWait(..) =>
             Served::Failed(StageError::Cancelled),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
@@ -980,6 +1010,12 @@ pub(super) fn answer<'a>(request: HostRequest, snapshot: &PreparationSnapshot, r
 pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
     listeners: &[(Text, bool)], budget: &Budget, notice: RequestListenerNoticeSink) -> Result<HostReply, StageError> {
     answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut serve_timers).map(|(reply, _)| reply)
+}
+
+/// The call of a trigger, button or form the user started, whose timeout `notice` reports.
+pub(super) fn answer_press<'a>(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords, budget: &Budget,
+    notice: RequestListenerNoticeSink, serve: &mut dyn FnMut(HostCall) -> Served<'a>) -> Result<HostReply, StageError> {
+    answer_on(registry(), request, snapshot, records, &[], budget, Some(notice), true, serve).map(|(reply, _)| reply)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1011,7 +1047,7 @@ fn answer_on<'a>(thread: &Mutex<Option<LuaThread>>, request: HostRequest, snapsh
         Some(processor)
     } else { None };
     let listener_waits = records.record_writes && matches!(&request, HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. });
-    let output_waits = listener_waits || matches!(&request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. });
+    let output_waits = listener_waits || records.press || matches!(&request, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. });
     let job = LuaJob { request, owner, triggers, snapshot: conversation, processor, budget: budget.clone(), request_listener_notice, output_waits,
         record_writes: records.record_writes, interactions, calls: Some(calls) };
     let submitted = thread.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|thread| thread.submit(job));
@@ -1310,7 +1346,7 @@ mod tests {
                 }
                 let host = format!("lua-host:{name}");
                 let refused = matches!(&reply, HostReply::Unsupported(refused) if *refused == host);
-                match profile(low_level, true).declined.get(name) {
+                match profile(low_level, &Route::Send { output_trigger: false, restrict_records: false }).declined.get(name) {
                     None => {
                         served[usize::from(low_level)] += 1;
                         assert!(!refused, "{name} low_level={low_level}: {reply:?}");

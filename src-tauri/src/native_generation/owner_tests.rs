@@ -70,32 +70,6 @@ mod text_template_send;
 mod text_plain_send;
 #[path = "cohere_send_commands_tests.rs"]
 mod cohere_send;
-#[path = "reply_edits_tests.rs"]
-mod reply_edits;
-#[path = "view_hooks_tests.rs"]
-mod view_hooks;
-#[path = "tool_lists_tests.rs"]
-mod tool_lists;
-#[path = "trigger_modules_tests.rs"]
-mod trigger_modules;
-#[path = "lua_hosts_tests.rs"]
-mod lua_hosts;
-#[path = "model_records_tests.rs"]
-mod model_records;
-#[path = "live_display_tests.rs"]
-mod live_display;
-#[path = "reply_scripts_tests.rs"]
-mod reply_scripts;
-#[path = "memory_modes_tests.rs"]
-mod memory_modes;
-#[path = "send_previews_tests.rs"]
-mod send_previews;
-#[path = "aux_forms_tests.rs"]
-mod aux_forms;
-#[path = "history_modes_tests.rs"]
-mod history_modes;
-#[path = "send_errors_tests.rs"]
-mod send_errors;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};

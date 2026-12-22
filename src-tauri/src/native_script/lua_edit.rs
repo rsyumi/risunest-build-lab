@@ -67,6 +67,24 @@ pub(super) fn wrapper() -> Result<(String, String), String> {
     Ok((prefix.to_owned(), suffix.to_owned()))
 }
 
+/// A Lua error as TS shows it: without this runtime's prefix and traceback, with the chunk named as Lua names a loaded
+/// string, and with lines counted from the script's first line (`src/ts/process/luaScriptLines.ts`).
+fn script_error(prefix: &str, message: &str) -> String {
+    static LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(concat!(
+        r#"(\[string "\.\.\."\]:|unfinished long (?:string|comment) \(starting at line | expected \(to close '[^'\n]+' at line "#,
+        r"|\(limit is \d+\) in function at line |break outside loop at line |for <goto> at line |<goto [^>\n]+> at line ",
+        r"|already defined on line )(\d+)")).unwrap());
+    let message = message.strip_prefix("runtime error: ").or_else(|| message.strip_prefix("syntax error: ")).unwrap_or(message);
+    let message = message.rsplit_once("\nstack traceback:").map_or(message, |(message, _)| message);
+    let leading = prefix.matches('\n').count();
+    LINE.replace_all(&message.replace("[string \"invocation\"]:", "[string \"...\"]:"), |found: &regex::Captures<'_>| {
+        match found[2].parse::<usize>().ok().and_then(|line| line.checked_sub(leading)).filter(|line| *line > 0) {
+            Some(line) => format!("{}{line}", &found[1]),
+            None => found[0].to_owned(),
+        }
+    }).into_owned()
+}
+
 /// The listener modes of `callListenMain`; `editprocess` runs no Lua.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum EditMode { Input, Output, Display, Request }
@@ -310,6 +328,9 @@ pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("s
 pub(crate) const OWNER_API: [&str; 13] = ["sleep", "request", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
     "alertConfirm", "similarity", "getTokens", "loadLoreBooksMain", "getCharacterImageMain", "getPersonaImageMain"];
 
+/// Calls that only ask the page to draw again. They are served in a call the user started and decline elsewhere.
+pub(crate) const REDRAW_API: [&str; 2] = ["reloadDisplay", "reloadChat"];
+
 /// A call the running Lua makes of the request's owner.
 #[derive(Debug)]
 pub(crate) enum HostCall {
@@ -320,6 +341,8 @@ pub(crate) enum HostCall {
     /// A missing or non-string URL still consumes a request attempt.
     Request(Option<Text>),
     Tokens(Text),
+    /// Draw every message again, or the one `reloadChat` names. Nothing waits for the answer.
+    Redraw(Option<serde_json::Value>),
     /// Commit these writes before dispatch. None acknowledges a timer the VM already owns.
     OutputWait(Option<Box<HostCall>>, Vec<Effect>),
 }
@@ -365,6 +388,8 @@ struct Bridge {
     budget: Budget,
     pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
     output: Option<OutputWrites>,
+    /// The user started this call.
+    press: bool,
 }
 
 struct OutputWrites {
@@ -386,6 +411,7 @@ impl OutputWrites {
 fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|(calls, interactions)| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
+        press: false,
     })
 }
 
@@ -417,6 +443,22 @@ fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
         GateArgument::Boolean(value) => Text::from_str(if *value { "true" } else { "false" }, budget),
         GateArgument::Number(value) => risunest_ir::num::number_to_text(*value, budget),
         GateArgument::Nil | GateArgument::Other => Text::from_str("", budget),
+    }
+}
+
+fn redraw(bridge: &Rc<RefCell<Option<Bridge>>>, name: &str, arguments: &[GateArgument]) -> Gated {
+    let Ok(bridge) = bridge.try_borrow() else { return Gated::Declined };
+    let Some(current) = bridge.as_ref().filter(|current| current.press) else { return Gated::Declined };
+    let row = (name == "reloadChat").then(|| match arguments.get(1) {
+        Some(GateArgument::Number(index)) if index.fract() == 0.0 && index.abs() < 9e15 => serde_json::json!(*index as i64),
+        Some(GateArgument::String(bytes)) => String::from_utf8_lossy(bytes).into_owned().into(),
+        _ => serde_json::Value::Null,
+    });
+    // No message is known by another index.
+    if row == Some(serde_json::Value::Null) { return Gated::Refused; }
+    match current.send(HostCall::Redraw(row)) {
+        Some(_) => Gated::Refused,
+        None => Gated::Declined,
     }
 }
 
@@ -1280,9 +1322,17 @@ impl Engine {
             }, move |name, args| write_record(&write_binding, &write_edits, &write_journal, name, &args, limits.values),
             move |bytes| quota(bytes)).map_err(failure)?;
         }
+        let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
         for (name, asynchronous, gate) in HOST_API {
             if OWNER_API.contains(&name) { continue; }
             let gate_binding = binding.clone();
+            if REDRAW_API.contains(&name) {
+                let bridge = bridge.clone();
+                runtime.register_gated(name, asynchronous, move |arguments| {
+                    if holds_key(&gate_binding, arguments, false) { redraw(&bridge, name, arguments) } else { Gated::Refused }
+                }).map_err(failure)?;
+                continue;
+            }
             let admitted: Admit = match gate {
                 Gate::Served | Gate::Record => continue,
                 Gate::Always => Box::new(|_| true),
@@ -1303,7 +1353,6 @@ impl Engine {
             };
             runtime.register_unsupported(name, asynchronous, admitted).map_err(failure)?;
         }
-        let bridge: Rc<RefCell<Option<Bridge>>> = Rc::new(RefCell::new(None));
         // `sleep(id, time)`: with a `ScriptingSafeIds` key, a promise of `true` once the owner's timer is due.
         let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
         runtime.register_timer("sleep", move |arguments| {
@@ -1804,12 +1853,13 @@ impl LuaHost {
 
     #[cfg(test)]
     pub(super) fn call(&mut self, call: Call<'_>) -> Result<CallOutcome, EditFailure> {
-        self.call_with_notice(call, None, None)
+        self.call_with_notice(call, None, None, None)
     }
 
-    /// The `runScripted` call of one `triggerlua` effect.
-    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>, prior: Option<Vec<Effect>>)
-        -> Result<CallOutcome, EditFailure> {
+    /// The `runScripted` call of one `triggerlua` effect. `press` holds the data and meta of a call the user started,
+    /// whose handler error is shown.
+    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>, prior: Option<Vec<Effect>>,
+        press: Option<&[Vec<u16>]>) -> Result<CallOutcome, EditFailure> {
         let mut edits = Vec::new();
         let journal = Journal::new(call.budget);
         let mut stop = false;
@@ -1821,7 +1871,7 @@ impl LuaHost {
             let key = (call.owner.to_owned(), call.entry.to_owned(), call.code.to_owned(), call.deadline);
             match self.initialize(&key, call.source, call.cancellation, &mut edits, &journal)? {
                 Init::Ready => {}
-                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(message))),
+                Init::Failed(message) => return Ok((Value::Undefined, CallStatus::InitFailed(script_error(&self.wrapper.0, &message)))),
                 Init::Declined(label) => return Ok((Value::Undefined, CallStatus::Declined(label))),
                 Init::Cancelled => return Ok((Value::Undefined, CallStatus::Cancelled)),
                 Init::Panicked => return Err(PANICKED.into()),
@@ -1835,12 +1885,16 @@ impl LuaHost {
             if let (Some(current), Some(prior)) = (&mut bridge, prior) {
                 current.output = Some(OutputWrites::new(&journal, Some(prior)));
             }
+            if let Some(current) = &mut bridge { current.press = press.is_some(); }
             let engine = self.engine(&key)?;
             let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
                 let access_key = utf16(access_key);
                 match entry {
                     Entry::Handler { name, extra } => {
-                        let extra = extra.iter().map(|value| utf16(value)).collect::<Vec<_>>();
+                        let extra = match press {
+                            Some(data) if !data.is_empty() => data.to_vec(),
+                            _ => extra.iter().map(|value| utf16(value)).collect::<Vec<_>>(),
+                        };
                         let arguments = [access_key.as_slice()].into_iter().chain(extra.iter().map(Vec::as_slice)).collect::<Vec<_>>();
                         runtime.start_handler(&utf16(name), &arguments, duration, cancellation)
                     }
@@ -1882,9 +1936,16 @@ impl LuaHost {
                 }
                 // `callListenMain` returns the data it was given, `''` as JSON text or as is.
                 Run::Listener(None) => Value::Text(Text::from_str("", budget).map_err(ir)?),
-                Run::Failed(_) => {
+                Run::Failed(message) => {
                     note("lua-handler-error", call.entry);
                     if let Some(notice) = notice { notice(RequestListenerNotice::Error); }
+                    // The owner shows the message before the next script runs. Nothing waits for the answer.
+                    if press.is_some() {
+                        let shown = Text::from_str(&format!("Lua ({})\n{}", call.entry, script_error(&self.wrapper.0, &message)), budget).map_err(ir)?;
+                        if let Some(owner) = self::bridge(&self.calls, call.cancellation, budget) {
+                            drop(owner.send(HostCall::Page(PageCall::Error(Value::Text(shown)))));
+                        }
+                    }
                     Value::Undefined
                 }
                 // TS logs the timeout and keeps the engine; this host drops it, since its retired VM cannot run again.
@@ -1987,7 +2048,11 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
             let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
-            return trigger_reply(host, call, view, &context, finish, notice, output_waits);
+            let press = payload.array().map(|data| data.iter().filter_map(|value| match value {
+                Value::Text(text) => Some(units(text)),
+                _ => None,
+            }).collect::<Vec<_>>());
+            return trigger_reply(host, call, view, &context, finish, notice, output_waits, press.as_deref());
         }
     };
     // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
@@ -2046,8 +2111,9 @@ pub(super) fn edit_reply(result: Result<EditOutcome, EditFailure>, source: &dyn 
     Ok(HostReply::Lua(LuaReply { value: outcome.value, effects: outcome.saved.effects, stop_sending: false }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trigger_reply(host: &mut LuaHost, call: LuaCall, mut view: LuaView, context: &Context<'_>, finish: Option<VariableFinish>,
-    notice: Option<&RequestListenerNoticeSink>, output_waits: bool) -> Result<HostReply, EditFailure> {
+    notice: Option<&RequestListenerNoticeSink>, output_waits: bool, press: Option<&[Vec<u16>]>) -> Result<HostReply, EditFailure> {
     let (Some(code), Some(entry)) = (call.code.as_unicode(), call.entry.as_unicode()) else {
         return Ok(unsupported(Cow::Borrowed("lua-call-text")));
     };
@@ -2061,7 +2127,7 @@ fn trigger_reply(host: &mut LuaHost, call: LuaCall, mut view: LuaView, context: 
         view.effects
     });
     let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
-        cancellation: context.cancellation, budget: context.budget }, notice, prior);
+        cancellation: context.cancellation, budget: context.budget }, notice, prior, press);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {
