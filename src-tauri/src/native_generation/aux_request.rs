@@ -1,0 +1,392 @@
+use super::{
+    anthropic_transport,
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
+    chat_template::{self, ChatTemplate},
+    gemini_transport::GeminiConfig,
+    host_port::{HostCall, HostPort},
+    inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    memory,
+    mistral_transport::MistralConfig,
+    ollama_decode::Cancellation,
+    ollama_transport::{self, CapturedOllamaConfig, CloudRequest, ConsumerStop, Delivery, Failure, OfferResult, OutputSink, Settlement, Snapshot, Think,
+        TransportContext, TransportLimits},
+    openai_transport,
+    operation::StoredHistory,
+    owner::{self, CompatibleProvider, OwnerLimits},
+    plugin_transport::{self, PluginConfig},
+    preparation_effects::{saved_text, stored},
+    prepare::{self, PREPARATION_LIMITS},
+    profile::{self, Profile, ProviderSource, TextModel},
+    sub_request::{self, MemoryRequestConfig},
+    tool_driver::{FollowUps, ToolLoopSettings, ToolSession},
+    tool_entries::{Entry, Internal, Kind, ToolSelection, RISU_ACCESS},
+    tool_records::ToolRecords,
+    tools,
+};
+use crate::persistent_store::{PersistentStore, StoreError, StoreResult};
+use async_trait::async_trait;
+use risunest_ir::{
+    chat::{MessageRole, PromptMessage, Role},
+    provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput},
+    stage::{HostReply, PageCall, StageError, SubRequest},
+    Budget, Error, Text, Value as Ir,
+};
+use risunest_providers::{
+    anthropic::project as anthropic,
+    catalog,
+    common::{attempts::{AttemptRule, Next}, reformat},
+    google::project as gemini,
+    mistral::project as mistral,
+    openai_compatible::{project as openai, BuildError},
+};
+use risunest_prompt::templates::json_schema::{convert_interface_to_schema, is_interface};
+use risunest_records::modules::{select_conversation_modules, ModuleSources};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    future::Future,
+    mem::{size_of, size_of_val},
+    pin::Pin,
+    sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
+    time::Duration,
+};
+use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
+
+mod resolve;
+mod screen;
+mod run;
+mod standalone;
+
+pub(super) use resolve::*;
+pub(super) use screen::*;
+pub(super) use run::*;
+pub(crate) use standalone::*;
+
+#[path = "aux_context.rs"]
+mod aux_context;
+
+pub(super) const BLOCKED_PLUGIN_MESSAGE: &str = "Plugin calls are blocked by the caller.";
+
+/// The buffered retry rules `requestChatData` applies around one provider call.
+pub(super) enum BufferedAttempts {
+    OpenAi { remaining: u32 },
+    Anthropic { rule: AttemptRule, tries: f64 },
+    Gemini { rule: AttemptRule, tries: f64 },
+    Vertex { rule: AttemptRule, tries: f64 },
+}
+
+impl BufferedAttempts {
+    pub(super) fn may_retry(&self) -> bool {
+        match *self {
+            Self::OpenAi { remaining } => remaining != 0,
+            // Overloads spend the smallest possible share of the remaining budget.
+            Self::Anthropic { rule, mut tries } | Self::Gemini { rule, mut tries } | Self::Vertex { rule, mut tries } =>
+                matches!(rule.after_failure(&mut tries, true), Next::Retry { .. }),
+        }
+    }
+
+    /// The wait `requestChatData` takes after a Gemini server error, before it decides whether to try again.
+    pub(super) fn overload_wait_ms(&self, overloaded: bool) -> u32 {
+        match self {
+            Self::Gemini { rule, .. } if overloaded && !rule.half_on_overload => 1000,
+            Self::Vertex { .. } if overloaded => 1000,
+            _ => 0,
+        }
+    }
+
+    // Anthropic's retry rule includes the delay when retrying the same model.
+    pub(super) fn fallback_wait_ms(&self, overloaded: bool) -> u32 {
+        if overloaded && matches!(self, Self::Anthropic { .. }) { 1000 } else { 0 }
+    }
+
+    // A banned answer and a caller-blocked model both consume a try without a transport failure.
+    pub(super) fn count_attempt(&mut self) {
+        match self {
+            Self::OpenAi { remaining } => *remaining = remaining.saturating_sub(1),
+            Self::Anthropic { tries, .. } | Self::Gemini { tries, .. } | Self::Vertex { tries, .. } => *tries += 1.0,
+        }
+    }
+
+    pub(super) fn after_failure(&mut self, failure: &Failure, overloaded: bool, offered: bool) -> Next {
+        if offered { return Next::Stop; }
+        match self {
+            Self::OpenAi { remaining } if *remaining != 0 && openai_transport::retryable(failure) => {
+                *remaining -= 1;
+                Next::Retry { wait_ms: 0 }
+            }
+            Self::Anthropic { rule, tries } if anthropic_transport::retryable(failure) => rule.after_failure(tries, overloaded),
+            Self::Gemini { rule, .. } if overloaded && rule.half_on_overload => Next::Retry { wait_ms: 0 },
+            Self::Gemini { rule, tries } => rule.after_failure(tries, false),
+            // Vertex bypasses the inner repeat. The shared loop already waited, even on its final failure.
+            Self::Vertex { rule, tries } => match rule.after_failure(tries, overloaded) {
+                Next::Retry { .. } => Next::Retry { wait_ms: 0 },
+                Next::Stop => Next::Stop,
+            },
+            _ => Next::Stop,
+        }
+    }
+}
+
+/// The `requestChatData` arguments a caller sets that change the request.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub(super) struct Overrides {
+    pub(super) no_multi_gen: bool,
+    pub(super) max_tokens: Option<f64>,
+    pub(super) temperature: Option<f64>,
+    pub(super) bias: BTreeMap<String, Option<f64>>,
+    pub(super) direct: bool,
+    pub(super) expected_model: Option<String>,
+    pub(super) expected_gen_time: Option<f64>,
+    pub(super) expected_n_overrides: Vec<String>,
+    pub(super) static_model: Option<String>,
+    pub(super) block_plugins: bool,
+    pub(super) use_streaming: bool,
+    pub(super) force_streaming: bool,
+    /// A page caller that also takes a streamed reply, and a plugin provider's stream.
+    pub(super) accept_stream: bool,
+    pub(super) has_current_char: bool,
+    pub(super) ban_characterset: Vec<String>,
+    /// Offers the tools of `internal:risuai`, which the page lists and runs.
+    pub(super) risu_access: bool,
+    pub(super) has_schema: bool,
+    pub(super) schema: Option<String>,
+}
+
+impl Overrides {
+    fn streaming(&self, db: &Value) -> bool {
+        self.force_streaming || (self.use_streaming && truth(&db["useStreaming"]))
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
+
+impl BannedScripts {
+    pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
+        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
+    }
+
+    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
+        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
+    }
+
+    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
+        let mut patterns = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in scripts {
+            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
+                .ok_or_else(|| unsupported("banCharacterset"))?;
+            if !seen.insert(script) { continue; }
+            let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
+            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
+        }
+        Ok(Self(patterns))
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }
+
+    pub(super) fn matches(&self, text: &Text, budget: &Budget) -> Result<bool, StageError> {
+        if self.is_empty() { return Ok(false); }
+        let value = text.units().collect::<Vec<_>>();
+        for pattern in &self.0 {
+            if pattern.test(&value, risunest_regex::engine::DEFAULT_MATCH_LIMITS, budget)? { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.0.iter().map(|pattern| size_of_val(pattern) + pattern.compiled_bytes()).sum()
+    }
+}
+
+// None keeps the snapshot until the first edit. An explicit empty list clears even a nonempty snapshot.
+pub(super) type BanUpdates = tokio::sync::watch::Receiver<Option<Arc<BannedScripts>>>;
+
+/// A deferred view must still own the turn before any new provider attempt, including a retry.
+pub(super) type AttemptGuard = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+async fn check_attempt(guard: Option<&AttemptGuard>, cancel: &Cancellation) -> Result<(), StageError> {
+    if let Some(current) = guard {
+        if cancel.is_cancelled() || !current().await || cancel.is_cancelled() { return Err(StageError::Cancelled); }
+    }
+    Ok(())
+}
+
+/// Receives the text so far of a streamed reply.
+pub(super) type Progress = Arc<dyn Fn(String) + Send + Sync>;
+
+/// One sub-request's model and provider settings, read from the reserved records.
+pub(super) struct AuxPlan {
+    pub(super) guard: Option<AttemptGuard>,
+    progress: Option<Progress>,
+    risu_access: bool,
+    mode: &'static str,
+    direct: bool,
+    http_error_prefix: String,
+    targets: Vec<Target>,
+    blank_fallback: bool,
+    banned: BannedScripts,
+    before_request: bool,
+    after_request: bool,
+    body_intercepters: bool,
+}
+
+struct Target {
+    explicit: Option<String>,
+    deferred_schema: bool,
+    first_system: bool,
+    attempt: Attempt,
+}
+
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
+
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
+}
+
+impl Target {
+    fn new(attempt: Attempt, first_system: bool) -> Self {
+        Self { explicit: None, deferred_schema: false, first_system, attempt }
+    }
+}
+
+enum Attempt {
+    Ollama(OllamaTarget),
+    Compatible(CompatibleProvider),
+    BlockedPlugin(u32),
+    /// The request builder throws before anything is sent, with this message.
+    Thrown(Vec<u16>),
+}
+
+struct OllamaTarget {
+    host: String, model: String, streaming: bool, think: Option<Think>, user_agent: String,
+    cloud: Option<CloudRequest>,
+    additional: Option<Ir>,
+    format: Option<risunest_providers::common::reformat::MessageFormat>,
+}
+
+impl Attempt {
+    fn openai(&self) -> Option<&openai_transport::OpenAiConfig> {
+        match self {
+            Self::Compatible(CompatibleProvider::OpenAiCompatible(config)) => Some(config),
+            _ => None,
+        }
+    }
+
+    fn intercepts_body(&self) -> bool {
+        matches!(self, Self::Ollama(OllamaTarget { cloud: Some(_), .. }) |
+            Self::Compatible(CompatibleProvider::OpenAiCompatible(_) | CompatibleProvider::Anthropic(_) |
+                CompatibleProvider::Gemini(_) | CompatibleProvider::Mistral(_)))
+    }
+
+    fn can_replace_after(&self) -> bool {
+        match self {
+            Self::Ollama(target) => !target.streaming,
+            Self::Compatible(CompatibleProvider::OpenAiCompatible(config)) => !config.is_streaming(),
+            Self::Compatible(CompatibleProvider::Anthropic(config)) => !config.is_streaming(),
+            Self::Compatible(CompatibleProvider::Gemini(config)) => !config.is_streaming(),
+            Self::Compatible(_) => true,
+            Self::BlockedPlugin(_) | Self::Thrown(_) => false,
+        }
+    }
+}
+
+impl AuxPlan {
+    /// A target renders the stored schema with the conversation only when it is sent.
+    pub(super) fn defers_schema(&self) -> bool { self.targets.iter().any(|target| target.deferred_schema) }
+
+    pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
+        for target in &mut self.targets {
+            match &mut target.attempt {
+                Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => {
+                    if let Some(template) = &mut config.instruct_template {
+                        template.set_names(Some(character.to_owned()), user.to_owned());
+                    }
+                }
+                Attempt::Compatible(CompatibleProvider::TextTemplate(config)) =>
+                    config.set_names(Some(character.to_owned()), user.to_owned()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Emotion token IDs depend on the main tokenizer and the history at the end of the primary turn.
+    pub(super) fn set_bias(&mut self, bias: &BTreeMap<u32, f64>, budget: &Budget) -> Result<(), Error> {
+        for target in &mut self.targets {
+            if let Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) = &mut target.attempt {
+                let pairs = bias.iter().map(|(id, value)| Ok((Text::from_str(&id.to_string(), budget)?, *value)))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                config.set_chat_bias(pairs);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn needs_plugin_port(&self) -> bool {
+        self.before_request || self.after_request || self.body_intercepters || self.risu_access
+            || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
+    }
+
+    /// The heap the plan holds outside any budget.
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.http_error_prefix.len() + self.banned.retained_bytes() + self.targets.iter().map(|target| {
+            let bytes = match &target.attempt {
+                Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
+                    + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes)
+                    + target.format.as_ref().map_or(0, |format| format.flag_bytes()),
+                Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => size_of_val(config.as_ref())
+                    + config.instruct_template.as_ref().map_or(0, |template| {
+                        let (character, user) = template.names();
+                        character.len() + user.len() + template.retained_host_bytes()
+                    }),
+                Attempt::Compatible(CompatibleProvider::Anthropic(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Gemini(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Mistral(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::TextTemplate(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
+                Attempt::Compatible(CompatibleProvider::NovelAi(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
+                Attempt::Compatible(CompatibleProvider::NovelList(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
+                Attempt::Compatible(CompatibleProvider::LegacyInstruct(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
+                Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()) + config.retained_bytes(),
+                Attempt::BlockedPlugin(_) | Attempt::Compatible(CompatibleProvider::BlockedPlugin(_)) => 0,
+                Attempt::Thrown(message) => message.len() * size_of::<u16>(),
+            };
+            size_of::<Target>() + target.explicit.as_ref().map_or(0, String::len) + bytes
+        }).sum::<usize>()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
+        let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
+            user_agent: user_agent.into(), cloud: None, additional: None, format: None });
+        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
+            blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
+    }
+
+    #[cfg(test)]
+    pub(super) fn provider_mut(&mut self) -> Option<&mut CompatibleProvider> {
+        match &mut self.targets[0].attempt { Attempt::Compatible(provider) => Some(provider), _ => None }
+    }
+
+    #[cfg(test)]
+    pub(super) fn thrown(&self) -> Option<String> {
+        match &self.targets[0].attempt { Attempt::Thrown(message) => Some(String::from_utf16_lossy(message)), _ => None }
+    }
+}
+
+#[cfg(test)]
+#[path = "aux_request_tests.rs"]
+pub(super) mod tests;

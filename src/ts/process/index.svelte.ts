@@ -5,11 +5,12 @@ import { openGenerationRequestPhase } from './generationRequestPhase'
 import { noteGenerationMessage, noteGenerationStarted } from './generationEnd'
 import { boundedGenerationFallbackReason } from './boundedGenerationAdmission'
 import { generationDiagnostics, type GenerationDiagnosticAdmission, type GenerationDiagnosticFallback, type GenerationDiagnosticOutcome, type GenerationDiagnosticPhase, type GenerationDiagnosticPhaseDetails, type GenerationDiagnosticTrace, type GenerationFailureReason, type GenerationSavePath } from '../generationDiagnostics'
-import { get, writable } from "svelte/store";
-import { type character, type MessageGenerationInfo, type Chat, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, setCurrentChat, type Message } from "../storage/database.svelte";
+import { get, toStore, writable } from "svelte/store";
+import { type character, type MessageGenerationInfo, type Chat, type Database, type MessagePresetInfo, activatePresetOverride, activateRequestPresetBinding, getEffectivePresetId, resolveConversationPresetBinding, setCurrentChat, type Message } from "../storage/database.svelte";
+import { getEffectivePresetOverride, peekEffectivePresetId } from '../storage/effectiveIdentityState'
 import { DBState } from '../stores.svelte';
 import { CharEmotion, selectedCharID } from "../stores.svelte";
-import { ChatTokenizer, encodeWithTokenizer, tokenize, tokenizeNum } from "../tokenizer";
+import { ChatTokenizer, prefetchTokenIds, tokenCounter, tokenize, tokenizeNum } from "../tokenizer";
 import { unescapeBiasText } from "../parser/cbsSyntax";
 import { language } from "../../lang";
 import { alertError, alertToast, alertNormal } from "../alert";
@@ -18,8 +19,9 @@ import { loadLoreBookV3Prompt } from "./lorebook.svelte";
 import { effectiveAuthorNote } from "../authorNotePresets";
 import { findCharacterbyId, getAuthorNoteDefaultText, getPersonaPrompt, getUserName, isLastCharPunctuation, trimUntilPunctuation, parseToggleSyntax, prebuiltAssetCommand } from "../util";
 import { requestChatData } from "./request/request";
-import { stableDiff } from "./stableDiff";
-import { createPromptScriptOperationScope, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
+import { generateAIImage, stableDiff } from "./stableDiff";
+import { captureNativeImageSettings } from './nativeImage'
+import { createPromptScriptOperationScope, editProcessHasEffects, processScript, processScriptFull, risuChatParser, type PromptScriptOperationScope } from "./scripts";
 import { exampleMessage } from "./exampleMessages";
 import { sayTTS } from "./tts";
 import { supaMemory } from "./memory/supaMemory";
@@ -37,7 +39,7 @@ import { runImageEmbedding } from "./transformers";
 import { hanuraiMemory } from "./memory/hanuraiMemory";
 import { hypaMemoryV2 } from "./memory/hypav2";
 import { runLuaEditTrigger } from "./scriptings";
-import { getModelInfo, LLMFlags } from "../model/modellist";
+import { getModelInfo, LLMFlags, LLMFormat } from "../model/modellist";
 import { getCurrentHypaV3Preset, hypaMemoryV3 } from "./memory/hypav3";
 import { getModuleAssets, getModuleLorebooks, getModuleRegexScripts, getModuleToggles, getModuleTriggers } from "./modules";
 import { readImage } from "../globalApi.svelte";
@@ -47,11 +49,13 @@ import { createProductionPluginChatOutputProjector } from '../plugins/pluginData
 import { activatePresetChainForRequest } from "./presetChain";
 import {
     joinGenerationSignal,
+    allowNativeGenerationNavigation,
     bindGenerationRegexOwner,
     reserveGeneration,
     type GenerationReservation,
 } from './generationState'
 import {
+    getPersistentDataRuntime,
     acknowledgeGenerationCompletion,
     drainDeferredLwwReceives,
     assertPersistentMutationAllowed,
@@ -95,7 +99,7 @@ import {
     planSummaryAwareProcessedHistory,
     type SummaryAwarePromptHistoryPlan,
 } from './summaryAwarePromptHistory'
-import { applyGenerationErrorResponse } from './generationErrorResponse'
+import { applyGenerationErrorResponse, generationErrorResponseRows } from './generationErrorResponse'
 import { applyGenerationResponse } from './generationResponseApplication'
 import { getGenerationOutputPhase } from './generationOutputPhase'
 import { prepareSummaryAwareGeneration, type SummaryAwareGenerationPreparation } from './summaryAwareGenerationPreparation'
@@ -106,11 +110,15 @@ import {
     type WindowedConversationMutationController,
 } from '../storage/activeWorkingSet.svelte'
 import { notifyIOSGenerationComplete } from "../iosNative";
-import { isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
+import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
-import { getDeviceSettings } from '../storage/deviceSettings'
-import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from '../storage/selectedConversationLifecycle'
+import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import type { NativeRerollAttempt } from '../durableReroll'
+import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
+import { nativePrimaryRequestModel, nativeRequestModel } from './nativeHostCapture'
+import { runNativeOllamaPreview, runNativeOllamaRoute, type FinishNativeEmotion } from './nativeOllamaRoute'
+import { cloneConversationMetadata, isMetadataOnlySelectedConversation, isStoredMessageRow } from '../storage/selectedConversationLifecycle'
 import {
     attachHistoryWindow,
     getHistoryWindowStart,
@@ -166,7 +174,9 @@ const projectPluginChatOutput = createProductionPluginChatOutputProjector(
     },
 )
 
-export async function runChatOutputListeners(char: any, chat: any, messageIndex: number, signal?: AbortSignal, diagnostics?: GenerationDiagnosticTrace){
+export async function runChatOutputListeners(
+    char: any, chat: any, messageIndex: number, signal?: AbortSignal, diagnostics?: GenerationDiagnosticTrace, isCurrent?: () => boolean,
+) {
     if(pluginV2.chatOutput.size === 0){
         return
     }
@@ -179,6 +189,7 @@ export async function runChatOutputListeners(char: any, chat: any, messageIndex:
         windowStart: getHistoryWindowStart(chat) ?? 0,
         fullHistory: !getDeviceSettings().pluginOutputCurrentChatOnly,
         signal,
+        isCurrent,
         projectScalable: projectPluginChatOutput,
         onPayload: diagnostics ? (payload) => diagnostics.listenerPayload(payload) : undefined,
         onError: (error) => console.error(error),
@@ -461,16 +472,16 @@ async function prepareGenerationHistoryWindow(
     const conversation = owner?.chats[owner.chatPage]
     if (!owner || owner.chaId !== target.characterId || conversation?.id !== target.conversationId) return null
     const hypaSettings = memory === 'hypaV3' ? getCurrentHypaV3Preset().settings : null
+    // A remote or plugin tokenizer would see every older message, so the window walk counts locally.
+    const windowTokens = hasObservableHistoryTokenizer() ? tokenCounter('o200k_base') : tokenCounter()
     const preparation = {
         memory,
         conversation: cloneConversationMetadata(conversation),
         preserveOrphanedMemory: hypaSettings?.preserveOrphanedMemory ?? false,
         queryChatCount: hypaSettings?.queryChatCount ?? 0,
         tokenBudget: DBState.db.maxContext * getDeviceSettings().generationHistoryLimitMultiplier,
-        // A remote or plugin tokenizer would see every older message, so the window walk counts locally.
-        countTokens: hasObservableHistoryTokenizer()
-            ? async (text: string) => (await encodeWithTokenizer(text, 'o200k_base')).length
-            : tokenize,
+        countTokens: (text: string) => windowTokens.count(text),
+        prefetchTokens: (texts: string[]) => windowTokens.prefetch(texts),
     }
     const select = async (
         reader: HistoryWindowReader,
@@ -674,6 +685,10 @@ function hasObservableHistoryTokenizer(): boolean {
 }
 
 export function getSelectedBoundedGenerationFallbackReason(): string | null {
+    return selectedBoundedGenerationFallbackReason(false)
+}
+
+function selectedBoundedGenerationFallbackReason(native: boolean): string | null {
     const owner = DBState.db.characters[get(selectedCharID)]
     const conversation = owner?.chats[owner.chatPage]
     const hypaSettings = owner?.supaMemory
@@ -708,6 +723,15 @@ export function getSelectedBoundedGenerationFallbackReason(): string | null {
                 owner.alternateGreetings,
                 conversation,
                 getPersonaPrompt(),
+                ...(native ? [
+                    effectiveAuthorNote(DBState.db.authorNotePresets, conversation),
+                    DBState.db.promptPreprocess ? DBState.db.descriptionPrefix : '',
+                    DBState.db.bias,
+                    owner.bias,
+                    owner.depth_prompt?.prompt,
+                    DBState.db.igpPrompt,
+                    hypaSettings?.summarizationPrompt,
+                ] : []),
             ],
             indirections: DBState.db.globalChatVariables,
         })
@@ -726,21 +750,162 @@ export function getSelectedBoundedGenerationFallbackReason(): string | null {
         lorebooks: ((owner?.globalLore?.length ?? 0) > 0) || (conversation?.localLore?.length ?? 0) > 0 || getModuleLorebooks().length > 0,
         additionalText: !!owner?.additionalText,
         inlayView: !!owner?.inlayViewScreen,
-        dynamicHistory: parserHistory?.requiresFullHistory !== false,
+        // The native suffix has no projection for CBS reads outside the loaded rows.
+        dynamicHistory: parserHistory?.requiresFullHistory !== false || (native && parserHistory.requirements.length > 0),
         explicitHistory: (parserHistory?.absoluteMessageIndices.length ?? 0) > 0,
     })
 }
 
-export async function sendChat(arg:{
+function presetChainText(value: unknown): string | undefined {
+    return value == null ? undefined : typeof value === 'object' ? '' : String(value)
+}
+
+function missingPreset(name: string) {
+    alertToast(`Cannot find preset: ${name}`)
+}
+
+/** Resolve once after input, before choosing a provider. Only the visible catalog order and names cross the bridge. */
+async function activateNativeRoutePreset(
+    target: { characterId: string; conversationId: string }, isCurrent: () => boolean,
+): Promise<boolean> {
+    const db = DBState.db
+    const currentBinding = () => {
+        const owner = db.characters[get(selectedCharID)]
+        return resolveConversationPresetBinding(db, owner?.chats[owner.chatPage])
+    }
+    const binding = currentBinding()
+    const selectedId = db.botPresets[db.botPresetsId]?.id
+    const wanted = () => DBState.db === db && isCurrent() && currentBinding() === binding
+        && db.botPresets[db.botPresetsId]?.id === selectedId
+    if (await activateRequestPresetBinding(target, wanted)) return wanted()
+    if (!wanted() || binding) return false
+    const chain = presetChainText(db.presetChain)
+    if (!chain) {
+        if (getEffectivePresetOverride(db) !== null) await activatePresetOverride(null, wanted)
+        return wanted()
+    }
+    const presets = db.botPresets.map(preset => ({
+        id: typeof preset?.id === 'string' ? preset.id : undefined,
+        name: presetChainText(preset?.name),
+    }))
+    const { id, missing } = await nativeGenerationPresetChain(chain, presets)
+    const stillWanted = () => wanted() && presetChainText(db.presetChain) === chain
+        && (id === null || db.botPresets.some(preset => preset?.id === id))
+    if (!stillWanted()) return false
+    await activatePresetOverride(id, stillWanted)
+    if (!stillWanted() || getEffectivePresetOverride(db) !== id) return false
+    if (missing !== null) missingPreset(missing)
+    return true
+}
+
+type SendChatArgs = {
     chatAdditonalTokens?:number,
     signal?:AbortSignal,
     continue?:boolean,
     usedContinueTokens?:number,
     preview?:boolean
     previewPrompt?:boolean
+    nativeIntent?: 'ordinary'
+    nativeReroll?: NativeRerollAttempt
+    /** Only a live Send can carry its target and the reply it just committed into another round. */
+    autoContinueTarget?: { messageId: string; data: string; parentTicket?: NativeGenerationTicket }
+    followUpIsCurrent?: () => boolean
     /** A chat-screen send, which may load only recent messages when the device option is on. */
     historyLimit?:boolean
-} = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
+}
+
+function sameViewReply(row: Message | undefined, expected: Message | null): boolean {
+    return expected === null ? !row : !!row && row.chatId === expected.chatId && row.data === expected.data && row.role === expected.role
+}
+
+/** Shows a native failure as `throwError` shows it: the error response when it is on, otherwise the alert. */
+async function showNativeGenerationError(lifecycle: GenerationCompletionLifecycle, error: string,
+    generationInfo?: MessageGenerationInfo, expected?: Message | null): Promise<void> {
+    if (!lifecycle.isTargetCurrent() || !DBState.db.inlayErrorResponse) {
+        alertError(error)
+        return
+    }
+    let controller: WindowedConversationMutationController | null = null
+    try {
+        // The adopted attempt replaced the shells, so the target is read again.
+        const characterIndex = get(selectedCharID)
+        const character = DBState.db.characters[characterIndex]
+        const page = character?.chatPage
+        const shell = character?.chats[page]
+        const session = getActiveConversationSession()
+        let chat = shell
+        if (shell && isMetadataOnlySelectedConversation(shell) && !session?.matchesConversation(character.chaId, shell)) {
+            // A windowed conversation holds no rows, so the error response starts from its stored last row.
+            const target = captureSelectedConversationTarget()
+            const source = getActiveConversationViewportSource()
+            const total = source?.snapshot().totalMessages ?? 0
+            if (source && total > 0) await source.ensureRange({ startIndex: total - 1, limit: 1, reason: 'viewport' })
+            const tail = total > 0 ? source?.snapshot().rowAt(total - 1)?.message : undefined
+            chat = { ...cloneConversationMetadata(shell), message: tail ? [safeStructuredClone(tail)] : [] } as Chat
+            controller = target && source && (total === 0 || tail) && lifecycle.isTargetCurrent()
+                ? captureWindowedConversationMutationController(target, chat, total - chat.message.length) : null
+            if (!controller) chat = undefined
+        }
+        if (!character || !chat) {
+            alertError(error)
+            return
+        }
+        if (expected !== undefined) {
+            const tail = !controller && session ? session.readLatest(1).messages[0] : chat.message.at(-1)
+            if (!sameViewReply(tail, expected)) {
+                alertError(error)
+                return
+            }
+        }
+        const { suffix, appendMessage } = generationErrorResponseRows(error, character.chaId, generationInfo)
+        const applied = applyGenerationErrorResponse({
+            windowedController: controller,
+            session,
+            getCurrentSession: getActiveConversationSession,
+            characterId: character.chaId,
+            chat,
+            getCurrentChat: () => {
+                if (controller) return controller.isCurrent() ? chat : null
+                const current = DBState.db.characters[characterIndex]
+                return current === character && current.chatPage === page ? current.chats[page] : null
+            },
+            isOwnerCurrent: lifecycle.isTargetCurrent,
+            suffix,
+            appendMessage,
+        })
+        if (applied) noteGenerationMessage(lifecycle.generationTarget, chat.message.at(-1)?.chatId)
+        else alertError(error)
+    } catch (caught) {
+        console.error(caught)
+        alertError(error)
+    } finally {
+        controller?.release()
+    }
+}
+
+function checkPluginModel(db: Database, blockPlugins: boolean) {
+    if (blockPlugins && (db.aiModel?.startsWith('pluginmodel:::') || nativeRequestModel(db, db)?.startsWith('pluginmodel:::'))) {
+        throw new Error('Sending chat with plugin-based model is currently blocked')
+    }
+}
+
+function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
+    if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
+    if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
+        && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
+    if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
+    return 'native'
+}
+
+/** Checks whether the chat screen can use its bounded input append for this target. */
+export async function getNativeOllamaSendRoute(arg: SendChatArgs, chat: Chat): Promise<ReturnType<typeof getNativeSendRoute>> {
+    const route = getNativeSendRoute(arg)
+    if (route !== 'native') return route
+    const db = DBState.db
+    return resolveConversationPresetBinding(db, chat) ?? db.botPresets[db.botPresetsId]?.id ? 'native' : 'unavailable'
+}
+
+export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: GenerationReservation):Promise<boolean> {
     if (refuseGenerationWhilePluginsWait()) return false
     const authorityEpoch = getPersistentStorageAuthorityEpoch()
     try {
@@ -751,6 +916,8 @@ export async function sendChat(arg:{
     }
     const initialCharacter = DBState.db.characters[get(selectedCharID)]
     const initialConversation = initialCharacter?.chats[initialCharacter.chatPage]
+    const { nativeReroll } = arg
+    if (nativeReroll && (nativeReroll.page?.departure.aborted || initialConversation?.rerollRecovery?.attemptId !== nativeReroll.attemptId)) return false
     const characterId = initialCharacter?.chaId
     const conversationId = initialConversation?.id
     const navigationGeneration = getPersistentNavigationGeneration()
@@ -763,8 +930,11 @@ export async function sendChat(arg:{
             throw error
         }
     }
-    const isTargetCurrent = () => {
-        if (!isAuthorityCurrent()) return false
+    const isTargetCurrent = () =>
+        isAuthorityCurrent() && (!arg.followUpIsCurrent || arg.followUpIsCurrent()) && isChatCurrent()
+    // The send's chat is still the selected one: what TS checks before it speaks, as its own automatic Continue rounds carry
+    // no chain to check.
+    const isChatCurrent = () => {
         const currentCharacter = DBState.db.characters[get(selectedCharID)]
         const currentConversation = currentCharacter?.chats[currentCharacter.chatPage]
         return currentCharacter?.chaId === characterId &&
@@ -828,15 +998,423 @@ export async function sendChat(arg:{
             return 'unknown'
         },
     }
+    const nativeRoute = getNativeSendRoute(arg)
+    let documentCurrent = true
+    let imageController: AbortController | undefined
+    const documentHidden = () => { documentCurrent = false; imageController?.abort() }
+    const trackDocument = nativeRoute === 'native' && typeof window !== 'undefined'
+    const canFollowUp = arg.followUpIsCurrent
+        ?? (() => documentCurrent && reservation.isCurrent() && isTargetCurrent())
+    let nativeRouteSelected = false
+    let pendingEmotion: FinishNativeEmotion | undefined
+    let imageView = false
+    const captureImageView = (db: Database) => {
+        const { image, newGenData } = initialCharacter
+        const { prompt, negative, instructions } = newGenData ?? {}
+        const bans = Array.isArray(db.banCharacterset) ? [...db.banCharacterset] : []
+        let matches = captureNativeImageSettings(db)
+        return {
+            image, prompt, negative, instructions, bans, imagePreset: peekEffectivePresetId(db),
+            sameImageSettings: (current: Database) => matches(current),
+            onAccountRestored: () => { matches = captureNativeImageSettings(DBState.db) },
+        }
+    }
+    let imageSettings: ReturnType<typeof captureImageView> | undefined
+    const finishEmotion = async (run: boolean, expected?: Message | null) => {
+        const finish = pendingEmotion
+        pendingEmotion = undefined
+        if (!finish) return
+        if (!imageView) {
+            const error = await finish(run && documentCurrent)
+            if (typeof error === 'string') await showNativeGenerationError(lifecycle, error, undefined, expected)
+            return
+        }
+        const target = lifecycle.generationTarget
+        if (!run || !expected || !target || !canFollowUp() || !imageSettings) {
+            await finish(false)
+            return
+        }
+        const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
+        const current = () => {
+            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
+            const db = DBState.db
+            const character = db.characters[get(selectedCharID)]
+            const chat = character?.chats[character.chatPage]
+            const rules = db.banCharacterset ?? []
+            return character?.viewScreen === 'imggen' && !character.inlayViewScreen && character.image === image
+                && sameImageSettings(db) && peekEffectivePresetId(db) === imagePreset
+                && character.newGenData?.prompt === prompt && character.newGenData?.negative === negative
+                && character.newGenData?.instructions === instructions
+                && rules.length === bans.length && bans.every((value, i) => value === rules[i])
+                && !!chat && (isMetadataOnlySelectedConversation(chat) || sameViewReply(chat.message.at(-1), expected))
+        }
+        const controller = new AbortController()
+        const joined = joinGenerationSignal(generationSignal?.signal, controller.signal)
+        // The auxiliary request can retry. Revoke it on a live settings or target change as well as Stop.
+        const unwatch = toStore(current).subscribe(valid => { if (!valid) controller.abort() })
+        const ownsReply = async () => {
+            if (joined.signal?.aborted || !current()) return false
+            const output = await getPersistentDataRuntime().store.readConversationWindow({ ...target, limit: 1 })
+            return !joined.signal?.aborted && current() && sameViewReply(output?.value.messages[0], expected)
+        }
+        try {
+            const result = await finish(current(), joined.signal)
+            if (result === undefined || !await ownsReply() || !current()) return
+            if (typeof result === 'string') alertError(result)
+            else {
+                imageController = controller
+                await generateAIImage(result.prompt, { chaId: target.characterId, image }, result.negative, '', undefined, joined.signal,
+                    { ownsReply, onAccountRestored })
+            }
+        } catch (error) {
+            if (!controller.signal.aborted) throw error
+        } finally {
+            unwatch()
+            joined.release()
+            imageController = undefined
+        }
+    }
     diagnostics.phase('send-admitted', 'enter')
-    diagnostics.admission(lifecycle.admission)
+    diagnostics.admission(nativeRoute === 'native-send-mode'
+        ? { ...lifecycle.admission, fallback: nativeRoute }
+        : lifecycle.admission)
     diagnostics.phase('send-admitted', 'exit', { outcome: 'ok' })
     let releaseGeneration: (() => void) | null = null
     let enteredGeneration = false
     let generationReturned = false
     const background = reservation.background
     let generationSignal: ReturnType<typeof joinGenerationSignal> | undefined
+    let fallbackSignal: ReturnType<typeof joinGenerationSignal> | undefined
+    let stopReroll: (() => void) | undefined
+    const isCompletionCurrent = () => nativeRouteSelected ? isAuthorityCurrent() : lifecycle.isTargetCurrent()
     try {
+        if (trackDocument) window.addEventListener('pagehide', documentHidden, { once: true })
+        if (arg.followUpIsCurrent && (!isTargetCurrent() || arg.signal?.aborted)) return false
+        let preparedPreset: (() => boolean) | undefined
+        if (nativeRoute === 'native' && lifecycle.generationTarget && initialConversation) {
+            const runtime = getPersistentDataRuntime()
+            const current = () => documentCurrent && reservation.isCurrent() && !arg.signal?.aborted
+                && !background?.signal.aborted && getPersistentDataRuntime() === runtime && isTargetCurrent()
+            if (!current() || !await activateNativeRoutePreset(lifecycle.generationTarget, current) || !current()) return false
+            const db = DBState.db
+            const presetId = peekEffectivePresetId(db)
+            const blockPlugins = reservation.origin === 'plugin-v3'
+            checkPluginModel(db, blockPlugins)
+            preparedPreset = () => {
+                if (!current() || DBState.db !== db || peekEffectivePresetId(db) !== presetId) return false
+                checkPluginModel(db, blockPlugins)
+                return true
+            }
+            // Check the preset on entry to the paused queue. Later edits cannot revoke an executing owner.
+            let entering = true
+            const isPreparationTargetCurrent = () => {
+                if (nativeReroll?.page?.departure.aborted) return false
+                if (!entering) return arg.preview || arg.previewPrompt ? current() : isTargetCurrent()
+                entering = false
+                return preparedPreset()
+            }
+            if (typeof presetId !== 'string') {
+                diagnostics.admission({ ...lifecycle.admission, fallback: 'native-preset-unavailable' })
+            } else if (arg.preview || arg.previewPrompt) {
+                const preview = await runNativeOllamaPreview({
+                    runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    intent: arg.continue ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens } : { kind: 'ordinary' },
+                    kind: arg.preview ? 'prompt' : 'body', isPreparationTargetCurrent,
+                })
+                if (!current()) throw new PersistentMutationFencedError()
+                // A refusal came before any native preparation, so the preview takes the TS route.
+                if (!('refused' in preview)) {
+                    if ('prompt' in preview) previewFormated = preview.prompt
+                    if ('body' in preview) previewBody = preview.body
+                    lifecycle.diagnosticOutcome = 'stopped' in preview ? 'failed' : 'ok'
+                    return lifecycle.isTargetCurrent() && !('stopped' in preview)
+                }
+            } else {
+                nativeRouteSelected = true
+                enteredGeneration = true
+                const restoreStarted = noteGenerationStarted(lifecycle.generationTarget)
+                lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
+                generationSignal = joinGenerationSignal(arg.signal, background?.signal)
+                if (background) lifecycle.onProgress = completed => background.progress(completed)
+                const outputTarget = lifecycle.generationTarget
+                let continuedIndex: number | undefined
+                // An imported history can repeat an ID, and the reply is the last row that carries it.
+                const readOutputRow = (messageId: string) => runtime.store.readConversationWindow(continuedIndex === undefined
+                    ? { ...outputTarget, anchorMessageId: messageId, anchorOccurrence: 'last', before: 0, after: 0, limit: 1 }
+                    : { ...outputTarget, startIndex: continuedIndex, limit: 1 })
+                const stillOwnsOutput = async (messageId: string, expectedText?: string) => {
+                    const output = await readOutputRow(messageId).catch(() => null)
+                    return output?.value.messages.some(row => row.chatId === messageId
+                        && (expectedText === undefined || row.data === expectedText))
+                }
+                // As the TS route speaks: a buffered reply before the chat output listeners or a later failure, a stream
+                // after the listeners, and a reroll shows a speech failure without failing the send. Like TS, it reads Auto
+                // Speech when it speaks, speaks only while the send's chat is selected, and a stream only while its row
+                // outlasts the listeners.
+                const canPresent = () => !nativeReroll?.page?.departure.aborted && isAuthorityCurrent()
+                const speak = async (speech: NativeGenerationStatus['speech'], streamed: boolean, messageId?: string,
+                    signal = generationSignal?.signal, current = canPresent) => {
+                    const skipSpeech = () => !DBState.db.ttsAutoSpeech || signal?.aborted || !current() || !isChatCurrent()
+                    for (const item of speech ?? []) {
+                        if (item.streamed !== streamed) continue
+                        if (skipSpeech()) return
+                        if (streamed) {
+                            if (!messageId) return
+                            if (!await stillOwnsOutput(messageId) || skipSpeech()) return
+                        }
+                        try {
+                            await sayTTS(DBState.db.characters.find(value => value.chaId === outputTarget.characterId) ?? initialCharacter, item.text)
+                        } catch (error) {
+                            if (!lifecycle.reroll) throw error
+                            if (current()) alertError(error)
+                        }
+                    }
+                }
+                const presentOutput = async (messageId: string | undefined, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
+                    signal = generationSignal?.signal, current = canPresent) => {
+                    await speak(speech, false, undefined, signal, current)
+                    if (chatOutputSampled && messageId && pluginV2.chatOutput.size > 0 && !signal?.aborted && current()) {
+                        const { characterId, conversationId } = outputTarget
+                        // The target can be offscreen and hold only a metadata shell after adoption. The event
+                        // projection pages the messages in itself, so loading them here would hold a second copy.
+                        const [metadata, output] = await Promise.all([
+                            runtime.store.readConversationMetadata(characterId, conversationId), readOutputRow(messageId),
+                        ]).catch(error => {
+                            console.error(error)
+                            return [null, null]
+                        })
+                        if (metadata && output?.value.messages[0]?.chatId === messageId && !signal?.aborted && current()) {
+                            const chat = { ...metadata.value.conversation, message: [] } as Chat
+                            attachHistoryWindow(chat, output.value.totalMessages)
+                            const character = DBState.db.characters.find(value => value.chaId === characterId) ?? initialCharacter
+                            await runChatOutputListeners(
+                                character, chat, output.value.startIndex, signal, diagnostics, current,
+                            )
+                        }
+                        runtime.assertPersistentMutationAllowed(authorityEpoch)
+                    }
+                    await speak(speech, true, messageId, signal, current)
+                }
+                const requestModel = nativePrimaryRequestModel(DBState.db, DBState.db)
+                const cloudFormat = DBState.db.ollamaRequestFormat
+                if (initialCharacter.viewScreen === 'imggen' && !initialCharacter.inlayViewScreen) {
+                    imageSettings = captureImageView(DBState.db)
+                }
+                const result = await runNativeOllamaRoute({
+                    runtime, target: lifecycle.generationTarget, effectivePresetId: presetId, authorityEpoch,
+                    intent: arg.continue
+                        ? { kind: 'continue', usedContinueTokens: arg.usedContinueTokens,
+                            ...(arg.autoContinueTarget?.parentTicket && { parentTicket: arg.autoContinueTarget.parentTicket }) }
+                        : { kind: 'ordinary' },
+                    continuedMessageId: arg.autoContinueTarget?.messageId,
+                    historyWindow: arg.historyLimit === true && deviceSettings.generationHistoryLimitEnabled
+                        ? { multiplier: deviceSettings.generationHistoryLimitMultiplier } : undefined,
+                    captureSummaryAwareTotal: revision => {
+                        if (lifecycle.reroll || arg.followUpIsCurrent || !DBState.db.hypaV3
+                            || !DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]
+                            || peekEffectivePresetId(DBState.db) !== presetId) return
+                        const authority = runtime.captureSelectedConversationAuthority()
+                        if (!authority || authority.characterId !== outputTarget.characterId
+                            || authority.conversationId !== outputTarget.conversationId
+                            || authority.storeRevision !== revision
+                            || authority.sessionVersion !== authority.persistedSessionVersion) return
+                        if (selectedBoundedGenerationFallbackReason(true) === null) return authority.totalMessages
+                    },
+                    signal: generationSignal.signal, isPreparationTargetCurrent,
+                    ...(blockPlugins && { blockPlugins }),
+                    residentNullishIndices: () => {
+                        const needsHistoryId = (message: unknown) => isStoredMessageRow(message) && message.chatId == null
+                        if (isMetadataOnlySelectedConversation(initialConversation)) {
+                            return (runtime.getActiveConversationViewportSource()?.captureResidentRows?.() ?? [])
+                                .filter(row => needsHistoryId(row.message)).map(row => row.absoluteIndex)
+                                .sort((left, right) => left - right).slice(0, 128)
+                        }
+                        const indices: number[] = []
+                        for (let index = 0; index < initialConversation.message.length && indices.length < 128; index++) {
+                            if (needsHistoryId(initialConversation.message[index])) indices.push(index)
+                        }
+                        return indices
+                    },
+                    onProgress: lifecycle.onProgress,
+                    rerollDeparture: nativeReroll?.page?.departure,
+                    onRerollOwner: ticket => {
+                        if (!nativeReroll) return
+                        if (!ticket) {
+                            nativeReroll.finish = undefined
+                            return
+                        }
+                        if (stopReroll) return
+                        const signal = generationSignal?.signal
+                        const page = nativeReroll.page
+                        const live = (): boolean | 'detached' => {
+                            if (signal?.aborted || page?.aborted) return false
+                            if (page?.hidden ?? !documentCurrent) return 'detached'
+                            return nativeReroll.isCurrent() && reservation.isCurrent() && getPersistentDataRuntime() === runtime
+                                && isAuthorityCurrent() && isChatCurrent()
+                        }
+                        const settle = async (action: 'commit' | 'release') => {
+                            for (;;) {
+                                if (live() === 'detached') {
+                                    if (!page?.suspended) throw new PersistentMutationFencedError()
+                                    await page.suspended
+                                    continue
+                                }
+                                const outcome = await runtime.finishNativeReroll({ ticket, action }, authorityEpoch, live)
+                                // Pending means the page left during the flush, before any command was sent.
+                                if (outcome.kind !== 'pending') return outcome
+                            }
+                        }
+                        let result: ReturnType<typeof runtime.finishNativeReroll> | undefined
+                        const finish: NonNullable<NativeRerollAttempt['finish']> = action => result ??= settle(action)
+                        nativeReroll.finish = finish
+                        // A listener can outlive Stop. Release the pending reply before the page can go away.
+                        stopReroll = () => {
+                            if (nativeReroll.finish === finish) void finish('release').catch(() => {})
+                        }
+                        if (signal?.aborted) stopReroll()
+                        else signal?.addEventListener('abort', stopReroll, { once: true })
+                    },
+                    onPrepared: lifecycle.reroll ? undefined : status => {
+                        if (arg.continue) {
+                            if (status.dispatch !== 'none') {
+                                noteGenerationMessage(lifecycle.generationTarget, status.messageId)
+                                noteGenerationMessage(lifecycle.generationTarget, status.continuedMessageId)
+                            }
+                            return undefined
+                        }
+                        return allowNativeGenerationNavigation(reservation)
+                    },
+                    ollamaSdk: requestModel === 'ollama-hosted' || (requestModel === 'ollama-cloud'
+                        && cloudFormat !== LLMFormat.OpenAICompatible && cloudFormat !== LLMFormat.OpenAIResponseAPI
+                        && cloudFormat !== LLMFormat.Anthropic),
+                    hanuraiMemory: DBState.db.hanuraiEnable,
+                    onIgpPrimary: async (messageId, speech, sampled, hostSignal, ownsOutput, index) => {
+                        continuedIndex = index
+                        const joined = joinGenerationSignal(generationSignal?.signal, hostSignal)
+                        const current = () => canPresent() && ownsOutput()
+                        try {
+                            await presentOutput(messageId, speech, sampled, joined.signal, current)
+                            if (!joined.signal?.aborted && current()) lifecycle.responseCompleted = true
+                        } finally { joined.release() }
+                    },
+                    speakBufferedOutput: speech => speak(speech, false),
+                    onEmotionPending: (finish, image) => { pendingEmotion = finish; imageView = image },
+                })
+                if ('refused' in result) {
+                    // The refusal came before any native effect, so this send takes the TS route as if it never tried.
+                    restoreStarted()
+                    releaseGeneration?.()
+                    releaseGeneration = null
+                    lifecycle.releaseGeneration = undefined
+                    generationSignal.release()
+                    generationSignal = undefined
+                    lifecycle.onProgress = undefined
+                    enteredGeneration = false
+                    nativeRouteSelected = false
+                } else {
+                    generationReturned = true
+                    releaseGeneration?.()
+                    releaseGeneration = null
+                    lifecycle.acknowledgementAttempted = true
+                    // The reply is already stored. A refused drain leaves the rows for the next one and must not fail the send.
+                    await drainDeferredLwwReceives(authorityEpoch).catch(error => {
+                        if (!isAuthorityCurrent()) throw error
+                        console.error(error)
+                    })
+                    lifecycle.responseCompleted = result.completed
+                    if ('error' in result) {
+                        lifecycle.diagnosticOutcome = 'failed'
+                        if (result.errorResponse) await showNativeGenerationError(lifecycle, result.error, result.generationInfo)
+                        else alertError(result.error)
+                        return false
+                    }
+                    // A start trigger's stop ends the send as the TS route's own stop does, which records `failed`.
+                    lifecycle.diagnosticOutcome = result.completed === true ? 'ok' : result.stopped ? 'failed' : 'aborted'
+                    if (result.completed) {
+                        runtime.assertPersistentMutationAllowed(authorityEpoch)
+                        noteGenerationMessage(lifecycle.generationTarget, result.messageId)
+                        continuedIndex = result.continuedIndex
+                        await presentOutput(result.messageId, result.speech, result.chatOutputSampled)
+                        lifecycle.onProgress?.(3)
+                        const followUp = result.followUp
+                        if ((followUp || result.resendChat) && (generationSignal.signal?.aborted || !canFollowUp())) {
+                            lifecycle.responseCompleted = false
+                            return false
+                        }
+                        const { autoContinueMinTokens, autoContinueChat } = DBState.db
+                        if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
+                            || (autoContinueChat && followUp.unfinished))) {
+                            lifecycle.responseCompleted = false
+                            if (!followUp.messageId) return false
+                            if (pendingEmotion) await finishEmotion(false)
+                            lifecycle.responseCompleted = await sendChat({
+                                chatAdditonalTokens: arg.chatAdditonalTokens,
+                                continue: true,
+                                usedContinueTokens: followUp.usedContinueTokens,
+                                signal: generationSignal.signal,
+                                nativeIntent: 'ordinary',
+                                nativeReroll,
+                                followUpIsCurrent: canFollowUp,
+                                historyLimit: arg.historyLimit,
+                                autoContinueTarget: {
+                                    messageId: followUp.messageId, data: followUp.data,
+                                    parentTicket: followUp.parentTicket,
+                                },
+                            }, reservation)
+                            return lifecycle.responseCompleted
+                        }
+                        if (result.resendChat) {
+                            lifecycle.responseCompleted = false
+                            if (pendingEmotion) await finishEmotion(false)
+                            const lostOutput = result.ownsEmptyChoices
+                                ? !await result.ownsEmptyChoices()
+                                : !result.messageId || !await stillOwnsOutput(result.messageId, result.message)
+                            if (lostOutput || generationSignal.signal?.aborted || !canFollowUp()) return false
+                            lifecycle.responseCompleted = await sendChat({
+                                signal: generationSignal.signal,
+                                nativeIntent: 'ordinary',
+                                nativeReroll,
+                                followUpIsCurrent: canFollowUp,
+                                historyLimit: arg.historyLimit,
+                            }, reservation)
+                            return lifecycle.responseCompleted
+                        }
+                        if (pendingEmotion && nativeReroll?.page?.departure.aborted) await finishEmotion(false)
+                        if (pendingEmotion) {
+                            // A listener or deferred receive can replace the adopted row before the view starts.
+                            const expected = result.viewRow
+                            const ownsReply = async () => {
+                                if (expected === undefined) return false
+                                if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
+                                if (expected?.chatId == null) return false
+                                const row = (await readOutputRow(expected.chatId))?.value.messages[0]
+                                return sameViewReply(row, expected)
+                            }
+                            if (!await ownsReply()) {
+                                lifecycle.diagnosticOutcome = 'stale'
+                                lifecycle.responseCompleted = false
+                                return false
+                            }
+                            await finishEmotion(true, expected)
+                        }
+                        if (nativeReroll && !nativeReroll.finish) {
+                            lifecycle.responseCompleted = false
+                            return false
+                        }
+                        if (!lifecycle.reroll) await notifyGenerationCompletion(result.message)
+                    }
+                    return result.completed
+                }
+            }
+        }
+        if (nativeReroll?.finish) {
+            // A refused or disabled native child leaves its parent pending until the TS route takes over.
+            const outcome = await nativeReroll.finish('release')
+            if (outcome.kind !== 'released') return false
+            nativeReroll.finish = undefined
+            if (arg.signal?.aborted || !isTargetCurrent()) return false
+        }
+        if (nativeReroll?.page?.departure.aborted || (reservation.origin === 'plugin-v3' && !isTargetCurrent())) return false
         lifecycle.enterDiagnosticPhase('history-materialization')
         const initialTarget = captureSelectedConversationTarget()
         const mayUseBoundedHistory = (DBState.db.hypaV3 || getHistoryWindowMemoryMode(arg.historyLimit) !== null)
@@ -850,46 +1428,65 @@ export async function sendChat(arg:{
                     initialTarget,
                 )
             } catch (error) {
-                if (error instanceof SelectedConversationPromotionStaleError) { lifecycle.diagnosticOutcome = 'stale'; return false }
+                if (error instanceof SelectedConversationPromotionStaleError && reservation.origin !== 'plugin-v3') {
+                    lifecycle.diagnosticOutcome = 'stale'
+                    return false
+                }
                 throw error
             }
         }
-        if (!lifecycle.isTargetCurrent()) return false
+        if (nativeReroll?.page?.departure.aborted || !lifecycle.isTargetCurrent()) return false
         enteredGeneration = true
         if (!arg.preview && !arg.previewPrompt) noteGenerationStarted(lifecycle.generationTarget)
         if (lifecycle.generationTarget) lifecycle.releaseGeneration = releaseGeneration = registerGeneratingConversation(lifecycle.generationTarget)
-        generationSignal = joinGenerationSignal(arg.signal, background?.signal)
+        fallbackSignal = joinGenerationSignal(arg.signal, nativeReroll?.page?.departure)
+        generationSignal = joinGenerationSignal(fallbackSignal.signal, background?.signal)
         if (background) lifecycle.onProgress = completed => background.progress(completed)
         const result = await sendChatInternal(
           { ...arg, signal: generationSignal.signal },
           lifecycle,
           reservation,
           conversationResources,
+          preparedPreset,
         );
         generationReturned = true
         lifecycle.diagnosticOutcome ??= result ? 'ok' : 'failed'
         return lifecycle.isTargetCurrent() && result
     } catch (error) {
+        if (reservation.origin === 'plugin-v3' && error instanceof SelectedConversationPromotionStaleError) {
+            lifecycle.diagnosticOutcome = 'stale'
+            throw error
+        }
         lifecycle.diagnosticReason ??= error instanceof PersistentMutationFencedError ? 'fenced' : 'error'
+        if (nativeRouteSelected) generationReturned = true
         if (generationSignal?.signal?.aborted || arg.signal?.aborted) {
             generationReturned = true
             return false
         }
-        if (!arg.preview && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
+        if (arg.followUpIsCurrent && error instanceof PersistentMutationFencedError && !isTargetCurrent()) {
+            generationReturned = true
+            return false
+        }
+        if (!nativeRouteSelected && !arg.preview && !arg.previewPrompt && (error instanceof PersistentMutationFencedError || !lifecycle.isTargetCurrent())) {
             generationReturned = true
             return false
         }
         if (lifecycle.reroll && lifecycle.responseCompleted && !arg.signal?.aborted) {
             alertError(error)
-            return true
+            // A failed IGP can leave its already presented primary to the TS wrapper.
+            if (nativeReroll?.finish) lifecycle.responseCompleted = false
+            return lifecycle.responseCompleted
         }
         throw error
     } finally {
+        if (stopReroll) generationSignal?.signal?.removeEventListener('abort', stopReroll)
+        if (pendingEmotion) await finishEmotion(false)
+        if (trackDocument) window.removeEventListener('pagehide', documentHidden)
         let settledSavePath: GenerationSavePath = 'unknown'
         try {
             settledSavePath = lifecycle.savePath()
             lifecycle.finishDiagnosticPhase(generationSignal?.signal?.aborted || arg.signal?.aborted ? 'aborted'
-                : !lifecycle.isTargetCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed')
+                : !isCompletionCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed')
         } catch {}
         try {
             releaseGeneration?.()
@@ -914,6 +1511,7 @@ export async function sendChat(arg:{
             await conversationResources.preparation?.release()
             conversationResources.completeLease?.release()
             generationSignal?.release()
+            fallbackSignal?.release()
             background?.settle(generationReturned && lifecycle.responseCompleted && !generationSignal?.signal?.aborted)
             if (background?.takeExpiry() && !arg.signal?.aborted) {
                 alertNormal(language.generationInterruptedInBackground)
@@ -924,7 +1522,7 @@ export async function sendChat(arg:{
         } finally {
             try {
                 const outcome = generationSignal?.signal?.aborted || arg.signal?.aborted ? 'aborted'
-                    : !lifecycle.isTargetCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed'
+                    : !isCompletionCurrent() ? 'stale' : lifecycle.diagnosticOutcome ?? 'failed'
                 lifecycle.finishDiagnosticPhase(outcome)
                 diagnostics.phase('settled', 'enter')
                 diagnostics.phase('settled', 'exit', { outcome, savePath: settledSavePath })
@@ -933,16 +1531,8 @@ export async function sendChat(arg:{
     }
 }
 
-async function sendChatInternal(arg:{
-    chatAdditonalTokens?:number,
-    signal?:AbortSignal,
-    continue?:boolean,
-    usedContinueTokens?:number,
-    preview?:boolean
-    previewPrompt?:boolean
-    historyLimit?:boolean
-}, lifecycle: GenerationCompletionLifecycle, reservation: GenerationReservation,
-conversationResources: GenerationConversationResources):Promise<boolean> {
+async function sendChatInternal(arg: SendChatArgs, lifecycle: GenerationCompletionLifecycle, reservation: GenerationReservation,
+conversationResources: GenerationConversationResources, preparedPreset?: () => boolean):Promise<boolean> {
 
     if (!lifecycle.isTargetCurrent()) return false
     chatProcessStage.set(0)
@@ -1041,19 +1631,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 return
             }
 
-            const suffix = `\n\`\`\`risuerror\n${error}\n\`\`\``
-            const m:Message = {
-                role: 'char',
-                data: `\`\`\`risuerror\n${error}\n\`\`\``,
-                time: Date.now(),
-                chatId: v4(),
-            }
-            if(currentChar?.chaId){
-                m.saying = currentChar.chaId
-            }
-            if(generationInfo){
-                m.generationInfo = generationInfo
-            }
+            const { suffix, appendMessage: m } = generationErrorResponseRows(error, currentChar?.chaId, generationInfo)
             const session = getActiveConversationSession()
             const applied = applyGenerationErrorResponse({
                 windowedController: boundedChat ? conversationResources.windowedController : null,
@@ -1090,21 +1668,27 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     const generationSetupSession = getActiveConversationSession()
     if (hasMismatchedActiveConversationSession()) return false
 
-    await activatePresetChainForRequest(
-        () => DBState.db,
-        activatePresetOverride,
-        Math.random,
-        (name) => alertToast(`Cannot find preset: ${name}`),
-        () => activateRequestPresetBinding(lifecycle.generationTarget),
-    )
-
-
+    // A native refusal still belongs to this invocation. A later resend starts with no prepared preset.
+    if (preparedPreset) {
+        if (!preparedPreset()) return false
+    } else {
+        await activatePresetChainForRequest(
+            () => DBState.db,
+            activatePresetOverride,
+            Math.random,
+            missingPreset,
+            () => activateRequestPresetBinding(lifecycle.generationTarget),
+        )
+    }
 
     if (
         !lifecycle.isTargetCurrent()
         || (generationSetupSession && getActiveConversationSession() !== generationSetupSession)
         || hasMismatchedActiveConversationSession()
     ) return false
+
+    const blockPlugins = reservation.origin === 'plugin-v3'
+    if (!preparedPreset) checkPluginModel(DBState.db, blockPlugins)
 
     const target = captureSelectedConversationTarget()
     if (target) {
@@ -1237,7 +1821,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     target,
                 )
             } catch (error) {
-                if (error instanceof SelectedConversationPromotionStaleError) { lifecycle.diagnosticOutcome = 'stale'; return false }
+                if (error instanceof SelectedConversationPromotionStaleError && reservation.origin !== 'plugin-v3') {
+                    lifecycle.diagnosticOutcome = 'stale'
+                    return false
+                }
                 throw error
             }
         }
@@ -1253,6 +1840,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     lifecycle.diagnostics.admission(lifecycle.admission)
     lifecycle.enterDiagnosticPhase('prompt-preparation')
 
+    if (arg.autoContinueTarget) {
+        const owner = DBState.db.characters[get(selectedCharID)]
+        const tail = (boundedChat ?? owner?.chats[owner.chatPage])?.message.at(-1)
+        if (!lifecycle.isTargetCurrent() || abortSignal.aborted
+            || tail?.chatId !== arg.autoContinueTarget.messageId || tail.data !== arg.autoContinueTarget.data) return false
+    }
     DBState.db.statics.messages += 1
     selectedChar = get(selectedCharID)
     let nowChatroom = DBState.db.characters[selectedChar]
@@ -1667,11 +2260,14 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         return pmt
     }
 
+    const templateTokens = tokenizer.countBatch()
     if(promptTemplate){
         const template = promptTemplate
 
         async function tokenizeChatArray(chats:OpenAIChat[]){
-            currentTokens += await tokenizer.tokenizeChats(chats)
+            for(const chat of chats){
+                currentTokens += await templateTokens.add(chat)
+            }
         }
 
         for(const card of template){
@@ -1813,9 +2409,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     else{
         for(const key in unformated){
             const chats = unformated[key] as OpenAIChat[]
-            currentTokens += await tokenizer.tokenizeChats(chats)
+            for(const chat of chats){
+                currentTokens += await templateTokens.add(chat)
+            }
         }
     }
+    for(const rest of await templateTokens.settle()) currentTokens += rest
     
     const examples = exampleMessage(currentChar, getUserName())
 
@@ -1954,6 +2553,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 : promptHistorySelection,
         )).entries
         : iteratePromptHistoryTargets(promptHistory, promptHistorySelection)
+    // A plugin or a script that injects into the conversation or sets an emotion keeps what it did when a count fails,
+    // so each message is counted before the next one runs.
+    const historyTokens = tokenizer.countBatch({ inline: editProcessHasEffects(nowChatroom) })
     for(const entry of promptHistoryEntries){
         promptScriptOperationScope.assertOwnerCurrent()
         const { relativeIndex: index } = entry
@@ -2143,8 +2745,9 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             delete chat.multimodals
         }
         chats.push(chat)
-        currentTokens += await tokenizer.tokenizeChat(chat)
+        currentTokens += await historyTokens.add(chat)
     }
+    for(const rest of await historyTokens.settle()) currentTokens += rest
     promptScriptOperationScope?.finish()
     promptScriptOperationScope = null
     } catch (error) {
@@ -2170,13 +2773,15 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         return (v.pos === 'depth' && v.depth > 0) || v.pos === 'reverse_depth'
     })
 
+    const depthTokens = tokenizer.countBatch()
     for(const depthPrompt of depthPrompts){
         const chat:OpenAIChat = {
             role: depthPrompt.role,
             content: risuChatParser(resolvePosition(depthPrompt.prompt), {chara: currentChar})
         }
-        currentTokens += await tokenizer.tokenizeChat(chat)
+        currentTokens += await depthTokens.add(chat)
     }
+    for(const rest of await depthTokens.settle()) currentTokens += rest
     
     // A session-owned chat records memory state through its session, so the save covers it.
     const writeChatMetadata = (chat: Chat, values: Partial<Omit<Chat, 'message'>>) =>
@@ -2647,9 +3252,11 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     //token rechecking
     let inputTokens = 0
 
+    const formatedTokens = tokenizer.countBatch()
     for(const chat of formated){
-        inputTokens += await tokenizer.tokenizeChat(chat)
+        inputTokens += await formatedTokens.add(chat)
     }
+    for(const rest of await formatedTokens.settle()) inputTokens += rest
 
     if(inputTokens > maxContextTokens){
         let pointer = 0
@@ -2706,6 +3313,8 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         ?? requestSourceCharacter.chats[requestSourceChatPage]
     let requestSourceShell = requestSourceCharacter.chats[requestSourceChatPage]
     let requestSourceMessages = requestSourceConversation.message
+    if (arg.followUpIsCurrent && (abortSignal.aborted || !lifecycle.isTargetCurrent())) return false
+    if (arg.autoContinueTarget && requestSourceMessages.at(-1)?.chatId !== arg.autoContinueTarget.messageId) return false
     if (!arg.previewPrompt) {
         noteGenerationMessage(lifecycle.generationTarget, generationId)
         if (arg.continue) noteGenerationMessage(lifecycle.generationTarget, requestSourceMessages.at(-1)?.chatId)
@@ -2834,6 +3443,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     lifecycle.enterDiagnosticPhase('awaiting-provider')
     try {
         req = await requestChatData({
+            blockPlugins,
             formated: formated,
             biasString: biases,
             currentChar: currentChar,
@@ -2845,6 +3455,12 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             previewBody: arg.previewPrompt,
             escape: nowChatroom.escapeOutput,
             rememberToolUsage: DBState.db.rememberToolUsage,
+            toolCallTarget: DBState.db.rememberToolUsage && lifecycle.generationTarget ? {
+                ...lifecycle.generationTarget,
+                authorityEpoch: lifecycle.authorityEpoch,
+                ownsReservation: reservation.isCurrent,
+                isCurrent: lifecycle.isTargetCurrent,
+            } : undefined,
         }, 'model', abortSignal)
         lifecycle.finishDiagnosticPhase(abortSignal.aborted ? 'aborted' : req.type === 'fail' ? 'failed' : 'ok')
         const resultKind = req.type === 'success' ? 'buffered' : req.type === 'fail' ? 'failed' : req.type
@@ -3024,15 +3640,25 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
     }
 
     if(needsAutoContinue){
+        const output = arg.autoContinueTarget && responseApplication.readOutput()
+        const nextTarget = arg.autoContinueTarget && output?.chatId
+            ? { messageId: output.chatId, data: output.data }
+            : undefined
         await acknowledgeCompletedGeneration()
         await responseApplication.release()
-        return await sendChat({
+        lifecycle.responseCompleted = false
+        if (abortSignal.aborted || !lifecycle.isTargetCurrent() || !reservation.isCurrent()
+            || (arg.autoContinueTarget && !nextTarget)) return false
+        lifecycle.responseCompleted = await sendChat({
             chatAdditonalTokens: arg.chatAdditonalTokens,
             continue: true,
             signal: abortSignal,
             usedContinueTokens: resultTokens,
             historyLimit: arg.historyLimit,
+            autoContinueTarget: nextTarget,
+            followUpIsCurrent: arg.followUpIsCurrent,
         }, reservation)
+        return lifecycle.responseCompleted
     }
 
     const igp = risuChatParser(DBState.db.igpPrompt ?? "")
@@ -3041,17 +3667,13 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {},
-            noMultiGen: true,
+            bias: {}
         },'emotion', abortSignal)
 
-        const applied = rq.type === 'success'
-            ? responseApplication.updateOutput((message) => ({
-                ...message,
-                data: message.data + rq.result,
-            }))
+        const outputStillOwned = rq.type === 'success'
+            ? responseApplication.updateOutput((message) => ({ ...message, data: message.data + rq.result }))
             : responseApplication.hasOutputOwnership()
-        if(!applied){
+        if (!outputStillOwned) {
             lifecycle.diagnosticOutcome = 'stale'
             return false
         }
@@ -3096,6 +3718,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
         await responseApplication.release()
         return await sendChat({
             signal: abortSignal,
+            followUpIsCurrent: arg.followUpIsCurrent,
             historyLimit: arg.historyLimit,
         }, reservation)
     }
@@ -3197,9 +3820,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             }
 
             let emobias:{[key:number]:number} = {}
+            const emotionIds = await prefetchTokenIds([...emotionList, ...tempEmotion.map((emo) => emo[0])])
 
             for(const emo of emotionList){
-                const tokens = await tokenizeNum(emo)
+                const tokens = emotionIds.get(emo) ?? await tokenizeNum(emo)
                 for(const token of tokens){
                     emobias[token] = 10
                 }
@@ -3208,7 +3832,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
             for(let i =0;i<tempEmotion.length;i++){
                 const emo = tempEmotion[i]
 
-                const tokens = await tokenizeNum(emo[0])
+                const tokens = emotionIds.get(emo[0]) ?? await tokenizeNum(emo[0])
                 const modifier = 20 - ((tempEmotion.length - (i + 1)) * (20/4))
 
                 for(const token of tokens){
@@ -3243,7 +3867,6 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
-                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3265,11 +3888,10 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     return a[0]
                 })
                 try {
-                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
-                    const emotion = comparable(rq.result)
+                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(comparable(emo[0]) === emotion){
+                        if(emo[0] === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3280,8 +3902,7 @@ conversationResources: GenerationConversationResources):Promise<boolean> {
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            const name = comparable(emo[0])
-                            if(name && emotion.includes(name)){
+                            if(emotion.includes(emo[0])){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion
