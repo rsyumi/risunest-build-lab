@@ -25617,8 +25617,8 @@
     {
       "path": "src/ts/process/nativeOllamaRoute.test.ts",
       "mode": "100644",
-      "bytes": 517529,
-      "sha256": "4547bf9f7f2cd198dce333ba4dbdc8aa22cf341ed51bae3183b2fe6f3f72f10d"
+      "bytes": 521055,
+      "sha256": "22479fc4124e21967a30c90dfcffee27c2aace8fe0300e9ac07b15122b3772d9"
     },
     {
       "path": "src/ts/process/nativeOllamaRoute.ts",
@@ -26841,8 +26841,8 @@
     {
       "path": "src/ts/storage/activeWorkingSet.svelte.ts",
       "mode": "100644",
-      "bytes": 145007,
-      "sha256": "87df35f1f199fdaa25b1064c397f279ee71c6191a9bc5c22da51bc5a1d1d4a18"
+      "bytes": 145863,
+      "sha256": "00e95025addba0761ed767ca8e6a43139efe7a71f83a3b1de0cb6af6e34c599a"
     },
     {
       "path": "src/ts/storage/androidBinaryCommitBridge.ts",
@@ -28419,8 +28419,8 @@
     {
       "path": "src/ts/storage/persistentDataRuntime.ts",
       "mode": "100644",
-      "bytes": 242766,
-      "sha256": "28ee8263c791407efd08c867637fea28ca0cc9ba4b3156b9df0d93bf1712f81a"
+      "bytes": 242964,
+      "sha256": "e482aeee07fe4cd9965562391ddb1647aecac98ae0ac0f6cf649f782f1bb3d3c"
     },
     {
       "path": "src/ts/storage/persistentDataRuntime.upstreamImport.test.ts",
@@ -33795,8 +33795,8 @@
     {
       "path": "tests/native/app-run/checks.mjs",
       "mode": "100644",
-      "bytes": 53035,
-      "sha256": "63af4968f862e712a926491cd92510bb310940cfb73e284f9be9e059628e7edb"
+      "bytes": 54695,
+      "sha256": "bbf1515d2b83f925e03d0d507f487a48ea73cb4db9b308ed4b39d66c5f909db2"
     },
     {
       "path": "tests/native/app-run/fixture.mjs",

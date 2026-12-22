@@ -187,6 +187,11 @@ async function heldReply(s, question, label) {
     return message
 }
 
+/** Another chat than the answered one is paged in during a native reply. */
+function noWholeRead(s, mark) {
+    assert.equal(s.app.ipc.slice(mark).filter(({ command }) => command === 'pds_read_conversation').length, 0, 'whole chats read')
+}
+
 const sends = [
     ['2.1 streamed reply', s => exchange(s, { question: 'Question one.', label: 'STREAMED', plan: { parts: words('STREAMED', 20), delayMs: 60 } })],
     ['2.2 buffered reply', async s => {
@@ -348,10 +353,30 @@ const sends = [
         await until(() => request.held, 'the held stream')
         const native = s.route === 'native'
         const done = s.expect()
+        const leaving = s.mark()
         await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
         // The app core goes on with a send whose chat is closed; the TypeScript route keeps the chat open.
         const notice = native ? null : await s.dialog('Wait until the current response finishes.')
-        if (native) await s.shown('C0029z')
+        let there
+        if (native) {
+            await s.shown('C0029z')
+            await scrollUp(s, 5)
+            noWholeRead(s, leaving)
+            there = await held(s, 'A')
+            assert.ok(there.held < 400, `the page holds ${there.held} messages of the chat it left`)
+            // Back in the answered chat the reply is shown as far as it got, below messages that load as before.
+            await s.app.evaluate(() => document.querySelector('[data-char-id="long"]').click())
+            await s.shown('LEFTCHAT')
+            const replies = async () => (await s.rows()).filter(({ text }) => text.includes('LEFTCHAT')).length
+            assert.equal(await replies(), 1)
+            await scrollUp(s, before.length - 150)
+            await scrollDown(s)
+            assert.equal(await replies(), 1)
+            const again = s.mark()
+            await s.app.evaluate(() => document.querySelector('[data-char-id="second"]').click())
+            await s.shown('C0029z')
+            noWholeRead(s, again)
+        }
         s.provider.release()
         const { message } = await s.stored('long', 'long-a', value => value.length === before.length + 2 && last(value).data.trim().endsWith('end.'), 'the whole reply')
         // The store is ahead of the page now, so a click may have to read again.
@@ -365,9 +390,13 @@ const sends = [
         await done()
         await s.shown('LEFTCHAT')
         assert.equal(total(message, 'LEFTCHAT'), 1)
+        if (native) noWholeRead(s, mark)
         await editMessage(s, message.length - 2, 'EDITEDQUESTION after the return.')
         assert.equal((await s.conversation('second', 'second-c')).message.length, 30, 'the other chat stays as it was')
-        return { notice, closed: request.closed, opening }
+        if (!native) return { notice, closed: request.closed }
+        const after = await held(s, 'A')
+        assert.ok(after.held < 400, `the page holds ${after.held} messages after the reply`)
+        return { closed: request.closed, opening, there, after }
     }],
     ['2.16 a reload in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question sixteen.', 'RELOADED')
@@ -388,7 +417,9 @@ const sends = [
         unchanged(message, before)
         if (native) await s.shown('RELOADED')
         const { request } = await exchange(s, { question: 'After the reload.', label: 'AFTERRELOAD' })
-        return { running: running.length, live, stored: last(message).data, request }
+        const after = await held(s, 'A')
+        if (native) assert.ok(after.held < 400, `the page holds ${after.held} messages after the reply`)
+        return { running: running.length, live, stored: last(message).data, request, after }
     }],
     ['2.17 the app closes in the middle of a reply', async s => {
         const before = await heldReply(s, 'Question seventeen.', 'CLOSEDAPP')
