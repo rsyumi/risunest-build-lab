@@ -5,6 +5,7 @@ import { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { Chat, Message, character } from './database.svelte'
 import type {
     CharacterDetail,
+    ConversationSummary,
     WorkingSetCommit,
 } from './persistentDataStore'
 import { MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError } from './nativePersistenceValue'
@@ -100,7 +101,16 @@ describe('SaveCoordinator', () => {
                     hasMoreAfter: true,
                 },
             }))
-            const store = makeStore(commit, { readConversationWindow, ...options.store })
+            const store = makeStore(commit, { readConversationWindow,
+                // The chat the page opened, then the ones its earlier commits created.
+                queryConversations: vi.fn(async () => ({
+                    revision: coordinator.revision,
+                    items: ['two', ...new Set(vi.mocked(commit).mock.calls.flatMap(([request]) =>
+                        (request as WorkingSetCommit).conversations?.flatMap((mutation) =>
+                            mutation.type === 'replace-range' && mutation.configuredIndex !== undefined ? [mutation.conversationId] : []) ?? []))]
+                        .map((id) => ({ id }) as ConversationSummary),
+                })),
+                ...options.store })
             const onPersisted = vi.fn((event) => {
                 if (authority?.sessionToken !== event.sessionToken) return
                 authority = {
@@ -531,12 +541,13 @@ describe('SaveCoordinator', () => {
             expect(commit).toHaveBeenCalledTimes(2)
             expect(commit.mock.calls[1][0]).toEqual({
                 expectedRevision: 2,
-                ...(assetsChanged ? { character: { ...afterCharacter, lastInteraction: 25 } } : { unitMutations: [
+                unitMutations: [
                     { key: '["character","char-a","chatPage"]', type: 'set', value: 1 },
                     { key: '["character","char-a","lastInteraction"]', type: 'set', value: 25 },
                     { key: '["character","char-a","creatorNotes"]', type: 'delete' },
                     { key: '["character","char-a","firstMessage"]', type: 'set', value: 'normalized greeting' },
-                ] }),
+                    ...(assetsChanged ? [{ key: '["character","char-a","additionalAssets"]', type: 'set', value: [] }] : []),
+                ],
                 conversations: [
                     {
                         type: 'replace-range',
@@ -549,7 +560,7 @@ describe('SaveCoordinator', () => {
                     },
                 ],
             })
-            if (!assetsChanged) expect(JSON.stringify(commit.mock.calls[1][0]).length).toBeLessThan(1_024)
+            expect(JSON.stringify(commit.mock.calls[1][0]).length).toBeLessThan(1_024)
             expect(commit.mock.calls[1][0]).toEqual(commit.mock.calls[0][0])
             expect(commit.mock.calls[1][0]).not.toHaveProperty(
                 'replaceCharacter',
@@ -1435,12 +1446,8 @@ describe('SaveCoordinator', () => {
             expect(harness.commit).toHaveBeenCalledTimes(1)
             const request = harness.commit.mock.calls[0][0]
             expect(request).not.toHaveProperty('replaceCharacter')
-            expect(request.character).toEqual({
-                type: 'character',
-                chaId: 'char-a',
-                name: 'Alpha',
-                chatPage: 1,
-            })
+            expect(request).not.toHaveProperty('character')
+            expect(request.unitMutations).toEqual([{ key: '["character","char-a","chatPage"]', type: 'set', value: 1 }])
             expect(request.conversations).toEqual([
                 {
                     type: 'replace-range',
@@ -1494,7 +1501,7 @@ describe('SaveCoordinator', () => {
             const [created, appended] = sent()
             expect(sent()).toHaveLength(2)
             expect(created.expectedRevision).toBe(2)
-            expect(created.character).toBeUndefined()
+            expect(created.unitMutations ?? []).toEqual([])
             expect(firsts(created)).toEqual([{
                 type: 'replace-range', characterId: 'char-a', conversationId: 'added', start: 0, deleteCount: 0,
                 messages: ['0', '1'],
@@ -1502,7 +1509,7 @@ describe('SaveCoordinator', () => {
                 configuredIndex: 1,
             }])
             expect(appended.expectedRevision).toBe(3)
-            expect(appended.character).toEqual({ type: 'character', chaId: 'char-a', name: 'Alpha', chatPage: 1 })
+            expect(appended.unitMutations).toEqual([{ key: '["character","char-a","chatPage"]', type: 'set', value: 1 }])
             expect(firsts(appended)).toEqual([
                 { type: 'replace-range', characterId: 'char-a', conversationId: 'added', start: 2, deleteCount: 0, messages: ['2'] },
                 { type: 'reorder', characterId: 'char-a', conversationIds: ['added', 'two'] },
@@ -1545,6 +1552,7 @@ describe('SaveCoordinator', () => {
                     readRootSelection: (selection) => store.readRootSelection(selection),
                     queryPresets: () => store.queryPresets(),
                     readPreset: (id) => store.readPreset(id),
+                    queryConversations: (query) => store.queryConversations(query),
                 } })
             const other = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
             await other.open()

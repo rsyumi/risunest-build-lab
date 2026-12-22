@@ -1,15 +1,18 @@
 //! Emotion view uses the same HypaV1 documents, cache and embedding transports as a similarity search.
 
 use super::{
-    embedding_search,
     host_port::HostPort,
     inputs::{PreparationError, PreparationSnapshot},
-    memory_http::Operation,
+    memory, memory_http::{Executor, Operation},
+    memory_retrieval::terminal_failure,
+    owner::OwnerLimits,
+    preparation_owner::{embedding_call, http_limits, EmbeddingCaller, OwnerError},
+    rng::{Dependency, DependencyCut},
     trigger_similarity::{self, Model},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{stage::StageError, Budget, Text};
-use risunest_memory::hanurai::ScoredDocument;
+use risunest_ir::{stage::{HostRequest, StageError, Step}, Budget, Text};
+use risunest_memory::hanurai::{Retrieval, RetrievalOutput, ScoredDocument};
 use serde_json::Value;
 
 pub(super) struct Plan {
@@ -44,17 +47,56 @@ fn select(mut rows: Vec<ScoredDocument>, recent: &[String], budget: &Budget) -> 
     Ok(best.and_then(name).map(str::to_owned))
 }
 
+// A retrieval step can open the device store or commit a batch of vectors.
+async fn advance<R: Retrieval + Send + 'static>(mut retrieval: R, operation: &Operation,
+    next: impl FnOnce(&mut R, &Budget) -> Result<Step<RetrievalOutput>, StageError> + Send + 'static)
+    -> Result<(R, Step<RetrievalOutput>), StageError> {
+    let operation = operation.clone();
+    tokio::task::spawn_blocking(move || {
+        let step = next(&mut retrieval, operation.budget())?;
+        Ok((retrieval, step))
+    }).await.map_err(|_| StageError::Invalid("emotion-embedding-task".into()))?
+}
+
 impl Plan {
     pub(super) fn local_embedding(&self) -> bool { self.model == Model::Local }
 
     pub(super) async fn run(&self, result: &Text, names: &[String], recent: &[String], operation: &Operation,
         cache: NativeCache, port: Option<&HostPort>) -> Result<Option<String>, StageError> {
         let budget = operation.budget();
+        let retrieval = memory::search_retrieval(&self.settings, self.local_embedding(), DependencyCut::default(),
+            Dependency::TriggerSearch, Some((operation, cache)), budget)?;
         let _documents = budget.reserve_owned(names.len().saturating_mul(std::mem::size_of::<Text>()))?;
         let documents = names.iter().map(|name| Text::from_str(&format!("emotion:{name}"), budget))
             .collect::<Result<Vec<_>, _>>()?;
-        let rows = embedding_search::search(&self.settings, self.model, documents, result.copy(budget)?, operation, cache, port, &mut false).await?;
-        select(rows, recent, budget)
+        let (mut retrieval, mut step) = advance(retrieval, operation, move |search, budget| search.prepare(documents, budget)).await?;
+        loop {
+            (retrieval, step) = match step {
+                Step::Done(RetrievalOutput::Prepared) => {
+                    let query = result.copy(budget)?;
+                    advance(retrieval, operation, move |search, budget| search.query(query, budget)).await?
+                }
+                Step::Done(RetrievalOutput::Scored(rows)) => return select(rows, recent, budget),
+                Step::NeedsHost(HostRequest::Embed(request)) => {
+                    // The page's HypaProcesser finishes a started search on Stop. Hard cancellation still closes the port.
+                    let reply = embedding_call(request, port, operation, None, EmbeddingCaller::Emotion).await.map_err(|error| match error {
+                        OwnerError::Http(error) => terminal_failure(error),
+                        OwnerError::Stage(error) => error,
+                        OwnerError::Join => StageError::Invalid("emotion-embedding-task".into()),
+                    })?;
+                    advance(retrieval, operation, move |search, budget| search.resume(reply, budget)).await?
+                }
+                Step::NeedsHost(HostRequest::Http(request)) => {
+                    let mut executor = Executor::new(operation.clone(), http_limits(OwnerLimits::production().transport))
+                        .map_err(terminal_failure)?;
+                    let response = executor.execute(request, None).await.map_err(terminal_failure)?;
+                    advance(retrieval, operation, move |search, budget| {
+                        executor.resume(response, |reply| search.resume(reply, budget)).map_err(terminal_failure)?
+                    }).await?
+                }
+                Step::NeedsHost(_) => return Err(StageError::Invalid("emotion-embedding-host".into())),
+            };
+        }
     }
 }
 

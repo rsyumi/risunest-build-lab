@@ -1812,8 +1812,12 @@ export class ActiveWorkingSet {
             )
         }
         const beforeDetail = hydrated.persistedDetail
-        const afterDetail = captureCharacterDetail(normalized)
         const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
+        // Publishing makes these changes in the page, which the recorded change has to match.
+        // The filled text is saved; the streaming state belongs to this document and is not.
+        fillLorebookText(selectedConversation.localLore)
+        for (const chat of [beforeMetadata as Chat, selectedConversation]) restoreStreamingConversationState(chat)
+        const afterDetail = captureCharacterDetail(normalized)
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
         const activationChange: WindowedConversationActivationChange = {}
         if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
@@ -1923,7 +1927,7 @@ export class ActiveWorkingSet {
         if (existing?.generation === this.navigationGeneration)
             return existing.promise
         const generation = this.fenceNavigation()
-        const pending = this.activateWindowedConversationOnce(
+        const pending = this.activateWindowedConversation(
             characterId,
             id,
             generation,
@@ -2007,11 +2011,25 @@ export class ActiveWorkingSet {
         return true
     }
 
-    private async activateWindowedConversationOnce(
+    private async activateWindowedConversation(
         characterId: string,
         id: string,
         generation: number,
     ): Promise<boolean> {
+        for (let attempt = 0; attempt <= WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
+            // Background persistence can move the revision under this activation;
+            // it then reads again unless a newer navigation started.
+            const activated = await this.activateWindowedConversationOnce(characterId, id, generation)
+            if (activated !== 'retry') return activated
+        }
+        return false
+    }
+
+    private async activateWindowedConversationOnce(
+        characterId: string,
+        id: string,
+        generation: number,
+    ): Promise<boolean | 'retry'> {
         const previousActiveIds = new Set(this.activeIds)
         await this.dependencies.coordinator.flushPendingData(
             'activate-conversation',
@@ -2030,14 +2048,12 @@ export class ActiveWorkingSet {
                 characterId,
                 id,
             )
-        if (
-            (await this.settleBeforeWindowedPublish(
-                generation,
-                revision,
-                mutationGeneration,
-            )) !== true
+        const settled = await this.settleBeforeWindowedPublish(
+            generation,
+            revision,
+            mutationGeneration,
         )
-            return false
+        if (settled !== true) return settled
         if (
             characterId !== this.dependencies.getSelectedCharacterId() ||
             !this.isCurrentWindowedActivation(
@@ -2069,11 +2085,11 @@ export class ActiveWorkingSet {
             characterId,
             id,
             revision,
-            retainedCatalogSummary ?? undefined,
         )
-        const retainedSummary =
-            retainedCatalogSummary ??
-            (previousState?.kind === 'windowed' &&
+        const retainedSummary = retainedCatalogSummary
+            // Another writer can add messages to a chat that is not open.
+            ? { ...retainedCatalogSummary, messageCount: metadata.totalMessages }
+            : (previousState?.kind === 'windowed' &&
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,
@@ -2138,6 +2154,8 @@ export class ActiveWorkingSet {
         } as CompleteCharacter
         const beforeDetail = captureCharacterDetail(resident)
         const afterDetail = captureCharacterDetail(nextCharacter)
+        // Publishing fills these in the page, which the recorded change has to match.
+        fillLorebookText(afterDetail.globalLore)
         const activation: WindowedConversationActivationChange | undefined =
             isEqual(beforeDetail, afterDetail)
                 ? undefined
