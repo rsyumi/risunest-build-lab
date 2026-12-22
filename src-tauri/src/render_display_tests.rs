@@ -3,6 +3,9 @@ use crate::persistent_store::generation::preparation_tests::stored;
 use crate::render_display_regex::tests::{cases, database, expected, on_stack};
 use serde_json::{json, Value};
 
+#[path = "render_display_listeners_tests.rs"]
+mod listeners;
+
 fn request(text: Value, mode: &str) -> RenderDisplayRequest {
     request_with_character(text, mode, Value::Null)
 }
