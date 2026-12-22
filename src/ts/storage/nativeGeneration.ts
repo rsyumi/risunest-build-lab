@@ -69,8 +69,6 @@ export interface NativeGenerationHost {
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
-    /** Selected models only the running list decides. `live` is the record it holds, absent for an id it does not hold. */
-    models?: { id: string; live?: Pick<LLMModel, 'name' | 'shortName' | 'internalID' | 'provider' | 'format' | 'flags' | 'parameters' | 'tokenizer'> }[]
     /** Whole conversation count only when the selected window can use summary-aware history. */
     summaryAwareTotal?: number
     /** V3 sendChat prevents recursive pluginmodel requests, including fallbacks. */
@@ -106,14 +104,15 @@ export interface NativePluginParticipation {
     bodyIntercepters: number
     /** The `plugin:` MCP identifiers plugins registered, omitted when there are none. */
     mcpIds?: string[]
-    provider?: NativeProviderCapture & { tokenizer?: string }
+    provider?: NativeProviderCapture & {
+        tokenizer?: string
+        tokenizerFunction: boolean
+    }
     requestProvider?: NativeProviderCapture
     fallbackProviders?: NativeProviderReference[]
     auxProviders?: NativeProviderReference[]
     scriptProviders?: NativeProviderReference[]
     viewProviders?: NativeProviderReference[]
-    /** Every registered provider with a tokenizer option, omitted when there are none. */
-    tokenizers?: (NativeProviderReference & { tokenizer?: string })[]
 }
 
 /**
@@ -580,7 +579,6 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     if (failure.category === 'decode' && failure.field === 'unexpected-tool-use') {
         return language.errors.unexpectedToolUse
     }
-    if (failure.category === 'decode' && failure.field === 'unknown-model') return language.errors.unknownModel
     if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null

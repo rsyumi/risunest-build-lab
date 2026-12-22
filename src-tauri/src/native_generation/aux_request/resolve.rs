@@ -15,13 +15,9 @@ pub(in crate::native_generation) fn model_id<'a>(mode: &str, snapshot: &'a Prepa
         .find(|model| !model.is_null()).unwrap_or(&*DEFAULT_SUB_MODEL)
 }
 
-/// The request mode of a stored name. TypeScript finds no settings for any other name and takes the sub-model.
-pub(in crate::native_generation) fn request_mode(name: &Text) -> &'static str {
-    ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
-        .find(|mode| name.equals_ascii(mode.as_bytes())).unwrap_or("submodel")
+pub(super) fn model_refusal(mode: &str) -> PreparationError {
+    if mode == "memory" { unsupported("memory-model") } else { unsupported("model") }
 }
-
-pub(super) fn budget_refusal<E>(_: E) -> PreparationError { unsupported("requestBudget") }
 
 /// The plan of a `requestChatData` call in `mode`, or the refusal of a request the native transports do not send as TS
 /// would. `db` is the effective settings of the reserved records.
@@ -76,7 +72,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let single = overrides.static_model.as_deref().filter(|id| !id.is_empty());
     let mut targets = Vec::new();
     for explicit in profile::ordered_targets(fallback, single) {
-        let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).unwrap_or_default();
+        let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).ok_or_else(|| model_refusal(mode))?;
         let mut defer = SchemaDeferral::new(snapshot);
         let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut defer))?;
         target.deferred_schema = defer.used;
@@ -95,32 +91,33 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
 
 pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
     providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
+    if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
         return Ok(Target::new(Attempt::BlockedPlugin(retries), false));
     }
-    let profile = if providers.iter().any(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root)) {
+    let profile = if id == "custom" || id.starts_with("pluginmodel:::") {
         Profile::Plugin
     } else {
-        Profile::select_model(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
+        Profile::select_model(Some(id), &snapshot.preset, &snapshot.root).map_err(|error| match error {
+            PreparationError::Unsupported(name) if name == "model" => model_refusal(mode),
+            error => error,
+        })?
     };
     let transport = profile.transport(&snapshot.root);
     if overrides.schema.is_some() && !matches!(transport,
         Profile::OpenAiCompatible | Profile::Gemini | Profile::Anthropic | Profile::Mistral) {
         return Err(unsupported("jsonSchema"));
     }
-    // Neither a Bedrock reply nor one with sound streams.
-    let buffered = profile::is_bedrock(id, &snapshot.root)
-        || transport == Profile::Gemini && profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()).1;
-    let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db) && !buffered)?;
+    let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db))?;
     if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
     let format = if transport.is_ollama() {
-        let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         ollama_transport::message_format(snapshot, transport == Profile::OllamaCloud, &budget)?
     } else { None };
     let ollama = match transport {
         Profile::Ollama => {
-            let config = memory::ollama_config(db, user_agent)?;
+            let config = memory::ollama_config(db, user_agent).map_err(|_| model_refusal(mode))?;
             OllamaTarget { host: config.host.into(), model: config.model.into(), streaming, think: config.think,
                 user_agent: user_agent.into(), cloud: None, additional: ollama_transport::additional(db)?, format }
         }
@@ -169,7 +166,7 @@ fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_sche
             Ok(schema) => Some(schema),
             Err(StageError::Invalid(message)) => return Err(BuildError::Thrown(Text::from_str(&message, budget)?)),
             Err(StageError::Unsupported(_)) => return Err(BuildError::Unsupported("jsonSchema")),
-            Err(_) => return Err(BuildError::Unsupported("requestBudget")),
+            Err(_) => return Err(BuildError::Budget(Error::Limit("schema"))),
         }
     } else { None };
     if explicit.is_some() { return Ok((schema, None)); }
@@ -185,8 +182,8 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies, by the stored schema.
-            if overrides.schema.is_some() || streaming { fields } else {
+            // Claude extracts only buffered replies, by the stored schema. Bedrock always buffers.
+            if overrides.schema.is_some() || (streaming && !catalog::is_bedrock_claude(id)) { fields } else {
                 provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                 &provider_fields
             }
@@ -202,32 +199,32 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             provider_fields.push("jsonSchema");
             if instruct { provider_fields.extend_from_slice(&chat_template::FIELDS); }
             if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
-            if profile::uses_responses(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()) {
-                provider_fields.extend_from_slice(openai::RESPONSES_FIELDS);
-            }
+            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) { provider_fields.extend_from_slice(openai::RESPONSES_FIELDS); }
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
-        Profile::NovelList => risunest_providers::novellist::project::FIELDS,
-        Profile::Ollama | Profile::OllamaCloud => unreachable!("Ollama has its own transport"),
+        // Only runLLMModel accepts NovelList's per-line speakers. Other callers expect one text.
+        Profile::NovelList if overrides.direct => risunest_providers::novellist::project::FIELDS,
+        Profile::Ollama | Profile::OllamaCloud | Profile::NovelList => return Err(model_refusal(mode)),
         _ => {
             provider_fields = profile::text_fields(profile);
             &provider_fields
         }
     };
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
     let fields = profile::request_fields(snapshot, id, fields);
     let records = profile::ProviderRecords::capture(snapshot, &fields, &budget)?;
     let settings = records.settings(&budget)?;
     // Text builders distinguish caller overrides from the stored values, even within a single request.
     let text = matches!(profile, Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere);
     let max_tokens = if text { None } else { overrides.max_tokens };
-    let target = ProviderSource::new(&settings, &fields, &budget).map_err(budget_refusal)?
+    let target = ProviderSource::new(&settings, &fields, &budget).map_err(budget_error)?
         .with_main_plugin(snapshot)
-        .with_defaults(&budget).map_err(budget_refusal)?
-        .for_target(profile, id, max_tokens, &budget).map_err(budget_refusal)?;
+        .with_defaults(&budget).map_err(budget_error)?
+        .for_target(profile, id, max_tokens, &budget).map_err(budget_error)?;
     if profile == Profile::Plugin {
-        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root));
+        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root))
+            .ok_or_else(|| model_refusal(mode))?;
         let config = PluginConfig::capture(&target, &budget, id, mode, provider)?;
         let first_system = profile::first_system_only(id, &target, Some(&config), &budget)?;
         return Ok(Target::new(Attempt::Compatible(CompatibleProvider::Plugin(Box::new(config))), first_system));
@@ -274,7 +271,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                     .with_streaming(streaming, profile::openai_stream_timeout(id, &target)).with_bias(bias).with_tool_records(records());
                 if instruct {
                     let mut template = ChatTemplate::capture(&target, snapshot.host.as_ref(), &budget)?;
-                    let names = profile::text_names(snapshot, &budget).map_err(|_| BuildError::Unsupported("requestBudget"))?;
+                    let names = profile::text_names(snapshot, &budget).map_err(|_| BuildError::Budget(Error::Limit("template-names")))?;
                     template.set_names((!snapshot.history.character["name"].is_null()).then_some(names.character_name), names.user_name);
                     config.instruct_template = Some(template);
                 }
@@ -300,6 +297,6 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
         Err(BuildError::Unsupported(name)) => Err(unsupported(name)),
         Err(BuildError::Fail(_)) => Err(unsupported("requestBuild")),
-        Err(BuildError::Budget(_)) => Err(unsupported("requestBudget")),
+        Err(BuildError::Budget(error)) => Err(budget_error(error)),
     }
 }

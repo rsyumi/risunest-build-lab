@@ -6,18 +6,17 @@ use super::*;
 pub(super) fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
     match profile {
         // A Messages batch returns a stream even for a caller that requested a buffered sub-request.
-        Profile::Anthropic => if id != "ollama-cloud" && !profile::is_bedrock(id, &snapshot.root) && truth(&db["claudeBatching"]) {
+        Profile::Anthropic => if id != "ollama-cloud" && !catalog::is_bedrock_claude(id) && truth(&db["claudeBatching"]) {
             return Err(unsupported("useStreaming"));
         },
         Profile::OpenAiCompatible => {
-            if id != "reverse_proxy" && truth(&db["cipherChat"])
-                && !profile::uses_responses(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()) {
+            if id != "reverse_proxy" && truth(&db["cipherChat"]) && !profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
                 return Err(unsupported("cipherChat"));
             }
         }
         Profile::Gemini => {
             // Sub-requests have no destination for generated inlays.
-            if profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()).0 { return Err(unsupported("outputImageModal")); }
+            if truth(&snapshot.preset["outputImageModal"]) { return Err(unsupported("outputImageModal")); }
         }
         Profile::Mistral | Profile::Ollama | Profile::OllamaCloud | Profile::TextTemplate(_) | Profile::NovelAi
             | Profile::NovelList | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere | Profile::Plugin => {}
@@ -46,14 +45,14 @@ pub(in crate::native_generation) fn screen_request(snapshot: &PreparationSnapsho
 pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref())?;
     let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
-    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
-    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_refusal)?;
-    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_refusal)?;
+    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_error)?;
+    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_error)?;
+    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_error)?;
     let (_, bound) = super::inputs::selected_persona(db, &snapshot.history.conversation);
-    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_refusal)?;
+    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_error)?;
     let sources = ModuleSources { root: &source, character_modules: Some(&character), chat_modules: Some(&chat), bound_persona: bound.as_ref() };
-    for module in select_conversation_modules(&sources, budget).map_err(budget_refusal)? {
-        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
+    for module in select_conversation_modules(&sources, budget).map_err(budget_error)? {
+        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_error)?.and_then(stored) {
             edits |= screen_triggers(array(&triggers), standalone)?;
         }
     }

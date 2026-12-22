@@ -125,14 +125,16 @@ fn now() -> u64 {
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
+        (json!({"preset":{"aiModel":"xcustom:::missing"}}), "model"),
+        (json!({"preset":{"aiModel":"xcustom:::other"},"root":{"customModels":[{"id":"xcustom:::other","format":17}]}}), "model"),
         (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
-        (json!({"root":{"cipherChat":true},"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"gpt4o"}}}), "cipherChat"),
-        (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["gpt4o"]}}}), "cipherChat"),
+        (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
+        (json!({"preset":{"fallbackModels":{"model":["unwired-target"]}}}), "model"),
         (json!({"root":{"banCharacterset":["NotAScript"]}}), "banCharacterset"),
 
     ]
@@ -146,7 +148,7 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
 // Refusals the admission makes from the stored records, with the refusal name.
 fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["","gpt4o"]}}}), "cipherChat"),
+        (json!({"preset":{"fallbackModels":{"model":["","unwired-target"]}}}), "model"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
     ]
 }
@@ -266,9 +268,8 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     assert_eq!(prepared.max_context.as_u64(), Some(4000));
     assert_eq!(prepared.messages[0].content, "Synthetic main.");
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
-    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["gpt4o"]}});
-    snapshot.root["cipherChat"] = json!(true);
-    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
+    snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["active-protected-fallback"]}});
+    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("model".into()));
 }
 
 #[test]
@@ -300,9 +301,8 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text at the counter's 1 MiB input and at the longest whitespace run its encoder takes is counted.
-        ("x".repeat(1_048_576), PreparationError::ContextLimit),
-        ("x".repeat(1_048_577), tokenizer("aggregate_input_limit_exceeded")),
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
+        ("x".repeat(1_048_577), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
@@ -433,12 +433,6 @@ fn response_features_decline_before_the_reservation() {
         (json!({"character":{"triggerscript":[{"comment":"","type":"output","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"width","valueType":"value","value":"{{screenwidth}}","indent":0}
         ]}]}}), "cbs"),
-        (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
-            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
-            "firstOutput":{"id":"message-c","offset":0},
-            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
-        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
@@ -448,13 +442,13 @@ fn response_features_decline_before_the_reservation() {
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2},"preset":{"subModel":"gpt-5.5"}}), "multiGen"),
         (json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api","gpt4o"]}}}), "multiGen"),
-        (json!({"root":{"subModel":"gpt4o","cipherChat":true},
-            "character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}), "cipherChat"),
+        (json!({"root":{"subModel":"xcustom:::missing"},
+            "character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}), "model"),
         (json!({"host":legacy,"root":{"sdProvider":"webui","subModel":"ollama-hosted"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
         (json!({"host":merge(&image_host, &json!({"pageCalls":false})),"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
-        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"gpt4o","cipherChat":true},
-            "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "cipherChat"),
+        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"xcustom:::missing"},
+            "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "model"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = patch.get("host").map(|host| serde_json::from_value(host.clone()).unwrap());
@@ -1168,7 +1162,7 @@ fn assert_claude_model_availability(data: &Value) {
         with_generation_assets(assets, || {
             let (_directory, mut store, intent) = stored(data);
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-            let expected = PreparationError::Tokenizer("tokenizerModel".into());
+            let expected = PreparationError::Unsupported("tokenizerModel".into());
             assert_eq!(admitted(&snapshot), Err(expected.clone()));
             assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == expected));
             assert!(service::active_generations(&store).unwrap().is_empty());
@@ -1186,6 +1180,7 @@ fn assert_claude_model_availability(data: &Value) {
 fn buffered_openai_refuses_unserved_settings_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
     let cases = [
+        ("model", json!({"preset":{"customAPIFormat":1}})), // OpenAI Legacy Instruct
         ("requestBuild", json!({"root":{"seperateParametersByModel":true}, "preset":{"seperateParametersEnabled":true}})),
     ];
     for (field, case) in cases {
@@ -1206,6 +1201,12 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{field}");
         assert_eq!(store.read_root(None).unwrap().value["statics"], root["statics"], "{field}");
     }
+
+    let mut card = database(&json!({"root":{"aiModel":"reverse_proxy"}, "preset":{"aiModel":null}}));
+    card["botPresets"][0].as_object_mut().unwrap().remove("aiModel");
+    let (_directory, mut store, intent) = stored(&card);
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Unsupported(ref field))) if field == "model"));
 }
 
 #[test]
@@ -1214,6 +1215,7 @@ fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
     for (model, settings, field) in [
         ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
         ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
+        ("gpt-unregistered-response-api", json!({}), "model"),
     ] {
         let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
         let (_directory, mut store, intent) = stored(&card);
@@ -1335,11 +1337,31 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         for (key, value) in preset.as_object().unwrap() { patch["preset"][key] = value.clone(); }
         patch
     };
+    for (model, patch, field) in [
+        // The Custom API in the Gemini format falls under the same static declines.
+        ("reverse_proxy", custom(json!({"customAPIFormat":6}), json!({})), "model"),
+        // The count API prints the stored key into its URL.
+        ("gemini-flash-latest", json!({"root":{"googleClaudeTokenizing":true,"google":{"accessToken":7}}}), "tokenizer"),
+        ("gemini-unregistered-flash", json!({}), "model"),
+        ("gemini-2.5-flash-image-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[1]}}), "model"),
+        ("gemini-flash-latest-vertex", json!({"preset":{"enableCustomFlags":true,"customFlags":[3]}}), "model"),
+    ] {
+        let mut card = database(&patch);
+        if card["google"].is_null() { card["google"] = json!({"accessToken":"synthetic"}); }
+        card["botPresets"][0]["aiModel"] = json!(model);
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{model}: {field}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+        assert!(service::active_generations(&store).unwrap().is_empty());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
     // Output triggers count with the main model even when another model receives the request.
-    for (base, target, use_api) in [
-        ("gemini-flash-latest", "ollama-hosted", true),
-        ("gemini-flash-latest", "ollama-hosted", false),
-        ("ollama-hosted", "gemini-flash-latest", true),
+    for (base, target, use_api, remote) in [
+        ("gemini-flash-latest", "ollama-hosted", true, true),
+        ("gemini-flash-latest", "ollama-hosted", false, false),
+        ("ollama-hosted", "gemini-flash-latest", true, false),
     ] {
         let card = database(&json!({
             "root":{"google":{"accessToken":"synthetic"},"googleClaudeTokenizing":use_api},
@@ -1351,7 +1373,14 @@ fn direct_gemini_declines_out_of_scope_options_before_dispatch() {
         let (_directory, mut store, intent) = stored(&card);
         let preview = store.generation_preview_snapshot(&intent, true);
         let reserved = service::reserve_ollama(&mut store, &intent);
-        assert!(preview.is_ok() && reserved.is_ok(), "{base} to {target}");
+        if remote {
+            assert!(matches!(preview, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(matches!(reserved, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+            assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        } else {
+            assert!(preview.is_ok() && reserved.is_ok(), "{base} to {target}");
+        }
     }
     let image = "gemini-2.5-flash-image";
     let text = "gemini-flash-lite-latest";
@@ -1544,6 +1573,9 @@ fn anthropic_refuses_unserved_features_before_reservation() {
     use crate::native_generation::{cbs::PluginCapture, service::{self, GenerationError}};
 
     let cases = [
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":17}})),
+        ("model", json!({"preset":{"aiModel":"dynamic_anthropic_synthetic"}})),
+        ("model", json!({"preset":{"aiModel":"reverse_proxy","customAPIFormat":"2"}})),
         ("requestBuild", json!({"root":{"seperateParametersByModel":true},"preset":{"seperateParametersEnabled":true}})),
     ];
     for (name, patch) in cases {
@@ -2036,25 +2068,23 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     let refuse = |name: &str| Err(PreparationError::Unsupported(name.to_owned()));
 
     // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads;
-    // a refused one refuses below the summary threshold as well.
+    // an unwired one refuses below the summary threshold as well.
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
     assert_eq!(admitted(&snapshot), Ok(()));
-    snapshot.root["cipherChat"] = json!(true);
-    snapshot.root["subModel"] = json!("gpt4o");
-    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
+    snapshot.root["subModel"] = json!("unsupported-summary");
+    assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(280);
-    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
+    assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.root["subModel"] = json!("ollama-hosted");
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
-    snapshot.preset["seperateModels"]["memory"] = json!("gpt4o");
-    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
+    snapshot.preset["seperateModels"]["memory"] = json!("unsupported-summary");
+    assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["maxContext"] = json!(4000);
-    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
+    assert_eq!(admitted(&snapshot), refuse("memory-model"));
     snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
-    snapshot.root["cipherChat"] = json!(false);
 
     let now = i64::try_from(now()).unwrap();
     let mut host = HostCapture::new(vec![(now - 400 * 86_400_000, 0)], now + 86_400_000).with_regex_excluded(false);
@@ -2138,11 +2168,10 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
         if mode == "HypaV2" {
             // The summary model and its hooks are checked whether or not the history reaches a summary.
             snapshot.preset["maxContext"] = json!(280);
-            snapshot.root["cipherChat"] = json!(true);
-            snapshot.preset["subModel"] = json!("gpt4o");
-            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("cipherChat".into())));
+            snapshot.preset["subModel"] = json!("unsupported-summary");
+            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["maxContext"] = json!(4000);
-            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("cipherChat".into())));
+            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-model".into())));
             snapshot.preset["subModel"] = json!("ollama-hosted");
             let stamp = i64::try_from(now()).unwrap();
             let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
@@ -3184,10 +3213,9 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     let ordinary = prepare_ollama_owned(&snapshot);
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
-    refused.preset["aiModel"] = json!("gpt4o");
-    refused.root["cipherChat"] = json!(true);
+    refused.preset["aiModel"] = json!("unsupported-model");
     let attempt = prepare_ollama_owned(&refused);
-    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
+    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("model".into()));
     assert!(attempt.variables.assignments.is_empty());
 }
 
@@ -3507,18 +3535,13 @@ fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
 #[test]
 fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     use crate::native_generation::{operation::Phase, prepare::admit_ollama};
-    for (patch, expected) in [
-        (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth"),
-        (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit"),
-    ] {
-        let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
-        intent.host = Some(lore_host());
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported(expected.into());
-        // Only the run reaches the lore text, so the reserved send fails.
-        assert_eq!(admitted(&snapshot), Ok(()));
-        assert_eq!(owned_failure(&mut store, &intent), Ok((refusal, Phase::Failed)), "{patch}");
-    }
+    let patch = json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}});
+    let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
+    intent.host = Some(lore_host());
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    // Only the run reaches the lore text, so the reserved send fails.
+    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
         "preset":{"moduleIntergration":""}}));
@@ -3728,15 +3751,15 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     use crate::native_generation::{prepare::admit_ollama, service::{self, GenerationError}};
     for (contribution, reason) in [
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
-            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"submodel","outputVar":"llm"}]}]}), "cipherChat"),
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
         // `mcp.startsWith` throws on a truthy URL that is not text.
         (json!({"mcp":{"url":5}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
             module["id"] = json!("selected");
-            let case = json!({"root":{"modules":[module],"enabledModules":if selected {json!(["selected"])}else{json!([])},
-                "subModel":"gpt4o","cipherChat":true},"preset":{"moduleIntergration":""}});
+            let case = json!({"root":{"modules":[module],"enabledModules":if selected {json!(["selected"])}else{json!([])}},
+                "preset":{"moduleIntergration":""}});
             let (_directory, mut store, mut intent) = stored(&lore_database(&case));
             intent.host = Some(lore_host());
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();

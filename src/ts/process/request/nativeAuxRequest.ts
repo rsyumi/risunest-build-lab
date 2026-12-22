@@ -214,7 +214,7 @@ async function sendNativeAux(
                 ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode),
                 ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins
@@ -243,7 +243,11 @@ async function sendNativeAux(
             request.expectedRevision = revision
         }
         if ('unsupported' in reply) {
-            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) return declined(reply.unsupported)
+            if (typeof reply.unsupported === 'string' && reply.unsupported && Object.keys(reply).length === 1) {
+                // A request past the size limits ends here instead of going out on the other route.
+                if (reply.unsupported.startsWith('limit:')) return { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+                return declined(reply.unsupported)
+            }
             throw new Error('Invalid auxiliary model response')
         }
         if ('thrown' in reply) throw new Error(reply.result)

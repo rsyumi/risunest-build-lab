@@ -199,8 +199,7 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
         let mut request = request;
         let url = url::Url::parse(&request.spec.url).unwrap();
         assert_eq!(url.scheme(), "https");
-        let region = config.key().next().and_then(|key| key.split(':').nth(2)).unwrap().trim();
-        assert_eq!(url.host_str(), Some(format!("bedrock-runtime.{region}.amazonaws.com").as_str()));
+        assert_eq!(url.host_str(), Some("bedrock-runtime.us-east-1.amazonaws.com"));
         request.spec.url = format!("{origin}{}", url.path());
         request
     } else { request };

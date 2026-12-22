@@ -373,11 +373,9 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         const selected = await run({ mode: 'otherAx', messages, staticModel: '' })
         db.genTime = 1
         const explicit = await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })
-        const unlisted = await run({ mode: 'model', messages, staticModel: 'gpt-0-removed' })
         expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_host_exchange')
         expect(selected.result).toStrictEqual(success)
         expect(explicit.result).toStrictEqual(success)
-        expect(unlisted.result).toStrictEqual(success)
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
@@ -390,10 +388,6 @@ it('sends a direct V3 request with the effective model, original prompt and prov
             options: { ...direct, expectedGenTime: 5, expectedModel: 'echo_model', blockPlugins: true },
         },
         expect.objectContaining({ mode: 'memory', options: { ...direct, expectedGenTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
-        expect.objectContaining({
-            host: expect.objectContaining({ models: expect.arrayContaining([{ id: 'gpt-0-removed' }]) }),
-            options: { ...direct, expectedGenTime: 1, staticModel: 'gpt-0-removed', blockPlugins: true },
-        }),
     ])
 })
 
@@ -511,7 +505,9 @@ it('cancels the V3 native request when its sandbox unloads', async () => {
     }
 })
 
-it('runs the TypeScript loop after a static native refusal', async () => {
+it('runs the TypeScript loop after a static native refusal, but not for a request past the limits', async () => {
+    bridge(() => ({ unsupported: 'limit:json-bytes' }))
+    await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'fail', result: language.risuNest.nativeGeneration.unsupported })
     bridge(() => ({ unsupported: 'model' }))
     await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())

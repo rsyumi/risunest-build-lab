@@ -66,6 +66,7 @@ impl Response {
     pub(super) fn refused(error: PreparationError) -> Self {
         let unsupported = match error {
             PreparationError::Unsupported(field) => field,
+            PreparationError::Invalid(field) if field.starts_with("limit:") => field,
             _ => "requestBuild".into(),
         };
         Self::Unsupported { unsupported }
@@ -132,9 +133,15 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     if options.has_schema || options.schema.is_some() { return Err(unsupported("jsonSchema").into()); }
     let host = snapshot.host.as_ref();
     prepare::plugin_participation(db, host)?;
-    // The page may have selected another model since the last save, which the request then goes to.
-    let id = [&options.static_model, &options.expected_model].into_iter().find_map(|id| id.as_deref().filter(|id| !id.is_empty()))
-        .or_else(|| model_id(mode, snapshot, db).as_str()).unwrap_or_default();
+    let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => {
+            let id = model_id(mode, snapshot, db).as_str().ok_or_else(|| model_refusal(mode))?;
+            // The current page may have selected a different provider since the last save.
+            if options.expected_model.as_deref() != Some(id) { return Err(model_refusal(mode).into()); }
+            id
+        }
+    };
     if options.block_plugins && id.starts_with("pluginmodel:::") {
         return Err(Response::fail(BLOCKED_PLUGIN_MESSAGE.into(), false));
     }
@@ -145,7 +152,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
         // A pending settings save must not change how many choices the caller pays for.
-        let gpt_chat = id.starts_with("gpt") && !config.is_responses();
+        let gpt_chat = id.starts_with("gpt") && catalog::is_direct_openai_chat(id);
         let expected = options.expected_gen_time.filter(|&n| n > 1.0 && !options.no_multi_gen && gpt_chat);
         if config.multi_gen_count() != expected || (expected.is_some() && config.is_streaming())
             || !config.matches_n_overrides(&options.expected_n_overrides) {
@@ -183,7 +190,7 @@ impl Request {
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;
-        if media > limit - limit / 16 { return Err(unsupported("requestBudget")); }
+        if media > limit - limit / 16 { return Err(budget_error(Error::Limit("json-bytes"))); }
         let Some(schema) = self.options.schema.as_deref() else {
             let served = |item: &Value| matches!(item["type"].as_str(), Some("image" | "audio" | "video")) && inline_media(item).is_some();
             if !self.messages.iter().all(|raw| array(&raw["multimodals"]).iter().all(served)) { return Err(unsupported("requestBuild")); }
@@ -250,7 +257,7 @@ impl Request {
             if let Err(error) = super::request_triggers::admit_selected(&snapshot, &prepared.budget) {
                 let reason = match error {
                     StageError::Unsupported(name) => unsupported(&name),
-                    StageError::Limit(_) => unsupported("requestBudget"),
+                    error @ StageError::Limit(_) => budget_error(error),
                     _ => unsupported("triggers"),
                 };
                 return Ok(Err(reason.into()));
@@ -267,8 +274,9 @@ impl Request {
     }
 
     fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
-        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
-        let mode = request_mode(&Text::from_str(&self.mode, &budget).map_err(budget_refusal)?);
+        let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
+            .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
+        let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
@@ -286,14 +294,14 @@ impl Request {
         plan.progress = self.progress.take();
         let mut messages = Vec::new();
         for raw in std::mem::take(&mut self.messages) {
-            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
+            let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_error)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }
-        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined,
+        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_error)?, messages, options: Ir::Undefined,
             collect_plugin_stream: self.options.accept_stream };
         let names = prepare::names(snapshot, &db, &budget)?;
-        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_refusal)?;
-        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_refusal)?;
+        let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
+        let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_error)?;
         Ok((Prepared { plan, request, budget, user_name, character_name, schema: None, edits: None }, edits))
     }
 }
@@ -311,7 +319,7 @@ impl Prepared {
                 // The progress view may have shown part of this text. The reply always carries all of it.
                 (OutputShape::Streamed, [text]) if self.request.collect_plugin_stream =>
                     Response::Success { kind: "streaming", result: saved_text(text), model },
-                (OutputShape::Multiline(roles), texts) if roles.len() == texts.len() =>
+                (OutputShape::Multiline(roles), texts) if self.plan.direct && roles.len() == texts.len() =>
                     Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model },
                 _ => Response::fail("Unexpected response type".into(), false),
             },

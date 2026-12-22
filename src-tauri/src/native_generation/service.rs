@@ -167,7 +167,7 @@ impl CapturedPlan {
         let settings = CapturedSettings::for_target(snapshot, target, records)?;
         let format = if matches!(settings, CapturedSettings::Ollama(_)) {
             let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                .map_err(super::inputs::budget_error)?;
             super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
         } else { None };
         Ok((settings, format))
@@ -466,12 +466,10 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
-    // here, so a tokenizer that runs in the page does not count them either.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?
@@ -528,7 +526,7 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
             hosted_seen = true;
             if index != 0 {
                 let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                    .map_err(super::inputs::budget_error)?;
                 super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
                     .map_err(|_| super::inputs::unsupported("requestBuild"))?;
             }
