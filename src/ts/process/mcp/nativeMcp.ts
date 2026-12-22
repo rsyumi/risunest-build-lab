@@ -1,6 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri, isTauriDesktop } from 'src/ts/platform'
-import { getNativeOllamaGeneration } from 'src/ts/storage/deviceSettings'
 import type { MCPClient, MCPTool, RPCToolCallContent } from './mcplib'
 
 type ServerInfo = MCPClient['serverInfo']
@@ -35,7 +34,7 @@ const errors: Record<string, new (message?: string) => Error> = {
 
 /** Whether supported MCP entries run on the native client. */
 export function nativeMcpRoute(): boolean {
-    return isTauri && getNativeOllamaGeneration()
+    return isTauri
 }
 
 /** What the TypeScript client threw, rebuilt from `String(error)`. */
@@ -50,33 +49,6 @@ export function thrown(text: string): unknown {
 let consumer: string | undefined
 let after = 0
 let serving: Promise<void> | undefined
-
-// How to stop each local server the page runs. A native Send can ask to take over while the page's spawn is still pending.
-export const pageStdio = new Map<string, () => Promise<void>>()
-
-export async function releasePageStdio(entry: string) {
-    await pageStdio.get(entry)?.()
-}
-
-// Send can start a client without ever putting it in the page's client map.
-const approvedStdio = new Set<string>()
-
-export async function releaseNativeStdio(): Promise<void> {
-    for (const entry of approvedStdio) {
-        if (nativeMcpRoute()) return
-        try {
-            await invoke('native_mcp_close', { entry })
-        } catch {
-            throw new Error('Failed to stop stdio MCP')
-        }
-        approvedStdio.delete(entry)
-    }
-}
-
-/** Ends the native owner's start of a local server. */
-export function closeNativeStdio(entry: string): void {
-    invoke('native_mcp_close', { entry }).catch(error => console.error('MCP: close failed', error))
-}
 
 type PageSession = {
     closed: boolean
@@ -103,21 +75,13 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
     const answer = (value: string | null) => pageIpc<void>(page, 'native_mcp_page_answer', { id: request.id, answer: value })
     switch (request.kind) {
         case 'approveStdio': {
-            if (!isTauriDesktop || !nativeMcpRoute() || !request.entry.startsWith('stdio:')) return answer(null)
+            if (!isTauriDesktop || !request.entry.startsWith('stdio:')) return answer(null)
             try {
                 const { approveLocalMCP } = await import('./stdioApproval')
                 if (page.closed) return
                 const config = JSON.parse(request.entry.slice('stdio:'.length))
                 if (config.url || !config.command || !config.args) return answer(null)
-                const approved = await approveLocalMCP(config)
-                if (approved) {
-                    const stale = () => page.closed || !nativeMcpRoute()
-                    if (stale()) return answer(null)
-                    await releasePageStdio(request.entry)
-                    if (stale()) return answer(null)
-                    approvedStdio.add(request.entry)
-                }
-                return answer(JSON.stringify(approved))
+                return answer(JSON.stringify(await approveLocalMCP(config)))
             } catch {
                 return answer(null)
             }
@@ -161,16 +125,13 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
         case 'loadRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
             if (page.closed) return
-            const record = DBState.db.authRefreshes.findLast(refresh => refresh.url === request.entry)
+            const record = DBState.db.authRefreshes.find(refresh => refresh.url === request.entry)
             return answer(record === undefined ? null : JSON.stringify(record))
         }
         case 'storeRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
             if (page.closed) return
-            DBState.db.authRefreshes = [
-                ...DBState.db.authRefreshes.filter(refresh => refresh.url !== request.entry),
-                { url: request.entry, ...request.record } as (typeof DBState.db.authRefreshes)[number],
-            ]
+            DBState.db.authRefreshes.push({ url: request.entry, ...request.record } as (typeof DBState.db.authRefreshes)[number])
             return
         }
         case 'unhandled':
@@ -205,7 +166,7 @@ export function serveNativeMcpPage(): void {
 }
 
 async function openStdio(entry: string) {
-    if (!isTauriDesktop || !nativeMcpRoute()) throw new Error('MCP client stopped')
+    if (!isTauriDesktop) throw new Error('MCP client stopped')
     serveNativeMcpPage()
     try {
         return await invoke<Opened>('native_mcp_open', { entry, url: '', consumer })
@@ -217,16 +178,18 @@ async function openStdio(entry: string) {
 /** One entry's native client, with the methods `MCPClient` offers the rest of the app. */
 export class NativeMCPClient {
     serverInfo: ServerInfo
-    private destroyed = false
+    private destroys = 0
 
     constructor(private readonly entry: string, private readonly url: string, private instance: number) {}
 
     private async run(call: (instance: number) => Promise<CallReply>, tool = false): Promise<unknown> {
-        if (this.destroyed) throw new Error('MCP client stopped')
+        const destroys = this.destroys
         let reply = await call(this.instance)
         if (reply.state === 'gone' || reply.state === 'notStarted') {
+            // A call that destroy() cut off never settles, as in TypeScript, where destroy() aborts the stream it waits on.
+            if (this.destroys !== destroys) return await new Promise<never>(() => {})
             // A submitted tool may already have run even if its client stopped before answering.
-            if (this.destroyed || ((tool || !this.url) && reply.state === 'gone')) throw new Error('MCP client stopped')
+            if ((tool || !this.url) && reply.state === 'gone') throw new Error('MCP client stopped')
             const opened = this.url
                 ? await invoke<Opened>('native_mcp_open', { entry: this.entry, url: this.url })
                 : await openStdio(this.entry)
@@ -258,7 +221,7 @@ export class NativeMCPClient {
     }
 
     destroy(): void {
-        this.destroyed = true
+        this.destroys += 1
         invoke('native_mcp_close', { instance: this.instance }).catch(error => console.error('MCP: close failed', error))
     }
 }
@@ -273,16 +236,24 @@ export async function openRemoteMCP<T>(entry: string, url: string, makeClient: (
 }
 
 /** Only an explicit refusal skips an entry. Never fall back to a second launch on the page. */
-export async function openNativeStdioMCP(entry: string): Promise<NativeMCPClient> {
+export async function openNativeStdioMCP(entry: string): Promise<NativeMCPClient | undefined> {
     const opened = await openStdio(entry)
+    if (opened.state === 'denied') return
     if (opened.state === 'failed') throw new Error(opened.message)
-    if (opened.state !== 'opened') throw new Error('MCP client stopped')
+    if (opened.state !== 'opened') throw new Error('Failed to initialize stdio MCP: MCP client stopped')
     const client = new NativeMCPClient(entry, '', opened.instance)
     await client.checkHandshake()
     return client
 }
 
-/** Register the selection before opening any client. The native owner ends the clients that are not in it. */
-export async function selectNativeMCPs(selected: string[], callOnly: string[]): Promise<void> {
-    await invoke('native_mcp_order', { selected, callOnly })
+/** Register the selection before opening any client. Send may change it while the page waits. */
+export function orderNativeMCPs(selected: string[], callOnly: string[]): Promise<string[]> {
+    return invoke<string[]>('native_mcp_order', { selected, callOnly })
+}
+
+export function applyNativeMCPOrder(clients: Record<string, unknown>, order: string[]): void {
+    const ordered = [...order.filter(key => Object.hasOwn(clients, key)), ...Object.keys(clients).filter(key => !order.includes(key))]
+    const values = ordered.map(key => clients[key])
+    for (const key of ordered) delete clients[key]
+    ordered.forEach((key, index) => { clients[key] = values[index] })
 }

@@ -7,6 +7,7 @@ pub(in crate::native_generation) struct RequestSchema {
     text: SharedText,
     schema: Option<Text>,
     extract: Option<Text>,
+    anthropic_extract: bool,
 }
 
 impl std::fmt::Debug for RequestSchema {
@@ -18,10 +19,12 @@ impl std::fmt::Debug for RequestSchema {
 impl RequestSchema {
     pub(in crate::native_generation) fn capture(settings: &Settings<'_>, text: &SharedText, budget: &Budget) -> Result<Option<Self>, StageError> {
         if !settings.truthy("jsonSchemaEnabled", budget)? { return Ok(None); }
+        let extract = settings.get("extractJson", budget)?;
         Ok(Some(Self {
             text: text.clone(),
             schema: settings.text("jsonSchema", budget)?,
-            extract: settings.text("extractJson", budget)?.filter(|key| key.len_units() != 0),
+            extract: extract.unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0),
+            anthropic_extract: extract.is_some_and(Ir::truthy),
         }))
     }
 
@@ -29,6 +32,8 @@ impl RequestSchema {
         (!preview && self.extract.is_some())
             || (send_schema && self.schema.as_ref().is_some_and(risunest_prompt::templates::json_schema::is_interface))
     }
+
+    pub(in crate::native_generation) fn uses_anthropic_variables(&self) -> bool { self.anthropic_extract && self.schema.is_some() }
 
     // Apply only committed changes. The same CBS processor retains earlier draws and preview-local writes.
     pub(in crate::native_generation) fn refresh_variables(&mut self, previous: &Value, current: &Value, budget: &Budget) -> Result<(), StageError> {
@@ -50,6 +55,13 @@ impl RequestSchema {
             if current.get(key).is_none() { apply(key, &Value::Null)?; }
         }
         Ok(())
+    }
+
+    // A fallback may switch providers. Claude tests extractJson but uses jsonSchema as the extraction key.
+    pub(in crate::native_generation) fn resolve_anthropic(&mut self, budget: &Budget) -> Result<Option<Text>, StageError> {
+        if !self.anthropic_extract { return Ok(None); }
+        let Some(input) = &self.schema else { return Ok(None) };
+        Ok(Some(self.text.process(input, &risunest_ir::stage::TextContext::default(), budget)?.text))
     }
 
     pub(in crate::native_generation) fn resolve(&mut self, send_schema: bool, preview: bool, budget: &Budget)

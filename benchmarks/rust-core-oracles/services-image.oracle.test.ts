@@ -18,6 +18,10 @@ vi.mock('svelte/internal/client', async (original) => {
 // inlay writer is recorded so that a run which writes one fails the oracle.
 const tape = vi.hoisted(() => ({ alerts: [] as unknown[], invokes: [] as string[], inlayWrites: 0 }))
 vi.mock('../../src/ts/platform', async () => (await import('../../src/ts/platform.testSupport')).platformModule({ runtime: 'tauri', os: 'windows' }))
+// The recorded engine is the TypeScript one, so nothing goes to the app core.
+vi.mock('../../src/ts/process/nativeImage', async (original) => ({
+    ...await original<typeof import('../../src/ts/process/nativeImage')>(), nativeImageRoute: () => false,
+}))
 vi.mock('@tauri-apps/plugin-http', async () => (await import('../../src/ts/globalApi.testSupport')).tauriHttpModule())
 vi.mock('@tauri-apps/plugin-fs', async () => (await import('../../src/ts/globalApi.testSupport')).tauriFsModule())
 vi.mock('@tauri-apps/api/webviewWindow', async () => (await import('../../src/ts/globalApi.testSupport')).webviewWindowModule())

@@ -116,7 +116,7 @@ import { notifyIOSGenerationComplete } from "../iosNative";
 import { isTauri, isTauriIOS, isTauriAndroid, isTauriDesktop } from "../platform";
 import { notifyDesktop } from "../desktopNotifications";
 import { planChatParserHistory } from '../chatParserHistory'
-import { getDeviceSettings, getNativeOllamaGeneration } from '../storage/deviceSettings'
+import { getDeviceSettings } from '../storage/deviceSettings'
 import type { NativeRerollAttempt } from '../durableReroll'
 import { nativeGenerationPresetChain, type NativeGenerationStatus, type NativeGenerationTicket } from '../storage/nativeGeneration'
 import { nativePrimaryRequestModel, nativeRequestModel, type NativeSendPreset } from './nativeHostCapture'
@@ -951,7 +951,7 @@ function hasNativeSendProfile(preset: NativeSendPreset, db: Database): boolean {
 }
 
 function getNativeSendRoute(arg: SendChatArgs): 'native' | 'unavailable' | 'native-send-mode' {
-    if (!isTauri || !getNativeOllamaGeneration()) return 'unavailable'
+    if (!isTauri) return 'unavailable'
     if (arg.continue && (arg.nativeIntent !== 'ordinary' || arg.preview || arg.previewPrompt)
         && getHistoryWindowMemoryMode(arg.historyLimit) === 'hypaV3') return 'unavailable'
     if (arg.nativeIntent !== 'ordinary' && !arg.preview && !arg.previewPrompt) return 'native-send-mode'
@@ -1102,7 +1102,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
         }
         const { image, prompt, negative, instructions, bans, imagePreset, sameImageSettings, onAccountRestored } = imageSettings
         const current = () => {
-            if (!documentCurrent || !canFollowUp() || !getNativeOllamaGeneration()) return false
+            if (!documentCurrent || !canFollowUp()) return false
             const db = DBState.db
             const character = db.characters[get(selectedCharID)]
             const chat = character?.chats[character.chatPage]
@@ -3738,8 +3738,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {},
-            noMultiGen: true,
+            bias: {}
         },'emotion', abortSignal)
 
         const outputStillOwned = rq.type === 'success'
@@ -3939,7 +3938,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
-                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3961,11 +3959,10 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     return a[0]
                 })
                 try {
-                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
-                    const emotion = comparable(rq.result)
+                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(comparable(emo[0]) === emotion){
+                        if(emo[0] === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3976,8 +3973,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            const name = comparable(emo[0])
-                            if(name && emotion.includes(name)){
+                            if(emotion.includes(emo[0])){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion

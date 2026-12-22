@@ -106,13 +106,7 @@ fn assert_graph_value(value: &Value, seed: Option<&str>) {
     assert_eq!(graph, Some(Value::Array(entries)), "saved graphmem");
 }
 
-/// What reading `A` returns where the search ranks the stored entry ahead of the two written ones.
-fn graph_read(seed: Option<&str>) -> String {
-    let mut entries: Vec<_> = seed.map(|name| format!("      {{\n        \"name\": \"{name}\"\n      }}")).into_iter().collect();
-    entries.push("      {\n        \"name\": \"A\",\n        \"summary\": \"first\",\n        \"connections\": []\n      }".into());
-    entries.push("      {\n        \"name\": \"B\",\n        \"summary\": \"second\",\n        \"connections\": [\n          \"A\"\n        ]\n      }".into());
-    format!("[\n  {{\n    \"queryTerm\": \"A\",\n    \"entries\": [\n{}\n    ]\n  }}\n]", entries.join(",\n"))
-}
+const EMPTY_GRAPH_RESULT: &str = "[\n  {\n    \"queryTerm\": \"A\",\n    \"entries\": []\n  }\n]";
 
 fn assert_graph_follow_up(server: &Server, read: &str) {
     let requests = server.requests();
@@ -151,7 +145,7 @@ async fn graphmem_writes_and_reads_in_one_round() {
         serde_json::from_slice(&request.body).unwrap()
     }).collect();
     assert_eq!(bodies, [json!({"input":["A","B"],"model":"synthetic-graph"}), json!({"input":"A","model":"synthetic-graph"})]);
-    assert_graph_follow_up(&server, &graph_read(None));
+    assert_graph_follow_up(&server, EMPTY_GRAPH_RESULT);
 }
 
 #[tokio::test]
@@ -256,7 +250,7 @@ async fn graphmem_minilm_uses_page() {
         json!({"kind":"embed","model":"MiniLM","texts":["stored","A","B"],"finishOnStop":true}),
         json!({"kind":"embed","model":"MiniLM","texts":["A"],"finishOnStop":true}),
     ]);
-    assert_graph_follow_up(&server, &graph_read(Some("stored")));
+    assert_graph_follow_up(&server, EMPTY_GRAPH_RESULT);
 }
 
 #[tokio::test]

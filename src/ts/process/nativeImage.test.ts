@@ -20,13 +20,11 @@ import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
-import { loadDeviceSettings } from '../storage/deviceSettings'
 import { loadWavespeedModels } from './wavespeedModels'
 import { generateAIImage } from './stableDiff'
 import { startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
 import { configureActiveBlobStore, getBlobStore } from '../storage/platformBlobStore'
 import { createStorageMutationGate } from '../storage/storageMutationGate'
-import { getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { language } from 'src/lang'
 import OtherBotSettings from 'src/lib/Setting/Pages/OtherBotSettings.svelte'
@@ -40,14 +38,6 @@ const need = {
     body: { base64: 'AP8=' }, maxResponseBytes: 1024, readBody: 'always',
 }
 
-function nativeSetting(enabled: boolean) {
-    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
-    loadDeviceSettings({
-        getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
-        removeItem: key => { markers.delete(key) }, flush: async () => {},
-    })
-}
-
 function core(answer: (command: string, args: Record<string, any>) => unknown) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) =>
         command === 'native_asset_bytes_probe' ? false : answer(command, args ?? {})) as typeof invoke)
@@ -56,7 +46,6 @@ function core(answer: (command: string, args: Record<string, any>) => unknown) {
 beforeEach(() => {
     runtime.tauri = true
     vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
-    nativeSetting(true)
     setDatabaseLite({ sdProvider: 'stability', stabilityModel: 'core', stabilityKey: 'synthetic' } as Database)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', async () => new Response('fallback'))
@@ -117,7 +106,7 @@ describe('WaveSpeed model refresh', () => {
         button('Refresh Models').click()
         await vi.waitFor(() => expect(option(draw.model_id)).not.toBeNull())
         alertStore.set({ type: 'none', msg: '' })
-        expect(option(draw.model_id).textContent).toContain(`${language.modelSettings.price}: 0`)
+        expect(option(draw.model_id).textContent).toContain('price: 0')
         expect(option(edit.model_id).textContent).not.toContain('price:')
         await enter(saved[0].path, 'owner/updated')
         const edited = [{ ...saved[0], path: 'owner/updated' }, ...saved.slice(1)]
@@ -191,8 +180,8 @@ describe('WaveSpeed model refresh', () => {
         expect(result).toEqual({ models: [draw, edit] })
     })
 
-    it('keeps the browser model projection when Native Send is off', async () => {
-        nativeSetting(false)
+    it('keeps the browser model projection on the web', async () => {
+        runtime.tauri = false
         getDatabase().usePlainFetch = true
         let sent: Request
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -318,9 +307,8 @@ describe('native image generation', () => {
         expect(failure).toEqual({ kind: 'failed', error: 'TypeError: unreachable' })
     })
 
-    it.each(['web', 'disabled', 'declined'])('runs the TypeScript provider for %s', async mode => {
+    it.each(['web', 'declined'])('runs the TypeScript provider for %s', async mode => {
         runtime.tauri = mode !== 'web'
-        nativeSetting(mode !== 'disabled')
         core(() => mode === 'declined' ? { declined: 'image-comfy-workflow-form' } : { done })
         await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe('data:image/png;base64,ZmFsbGJhY2s=')
     })
@@ -482,17 +470,14 @@ describe('script image page calls', () => {
         }
     })
 
-    it('generates for the captured character before request dispatch and files the single inlay under the chat that asked', async () => {
+    it('generates for the captured character before request dispatch and returns the single written inlay', async () => {
         const store = getBlobStore()
         const gate = createStorageMutationGate()
-        const writes: [string, number[], unknown][] = []
-        let open = 'asked'
-        const selection = vi.spyOn(getPersistentDataRuntime(), 'captureSelectedConversationTarget')
-            .mockImplementation(() => ({ characterId: char.chaId, conversationId: open }) as never)
+        const writes: [string, number[]][] = []
         configureActiveBlobStore(gate, {
             ...store,
-            async putNewInlayImage(key, data, input) {
-                writes.push([key, [...data], input.metadata])
+            async putNewInlayImage(key, data) {
+                writes.push([key, [...data]])
                 return { key, kind: 'inlay', inlayType: 'image', size: data.length, mime: 'image/png', name: key, ext: 'png' }
             },
         })
@@ -506,7 +491,6 @@ describe('script image page calls', () => {
         core((command, args) => {
             if (command === 'native_image_start') {
                 inputs.push(args.request)
-                open = 'opened later'
                 return { done }
             }
             if (command !== 'native_generation_host_exchange') throw new Error(command)
@@ -520,10 +504,9 @@ describe('script image page calls', () => {
             await host.finished
             expect(inputs).toEqual([expect.objectContaining({ prompt: 'sky', negative: 'fog', orientation: 'landscape',
                 returnSdData: 'inlay', characterImage: char.image })])
-            expect(writes).toEqual([[expect.any(String), [0, 255], { createdAt: expect.any(Number), charId: char.chaId, chatId: 'asked' }]])
+            expect(writes).toEqual([[expect.any(String), [0, 255]]])
             expect(answers).toEqual([{ ok: true, value: `{{inlay::${writes[0][0]}}}` }])
         } finally {
-            selection.mockRestore()
             host.stop()
             observer.resolve({ state: 'closed' })
             configureActiveBlobStore(gate, store, { alreadyGuarded: true })

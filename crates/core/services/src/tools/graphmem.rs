@@ -1,9 +1,9 @@
 //! `GraphMemClient` of `src/ts/process/mcp/graphmem.ts`: memory entries kept as a JSON array in the chat variable
-//! `graphmem_graph` of the selected chat. `writeMemory` appends an entry; `readMemory` searches the entry names for each
-//! query term and follows the connections of what it finds. Every failure of a tool call is returned as text.
+//! `graphmem_graph` of the selected chat. `writeMemory` appends an entry; `readMemory` embeds the entry names and the
+//! query terms. Every failure of a tool call is returned as text.
 
 use super::{caught, destructure, joined_content, owned, text_content, Call, Flow, Outcome};
-use crate::exchange::{Need, Reply, ServiceError};
+use crate::exchange::{EmbedInput, EmbedPurpose, Need, Reply, ServiceError};
 use crate::js::{self, read, to_string, utf16, Fault, Js};
 use risunest_ir::num::to_number;
 use risunest_ir::{json, Budget, Error, OwnedVec, Text, Value};
@@ -16,11 +16,8 @@ const TOOLS: &str = r#"[{"name":"writeMemory","description":"Write a memory entr
 
 const VARIABLE: &str = "graphmem_graph";
 
-/// A reading that follows many connections would otherwise return most of a large graph.
-const MAX_ENTRIES_PER_TERM: usize = 30;
-
-/// The search ranks every name, so only the closest ones belong to the answer.
-const CLOSEST: usize = 3;
+/// `embedDocuments` embeds the names in batches of this many.
+const BATCH: usize = 50;
 
 pub(super) fn server_info(budget: &Budget) -> Result<Value, Error> { json::parse_json(SERVER_INFO, budget) }
 
@@ -32,28 +29,22 @@ pub(super) enum Pending {
     Stored { name: Value },
     /// `readMemory` read the variable.
     Reading { query: Value, depth: Value },
-    /// The search for the text is out.
-    Searching(Search, Text),
+    /// A batch of names is out; the names from the index on follow.
+    Documents(Search, usize),
+    /// The embedding of the query term at the index is out.
+    Query(Search, usize),
 }
 
 /// A `readMemory` past its checks: the stored entries, a non-empty array, and the arguments.
 pub(super) struct Search {
     graph: Value,
     query: Value,
-    depth: f64,
-    /// The name of each entry as a search embeds it.
-    names: Vec<Text>,
-    /// The answered searches, each with the entries of its closest names. The terms share them.
-    searches: Vec<(Text, Vec<usize>)>,
-    /// The entries of each finished term, as indices into the graph.
-    results: Vec<Vec<usize>>,
+    depth: Value,
 }
 
-/// What following one term gives.
-enum Walk {
-    Found(Vec<usize>),
-    /// The walk needs this search. It starts over with the answer among `searches`.
-    Search(Text),
+impl Search {
+    fn entries(&self) -> &[Value] { self.graph.stored_list() }
+    fn terms(&self) -> &[Value] { self.query.stored_list() }
 }
 
 pub(super) fn start(call: Call, budget: &Budget) -> Result<Flow<Pending>, ServiceError> {
@@ -89,12 +80,10 @@ pub(super) fn resume(pending: Pending, reply: Reply, budget: &Budget) -> Result<
             Ok(Flow::Done(Outcome::Returned(text_content(js::text(&text, budget)?, budget)?)))
         }
         (Pending::Reading { query, depth }, Reply::ChatVariable(stored)) => checked(query, depth, &stored, budget),
-        (Pending::Searching(mut search, query), Reply::Ranked(names)) => {
-            let closest = search.closest(&names, budget)?;
-            search.searches.push((query, closest));
-            search.advance(budget)
-        }
-        (Pending::Searching(..), Reply::SearchFailed(message)) => {
+        (Pending::Documents(search, next), Reply::Embedded(_)) if next < search.entries().len() => documents(search, next, budget),
+        (Pending::Documents(search, _), Reply::Embedded(_)) => queries(search, budget),
+        (Pending::Query(search, index), Reply::Embedded(_)) => query(search, index + 1, budget),
+        (Pending::Documents(..) | Pending::Query(..), Reply::EmbedFailed(message)) => {
             let message = message.map_or_else(|| utf16("Unknown error occurred"), |message| js::units(&message));
             return Ok(Flow::Done(Outcome::Returned(joined_content("Error: ", &message, budget)?)));
         }
@@ -165,7 +154,8 @@ fn read_memory(args: Js<'_>, budget: &Budget) -> Result<Flow<Pending>, Fault> {
     Ok(Flow::Ask(Pending::Reading { query, depth }, variable()))
 }
 
-/// The checks of `handleReadMemory` on the arguments and the stored graph, and `graph.map(g => g.name)`.
+/// The checks of `handleReadMemory` on the arguments and the stored graph, and `graph.map(g => g.name)`, which reads
+/// every entry before the first batch goes out.
 fn checked(query: Value, depth: Value, stored: &Text, budget: &Budget) -> Result<Flow<Pending>, Fault> {
     let graph = parse(stored, budget)?;
     if query.array().is_none_or(<[Value]>::is_empty) { return returned("Query must be a non-empty array of strings.", budget); }
@@ -173,25 +163,11 @@ fn checked(query: Value, depth: Value, stored: &Text, budget: &Budget) -> Result
         return returned("No memory entries found in the graph database.", budget);
     };
     budget.work(graph.stored_list().len())?;
-    let names = graph.stored_list().iter()
-        .map(|entry| Ok(embedded_text(read(Js::Value(entry), "name", budget)?, budget)?)).collect::<Result<_, Fault>>()?;
-    let depth = search_depth(&depth, budget)?;
-    Search { graph, query, depth, names, searches: Vec::new(), results: Vec::new() }.advance(budget)
+    for entry in graph.stored_list() { read(Js::Value(entry), "name", budget)?; }
+    documents(Search { graph, query, depth }, 0, budget)
 }
 
-/// `search_depth` as the comparisons convert it, which throws for an object with its own `toString`.
-fn search_depth(depth: &Value, budget: &Budget) -> Result<f64, Fault> {
-    Ok(match depth {
-        Value::Number(number) => *number,
-        Value::Bool(value) => f64::from(u8::from(*value)),
-        Value::Null => 0.0,
-        Value::Undefined => f64::NAN,
-        Value::Text(text) => to_number(text, budget)?,
-        other => to_number(&js::text(&to_string(Js::Value(other), budget)?, budget)?, budget)?,
-    })
-}
-
-/// A string where an embedding takes one: the string itself, anything else as a stored value reads, and an absent or
+/// A string where `getEmbeds` takes one: the string itself, anything else as a stored value reads, and an absent or
 /// null value as empty text.
 fn embedded_text(value: Js<'_>, budget: &Budget) -> Result<Text, Error> {
     match value {
@@ -205,127 +181,50 @@ fn embedded_text(value: Js<'_>, budget: &Budget) -> Result<Text, Error> {
     }
 }
 
-/// `a === b` for values of parsed JSON. Two arrays or objects are never the same reference.
-fn same(a: Js<'_>, b: Js<'_>) -> bool {
-    match (a, b) {
-        (Js::Value(Value::Text(a)), Js::Value(Value::Text(b))) => a.equals(b),
-        (Js::Value(Value::Number(a)), Js::Value(Value::Number(b))) => a == b,
-        (Js::Value(Value::Bool(a)), Js::Value(Value::Bool(b))) => a == b,
-        (Js::Value(Value::Null), Js::Value(Value::Null)) | (Js::Undefined, Js::Undefined) => true,
-        _ => false,
-    }
+/// The batch of names that starts at `from`.
+fn documents(search: Search, from: usize, budget: &Budget) -> Result<Flow<Pending>, Fault> {
+    let entries = search.entries();
+    let end = entries.len().min(from + BATCH);
+    let mut names = Vec::with_capacity(end - from);
+    for entry in &entries[from..end] { names.push(embedded_text(read(Js::Value(entry), "name", budget)?, budget)?); }
+    Ok(Flow::Ask(Pending::Documents(search, end), Need::Embed { purpose: EmbedPurpose::Document, input: EmbedInput::Batch(names) }))
 }
 
-impl Search {
-    fn entries(&self) -> &[Value] { self.graph.stored_list() }
-    fn terms(&self) -> &[Value] { self.query.stored_list() }
+// `embedDocuments` returns the vectors without adding them to the processor, so each `similaritySearch` compares the
+// query vector with no stored vector and finds nothing: every term is embedded once (when `0 < search_depth`), its
+// vector is discarded, the later depths have nothing to search for, and every term ends with no entries. The run asks
+// for the same embeddings and returns the same empty entries.
 
-    /// The entries of the closest names a search ranked.
-    fn closest(&self, names: &[Option<Text>], budget: &Budget) -> Result<Vec<usize>, Error> {
-        let mut found = Vec::new();
-        for name in names.iter().take(CLOSEST).flatten() {
-            budget.work(self.names.len())?;
-            found.extend((0..self.names.len()).filter(|index| self.names[*index].equals(name)));
-        }
-        Ok(found)
-    }
-
-    /// Follows the terms that are left until one needs a search, or gives the results.
-    fn advance(mut self, budget: &Budget) -> Result<Flow<Pending>, Fault> {
-        while let Some(term) = self.terms().get(self.results.len()) {
-            budget.work(1)?;
-            match self.walk(term, budget)? {
-                Walk::Found(entries) => self.results.push(entries),
-                Walk::Search(text) => {
-                    let need = Need::Search { documents: self.documents(budget)?, query: text.copy(budget)? };
-                    return Ok(Flow::Ask(Pending::Searching(self, text), need));
-                }
-            }
-        }
-        results(&self, budget)
-    }
-
-    /// `[...new Set(names)]`.
-    fn documents(&self, budget: &Budget) -> Result<Vec<Text>, Error> {
-        let mut seen = std::collections::HashSet::new();
-        let mut documents = Vec::new();
-        for name in &self.names {
-            budget.work(name.len_units().saturating_add(1))?;
-            if seen.insert(js::units(name)) { documents.push(name.copy(budget)?); }
-        }
-        Ok(documents)
-    }
-
-    /// The entries an earlier search for the same text found, or the text to search for.
-    fn searched(&self, term: Js<'_>, budget: &Budget) -> Result<Result<&[usize], Text>, Error> {
-        let text = embedded_text(term, budget)?;
-        budget.work(self.searches.len())?;
-        Ok(match self.searches.iter().find(|(query, _)| query.equals(&text)) {
-            Some((_, found)) => Ok(found),
-            None => Err(text),
-        })
-    }
-
-    /// The entries of one term: those a search finds, then those their connections name, level by level.
-    fn walk(&self, term: &Value, budget: &Budget) -> Result<Walk, Fault> {
-        let mut entries = Vec::new();
-        let mut found = Vec::new();
-        if self.depth > 0.0 {
-            match self.searched(Js::Value(term), budget)? {
-                Ok(closest) => found.extend_from_slice(closest),
-                Err(text) => return Ok(Walk::Search(text)),
-            }
-        }
-        let mut depth = 1.0;
-        while !found.is_empty() {
-            budget.work(found.len())?;
-            found.retain(|entry| !entries.contains(entry));
-            for entry in found.iter().take(MAX_ENTRIES_PER_TERM - entries.len()) {
-                if !entries.contains(entry) { entries.push(*entry); }
-            }
-            if depth >= self.depth || entries.len() == MAX_ENTRIES_PER_TERM { break; }
-            depth += 1.0;
-
-            let mut connections = Vec::new();
-            for entry in &found {
-                let value = read(Js::Value(&self.entries()[*entry]), "connections", budget)?;
-                let listed = match value {
-                    Js::Undefined | Js::Value(Value::Null) => continue,
-                    Js::Value(Value::Array(listed)) => listed.as_slice().iter().map(Js::Value).collect(),
-                    value => vec![value],
-                };
-                for connection in listed {
-                    budget.work(connections.len().saturating_add(1))?;
-                    if !connections.iter().any(|known| same(*known, connection)) { connections.push(connection); }
-                }
-            }
-            found.clear();
-            for connection in connections {
-                let before = found.len();
-                budget.work(self.entries().len())?;
-                for (index, entry) in self.entries().iter().enumerate() {
-                    if same(read(Js::Value(entry), "name", budget)?, connection) { found.push(index); }
-                }
-                if found.len() > before { continue; }
-                match self.searched(connection, budget)? {
-                    Ok(closest) => found.extend_from_slice(closest),
-                    Err(text) => return Ok(Walk::Search(text)),
-                }
-            }
-        }
-        Ok(Walk::Found(entries))
-    }
+/// The loop over the query terms, after the names: `depth < search_depth` converts `search_depth` to a number on its
+/// first test, which throws for an object with its own `toString`.
+fn queries(search: Search, budget: &Budget) -> Result<Flow<Pending>, Fault> {
+    let depth = match &search.depth {
+        Value::Number(number) => *number,
+        Value::Bool(value) => f64::from(u8::from(*value)),
+        Value::Null => 0.0,
+        Value::Undefined => f64::NAN,
+        Value::Text(text) => to_number(text, budget)?,
+        other => to_number(&js::text(&to_string(Js::Value(other), budget)?, budget)?, budget)?,
+    };
+    if 0.0 < depth { query(search, 0, budget) } else { results(&search, budget) }
 }
 
-/// `JSON.stringify(results, null, 2)`.
+/// The embedding of the term at `index`, or the results after the last.
+fn query(search: Search, index: usize, budget: &Budget) -> Result<Flow<Pending>, Fault> {
+    budget.work(1)?;
+    let Some(term) = search.terms().get(index) else { return results(&search, budget) };
+    let term = embedded_text(Js::Value(term), budget)?;
+    Ok(Flow::Ask(Pending::Query(search, index), Need::Embed { purpose: EmbedPurpose::Query, input: EmbedInput::One(term) }))
+}
+
+/// `JSON.stringify(results, null, 2)`, each term with no entries.
 fn results(search: &Search, budget: &Budget) -> Result<Flow<Pending>, Fault> {
     let mut results = OwnedVec::new(budget)?;
-    for (term, found) in search.terms().iter().zip(&search.results) {
-        let mut entries = OwnedVec::new(budget)?;
-        for index in found { entries.push(owned(Js::Value(&search.entries()[*index]), budget)?)?; }
+    for term in search.terms() {
+        budget.work(1)?;
         let mut result = Value::Object(OwnedVec::new(budget)?);
         result.define(Text::from_str("queryTerm", budget)?, owned(Js::Value(term), budget)?, budget)?;
-        result.define(Text::from_str("entries", budget)?, Value::Array(entries), budget)?;
+        result.define(Text::from_str("entries", budget)?, Value::Array(OwnedVec::new(budget)?), budget)?;
         results.push(result)?;
     }
     let text = js::stringify_indented(&Value::Array(results), budget)?.ok_or(Error::Invariant("graphmem-results"))?;

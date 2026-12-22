@@ -1747,34 +1747,19 @@ async fn reserve_choices_for_card(server: &loopback::Server, streamed: bool, plu
     (harness, ticket)
 }
 
-/// The answer to a [`rowless`] send.
-const ROWLESS_REPLY: &str = r#"{"data":[""]}"#;
-
-/// Select NovelList with a reply that holds no line. It drops a trailing speaker name, here the whole prefix it gives
-/// the empty reply.
-fn rowless(card: &mut Value) {
-    card["preset"]["aiModel"] = json!("novellist");
-    card["root"]["novellistAPI"] = json!("synthetic-novellist-key");
-    card["root"]["personas"][0]["name"] = json!(format!("{} 「", card["character"]["name"].as_str().unwrap()));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_reply_without_a_line_commits_the_resend_of_the_output_trigger() {
+async fn empty_choices_commit_output_trigger_resend_without_a_reply() {
     for messages in [json!([{"role":"user","chatId":"prior","data":"Question."}]), json!([])] {
-        let server = serve("200 OK", ROWLESS_REPLY, false).await;
+        let server = serve("200 OK", r#"{"choices":[]}"#, false).await;
         let mut card = fixture();
-        rowless(&mut card);
+        card["messages"] = messages.clone();
         card["root"]["ttsAutoSpeech"] = json!(true);
         card["character"]["lowLevelAccess"] = json!(true);
         card["character"]["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[
             {"type":"setvar","operator":"=","var":"seen","value":"yes"},
             {"type":"sendAIprompt"}
         ]}]);
-        card["conversation"]["message"] = messages.clone();
-        card["character"]["chats"] = json!([card["conversation"]]);
-        let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
-        harness.app.manage(commands::NovelListTestOrigin(server.origin.clone()));
-        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(page_host(false)).await else { panic!("not reserved") };
+        let (harness, ticket) = reserve_choices_for_card(&server, false, false, card).await;
         harness.execute(&ticket).await;
         let status = harness.settled(&ticket).await;
         assert_eq!((status.phase.clone(), status.output), (Phase::Completed, RouteOutput::EmptyChoices), "{status:?}");
