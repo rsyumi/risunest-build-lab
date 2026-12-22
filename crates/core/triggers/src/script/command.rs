@@ -38,6 +38,9 @@ impl CommandKind {
     }
 
     pub fn needs_page(self) -> bool { matches!(self, Self::Notice | Self::Input | Self::Buttons | Self::Speak) }
+
+    /// Adds, removes or moves messages.
+    pub fn restructures(self) -> bool { matches!(self, Self::Send | Self::SendAs | Self::Cut | Self::Keep | Self::MultiSend) }
 }
 
 #[derive(Debug)]

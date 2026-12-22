@@ -8,7 +8,6 @@ import { isConversationStop } from '../process/conversationStop'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
-import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
@@ -30,7 +29,6 @@ export interface NativeInputHost {
 export type NativeInputReply = {
     readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
     readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
-    readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[] }
@@ -171,10 +169,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
-            if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
-            reportInputNotices(reply)
-        }
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) reportInputNotices(reply)
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.

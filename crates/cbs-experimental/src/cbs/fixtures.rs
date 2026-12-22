@@ -545,6 +545,7 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
                 id: optional_text(field(chat, "id")),
                 first_message_index: number(field(chat, "fmIndex").unwrap()),
                 note: field(chat, "note").map(|note| value(note, budget)),
+                author_note_binding: None,
                 variables,
                 unreadable_variables: Default::default(),
                 local_variables: strings(field(chat, "GLGlobalVariables")),

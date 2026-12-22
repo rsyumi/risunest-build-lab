@@ -464,28 +464,6 @@ async fn a_new_document_ends_a_run_with_only_what_it_stored_before_the_dialog() 
     assert_eq!(page.call(InteractionStep::Commit { segment: 2 }).unwrap(), stale("operation"));
 }
 
-/// Nothing renders such a schema for a press, which is refused before its first request.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_whose_request_needs_a_schema_from_the_conversation_does_not_start() {
-    let _documents = DOCUMENTS.read().await;
-    let oracle = Oracle::read();
-    let (case, result) = oracle.find("trigger-model");
-    let server = model_server(case).await.unwrap();
-    let mut root = oracle.database(result);
-    let settings = json!({ "ollamaURL": server.origin, "requestRetrys": 0, "subModel": "gpt4o", "openAIKey": "synthetic",
-        "jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    {{getvar::topic}}: string;\n}" });
-    for (key, value) in settings.as_object().unwrap() {
-        root[key] = value.clone();
-        root["botPresets"][0][key] = value.clone();
-    }
-    let (_directory, store) = stored_database(root);
-    let before = conversation(&lock(&store));
-    let (page, action, capture) = page(&store, case);
-    assert_eq!(page.press(&action, capture).await, declined("jsonSchema"));
-    assert_eq!(conversation(&lock(&store)), before);
-    assert!(server.requests().is_empty());
-}
-
 /// A listener that fails or runs too long leaves the text to the next one, and the page learns of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_failed_input_listener_is_reported_and_the_next_one_runs() {

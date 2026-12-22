@@ -185,12 +185,13 @@ impl CapturedPlan {
     }
 }
 
-// A preview captures each later provider only if the preceding body was blank.
+// A preview captures each later provider only if the preceding body was blank or its model rejected the tools.
 pub(super) fn preview_config<'a>(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &'a PreparationSnapshot,
     host: &OwnerHost, renamed: Option<&str>)
     -> Result<(ReadyConfig, std::vec::IntoIter<SendTarget<'a>>), PreparationError> {
     let mut targets = super::profile::send_targets(snapshot)?;
-    if !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
+    let rejects_tools = !prepared.tools.entries.is_empty() && targets.iter().any(|target| target.multi_gen);
+    if !rejects_tools && !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
     let mut targets = targets.into_iter();
     let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut None)?;
     let single = targets.len() == 0;
@@ -1039,15 +1040,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_lua = super::lua_admission::interactions(card, Default::default(), &[]);
-    let card_search = card_lua.similarity || card_lua.dynamic_low_level;
+    let card_search = super::lua_admission::interactions(card, Default::default(), &[]).similarity;
     // A module's output batch or triggers can reach the card's scripts too.
     let output_search = card_search
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
             let low_level = super::inputs::truth(&module["lowLevelAccess"]);
             low_level && super::inputs::array(&module["trigger"]).iter()
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
-                    && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
+                    && effect["code"].as_str().is_some_and(|source| source.contains("similarity")))
         });
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)

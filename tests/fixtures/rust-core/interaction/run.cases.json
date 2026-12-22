@@ -1334,33 +1334,6 @@
       }
     },
     {
-      "id": "button-model",
-      "action": {
-        "kind": "button",
-        "data": "tea"
-      },
-      "replies": [
-        "First reply.",
-        null
-      ],
-      "character": {
-        "triggerscript": [
-          {
-            "comment": "",
-            "type": "start",
-            "conditions": [],
-            "effect": [
-              {
-                "type": "triggerlua",
-                "code": "onButtonClick = async(function(id, data)\n    setChatVar(id, 'topic', data)\n    local first = LLM(id, { { role = 'system', content = 'Be brief.' }, { role = 'user', content = 'About ' .. data .. '.' } })\n    setChatVar(id, 'first', tostring(first.success) .. ':' .. first.result)\n    addChat(id, 'char', first.result)\n    setChatVar(id, 'second', tostring(pcall(function() return simpleLLM(id, 'Again.'):await() end)))\n    setChatVar(id, 'after', 'yes')\nend)"
-              }
-            ]
-          }
-        ],
-        "lowLevelAccess": true
-      }
-    },
-    {
       "id": "button-sleep",
       "action": {
         "kind": "button",

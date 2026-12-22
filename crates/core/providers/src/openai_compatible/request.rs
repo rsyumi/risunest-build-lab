@@ -489,25 +489,6 @@ pub fn build_request(
     finish(url_text(&url), body, &headers, call.stream, budget)
 }
 
-/// The direct native owner consumes one ordinary text reply. Additional parameters can change the final body. An `n`
-/// they set needs no check: the decoders read choice 0 of a buffered reply and join every streamed choice, as TS does.
-pub fn check_ordinary_direct_reply(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, false) }
-
-/// [`check_ordinary_direct_reply`] for a request whose tool rounds the owner runs: a reply with tool calls is served.
-pub fn check_direct_reply_with_tools(request: &BuiltRequest) -> Result<(), BuildError> { check_direct_reply(request, true) }
-
-fn check_direct_reply(request: &BuiltRequest, tool_rounds: bool) -> Result<(), BuildError> {
-    let member = |name| js::get(&request.body, name).filter(|value| !matches!(value, J::Undefined | J::Null));
-    // The legacy `functions` reply is not a tool round.
-    let checked = |name: &&str| !(tool_rounds && matches!(*name, "tools" | "tool_choice"));
-    if ["tools", "functions"].into_iter().filter(checked).any(|name| member(name).is_some_and(|value| !matches!(value, J::Arr(items) if items.is_empty())))
-        || ["tool_choice", "function_call"].into_iter().filter(checked).any(|name| member(name)
-            .is_some_and(|value| !matches!(value, J::Str(text) if text.equals_ascii(b"none")))) {
-        return Err(BuildError::Unsupported("tools"));
-    }
-    Ok(())
-}
-
 /// One `{ role: 'tool' }` message a tool round appends. `tool_call_id` is the id the model sent, whatever its JSON type;
 /// a model that sent none leaves the key out.
 #[derive(Debug)]

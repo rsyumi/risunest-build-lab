@@ -122,14 +122,12 @@ pub(super) struct BufferedOutput {
     host: Option<HostCapture>,
     runtime: RunEntropy,
     tokens: Option<super::prepare::Tokens>,
-    refresh: Option<runner::RefreshSink>,
 }
 
 impl BufferedOutput {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn capture(input: &PromptInput, modules: SelectedModules, has_module_triggers: bool, calls: bool,
         lua_seed: Option<Arc<OnceLock<LuaSeed>>>, host: Option<&HostCapture>, runtime: RunEntropy,
-        tokens: Option<super::prepare::Tokens>, refresh: Option<runner::RefreshSink>, budget: &Budget) -> Result<Self, StageError> {
+        tokens: Option<super::prepare::Tokens>, budget: &Budget) -> Result<Self, StageError> {
         Ok(Self { input: PromptInput {
             root: copy(&input.root, budget)?,
             preset: input.preset.as_ref().map(|preset| copy(preset, budget)).transpose()?,
@@ -138,7 +136,7 @@ impl BufferedOutput {
             history_start: input.history_start,
             history_ended_at_all_before: input.history_ended_at_all_before,
             continue_instruction: input.continue_instruction,
-        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens, refresh })
+        }, modules, has_module_triggers, lua_seed, host: host.cloned(), runtime, tokens })
     }
 
     fn trigger_modules(&self) -> Option<&SelectedModules> {
@@ -166,7 +164,6 @@ impl BufferedOutput {
             .for_buffered_output(self.input.history_start.is_none()).with_records();
         let run = if self.lua_seed.is_some() { run.with_lua() } else { run };
         let run = if self.host.as_ref().is_some_and(|host| host.page_calls) { run.with_page_calls() } else { run };
-        let run = match &self.refresh { Some(refresh) => run.with_refresh_sink(refresh.clone()), None => run };
         Box::new(run)
     }
 }
@@ -299,9 +296,8 @@ pub(super) fn reaches_similarity(input: &TriggerInput, budget: &Budget) -> Resul
 /// effect asks the owner for its Lua call, an alert effect asks the page for its dialog when `page_calls` is set, and
 /// `v2Wait` asks the owner for its timer. A run that sets `stopSending` ends the send with its writes stored.
 pub(super) fn stage<C: TokenCounter + Send + 'static>(input: TriggerInput, text: ScopedText, counter: C, rng: SharedRng,
-    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool, refresh: runner::RefreshSink) -> Box<dyn TriggerRunner + Send> {
-    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm()
-        .with_refresh_sink(refresh);
+    search: Option<Box<dyn SimilaritySearch + Send>>, page_calls: bool) -> Box<dyn TriggerRunner + Send> {
+    let run = TriggerRun::new(input, text, counter, JsPatternEngine::default(), rng, RandomIds(OsEntropy)).with_lua().with_records().with_llm();
     let run = match search { Some(search) => run.with_similarity(search), None => run };
     let run = if page_calls { run.with_page_calls() } else { run };
     Box::new(StartTrigger { run })

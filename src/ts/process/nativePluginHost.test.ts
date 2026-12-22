@@ -228,23 +228,30 @@ describe('native MCP page entries', () => {
         expect(cancellations).toEqual(['authority'])
     })
 
-    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
+    it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
         await register(entry)
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return observation.promise
             return args.answer ? closed : { state: 'call', id: '1', call: list }
         })
-        const preview = {
+        const active = kind === 'input' ? startNativeInputHost('synthetic')
+            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
+        await expect(active.finished).rejects.toThrow('Unexpected native MCP call')
+        expect(effects).toEqual([])
+    })
+
+    it('lists tools for a preview and never runs one', async () => {
+        await register(entry)
+        const active = exchange([initialize, list, call], { preview: {
             ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
             async recordProcessEmotions() {}, checkBody: async () => false,
-        }
-        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
-            : kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
-        expect(effects).toEqual([])
+        } })
+        await expect(active.finished).rejects.toThrow('Unexpected native preview call')
+        host = undefined
+        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }])
+        expect(effects).toEqual([entry])
     })
 
     it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {
@@ -304,6 +311,21 @@ describe('native plugin host exchange', () => {
             beforeNextChoice: async () => () => false,
         })
         await expect(active.finished).rejects.toThrow('Lost native image owner')
+    })
+
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('fails the preparation if the page closes during a pending %s', async kind => {
+        const entered = deferred<void>()
+        await api.registerBodyIntercepter(() => {
+            entered.resolve()
+            return new Promise(() => {})
+        })
+        const active = serve(args => args.serve ? { state: 'call', id: '1', call: {
+            kind, preparing: true, label: 'openai_basic', body: { count: 0 },
+        } } : observation.promise)
+        await entered.promise
+        window.dispatchEvent(new Event('pagehide'))
+        await expect(active.finished).rejects.toThrow('Native preparation page closed')
+        host = undefined
     })
 
     it('rejects a plugin call delivered to the preparation host before running the registered replacer', async () => {
@@ -841,9 +863,7 @@ describe('native plugin host exchange', () => {
         ])
     })
 
-    it.each(['before the primary request phase', 'after the reply'])('collects a nested provider stream %s', async time => {
-        const nested = (exchange: NativeHostExchange) => time === 'after the reply' ? followUp(exchange) : exchange
-        const preparing = time === 'after the reply' ? undefined : true
+    it('collects a preparing provider stream before the primary request phase', async () => {
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({
             pull(controller) {
@@ -857,14 +877,13 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return nested(providerRequest(preparing, true))
+            if (!answer) return providerRequest(true, true)
             answers.push(answer)
             if (answer.chunk) return { state: 'more' }
             host!.stop()
-            return nested(providerRequest(preparing, true, 'next', '23'))
-        }, { preparingProviders: prepareProviders(), bufferedProviders: true,
-            requestPhase: preparing ? new Promise<void>(() => {}) : Promise.resolve() }).finished
-        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'nested stream parts').toEqual([
+            return providerRequest(true, true, 'next', '23')
+        }, { preparingProviders: prepareProviders(), bufferedProviders: true, requestPhase: new Promise<void>(() => {}) }).finished
+        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'preparing stream parts').toEqual([
             [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
             [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
         ])

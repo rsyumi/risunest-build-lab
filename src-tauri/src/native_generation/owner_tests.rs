@@ -2640,8 +2640,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card, so the handler ends at its call.
-            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card, so the reply is stored as received.
+            "host" => (Phase::Failed, "Firstseed{setvar::parsed::yes}} reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2652,15 +2652,13 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "stop" | "checkpoint-failure" => assert!(execution.stream_emotions.is_none(), "{case}"),
             _ => {}
         }
-        let finalized = matches!(case, "complete" | "init" | "host");
+        let finalized = matches!(case, "complete" | "init");
         assert_output_row_at(&harness, &ticket, &execution, text, if finalized { 2 } else { 1 });
         let after = harness.conversation();
         let mut history = before["message"].as_array().unwrap().clone();
         if case == "complete" {
             history.last_mut().unwrap()["data"] = json!("Edited question.");
             assert_eq!(after["scriptstate"]["$seen"], "yes:First reply.");
-        } else if case == "host" {
-            assert_eq!(after["scriptstate"]["$seen"], "late");
         } else {
             assert!(after["scriptstate"].get("$seen").is_none(), "{case}");
         }
@@ -3878,7 +3876,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
-        ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();
@@ -4481,7 +4478,7 @@ async fn charset_banned_echo_waits_for_stop_without_redispatch() {
     let server = serve(vec![]).await;
     let mut harness = output_harness(&server.origin, &json!({
         "preset":{"aiModel":"echo_model"},
-        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]}
+        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["NotAScript","Hangul"]}
     }));
     let original = harness.messages();
     let ready = harness.ready().await;
@@ -6585,19 +6582,22 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
+// Response revalidation keeps the same structural edit boundary as prompt admission.
 #[test]
-fn scripts_changed_after_dispatch_do_not_lose_the_reply() {
+fn response_admission_refuses_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code) in [("triggercode", "synthetic"),
-        ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end"),
-        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end"),
-        ("triggerlua", "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"),
-        ("triggerlua", "listenEdit(kind, function(id, value) return value end)")] {
+    for (first, code, refusal) in [("triggercode", "synthetic", None),
+        ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
+        ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
+        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-        let admitted = super::prepare::admit_response(&snapshot, &snapshot).map(|_| ());
-        assert!(admitted.is_ok(), "{code}: {admitted:?}");
+        let refused = super::prepare::admit_response(&snapshot, &snapshot).map(|_| ());
+        match refusal {
+            Some(refusal) => assert!(matches!(refused, Err(risunest_ir::stage::StageError::Unsupported(ref name)) if name == refusal), "{code}: {refused:?}"),
+            None => assert!(refused.is_ok(), "{code}: {refused:?}"),
+        }
     }
     // A writer added after dispatch does not lose the reply's scripts. Its write of a unit that is not reserved fails.
     let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
@@ -7200,14 +7200,13 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
-        (search, "MiniLM", Some("memory-local-embedding")),
-        // The custom model has no URL, which raises inside the handler.
-        (search, "custom", None),
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", "lua-host:alertNormal"),
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", "lua-host:alertError"),
+        (search, "MiniLM", "memory-local-embedding"),
+        (search, "custom", "lua-host:similarity"),
     ].into_iter().map(|(code, model, refusal)| {
         let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
-        (&["character", "character", "triggerscript"][..], triggers, refusal, Some(model))
+        (&["character", "character", "triggerscript"][..], triggers, Some(refusal), Some(model))
     });
     for (path, value, refusal, model) in settings.into_iter().map(|(path, value, refusal)| (path, value, refusal, None)).chain(scripts) {
         let release = Arc::new(Notify::new());
@@ -7407,8 +7406,8 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         end)"#}
     ]}]});
     let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
-    let built = "listenEdit('edit' .. 'Output', function(id, value) return value .. ' Built.' end)";
-    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (built, false)] {
+    let structural = "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'char') return value end)";
+    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (structural, false)] {
         let release = Arc::new(Notify::new());
         let choices = if empty { json!([]) } else { json!([
             {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
@@ -7454,11 +7453,13 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
-        } else if code == built {
-            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-            let row = &rows[harness.message_count];
-            assert_eq!(row["data"], "Paid first. Built.");
-            assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Built.");
+        } else if code == structural {
+            assert_eq!(rows.get(harness.message_count).map(|row| &row["data"]), Some(&json!("Paid first.")));
+            assert_eq!(rows.len(), harness.message_count + 1);
+            assert_eq!(rows[harness.message_count]["role"], "char");
+            assert!(rows[harness.message_count].get("responseVariants").is_none());
+            assert_eq!(phase(&execution), Phase::Failed);
+            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("lua-output"), Some("output")));
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             assert_eq!(harness.conversation()["scriptstate"]["$seen"], "yes");
@@ -8036,7 +8037,7 @@ async fn send_inlay_preview_close_interrupts_the_pending_hydration() {
         })
     });
     let emotions = Mutex::new(Vec::new());
-    let preparing = preview::prepare(snapshot, PreviewKind::Prompt, &harness.host, Some(port.clone()),
+    let preparing = preview::prepare(snapshot, PreviewKind::Prompt, &harness.host, Some(port.clone()), Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("prompt preview never reads schema variables"));
     let lose_page = async { started.notified().await; port.close(); };
@@ -8700,11 +8701,11 @@ async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_w
     let ticket = harness.reserve();
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
-        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-            key: "banCharacterset".into(), value: json!(["NotAScript"]),
-        }]), ..Default::default() }).unwrap();
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some([
+            ("doNotChangeSeperateModels", json!(true)), ("seperateModelsForAxModels", json!(true)), ("seperateModels", json!({"model":"unwired-target"})),
+        ].map(|(key, value)| RootMutation::Set { key: key.into(), value }).into()), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Unsupported("banCharacterset".into());
+    let original = PreparationError::Unsupported("model".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();

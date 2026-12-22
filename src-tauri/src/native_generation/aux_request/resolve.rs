@@ -43,7 +43,7 @@ pub(in crate::native_generation) fn resolve_summary(snapshot: &PreparationSnapsh
 
 // Reopening a proposed suffix must still consider the full-history plan.
 pub(in crate::native_generation) fn summary_uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value) -> bool {
-    summary_plan(snapshot, db, "", true).is_ok_and(|plan| plan.defers_schema())
+    summary_plan(snapshot, db, "", true).is_ok_and(|plan| plan.targets.iter().any(|target| target.deferred_schema))
 }
 
 fn summary_plan(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, full: bool) -> Result<AuxPlan, PreparationError> {
@@ -59,8 +59,8 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
         || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
         return Err(unsupported("jsonSchema"));
     }
-    if overrides.has_tools { return Err(unsupported("tools")); }
-    let banned = BannedScripts::compile(db)?;
+    // A page request keeps the page's own list, which can be newer than the stored one.
+    let banned = if matches!(caller, Caller::Standalone) { BannedScripts::from_names(&overrides.ban_characterset) } else { BannedScripts::compile(db) };
     let schema_cbs = match caller {
         Caller::Standalone => true,
         Caller::Script => snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(),
@@ -202,6 +202,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             provider_fields.push("jsonSchema");
             if instruct { provider_fields.extend_from_slice(&chat_template::FIELDS); }
             if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
+            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) { provider_fields.extend_from_slice(openai::RESPONSES_FIELDS); }
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
@@ -293,9 +294,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                 }
                 if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
             }
-            if overrides.risu_access {
-                provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
-            }
+            let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
             Ok(Target::new(Attempt::Compatible(provider), first_system))
         }
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),

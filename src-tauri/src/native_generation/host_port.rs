@@ -232,10 +232,9 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
-    /// output scripts keep their own mark.
+    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
+        Self { preparing: true, mcp: false, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,

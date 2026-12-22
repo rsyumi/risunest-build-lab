@@ -140,7 +140,6 @@ pub(crate) struct OwnerHost {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
     regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub(super) redraw: Option<super::redraw::RedrawSink>,
     process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     hypa_progress: Option<HypaProgressSink>,
 }
@@ -176,11 +175,6 @@ impl OwnerHost {
         self
     }
 
-    pub(super) fn with_redraw(mut self, sink: super::redraw::RedrawSink) -> Self {
-        self.redraw = Some(sink);
-        self
-    }
-
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
         self
@@ -205,7 +199,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
+            speech: None, regex_notice: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
             lua_request: None, ban_updates: None })
     }
 }

@@ -1,0 +1,7 @@
+{
+    "avatar": { "kind": "luaAvatar", "avatar": "character", "characterId": "character", "preparing": true },
+    "image": { "kind": "image", "prompt": "sky", "negative": "clouds", "v2": true, "character": { "chaId": "character" }, "preparing": true },
+    "input": { "kind": "dialog", "type": "input", "msg": "Where?" },
+    "initialize": { "kind": "mcp", "entry": "plugin:synthetic", "action": "initialize" },
+    "list": { "kind": "mcp", "entry": "plugin:synthetic", "action": "list" }
+}
