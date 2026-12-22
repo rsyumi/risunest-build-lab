@@ -461,21 +461,12 @@
                     return await sendChatMainRaw(continueResponse, generation)
                 }
             }
-            // In the app each command loads the messages only when it works on them in the page.
-            const appCommand = isTauri && submittedInput.startsWith('/')
-            if (appCommand) {
-                if (await runComposerCommand(submittedComposer, {
-                    signal: generation.signal, reservation: generation,
-                    withCompleteConversation: (run) => runSelectedConversationOperation('chat-command', run),
-                })) return
-                if (refuseGenerationWhilePluginsWait()) return
-            }
             const inputTarget = nativeInputAvailable() ? persistentRuntime.captureSelectedConversationTarget() : null
             const nativeInputText = submittedInput + submittedFiles.map((file) => `{{inlayed::${file}}}`).join('')
             // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
             const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
                 ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow,
-                    signal: generation.signal, reservation: generation, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
+                    signal: generation.signal, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
                 : null
             if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
                 if (nativeInput.kind === 'stored' || nativeInput.stored) {
@@ -487,12 +478,18 @@
                 }
                 if (!isSelectedConversationTarget(inputTarget)) return
                 updateInputSizeAll()
-                return await sendChatMainReserved(continueResponse, generation, !submittedInput.startsWith('/'))
+                return await sendChatMainReserved(continueResponse, generation)
             }
             if (useInputWindow) {
                 windowed = true
                 return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
             }
+            // In the app each command loads the messages only when it works on them in the page.
+            const appCommand = isTauri && submittedInput.startsWith('/')
+            if (appCommand && await runComposerCommand(submittedComposer, {
+                signal: generation.signal, reservation: generation,
+                withCompleteConversation: (run) => runSelectedConversationOperation('chat-command', run),
+            })) return
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
                 (context) => sendMainComplete(context, continueResponse, submittedInput, submittedFiles, submittedComposer, generation, appCommand),
@@ -622,10 +619,7 @@
             throw error
         }
         if (generation.signal.aborted || refusals !== pluginStartupGate.refusalCount) return true
-        // The text belongs to the chat it was typed in, which an earlier command of it can outlast.
-        if (processed === false) {
-            return !!target && (!isSelectedConversationTarget(target) || persistentRuntime.getStorageAuthorityEpoch() !== authority)
-        }
+        if (processed === false) return false
         if (target) {
             if (!isSelectedConversationTarget(target) || persistentRuntime.getStorageAuthorityEpoch() !== authority) return true
         } else {
@@ -1046,13 +1040,13 @@
     }
 
     // The send after the input is stored, under a generation the caller reserved.
-    async function sendChatMainReserved(continued: boolean, generation: ChatGeneration, historyLimit = true) {
-        if ((historyLimit && historyLimitApplies()) || getSelectedBoundedGenerationFallbackReason() === null) {
-            return await sendChatMainRaw(continued, generation, historyLimit)
+    async function sendChatMainReserved(continued: boolean, generation: ChatGeneration) {
+        if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {
+            return await sendChatMainRaw(continued, generation)
         }
         return await runSelectedConversationOperation(
             continued ? 'continue-generation' : 'generate-response',
-            (context) => sendChatMainComplete(context, continued, generation, historyLimit),
+            (context) => sendChatMainComplete(context, continued, generation),
         )
     }
 
@@ -1646,7 +1640,7 @@
         {/if}
 
         {#if DBState.db.newMessageButtonStyle === 'floating-circle'}
-            <button class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors" onclick={scrollToBottom} title="4. 원형 (우하단)">
+            <button class="absolute bottom-36 right-4 bg-blue-500 text-white w-12 h-12 rounded-full shadow-lg z-50 flex items-center justify-center hover:bg-blue-600 transition-colors" onclick={scrollToBottom} title={language.chatScrollToBottom}>
                 <ArrowDown size={20} />
             </button>
         {/if}
@@ -1667,7 +1661,7 @@
     {/if}
     {#if isScrollingToMessage}
         <div class="absolute inset-0 z-50 flex items-center justify-center bg-black/50 text-white text-xl font-bold backdrop-blur-sm">
-            Loading...
+            {language.loading}
         </div>
     {/if}
     {#if $selectedCharID < 0 || !DBState.db.characters[$selectedCharID]}

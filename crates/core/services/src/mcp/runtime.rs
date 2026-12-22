@@ -19,8 +19,13 @@ pub(super) type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// The statuses whose response has no body.
 const NULL_BODY: [u16; 5] = [101, 103, 204, 205, 304];
 
-/// The text the native client's body stream errors with once its request is aborted.
-pub(super) const CANCELLED: &str = "Request cancelled";
+/// The text the native client's body stream errors with once its request is aborted, and what `fetch` throws for a
+/// request aborted before its head.
+const CANCELLED: &str = "Request cancelled";
+const CANCELLED_FETCH: &str = "Error: Request cancelled";
+
+/// What a call on a destroyed client throws.
+pub(super) const STOPPED: &str = "Error: MCP client stopped";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> { mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
 
@@ -101,8 +106,12 @@ pub(super) struct Head {
 /// What a host event hands the one task waiting for it.
 pub(super) enum Delivery {
     Head(Head),
-    /// The request failed before its head: `String(error)` of what `fetch` threw.
+    /// What the task waits for failed: `String(error)` of what TS throws there.
     Rejected(Units),
+    /// The stream that would carry the message ended.
+    Closed,
+    /// The handshake another call runs ended, with `String(error)` of what it threw.
+    Connected(Option<Units>),
     Fired,
     Written(Option<Units>),
     Answer(Units),
@@ -155,15 +164,28 @@ fn error_body(exchange: &mut Exchange, error: Units) {
 
 /// A listener waiting for a message with its id.
 pub(super) struct Waiter {
-    pub(super) cell: u64,
-    pub(super) key: IdKey,
+    cell: u64,
+    key: IdKey,
+    /// The event stream whose end ends the wait.
+    stream: Option<u64>,
     _charge: Charge,
 }
 
+/// Who learns how a write ended.
+pub(super) enum WriteEnd {
+    /// The cell of the task that waits for the write.
+    Report(u64),
+    /// A failure rejects the listener on this cell, which waits for the answer to the message written.
+    Reject(u64),
+}
+
 pub(super) struct Stdio {
-    pub(super) listeners: Vec<Waiter>,
+    listeners: Vec<Waiter>,
     pub(super) ping_ids: Vec<Units>,
     pub(super) got_pong: bool,
+    /// The cell of the wait between two pings, which an answer ends early.
+    pub(super) ping_wait: Option<u64>,
+    killed: bool,
     /// A Connect ran the start; every later one is `checkHandshake()` alone.
     pub(super) started: bool,
     /// The output after the last line end, charged before it grows.
@@ -178,19 +200,25 @@ pub(super) struct ClientState {
     /// `this.sessionId`, as `headers.get` returned it.
     pub(super) session_id: Option<Units>,
     pub(super) initialized: bool,
+    /// The cells of the calls that wait for the running handshake; `None` while none runs.
+    pub(super) connecting: Option<Vec<u64>>,
+    pub(super) may_login: bool,
+    pub(super) destroyed: bool,
     pub(super) sse_endpoint: Option<Units>,
+    /// The `GET` stream that carries the answers of `sse_endpoint`.
+    pub(super) sse_endpoint_stream: Option<u64>,
     /// `String(this.accessToken)` while the token is truthy.
     pub(super) access_token: Option<Units>,
     /// `this.sseIdDone`, without object ids, which nothing later equals.
     pub(super) sse_id_done: HashMap<DoneKey, Charge>,
     pub(super) protocol_version: &'static str,
-    /// The request of each stream in `this.sses` that has an abort controller, `None` for the `GET` stream.
-    pub(super) sses: Vec<Option<u64>>,
+    /// The request of each open stream in `this.sses`.
+    pub(super) sses: Vec<u64>,
     pub(super) server_info: Option<Value>,
     /// `this.cached.tools`; `None` while it is the initial empty list.
     pub(super) cached_tools: Option<Value>,
     /// The document's `mcp-sse` listeners of this client, in the order they were added.
-    pub(super) waiters: Vec<Waiter>,
+    waiters: Vec<Waiter>,
 }
 
 #[derive(Default)]
@@ -209,8 +237,7 @@ pub(super) struct State {
     cells: BTreeMap<u64, Cell>,
     exchanges: BTreeMap<u64, Exchange>,
     timers: BTreeMap<u64, u64>,
-    /// The cell of each write a task waits for, `None` for a write whose end nothing reads.
-    writes: BTreeMap<u64, Option<u64>>,
+    writes: BTreeMap<u64, WriteEnd>,
     prompts: BTreeMap<u64, u64>,
     loads: BTreeMap<u64, u64>,
     pub(super) client: ClientState,
@@ -225,13 +252,13 @@ impl State {
 
     pub(super) fn spawn(&mut self, task: Boxed<()>) { self.spawned.push(task); }
 
-    fn cell(&mut self) -> u64 {
+    pub(super) fn cell(&mut self) -> u64 {
         self.counters.cell += 1;
         self.cells.insert(self.counters.cell, Cell::default());
         self.counters.cell
     }
 
-    fn fill(&mut self, cell: u64, value: Delivery) {
+    pub(super) fn fill(&mut self, cell: u64, value: Delivery) {
         if let Some(cell) = self.cells.get_mut(&cell) {
             cell.value = Some(value);
             if let Some(waker) = cell.waker.take() { waker.wake(); }
@@ -273,17 +300,56 @@ impl State {
         }
     }
 
-    /// `abortController.abort()` on the request of a response stream: the native client errors a body that is still
-    /// open at once. A body that ended with nothing left to read is closed already, and a failed one stays failed.
+    /// `abortController.abort()` on a request: the native client rejects a `fetch` that waits for its head, and errors
+    /// a body that is still open at once. A body that ended with nothing left to read is closed already, and a failed
+    /// one stays failed.
     pub(super) fn abort(&mut self, request: u64) {
-        self.act(Action::Abort { request });
         let Some(exchange) = self.exchanges.get_mut(&request) else { return };
         if exchange.aborted { return; }
         exchange.aborted = true;
-        let open = exchange.body == Body::Read && !exchange.finished
+        let running = !std::mem::replace(&mut exchange.ended, true);
+        let head = exchange.head.take();
+        let open = head.is_none() && exchange.body == Body::Read && !exchange.finished
             && !matches!(exchange.queue.front(), Some(BodyItem::End | BodyItem::Failed(_)));
-        exchange.ended = true;
         if open { error_body(exchange, utf16(CANCELLED)); }
+        if running { self.act(Action::Abort { request }); }
+        if let Some(cell) = head {
+            self.exchanges.remove(&request);
+            self.fill(cell, Delivery::Rejected(utf16(CANCELLED_FETCH)));
+        }
+    }
+
+    /// Aborts `this.openRequests`: every request that waits for its head or whose body a task reads.
+    pub(super) fn abort_open(&mut self) {
+        let open: Vec<u64> = self.exchanges.iter()
+            .filter(|(_, exchange)| exchange.head.is_some() || (exchange.body == Body::Read && !exchange.finished))
+            .map(|(&request, _)| request).collect();
+        for request in open { self.abort(request); }
+    }
+
+    /// An event stream ended or failed: what waits for a message on it ends, and the next use of a client whose
+    /// endpoint it served connects again.
+    pub(super) fn stream_closed(&mut self, request: u64) {
+        self.client.sses.retain(|&stream| stream != request);
+        if self.client.sse_endpoint_stream == Some(request) {
+            self.client.sse_endpoint_stream = None;
+            self.client.sse_endpoint = None;
+            self.client.initialized = false;
+        }
+        let waiters = std::mem::take(&mut self.client.waiters);
+        let (closed, kept): (Vec<Waiter>, Vec<Waiter>) = waiters.into_iter().partition(|waiter| waiter.stream == Some(request));
+        self.client.waiters = kept;
+        for waiter in closed { self.fill(waiter.cell, Delivery::Closed); }
+    }
+
+    /// Ends the stdio server and every call that waits for it.
+    pub(super) fn stop_stdio(&mut self) {
+        let Some(stdio) = self.client.stdio.as_mut() else { return };
+        let mut cells: Vec<u64> = stdio.ping_wait.take().into_iter().collect();
+        cells.extend(std::mem::take(&mut stdio.listeners).into_iter().map(|waiter| waiter.cell));
+        cells.extend(self.writes.values().filter_map(|end| match end { WriteEnd::Report(cell) => Some(*cell), WriteEnd::Reject(_) => None }));
+        if !std::mem::replace(&mut stdio.killed, true) { self.act(Action::Kill); }
+        for cell in cells { self.fill(cell, Delivery::Rejected(utf16(STOPPED))); }
     }
 
     pub(super) fn timer(&mut self, ms: f64) -> u64 {
@@ -294,13 +360,21 @@ impl State {
         cell
     }
 
-    /// Writes to the stdio server; the end of the write arrives in the returned cell when `awaited`.
-    pub(super) fn write(&mut self, bytes: Vec<u8>, awaited: bool) -> Option<u64> {
+    pub(super) fn write(&mut self, bytes: Vec<u8>, end: WriteEnd) {
         self.counters.write += 1;
-        let cell = awaited.then(|| self.cell());
-        self.writes.insert(self.counters.write, cell);
+        self.writes.insert(self.counters.write, end);
         self.act(Action::Write { write: self.counters.write, bytes });
-        cell
+    }
+
+    fn written(&mut self, write: u64, error: Option<Units>) -> Result<(), ServiceError> {
+        match self.writes.remove(&write).ok_or(ServiceError::Protocol("mcp-unknown-write"))? {
+            WriteEnd::Report(cell) => self.fill(cell, Delivery::Written(error)),
+            WriteEnd::Reject(cell) => if error.is_some() {
+                if let Some(stdio) = self.client.stdio.as_mut() { stdio.listeners.retain(|waiter| waiter.cell != cell); }
+                self.fill(cell, Delivery::Rejected(utf16("Error: Failed to send stdio MCP request")));
+            },
+        }
+        Ok(())
     }
 
     pub(super) fn prompt(&mut self, message: &'static str) -> u64 {
@@ -319,14 +393,14 @@ impl State {
         cell
     }
 
-    fn waiter(&mut self, key: IdKey) -> Result<Waiter, Error> {
+    fn waiter(&mut self, key: IdKey, stream: Option<u64>) -> Result<Waiter, Error> {
         let charge = self.budget.reserve_owned(key.bytes())?;
-        Ok(Waiter { cell: self.cell(), key, _charge: charge })
+        Ok(Waiter { cell: self.cell(), key, stream, _charge: charge })
     }
 
-    /// `document.addEventListener("mcp-sse", …)` for a message with id `key`.
-    pub(super) fn listen(&mut self, key: IdKey) -> Result<u64, Error> {
-        let waiter = self.waiter(key)?;
+    /// `document.addEventListener("mcp-sse", …)` for a message with id `key`, until `stream` ends.
+    pub(super) fn listen(&mut self, key: IdKey, stream: Option<u64>) -> Result<u64, Error> {
+        let waiter = self.waiter(key, stream)?;
         let cell = waiter.cell;
         self.client.waiters.push(waiter);
         Ok(cell)
@@ -334,7 +408,7 @@ impl State {
 
     /// `customTransport.addListener` for a message with id `key`.
     pub(super) fn listen_stdio(&mut self, key: IdKey) -> Result<u64, Error> {
-        let waiter = self.waiter(key)?;
+        let waiter = self.waiter(key, None)?;
         let cell = waiter.cell;
         if let Some(stdio) = self.client.stdio.as_mut() { stdio.listeners.push(waiter); }
         Ok(cell)
@@ -373,7 +447,7 @@ impl State {
         Ok(())
     }
 
-    /// Removes the `mcp-sse` listener waiting on `cell`, whose request never went out.
+    /// Removes the `mcp-sse` listener waiting on `cell`, whose message nothing reads.
     pub(super) fn forget(&mut self, cell: u64) {
         self.client.waiters.retain(|waiter| waiter.cell != cell);
         self.cells.remove(&cell);
@@ -390,12 +464,6 @@ impl State {
         if self.client.sse_id_done.contains_key(&done) { return Ok(()); }
         let charge = self.budget.reserve_owned(key.bytes())?;
         self.client.sse_id_done.insert(done, charge);
-        Ok(())
-    }
-
-    pub(super) fn unhandled(&mut self, error: &[u16]) -> Result<(), Error> {
-        let error = Text::from_units(error, &self.budget)?;
-        self.act(Action::Unhandled { error });
         Ok(())
     }
 
@@ -515,11 +583,7 @@ impl State {
                 let cell = self.timers.remove(&timer).ok_or(ServiceError::Protocol("mcp-unknown-timer"))?;
                 self.fill(cell, Delivery::Fired);
             }
-            Event::Written { write, error } => {
-                if let Some(cell) = self.writes.remove(&write).ok_or(ServiceError::Protocol("mcp-unknown-write"))? {
-                    self.fill(cell, Delivery::Written(error.map(|error| error.units().collect())));
-                }
-            }
+            Event::Written { write, error } => self.written(write, error.map(|error| error.units().collect()))?,
             Event::Answer { prompt, text } => {
                 let cell = self.prompts.remove(&prompt).ok_or(ServiceError::Protocol("mcp-unknown-prompt"))?;
                 self.fill(cell, Delivery::Answer(text.units().collect()));
@@ -616,7 +680,8 @@ impl Runtime {
     fn new(url: Units, stdio: Option<Stdio>, rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
         budget.check()?;
         let client = ClientState {
-            url, stdio, session_id: None, initialized: false, sse_endpoint: None, access_token: None, sse_id_done: HashMap::new(),
+            url, stdio, session_id: None, initialized: false, connecting: None, may_login: false, destroyed: false,
+            sse_endpoint: None, sse_endpoint_stream: None, access_token: None, sse_id_done: HashMap::new(),
             protocol_version: client::LATEST, sses: Vec::new(), server_info: None, cached_tools: None, waiters: Vec::new(),
         };
         let mut state = State {
@@ -636,11 +701,17 @@ impl Runtime {
     }
 
     pub(super) fn stdio(rng: Box<dyn Rng + Send>, budget: &Budget) -> Result<Self, ServiceError> {
-        let stdio = Stdio { listeners: Vec::new(), ping_ids: Vec::new(), got_pong: false, started: false, line: OwnedVec::new(budget)? };
+        let stdio = Stdio {
+            listeners: Vec::new(), ping_ids: Vec::new(), got_pong: false, ping_wait: None, killed: false, started: false, line: OwnedVec::new(budget)?,
+        };
         Self::new(Vec::new(), Some(stdio), rng, budget)
     }
 
+    pub(super) fn set_may_login(&self, allowed: bool) { self.ctx.with(|state| state.client.may_login = allowed); }
+
     pub(super) fn pending(&self) -> Vec<u64> { self.ctx.with(|state| state.open.iter().copied().collect()) }
+
+    pub(super) fn initialized(&self) -> bool { self.ctx.with(|state| state.client.initialized) }
 
     pub(super) fn server_info(&self, budget: &Budget) -> Result<Value, ServiceError> {
         self.ctx.with(|state| state.client.server_info.as_ref().map_or(Ok(Value::Undefined), |info| client::copy(info, budget)))

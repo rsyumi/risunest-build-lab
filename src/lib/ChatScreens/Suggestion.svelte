@@ -110,7 +110,8 @@
                 nativeAux: true,
                 formated: promptbody,
                 bias: {},
-                currentChar : currentChar as character
+                currentChar : currentChar as character,
+                noMultiGen: true,
             }, 'submodel', isTauri ? null : signal)
             if(rq2.type !== 'fail' && rq2.type !== 'streaming' && rq2.type !== 'multiline' && isCurrent()){
                 var suggestMessagesNew = rq2.result.split('\n').filter(msg => msg.startsWith('-')).map(msg => msg.replace('-','').trim())

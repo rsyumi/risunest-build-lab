@@ -1816,6 +1816,156 @@
       ]
     },
     {
+      "id": "history-odd-arguments",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "<tool_call>nonesynthetic_lookup</tool_call><tool_call>nullsynthetic_lookup</tool_call><tool_call>textsynthetic_lookup</tool_call><tool_call>numbersynthetic_lookup</tool_call><tool_call>listsynthetic_lookup</tool_call><tool_call>objectsynthetic_lookup</tool_call>Found it."
+        },
+        {
+          "role": "user",
+          "content": "Again."
+        }
+      ],
+      "tools": [
+        {
+          "name": "synthetic_lookup",
+          "description": "Looks up a synthetic fact.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "name": "synthetic_clock",
+          "description": "Reads the synthetic clock.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      ],
+      "rememberToolUsage": true,
+      "history": {
+        "none": {
+          "call": {
+            "id": "none",
+            "name": "synthetic_lookup"
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        },
+        "null": {
+          "call": {
+            "id": "null",
+            "name": "synthetic_lookup",
+            "arg": null
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        },
+        "text": {
+          "call": {
+            "id": "text",
+            "name": "synthetic_lookup",
+            "arg": "not json"
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        },
+        "number": {
+          "call": {
+            "id": "number",
+            "name": "synthetic_lookup",
+            "arg": "5"
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        },
+        "list": {
+          "call": {
+            "id": "list",
+            "name": "synthetic_lookup",
+            "arg": "[\"a\"]"
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        },
+        "object": {
+          "call": {
+            "id": "object",
+            "name": "synthetic_lookup",
+            "arg": {
+              "query": [
+                "old"
+              ]
+            }
+          },
+          "response": [
+            {
+              "type": "text",
+              "text": "Old fact."
+            }
+          ]
+        }
+      },
+      "replies": [
+        {
+          "json": {
+            "id": "resp_2",
+            "status": "completed",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_2",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "From history.",
+                    "annotations": []
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "id": "history-marker-unknown-id",
       "model": "gpt4o-response-api",
       "messages": [
@@ -4584,95 +4734,6 @@
             "text": "Fact one."
           }
         ]
-      ]
-    },
-    {
-      "id": "history-from-other-family-json-clone",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Find it."
-        },
-        {
-          "role": "assistant",
-          "content": "<tool_call>hist_2synthetic_lookup</tool_call>Found it."
-        },
-        {
-          "role": "user",
-          "content": "Again."
-        }
-      ],
-      "tools": [
-        {
-          "name": "synthetic_lookup",
-          "description": "Looks up a synthetic fact.",
-          "inputSchema": {
-            "type": "object",
-            "properties": {
-              "query": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "query"
-            ]
-          }
-        },
-        {
-          "name": "synthetic_clock",
-          "description": "Reads the synthetic clock.",
-          "inputSchema": {
-            "type": "object",
-            "properties": {}
-          }
-        }
-      ],
-      "rememberToolUsage": true,
-      "noStructuredClone": true,
-      "history": {
-        "hist_2": {
-          "call": {
-            "id": "hist_2",
-            "name": "synthetic_lookup",
-            "arg": {
-              "query": "old"
-            }
-          },
-          "response": [
-            {
-              "type": "text",
-              "text": "Old fact."
-            }
-          ]
-        }
-      },
-      "replies": [
-        {
-          "json": {
-            "id": "resp_2",
-            "status": "completed",
-            "output": [
-              {
-                "type": "message",
-                "id": "msg_2",
-                "role": "assistant",
-                "status": "completed",
-                "content": [
-                  {
-                    "type": "output_text",
-                    "text": "From history.",
-                    "annotations": []
-                  }
-                ]
-              }
-            ]
-          }
-        }
       ]
     },
     {

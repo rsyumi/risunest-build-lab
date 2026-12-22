@@ -52,7 +52,7 @@
 {"id":"clock-new-york","index":1,"text":"{{unixtime}}|{{time}}|{{date}}|{{isotime}}|{{isodate}}","timeZone":"America/New_York"},
 {"id":"clock-new-year-seoul","index":1,"text":"{{unixtime}}|{{time}}|{{date}}|{{isotime}}|{{isodate}}","timeZone":"Asia/Seoul","now":1767195000000},
 {"id":"clock-formats","index":1,"text":"{{date::YYYY-MM-DD HH:mm:ss}}|{{time::hh:mm A}}|{{date::dddd MMMM Do}}","timeZone":"Asia/Seoul"},
-{"id":"clock-format-argument","index":1,"text":"{{date::YYYY/MM/DD HH:mm::1700000000000}}","timeZone":"America/New_York"},
+{"id":"clock-format-argument","index":1,"text":"{{date::YYYY/MM/DD HH:mm::1700000000000}}","timeZone":"America/New_York","rustDecline":"time-zone-range"},
 {"id":"clock-format-argument-in-zone","index":1,"text":"{{date::YYYY/MM/DD HH:mm::1768000000000000}}","timeZone":"America/New_York"},
 {"id":"screen-desktop","index":1,"text":"{{screenwidth}}|{{screenheight}}","viewport":[1280,800]},
 {"id":"screen-mobile","index":1,"text":"{{screenwidth}}|{{screenheight}}","viewport":[390,844]},

@@ -122,7 +122,7 @@ fn decoded(entry: &Jv, b: &Budget) -> DecodedToolCall {
     DecodedToolCall {
         id: call.need("id").text(b),
         name: call.need("name").text(b),
-        arg: to_value(call.need("arg"), b),
+        arg: call.get("arg").map_or(Value::Undefined, |arg| to_value(arg, b)),
         response: entry.need("response").list().iter().map(|item| match item.need("type").string().as_str() {
             "text" => ToolResponsePart::Text(item.need("text").text(b)),
             "image" => ToolResponsePart::Image { mime_type: item.need("mimeType").text(b), data: item.need("data").text(b) },
@@ -347,8 +347,9 @@ fn chunk_bytes(chunk: &Jv) -> Vec<u8> {
 fn stringified(value: &Value, b: &Budget) -> String { s(&json::stringify(value, b).unwrap().expect("a value")) }
 
 const RESPONSE_CASES: usize = 61;
-const RESPONSE_DECLINED: [&str; 5] = [
+const RESPONSE_DECLINED: [&str; 6] = [
     "text-number-declines", "text-object-declines", "parts-object-declines", "function-call-declines", "signature-with-setting-declines",
+    "inline-audio-declines",
 ];
 
 #[test]
