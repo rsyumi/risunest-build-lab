@@ -108,7 +108,21 @@ pub struct Module {
     /// `namespace`; `Value::Undefined` when unset.
     pub namespace: Value,
     /// `assets`, each entry `[name, path, ext]`; None is undefined.
-    pub assets: Option<Vec<Value>>,
+    pub assets: Option<AssetEntries>,
+}
+
+/// The entries of an asset list.
+#[derive(Debug)]
+pub enum AssetEntries {
+    Loaded(Vec<Value>),
+    /// Entries that stay outside the snapshot until a registration lists them.
+    Stored(Arc<dyn AssetReader>),
+}
+
+/// Reads an asset list outside the snapshot.
+pub trait AssetReader: std::fmt::Debug + Send + Sync {
+    /// Passes the entries to `visit` in stored order until it returns false.
+    fn read(&self, visit: &mut dyn FnMut(&Value) -> bool) -> Result<(), StageError>;
 }
 
 /// What `{{metadata}}` reports about the running app. The parser registers `isMobile` as false.
@@ -188,9 +202,22 @@ pub struct HistoryAccess {
     /// `rows`: absolute index and message.
     pub rows: Vec<(usize, Value)>,
     /// `complete`: every message, when prepared.
-    pub complete: Option<Vec<Value>>,
+    pub complete: Option<HistoryRows>,
     /// `searches`: the messages `previous(role, before, count)` returns.
     pub searches: Vec<HistorySearch>,
+}
+
+/// Messages in the form the registrations read. Collecting them one at a time keeps a long history from being held twice.
+#[derive(Default)]
+pub struct HistoryRows(pub(super) Vec<Arc<host::Row>>);
+impl HistoryRows {
+    pub fn push(&mut self, message: &Value) { self.0.push(host::row(message)); }
+}
+impl<'a> FromIterator<&'a Value> for HistoryRows {
+    fn from_iter<I: IntoIterator<Item = &'a Value>>(messages: I) -> Self { Self(messages.into_iter().map(host::row).collect()) }
+}
+impl std::fmt::Debug for HistoryRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "HistoryRows({})", self.0.len()) }
 }
 
 /// What a parse reads of a [`HistoryAccess`]: the message count, every message, or messages by absolute index. A search
@@ -226,8 +253,8 @@ pub struct Character {
     /// `globalLore ?? []`, of `arg.chara` when the caller sets a character there.
     pub global_lore: Vec<Value>,
     /// `emotionImages` and `additionalAssets`, each entry `[name, path, ...]`; None is undefined.
-    pub emotion_images: Option<Vec<Value>>,
-    pub additional_assets: Option<Vec<Value>>,
+    pub emotion_images: Option<AssetEntries>,
+    pub additional_assets: Option<AssetEntries>,
     /// `prebuiltAssetCommand`, as its truthiness.
     pub prebuilt_asset_command: bool,
     /// `prebuiltAssetExclude`; None is undefined or null.
@@ -1159,7 +1186,7 @@ mod tests {
         let mut p = Processor::new(source, Tape::new(Vec::new()));
         let row = |s: &str| risunest_ir::parse_json(&format!(r#"{{"role":"user","data":"{s}"}}"#), &b).unwrap();
         p.set_call(CallArgs { history_access: Some(HistoryAccess { length: 1, rows: vec![(0, row("prepared"))],
-            complete: Some(vec![row("complete")]), searches: vec![HistorySearch { role: units("user"), before: 1, count: 1,
+            complete: Some([row("complete")].iter().collect()), searches: vec![HistorySearch { role: units("user"), before: 1, count: 1,
                 rows: vec![row("stale")] }] }), ..CallArgs::default() });
         p.apply(&Effect::Message(MessageEdit::SetData { index: f64::NAN, data: Value::Text(Text::from_str("new", &b).unwrap()) }), &b).unwrap();
         let context = TextContext { chat_index: 1, ..TextContext::default() };

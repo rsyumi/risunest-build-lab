@@ -621,10 +621,20 @@ impl OutputSink for CheckpointSink {
                 Err(error) => return self.refuse(error),
             }
         } else { None };
+        let mut fallback = ("result", None);
         let replacement = if snapshot.buffered && multiline_role.is_none() && self.after_request {
             let port = self.host_port.as_deref().map(HostPort::main_request);
-            match replace_after_request(escaped.as_ref().unwrap_or(&snapshot.value), port.as_ref(), &self.cancel, &self.budget).await {
+            let value = escaped.as_ref().unwrap_or(&snapshot.value);
+            match replace_after_request(value, port.as_ref(), &self.cancel, &self.budget).await {
                 Ok(replacement) => replacement,
+                // The handlers went away with their page. The reply is paid for, so it is stored as it came.
+                Err(ReplacerFailure::Failed { detail: detail @ "lost", message }) => {
+                    fallback = (detail, message);
+                    match value.to_text(&self.budget) {
+                        Ok(text) => AfterRequest::Fallback(text),
+                        Err(error) => return self.refuse(owner_response::stage_error(error.into())),
+                    }
+                }
                 Err(ReplacerFailure::Cancelled) => return OfferResult::Rejected(ConsumerStop::Cancelled),
                 Err(ReplacerFailure::Failed { detail, message }) => {
                     self.refusal = Some(replacer_diagnostic("replacer-after", detail, message));
@@ -720,7 +730,7 @@ impl OutputSink for CheckpointSink {
                         maximum, port.as_deref(), &inlays, &progress, listener, checkpoint),
                     AfterRequest::Replace(text) => response.apply(current, time, &ir::Value::Text(text), &budget, &cancel,
                         maximum, port.as_deref(), &inlays, &progress, listener, checkpoint),
-                    AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
+                    AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, fallback, &budget, &cancel, maximum),
                 }
             };
             if let Some(ReplyProgress { text, variants }) = progress.take().filter(|_| refused.get() && !streaming) {

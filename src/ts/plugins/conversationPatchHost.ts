@@ -231,8 +231,6 @@ export const conversationPatchAccess = createConversationPatchAccess({
         const selected = captureSelectedConversationTarget()
         return selected?.characterId === target.characterId && selected.conversationId === target.conversationId
     },
-    isNativeGenerationTarget: (target) => getPersistentDataRuntime().getNativeGenerationGuards().some((entry) =>
-        entry.state !== 'fenced' && entry.characterId === target.characterId && entry.conversationId === target.conversationId),
     isGenerationRequestPhaseOpen: (target) => isGenerationRequestPhaseOpen(target),
     trackConversationPatch: (target) => trackConversationPatch(target),
     commitPreparedUnitIntent: (reason, prepare, lifecycle) => commitPreparedUnitIntent(reason, prepare, undefined, lifecycle),

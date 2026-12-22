@@ -563,6 +563,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         readPage: request => invokeStore('pds_native_receive_read_page', { request }),
         acknowledgeDelivery: request => invokeStore('pds_native_receive_acknowledge_delivery', { request }),
         finish: (request, capability) => invokeStore('pds_lww_finish_receive', { request, capability }),
+        release: request => invokeStore('pds_native_receive_release', { request }),
         retire: request => invokeStore('pds_native_receive_retire', { request }),
         cleanup: request => invokeStore('pds_native_receive_cleanup', { request }),
     }

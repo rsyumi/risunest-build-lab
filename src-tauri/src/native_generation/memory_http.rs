@@ -474,18 +474,6 @@ tokio::task_local! {
     pub(super) static OPENAI_MEMORY_LOOPBACK: url::Url;
 }
 
-/// A test reaches only this machine and names that no server answers.
-#[cfg(test)]
-pub(super) fn assert_local(url: &url::Url) {
-    let local = match url.host() {
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        Some(url::Host::Domain(name)) => !name.contains('.') || [".invalid", ".test", ".localhost"].iter().any(|end| name.ends_with(end)),
-        None => true,
-    };
-    assert!(local, "a test sends its requests to a loopback origin, not to {:?}", url.host_str());
-}
-
 #[cfg(test)]
 fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Error> {
     let loopback = OPENAI_MEMORY_LOOPBACK.try_with(Clone::clone).ok();
@@ -501,7 +489,7 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
             .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
             .map(|client| (loopback, client));
     }
-    assert_local(&url);
+    crate::platform_tls::loopback::assert_local(&url);
     plugin_client().map(|client| (url, client))
 }
 
