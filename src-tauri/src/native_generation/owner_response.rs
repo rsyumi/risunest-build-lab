@@ -517,7 +517,8 @@ impl Response {
         let evaluation = match admitted {
             Ok(evaluation) => evaluation,
             // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
-            Err(StageError::Unsupported(_) | StageError::Invalid(_)) =>
+            Err(error) if matches!(&error, StageError::Unsupported(_))
+                || matches!(&error, StageError::Invalid(name) if [HISTORY_WITHHELD, super::trigger_similarity::MODEL_UNAVAILABLE].contains(&name.as_ref())) =>
                 return Ok(Previewed::Withheld(snapshot.mode.is_continue()
                     .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
             Err(error) => return Err(stage_error(error)),
@@ -953,7 +954,7 @@ impl Response {
                     hosts.ok_or(StageError::Cancelled).and_then(|(_, cancel)| count(cancel)).and_then(|reply| stage.resume(reply, budget))
                 }
                 // RepeatBackSource is handled by the stage itself.
-                request => Err(prepare::unanswered(&request)),
+                request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),
             };
         }
         // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.
@@ -1264,7 +1265,7 @@ fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: 
             answer
         }
         HostRequest::Wait { milliseconds } => block_on(trigger_wait(milliseconds, cancel, budget)).map_err(StageError::from),
-        request => return Err(prepare::unanswered(&request)),
+        request => return Err(StageError::Unsupported(prepare::host_refusal(&request).into())),
     };
     drop(active);
     budget.check()?;

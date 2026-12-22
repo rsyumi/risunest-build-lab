@@ -638,7 +638,7 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
     let mut screen = |sources: &[LuaSource], name: Option<&Text>| -> Result<(), StageError> {
         if !sources.iter().any(|source| matches!(source, LuaSource::Script { .. })) { return Ok(()); }
         let needs = lua_admission::press_interactions(sources, name);
-        if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Invalid("page-calls".into())); }
+        if needs.page.is_some() && !host.is_some_and(|host| host.page_calls) { return Err(StageError::Unsupported("page-calls".into())); }
         super::lua_models::admit(&needs.models, snapshot).map_err(admission_error)?;
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
@@ -891,7 +891,7 @@ impl Thread {
                 block_on(preparation_owner::embedding_call(request, Some(self.env.port.as_ref()), &self.env.operation, None,
                     EmbeddingCaller::Trigger)).map_err(owner_error)
             }
-            call => Err(prepare::unanswered(&call)),
+            call => Err(StageError::Unsupported(Cow::Borrowed(prepare::host_refusal(&call)))),
         }
     }
 

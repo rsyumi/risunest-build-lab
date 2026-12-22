@@ -69,7 +69,6 @@ export const languageGerman = {
     },
     "errors": {
         "toomuchtoken": "Fehler: Die Mindestgröße für die Antwort der KI in Tokens, die Sie angegeben haben, übersteigt die maximale Kontextgröße des Modells",
-        chatTooLong: 'Die Nachricht konnte nicht gesendet werden, weil dieser Chat zu lang ist. Löschen Sie ältere Nachrichten oder versuchen Sie es in einem neuen Chat erneut.',
         "unknownModel": "Fehler: Unbekanntes Modell ausgewählt",
         "httpError": "Fehler: Es ist ein Fehler bei der Anfrage aufgetreten:",
         "noData": "Die Datei scheint nicht gültig zu sein oder die Daten sind beschädigt.",

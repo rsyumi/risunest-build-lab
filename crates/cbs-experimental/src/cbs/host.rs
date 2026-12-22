@@ -184,7 +184,9 @@ impl LocalDate for Host {
         self.data.local_time.as_ref().and_then(|local| local_time::nearest_offset(&local.zone, instant))
     }
     fn instant(&self, local: f64) -> Option<f64> {
-        local_time::local_to_utc(&self.data.local_time.as_ref()?.zone, local).ok().map(time_clip)
+        let zone = &self.data.local_time.as_ref()?.zone;
+        let instant = local_time::local_to_utc(zone, local).ok().or_else(|| Some(local - local_time::nearest_offset(zone, local)?))?;
+        Some(time_clip(instant))
     }
 }
 

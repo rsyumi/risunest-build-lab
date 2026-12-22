@@ -36,9 +36,9 @@ pub(super) fn inline_image(chara: &Value) -> bool {
 pub(super) fn admit_view_screen(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
     let chara = &snapshot.history.character;
     if inline_image(chara) {
-        if !page_calls(snapshot) { return Err(PreparationError::Invalid("inlayViewScreen".into())); }
+        if !page_calls(snapshot) { return Err(unsupported("inlayViewScreen")); }
     } else if super::emotion::image_enabled(chara) && !snapshot.host.as_ref().is_some_and(|host| host.image_view) {
-        return Err(PreparationError::Invalid("viewScreen".into()));
+        return Err(unsupported("viewScreen"));
     }
     Ok(())
 }
@@ -58,6 +58,7 @@ impl AdmissionStage {
 // Returns the `editprocess` scripts, delivery mode and banned scripts.
 pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, targets: &[SendTarget<'_>], stage: AdmissionStage)
     -> Result<(Vec<&'a Value>, bool, BannedScripts), PreparationError> {
+    for target in targets { target.admit(snapshot, db)?; }
     // A plugin can return either form regardless of useStreaming. Reserve checkpoint support and
     // screen the stricter streamed paths. The actual reply selects the sink at dispatch.
     let streaming = targets.iter().any(|target| target.can_stream());

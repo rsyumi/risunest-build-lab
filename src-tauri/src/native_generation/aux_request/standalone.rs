@@ -234,7 +234,7 @@ impl Request {
             Err(refusal) => return Ok(Err(refusal)),
         };
         // Only a request trigger or a provider that reads CBS needs the conversation at this revision, if one is open.
-        if prepared.plan.reads_conversation() {
+        if prepared.plan.reads_conversation() && self.character_id.is_some() {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }
         }
         if let Err(error) = prepared.plan.capture_conversation(&snapshot, &Draws::Fresh, RequestView::default(), &prepared.budget) {

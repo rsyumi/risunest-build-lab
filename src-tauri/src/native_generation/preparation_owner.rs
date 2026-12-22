@@ -973,7 +973,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    request => return Completion::failed(prepare::unanswered(&request).into(), FailureState::Core(core), resources),
+                    request => work = Work::Resume { core, reply: HostReply::Unsupported(Cow::Borrowed(prepare::host_refusal(&request))) },
                 }
             }
         }

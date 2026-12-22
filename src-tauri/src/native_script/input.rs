@@ -615,7 +615,7 @@ pub(crate) fn failure_name(error: &StageError) -> String {
     match error {
         StageError::Unsupported(name) => match name.strip_prefix("declined:") {
             Some(registration) => format!("cbs.{registration}"),
-            None if &**name == "local-time" => "cbs.local-time".into(),
+            None if matches!(&**name, "local-time" | "time-zone-range") => "cbs.local-time".into(),
             None => name.to_string(),
         },
         StageError::Invalid(name) => format!("invalid.{name}"),

@@ -105,8 +105,7 @@ function reservationFailureMessage(code: string): string | null {
     if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
-    return nativeGenerationFailureMessage({ category, field: field ?? null, stage: 'preparation', httpStatus: null, sdkMessage: null })
-        ?? unsupportedMessage(category, field ?? null, 'preparation')
+    return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 /** Resolve script `@@emo` names against the stored character for this page's `CharEmotion` history. */

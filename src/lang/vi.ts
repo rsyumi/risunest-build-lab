@@ -69,7 +69,6 @@ export const languageVietnamese = {
     },
     "errors": {
         "toomuchtoken": "Lỗi: Mã thông báo bắt buộc tối thiểu lớn hơn Kích thước ngữ cảnh tối đa.",
-        chatTooLong: 'Không thể gửi tin nhắn vì cuộc trò chuyện này quá dài. Hãy xóa các tin nhắn cũ hơn hoặc thử lại trong một cuộc trò chuyện mới.',
         "unknownModel": "Lỗi: Đã chọn mô hình không xác định",
         "httpError": "Lỗi: lỗi trong yêu cầu:",
         "noData": "Tệp này có vẻ không hợp lệ hoặc dữ liệu đã bị hỏng.",

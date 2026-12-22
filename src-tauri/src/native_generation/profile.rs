@@ -266,6 +266,11 @@ impl SendTarget<'_> {
         uses_responses(self.id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
     }
 
+    pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
+        if self.id != "reverse_proxy" && self.uses_chat(snapshot) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
+        Ok(())
+    }
+
     pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot, shared: &mut Option<ToolRecords>)
         -> Result<Option<CapturedProvider>, PreparationError> {
         if self.blocked_plugin {

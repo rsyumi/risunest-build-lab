@@ -6,10 +6,14 @@ use risunest_ir::stage::{TextContext, TextOutput, TextProcessor};
 const FIELDS: [&str; 4] = ["jsonSchemaEnabled", "jsonSchema", "extractJson", "localStopStrings"];
 
 impl Request {
-    /// The messages of the open conversation, or none while none is open.
     pub(super) fn load_history(&self, store: &mut PersistentStore, snapshot: &mut PreparationSnapshot)
         -> StoreResult<Result<(), Response>> {
-        let (Some(character), Some(chat)) = (&self.character_id, &self.conversation_id) else { return Ok(Ok(())) };
+        let (Some(character), Some(chat)) = (&self.character_id, &self.conversation_id) else {
+            return Ok(Err(unsupported("requestBuild").into()));
+        };
+        if snapshot.history.character["type"] != "character" {
+            return Ok(Err(unsupported("requestBuild").into()));
+        }
         match store.generation_aux_messages(character, chat, self.expected_revision) {
             Ok(messages) => {
                 snapshot.history.messages = messages;
@@ -29,10 +33,7 @@ pub(super) fn schema(snapshot: &PreparationSnapshot, draws: &Draws, view: &Reque
     let processor = || -> Result<Box<dyn TextProcessor + Send>, StageError> {
         let mut input = prepare::prompt_input(snapshot, budget)?;
         if let Some(records) = &view.records { records.copy(budget)?.replace(&mut input, budget)?; }
-        // A request made while no character is selected has an empty record.
-        let selected = snapshot.history.character.as_object().is_some_and(|character| !character.is_empty());
-        let mut text = if selected { cbs::processor(&input, budget, draws, snapshot.host.as_ref())? }
-            else { cbs::unselected_processor(&input, budget, draws, snapshot.host.as_ref())? };
+        let mut text = cbs::processor(&input, budget, draws, snapshot.host.as_ref())?;
         for write in &view.writes { text.apply(write, budget)?; }
         Ok(text)
     };

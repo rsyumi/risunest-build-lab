@@ -10,6 +10,7 @@ use risunest_records::modules::{module_lorebooks, SelectedModules};
 use risunest_records::root::copy;
 use risunest_records::settings::Settings;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::mem::size_of;
 use std::sync::Arc;
 use super::{chat_template, inputs, prepare, profile};
@@ -29,10 +30,16 @@ pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostC
     crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref()), budget)
 }
 
-// The page captures its state for every reservation, so a form declines only when that capture is missing or malformed.
+// A form that reads the page's state keeps its route refusal name when the reservation holds no capture of it. The snapshot
+// serves every other form.
 fn refusal(error: StageError) -> StageError {
     let StageError::Unsupported(reason) = error else { return error };
-    StageError::Invalid(format!("cbs-{reason}").into())
+    match &*reason {
+        "declined:screenwidth" => StageError::Unsupported(Cow::Borrowed("cbs.screenwidth")),
+        "declined:screenheight" => StageError::Unsupported(Cow::Borrowed("cbs.screenheight")),
+        "local-time" | "time-zone-range" => StageError::Unsupported(Cow::Borrowed("cbs.local-time")),
+        _ => StageError::Invalid(format!("cbs-{reason}").into()),
+    }
 }
 
 #[derive(Clone)]
@@ -80,15 +87,6 @@ pub(super) fn processor(input: &PromptInput, budget: &Budget, draws: &Draws, hos
     -> Result<Box<dyn TextProcessor + Send>, StageError> {
     let runtime = super::rng::RunEntropy::new(draws);
     processor_with_runtime(input, budget, runtime.rng, runtime.clock, host)
-}
-
-/// [`processor`] while no character is selected: what reads the character or its chat stays or is empty, as in the app.
-pub(super) fn unselected_processor(input: &PromptInput, budget: &Budget, draws: &Draws, host: Option<&HostCapture>)
-    -> Result<Box<dyn TextProcessor + Send>, StageError> {
-    let mut snapshot = snapshot(input, budget, host)?;
-    if let Source::Database(database) = &mut snapshot.source { database.character = None; }
-    let runtime = super::rng::RunEntropy::new(draws);
-    Ok(Box::new(RouteText { text: Box::new(Processor::with_clock(snapshot, runtime.rng, runtime.clock)) }))
 }
 
 pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng,

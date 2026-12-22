@@ -82,7 +82,7 @@ fn merge(base: &Value, patch: &Value) -> Value {
 }
 
 /// A card whose start trigger shows an alert, which a page that takes no calls cannot.
-pub(super) fn dialog_start_card() -> Value {
+pub(super) fn unsupported_start_card() -> Value {
     json!({"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
         {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
 }
@@ -122,12 +122,16 @@ fn now() -> u64 {
     u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap()
 }
 
-// Scripts that need the page's sample of whether to include preset and module regex.
-fn scripts_without_a_capture() -> Vec<Value> {
+// Inputs the route refuses, with the refusal name.
+fn route_refusals() -> Vec<(Value, &'static str)> {
     vec![
-        json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}),
-        json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}),
-        json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}),
+        (json!({"preset":{"regex":[{"type":"editoutput","in":"x","out":"y"}]}}), "regex.host"),
+        // The host records whether to include preset and module regex.
+        (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
+        (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
+        (json!({"root":{"cipherChat":true},"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"gpt4o"}}}), "cipherChat"),
+        (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["gpt4o"]}}}), "cipherChat"),
+
     ]
 }
 
@@ -136,17 +140,30 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
     json!({"id":id,"name":name,"personaPrompt":prompt,"note":"","icon":""})
 }
 
-// Failures only a run reaches, which end the owned send failed, with their name.
+// Refusals the admission makes from the stored records, with the refusal name.
+fn machine_refusals() -> Vec<(Value, &'static str)> {
+    vec![
+        (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["","gpt4o"]}}}), "cipherChat"),
+    ]
+}
+
+// Declines only a run reaches, which end the owned send failed, with the decline name.
+fn run_failures() -> Vec<(Value, &'static str)> {
+    vec![
+        // These runs have no page capture.
+        (json!({"character":{"exampleMessage":"<START>\n{{char}}: {{screenwidth}}"}}), "cbs.screenwidth"),
+        (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs.screenheight"),
+        (json!({"preset":{"globalNote":"{{time}}"}}), "cbs.local-time"),
+        (json!({"character":{"firstMessage":"{{date::YYYY}}"}}), "cbs.local-time"),
+        (json!({"preset":{"bias":[["{{screenwidth}}",1]]}}), "cbs.screenwidth"),
+    ]
+}
+
+// Authored ChatML without a header fails the same parser validation as regular ChatML input.
 fn machine_failures() -> Vec<(Value, &'static str)> {
     vec![
-        // Authored ChatML without a header fails the same parser validation as regular ChatML input.
         (json!({"preset":{"promptTemplate":[{"type":"chatML","text":"No header."}]}}), "promptTemplate.chatML"),
-        // These runs have no page capture.
-        (json!({"character":{"exampleMessage":"<START>\n{{char}}: {{screenwidth}}"}}), "cbs-declined:screenwidth"),
-        (json!({"preset":{"mainPrompt":"{{screenheight}}"}}), "cbs-declined:screenheight"),
-        (json!({"preset":{"globalNote":"{{time}}"}}), "cbs-local-time"),
-        (json!({"character":{"firstMessage":"{{date::YYYY}}"}}), "cbs-local-time"),
-        (json!({"preset":{"bias":[["{{screenwidth}}",1]]}}), "cbs-declined:screenwidth"),
+        // This run has no page capture.
         (json!({"conversation":{"note":"{{metadata::version}}"}}), "cbs-declined:metadata"),
     ]
 }
@@ -245,13 +262,10 @@ fn preset_defaults_and_protected_values_override_stale_mirrors() {
     let prepared = prepare_ollama(&snapshot).unwrap();
     assert_eq!(prepared.max_context.as_u64(), Some(4000));
     assert_eq!(prepared.messages[0].content, "Synthetic main.");
-    // Only a chat completions target reads parameters by model, which this preset does not have.
-    snapshot.root["seperateParametersByModel"] = json!(true);
-    snapshot.preset["seperateParametersEnabled"] = json!(true);
-    prepare_ollama(&snapshot).unwrap();
     snapshot.root["doNotChangeFallbackModels"] = json!(true);
     snapshot.root["protectedPresetValues"] = json!({"fallbackModels":{"model":["gpt4o"]}});
-    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
+    snapshot.root["cipherChat"] = json!(true);
+    assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
 }
 
 #[test]
@@ -372,12 +386,13 @@ fn prepared_cases_cover_reset_trimming_defaults_and_inactive_settings() {
 }
 
 #[test]
-fn scripts_without_a_capture_and_invalid_fallbacks_are_rejected_before_any_reservation() {
+fn effective_unsupported_options_are_rejected_before_any_reservation() {
     use crate::native_generation::service::{self, GenerationError};
-    for patch in scripts_without_a_capture() {
+    let patches = route_refusals();
+    for (patch, expected) in patches {
         let (_directory, mut store, intent) = stored(&database(&patch));
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Invalid("regex-excluded".into()), "{patch}");
+        assert_eq!(prepare_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported(expected.into()), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
     let (_directory, mut store, intent) = stored(&database(&json!({
@@ -410,13 +425,24 @@ fn response_features_decline_before_the_reservation() {
         "regexExcluded":false,"pageCalls":true,"emotionMiniLM":true});
     let image_host = merge(&legacy, &json!({"imageView":true}));
     for (patch, name) in [
+        (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
+            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
+            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
+            "firstOutput":{"id":"message-c","offset":0},
+            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
+        }}}), "autoContinue.reroll"),
+        (json!({"root":{"subModel":"gpt4o","cipherChat":true},
+            "character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}), "cipherChat"),
         (json!({"host":legacy,"root":{"sdProvider":"webui","subModel":"ollama-hosted"},
             "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "viewScreen"),
         (json!({"host":merge(&image_host, &json!({"pageCalls":false})),"character":{"viewScreen":"imggen","inlayViewScreen":true}}), "inlayViewScreen"),
+        (json!({"host":image_host,"root":{"sdProvider":"webui","subModel":"gpt4o","cipherChat":true},
+            "character":{"viewScreen":"imggen","inlayViewScreen":false}}), "cipherChat"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = patch.get("host").map(|host| serde_json::from_value(host.clone()).unwrap());
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Invalid(rejected))) if rejected == name), "{patch}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(refused))) if refused == name), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
     }
@@ -424,12 +450,6 @@ fn response_features_decline_before_the_reservation() {
     for patch in [
         json!({"root":{"autoContinueMinTokens":0,"igpPrompt":""},"character":{"escapeOutput":false,"viewScreen":"none","inlayViewScreen":true}}),
         json!({"root":{"autoContinueMinTokens":-1,"igpPrompt":["ignored"]},"conversation":{"escapeOutput":true}}),
-        json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
-            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
-            "firstOutput":{"id":"message-c","offset":0},
-            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
-        }}}),
         json!({"root":{"igpPrompt":"<|im_start|>user Mood","genTime":2,"openAIKey":"synthetic"},
             "preset":{"fallbackModels":{"emotion":["gpt4o-response-api"]}}}),
         json!({"root":{"removeIncompleteResponse":true},"character":{"escapeOutput":true}}),
@@ -465,7 +485,7 @@ fn inline_images_require_a_live_page_and_use_missing_card_defaults_without_writi
 
     let (evaluation, trigger_page) = admit_response(&snapshot).unwrap();
     assert!(matches!(admit_output_hosts(&snapshot, &evaluation, trigger_page, false, false),
-        Err(StageError::Invalid(name)) if name == "inlayViewScreen"));
+        Err(StageError::Unsupported(name)) if name == "inlayViewScreen"));
 }
 
 #[test]
@@ -495,14 +515,14 @@ fn output_reserves_and_rechecks_the_page_only_for_reachable_calls() {
     assert!(!admit_ollama(&current).unwrap().page_calls);
     current.history.character["lowLevelAccess"] = json!(true);
     current.host = Some(lore_host());
-    assert_eq!(admitted(&current), Err(PreparationError::Invalid("page-calls".into())));
+    assert_eq!(admitted(&current), Err(PreparationError::Unsupported("page-calls".into())));
     current.host = issued.host.clone();
     assert!(admit_ollama(&current).unwrap().page_calls);
     for streaming in [false, true] {
         current.streaming = Some(streaming);
         let (evaluation, trigger_page) = admit_response(&current).unwrap();
         assert!(matches!(admit_output_hosts(&current, &evaluation, trigger_page, false, false),
-            Err(StageError::Invalid(name)) if name == "page-calls"));
+            Err(StageError::Unsupported(name)) if name == "page-calls"));
         admit_output_hosts(&current, &evaluation, trigger_page, true, false).unwrap();
     }
 }
@@ -875,11 +895,22 @@ fn machine_prepared_inputs_are_admitted_and_sent() {
     }
 }
 
-// A failure only a run reaches ends the owned send failed, by the same name.
+// What the admission refuses from the stored records refuses the reservation, which records nothing. A decline or failure
+// only a run reaches ends the owned send failed, by the same name.
 #[test]
-fn run_failures_fail_the_owned_send() {
-    use crate::native_generation::operation::Phase;
-    let failures = machine_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Invalid(name.into())));
+fn machine_refusals_come_before_the_reservation_and_run_declines_fail_the_owned_send() {
+    use crate::native_generation::{operation::Phase, service::{self, GenerationError}};
+    for (patch, name) in machine_refusals() {
+        let refusal = PreparationError::Unsupported(name.into());
+        let (_directory, mut store, intent) = stored(&database(&patch));
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{patch}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{patch}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
+    }
+    let failures = run_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Unsupported(name.into())))
+        .chain(machine_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Invalid(name.into()))));
     let mismatched: Vec<_> = failures.filter_map(|(patch, failure)| {
         let (_directory, mut store, intent) = stored(&database(&patch));
         let outcome = owned_failure(&mut store, &intent);
@@ -908,9 +939,12 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
         (directory, store, intent, snapshot)
     };
-    for patch in [json!({"character":dialog_start_card()})] {
+    let refusals = [
+        (json!({"character":unsupported_start_card()}), "page-calls"),
+    ];
+    for (patch, name) in refusals {
         let (_directory, mut store, intent, snapshot) = snapshot_of(&patch);
-        let refusal = PreparationError::Invalid("page-calls".into());
+        let refusal = PreparationError::Unsupported(name.into());
         assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{patch}");
         assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{patch}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{patch}");
@@ -1047,19 +1081,21 @@ fn buffered_openai_refuses_unserved_settings_before_reservation() {
     }
 }
 
-// TypeScript clears the old `cipherChat` setting before a chat completions request and sends it unchanged.
 #[test]
-fn the_legacy_cipher_setting_holds_no_send_back() {
-    use crate::native_generation::service;
-    let submodel = json!({"sdProvider":"webui","subModel":"gpt4o"});
-    for patch in [
-        json!({"preset":{"aiModel":"gpt-5.5"}}),
-        json!({"preset":{"aiModel":"deepinfra_deepseek-ai/DeepSeek-V3"}}),
-        json!({"preset":{"fallbackModels":{"model":["gpt4o"]}}}),
-        json!({"root":submodel,"character":{"viewScreen":"emotion","inlayViewScreen":false,"emotionImages":[["happy","assets/happy.png"]]}}),
+fn direct_openai_declines_unsupported_settings_and_protocols_before_dispatch() {
+    use crate::native_generation::service::{self, GenerationError};
+    for (model, settings, field) in [
+        ("gpt-5.5", json!({"cipherChat":true}), "cipherChat"),
+        ("deepinfra_deepseek-ai/DeepSeek-V3", json!({"cipherChat":true}), "cipherChat"),
     ] {
-        let (_directory, mut store, intent) = stored(&database(&merge(&json!({"root":{"cipherChat":true}}), &patch)));
-        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
+        let card = database(&json!({ "root": settings, "preset": { "aiModel": model } }));
+        let (_directory, mut store, intent) = stored(&card);
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let refusal = PreparationError::Unsupported(field.into());
+        assert_eq!(admitted(&snapshot), Err(refusal.clone()), "{model}");
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal), "{model}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{model}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{model}");
     }
 }
 
@@ -1443,7 +1479,7 @@ fn plugin_participation_uses_the_reservation_capture() {
     }
 }
 
-// Local time requires a fitting captured zone, or the owned run fails. Root Rust case mapping runs without a host
+// Local time requires a fitting captured zone, or the owned run declines it. Root Rust case mapping runs without a host
 // capture.
 #[test]
 fn time_checks_the_host_capture_and_case_uses_rust_tables() {
@@ -1454,7 +1490,7 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap_or_else(|error| panic!("{prompt}: {error:?}"));
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
             PreparedGeneration::Ready { .. } => None,
-            PreparedGeneration::Failed { error: PreparationError::Invalid(name), .. } => Some(name),
+            PreparedGeneration::Failed { error: PreparationError::Unsupported(name), .. } => Some(name),
             outcome => panic!("{prompt}: {outcome:?}"),
         }
     };
@@ -1471,12 +1507,12 @@ fn time_checks_the_host_capture_and_case_uses_rust_tables() {
         // A capture holds its first and last offsets before and after the span it covers.
         ("{{date::YYYY::1000}}", zone(vec![(start, 0)]), None),
         ("{{date}}", zone(vec![(now + 3_600_000, 0)]), None),
-        ("{{date}}", zone(vec![(start, 0), (start - 1, 0)]), Some("cbs-local-time")),
-        ("{{date}}", zone(vec![(start, day)]), Some("cbs-local-time")),
-        ("{{date}}", zone(vec![(start, 0), (end, 0)]), Some("cbs-local-time")),
-        ("{{date}}", zone(Vec::new()), Some("cbs-local-time")),
-        ("{{date}}", zone((0..1025).map(|k| (start + k, 0)).collect()), Some("cbs-local-time")),
-        ("{{date}}", HostCapture::new(vec![(start, 0)], 8_640_000_000_000_001), Some("cbs-local-time")),
+        ("{{date}}", zone(vec![(start, 0), (start - 1, 0)]), Some("cbs.local-time")),
+        ("{{date}}", zone(vec![(start, day)]), Some("cbs.local-time")),
+        ("{{date}}", zone(vec![(start, 0), (end, 0)]), Some("cbs.local-time")),
+        ("{{date}}", zone(Vec::new()), Some("cbs.local-time")),
+        ("{{date}}", zone((0..1025).map(|k| (start + k, 0)).collect()), Some("cbs.local-time")),
+        ("{{date}}", HostCapture::new(vec![(start, 0)], 8_640_000_000_000_001), Some("cbs.local-time")),
         ("{{date}}", zone((0..1024).map(|k| (start + k, 0)).collect()), None),
         ("{{date}}", zone(vec![(start, 0), (now - 1_000, -day + 1)]), None),
     ] {
@@ -1627,11 +1663,13 @@ fn editprocess_scripts_run_natively() {
 #[test]
 fn every_admission_refusal_is_in_the_ledger() {
     use std::collections::BTreeSet;
-    // Names built at run time.
+    // Names built at run time include boolean options, host refusals and pattern-engine limits.
     // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
     // label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 1] = ["lua-host"];
+    const BUILT: [&str; 7] = [
+        "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
+        "regex-compiled-bytes", "regex_nesting_depth", "lua-host"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1742,10 +1780,11 @@ fn every_reserved_send_prepares() {
         let owns_effects = owns_lore || case["observeTriggers"] == true;
         inputs.push((case["id"].to_string(), database(&case), owns_lore.then(lore_host), owns_effects, decline, None));
     }
-    for patch in scripts_without_a_capture() {
+    for (patch, _) in machine_refusals().into_iter().chain(route_refusals()) {
         inputs.push((patch.to_string(), database(&patch), None, false, None, None));
     }
-    let failures = machine_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Invalid(name.into())));
+    let failures = run_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Unsupported(name.into())))
+        .chain(machine_failures().into_iter().map(|(patch, name)| (patch, PreparationError::Invalid(name.into()))));
     for (patch, failure) in failures {
         inputs.push((patch.to_string(), database(&patch), None, false, None, Some(failure)));
     }
@@ -1787,7 +1826,7 @@ fn every_reserved_send_prepares() {
     // listed decline only a run reaches fails its send; at least as many inputs as the cases the route admits, plus two,
     // reserve.
     let admitted = fixture["cases"].as_array().unwrap().iter().filter(|case| route_decline(case).is_none()).count();
-    assert_eq!((refused, stopped, failed), (1, 3, machine_failures().len()));
+    assert_eq!((refused, stopped, failed), (1, 3, run_failures().len() + machine_failures().len()));
     assert!(reserved >= admitted + 2, "{reserved}");
 }
 
@@ -1801,7 +1840,7 @@ fn a_random_branch_declines_in_preparation_by_its_draws() {
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     assert_eq!(admitted(&snapshot), Ok(()));
     for (draw, declined) in [(0.0, true), (0.9, false)] {
-        let refusal = || PreparationError::Invalid("cbs-declined:screenwidth".into());
+        let refusal = || PreparationError::Unsupported("cbs.screenwidth".into());
         assert_eq!(prepare_pinned(&snapshot, &Draws::Pinned(Entropy::pinned(0.0, &[draw]))).err(), declined.then(refusal), "{draw}");
     }
     let (mut prepared, mut failed) = (0, 0);
@@ -1812,7 +1851,7 @@ fn a_random_branch_declines_in_preparation_by_its_draws() {
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
             PreparedGeneration::Ready { .. } => prepared += 1,
             PreparedGeneration::Failed { error, status } => {
-                assert_eq!((error, status.phase), (PreparationError::Invalid("cbs-declined:screenwidth".into()), Phase::Failed));
+                assert_eq!((error, status.phase), (PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed));
                 failed += 1;
             }
             outcome => panic!("{outcome:?}"),
@@ -1845,24 +1884,28 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     let mut snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
     assert_eq!(snapshot.history.messages.len(), fixture["base"]["messages"].as_array().unwrap().len());
     assert!(snapshot.history.window.is_none());
+    let refuse = |name: &str| Err(PreparationError::Unsupported(name.to_owned()));
 
-    // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads.
+    // A preset without a sub-model keeps the root's, and a root without one has the default Gemini model TS loads;
+    // a refused one refuses below the summary threshold as well.
     snapshot.preset.as_object_mut().unwrap().remove("subModel");
     snapshot.root.as_object_mut().unwrap().remove("subModel");
     assert_eq!(admitted(&snapshot), Ok(()));
+    snapshot.root["cipherChat"] = json!(true);
     snapshot.root["subModel"] = json!("gpt4o");
-    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
     snapshot.preset["maxContext"] = json!(280);
-    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
     snapshot.root["subModel"] = json!("ollama-hosted");
     assert_eq!(admitted(&snapshot), Ok(()));
 
     snapshot.preset["seperateModelsForAxModels"] = json!(true);
     snapshot.preset["seperateModels"]["memory"] = json!("gpt4o");
-    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
     snapshot.preset["maxContext"] = json!(4000);
-    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(admitted(&snapshot), refuse("cipherChat"));
     snapshot.preset["seperateModels"]["memory"] = json!("ollama-hosted");
+    snapshot.root["cipherChat"] = json!(false);
 
     let now = i64::try_from(now()).unwrap();
     let mut host = HostCapture::new(vec![(now - 400 * 86_400_000, 0)], now + 86_400_000).with_regex_excluded(false);
@@ -1939,7 +1982,14 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
         }
         if mode == "HypaV2" {
-            // The hooks of the summary model are checked whether or not the history reaches a summary.
+            // The summary model and its hooks are checked whether or not the history reaches a summary.
+            snapshot.preset["maxContext"] = json!(280);
+            snapshot.root["cipherChat"] = json!(true);
+            snapshot.preset["subModel"] = json!("gpt4o");
+            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("cipherChat".into())));
+            snapshot.preset["maxContext"] = json!(4000);
+            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("cipherChat".into())));
+            snapshot.preset["subModel"] = json!("ollama-hosted");
             let stamp = i64::try_from(now()).unwrap();
             let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
             host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1, ..PluginCapture::default() });
@@ -2356,9 +2406,9 @@ fn the_owned_run_serves_start_trigger_lua() {
     };
     let (_alone, alone) = snapshot_of(vec![prompt("{{screenwidth}}")]);
     assert_eq!(admitted(&alone), Ok(()));
-    assert_eq!(prepare_ollama_owned(&alone).result.map(|_| ()), Err(PreparationError::Invalid("cbs-declined:screenwidth".into())));
+    assert_eq!(prepare_ollama_owned(&alone).result.map(|_| ()), Err(PreparationError::Unsupported("cbs.screenwidth".into())));
     let (_after, after) = snapshot_of(vec![lua("function onStart(id) end"), prompt("{{screenwidth}}")]);
-    assert_eq!(prepare_ollama_owned(&after).result.map(|_| ()), Err(PreparationError::Invalid("cbs-declined:screenwidth".into())));
+    assert_eq!(prepare_ollama_owned(&after).result.map(|_| ()), Err(PreparationError::Invalid("cbs.screenwidth".into())));
     // The owned run's `editRequest` batch passes the prompt through `json.lua` as TS does with no listener, so a lone
     // surrogate in the prompt reaches the request as three U+FFFD.
     let (_lone, lone) = snapshot_of(vec![lua("function onStart(id) end"), prompt("<{{u::d800}}>")]);
@@ -2941,10 +2991,9 @@ fn preparation_carrier_retains_variables_and_the_original_failure() {
     assert!(ordinary.variables.assignments.is_empty());
     let mut refused = snapshot;
     refused.preset["aiModel"] = json!("gpt4o");
-    refused.root["seperateParametersByModel"] = json!(true);
-    refused.preset["seperateParametersEnabled"] = json!(true);
+    refused.root["cipherChat"] = json!(true);
     let attempt = prepare_ollama_owned(&refused);
-    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("requestBuild".into()));
+    assert_eq!(attempt.result.unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
     assert!(attempt.variables.assignments.is_empty());
 }
 
@@ -3012,7 +3061,7 @@ fn presend_history_drives_lore_activation_and_keeps_its_writes_before_a_decline(
         assert_eq!(admitted(&snapshot), Ok(()));
         if unavailable {
             // The decline fails the owned send, which keeps the variables the history set before it.
-            assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Invalid("cbs-declined:screenwidth".into()), Phase::Failed)));
+            assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
             let mut scriptstate = before.get("scriptstate").cloned().unwrap_or_else(|| json!({}));
             scriptstate["$marker"] = json!("opal");
             scriptstate["$__internal_ka_forced"] = json!("true");
@@ -3163,7 +3212,7 @@ fn lore_text_counts_have_no_message_overhead_and_budget_exclusion_keeps_writes()
 }
 
 #[test]
-fn lore_preserves_the_owned_prefix_of_a_tokenizer_failure_and_leaves_out_a_key_past_a_limit() {
+fn lore_preserves_earlier_tokenizer_failure_and_owned_prefix_before_a_pattern_refusal() {
     use crate::native_generation::{prepare::prepare_ollama_owned, service};
     for module_only in [false, true] {
         for fails in [true, false] {
@@ -3181,15 +3230,16 @@ fn lore_preserves_the_owned_prefix_of_a_tokenizer_failure_and_leaves_out_a_key_p
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             assert_eq!(admitted(&snapshot), Ok(()));
             let attempt = prepare_ollama_owned(&snapshot);
-            let expected = PreparationError::Tokenizer("disallowed_special_token".into());
-            assert_eq!(attempt.result.map(|_| ()), if fails { Err(expected.clone()) } else { Ok(()) });
+            let expected = if fails { PreparationError::Tokenizer("disallowed_special_token".into()) }
+                else { PreparationError::Unsupported("regex_nesting_depth".into()) };
+            assert_eq!(attempt.result.unwrap_err(), expected);
             let names = if fails { vec!["__internal_ka_lead"] }
                 else { vec!["__internal_ka_lead", "__internal_ka_current", "__internal_da_current"] };
             assert_eq!(attempt.variables.assignments, names.iter().map(|name| (name.to_string(), json!("true"))).collect::<Vec<_>>());
             assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
             assert!(service::active_generations(&store).unwrap().is_empty());
             let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
-            if module_only && fails {
+            if module_only {
                 use crate::native_generation::{operation::Phase, owner::OwnerHost, service::ReadyPreparation};
                 let host = OwnerHost::new("RisuNest module failure test").unwrap();
                 let ReadyPreparation::Failed { error, status } = service::prepare_ready_ollama(&mut store, &ticket, &host).unwrap()
@@ -3269,7 +3319,7 @@ fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     // Only the run reaches the lore text, so the reserved send fails.
     assert_eq!(admitted(&snapshot), Ok(()));
-    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Invalid("cbs-declined:screenwidth".into()), Phase::Failed)));
+    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
         "preset":{"moduleIntergration":""}}));
@@ -3475,22 +3525,22 @@ fn a_module_manual_target_runs_with_the_lua_callees_permissions() {
 }
 
 #[test]
-fn a_selected_module_that_needs_the_page_is_rejected_before_reservation_and_unselected_records_stay_dormant() {
+fn selected_unsupported_module_contributions_refuse_before_reservation_and_unselected_records_stay_dormant() {
     use crate::native_generation::{prepare::admit_ollama, service::{self, GenerationError}};
     for (contribution, reason) in [
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
-            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2GetAlertInput","display":"name?","displayType":"value","outputVar":"name"}]}]}), "page-calls"),
+            {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"submodel","outputVar":"llm"}]}]}), "cipherChat"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
             module["id"] = json!("selected");
-            let case = json!({"root":{"modules":[module],"enabledModules":if selected {json!(["selected"])}else{json!([])}},
-                "preset":{"moduleIntergration":""}});
+            let case = json!({"root":{"modules":[module],"enabledModules":if selected {json!(["selected"])}else{json!([])},
+                "subModel":"gpt4o","cipherChat":true},"preset":{"moduleIntergration":""}});
             let (_directory, mut store, mut intent) = stored(&lore_database(&case));
             intent.host = Some(lore_host());
             let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
             if selected {
-                let refused = PreparationError::Invalid(reason.into());
+                let refused = PreparationError::Unsupported(reason.into());
                 assert_eq!(admitted(&snapshot), Err(refused.clone()), "{contribution}");
                 assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused),
                     "{contribution}");

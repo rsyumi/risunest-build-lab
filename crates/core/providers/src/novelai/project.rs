@@ -89,13 +89,15 @@ fn token(value: Option<&Value>, budget: &Budget) -> Result<(Text, bool), Error> 
 }
 
 /// Projects the stored settings onto a main-model NovelAI request. A model of another format declines as `format`, and a stored
-/// separator or starter that is not text ends with the error `stringlizeNAIChat` throws.
+/// separator or starter that is not text as `nai-settings-text`, which `stringlizeNAIChat` throws for.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let (descriptor, custom) = reader.text_model(&ai_model, &[LlmFormat::NovelAI])?;
     let nai_settings = stored::copy(reader.get("NAIsettings").unwrap_or(&Value::Undefined), 0, budget)?;
-    for name in ["seperator", "starter"] { super::settings_text(&nai_settings, name, budget)?; }
+    for name in ["seperator", "starter"] {
+        if !matches!(stored::named(Some(&nai_settings), name), Some(Value::Text(_))) { return Err(BuildError::Unsupported("nai-settings-text")); }
+    }
     let (token, stored_token, custom_url) = match custom {
         Some(custom) => (custom.key, true, custom.url),
         None => { let (token, stored) = token(reader.get("novelai"), budget)?; (token, stored, None) }
@@ -147,7 +149,7 @@ mod tests {
         let fixture = parse(CASES, &b);
         let expected = parse(EXPECTED, &b);
         same_hash(CASES, &expected);
-        let (mut sent, mut thrown) = (0, 0);
+        let (mut sent, mut declined) = (0, 0);
         for (entry, record) in fixture.need("cases").list().iter().zip(expected.need("cases").list()) {
             let id = entry.need("id").string();
             // This projection replay has no caller arguments, tokenizer or custom provider.
@@ -158,11 +160,9 @@ mod tests {
                 .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
             fields.push(("aiModel", to_value(entry.need("model"), &b)));
             let projected = match project(&Stored(fields), &b) {
-                Err(BuildError::Thrown(found)) => {
-                    let outcome = record.need("result").need("outcome");
-                    assert_eq!((outcome.need("type").string(), outcome.need("error").string()),
-                        ("thrown".to_owned(), format!("TypeError: {}", s(&found))), "{id}");
-                    thrown += 1;
+                Err(BuildError::Unsupported(found)) => {
+                    assert_eq!(Some(found.to_owned()), entry.get("declines").map(|name| name.string()), "{id}");
+                    declined += 1;
                     continue;
                 }
                 Err(other) => panic!("{id}: {other:?}"),
@@ -179,7 +179,7 @@ mod tests {
             assert_request(&id, &built.spec, &result.need("requests").list()[0]);
             sent += 1;
         }
-        assert_eq!((sent, thrown), (24, 1));
+        assert_eq!((sent, declined), (24, 1));
     }
 
     #[test]
@@ -217,5 +217,7 @@ mod tests {
         for model in ["reverse_proxy", "novelai_clio", "echo_model", "instructgpt35"] {
             assert!(matches!(project(&Stored(vec![("aiModel", text(model))]), &b), Err(BuildError::Unsupported("format"))), "{model}");
         }
+        let numbered = settings(Value::Number(5.0));
+        assert!(matches!(project(&Stored(vec![("aiModel", text("novelai")), ("NAIsettings", numbered)]), &b), Err(BuildError::Unsupported("nai-settings-text"))));
     }
 }

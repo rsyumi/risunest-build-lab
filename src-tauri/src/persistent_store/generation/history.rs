@@ -312,8 +312,13 @@ impl PersistentStore {
                     max_context_bits: settings.max_context.to_bits(),
                 })
             } else { None };
-            store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
-                selector, counter, intent.history_window.is_none(), max_bytes)?;
+            let read = store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
+                selector, counter, intent.history_window.is_none(), max_bytes);
+            // The TypeScript route holds every message. Without it a script's send ends like a memory's, with the limit.
+            if matches!(&read, Err(GenerationError::Store(error)) if *error == invalid("history-limit")) && older_rows(&snapshot, total)?.lua {
+                return Err(PreparationError::Unsupported("lua-host:history-limit".into()).into());
+            }
+            read?;
             if snapshot.history.window.is_none() {
                 snapshot.hypa_v3_window = None;
                 return Ok((snapshot, fence, None));

@@ -764,7 +764,7 @@ fn oracle_host() {
         failures.len()
     );
     assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
-    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 5 && draws > 10, "{cases} {effects} {errors} {refusals} {draws}");
+    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 7 && draws > 10, "{cases} {effects} {errors} {refusals} {draws}");
 }
 
 // Every probe of the captured zones: the instant local_to_utc gives a local time is the one V8's Date constructor gave.

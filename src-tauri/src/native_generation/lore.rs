@@ -1,47 +1,12 @@
 use super::rng::SharedRng;
 use super::scripts::SharedText;
-use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, Pattern, PatternEngine, PatternMatch, StageError, Step, TokenCounter};
+use risunest_ir::stage::{Effect, HostReply, LoreOutput, LoreSelector, StageError, Step, TokenCounter};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::{modules::{module_lorebooks, SelectedModules}, preset::Preset, root::{copy, Root}, settings::Settings};
-use risunest_regex::{engine::JsPatternEngine, runner::OutputLimits};
+use risunest_regex::engine::JsPatternEngine;
 use std::borrow::Cow;
-use std::cell::Cell;
-use std::sync::Arc;
-
-/// The patterns of lorebook keys. A key past a native limit matches nothing for the rest of the run, as a script rule
-/// past one is left out, and `limits` give the notice.
-#[derive(Default)]
-pub(super) struct KeyPatterns { engine: JsPatternEngine, limits: Arc<OutputLimits> }
-
-struct KeyPattern { pattern: Option<Box<dyn Pattern + Send>>, left_out: Cell<bool>, limits: Arc<OutputLimits> }
-
-impl Pattern for KeyPattern {
-    fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError> {
-        let Some(pattern) = self.pattern.as_ref().filter(|_| !self.left_out.get()) else { return Ok(None) };
-        match pattern.exec(input, last_index, budget) {
-            Err(StageError::Limit(name)) if name.starts_with("regex-") => {
-                self.left_out.set(true);
-                self.limits.tell();
-                Ok(None)
-            }
-            result => result,
-        }
-    }
-    fn group_names(&self) -> &[(Text, usize)] { self.pattern.as_ref().map_or(&[], |pattern| pattern.group_names()) }
-}
-
-impl PatternEngine for KeyPatterns {
-    fn compile(&mut self, source: &Text, flags: &Text, budget: &Budget) -> Result<Box<dyn Pattern + Send>, StageError> {
-        let pattern = match self.engine.compile(source, flags, budget) {
-            Ok(pattern) => Some(pattern),
-            Err(StageError::Unsupported(_)) => { self.limits.tell(); None }
-            Err(error) => return Err(error),
-        };
-        Ok(Box::new(KeyPattern { pattern, left_out: Cell::new(false), limits: self.limits.clone() }))
-    }
-}
 
 pub(super) struct CapturedLore { input: Option<LoreInput> }
 
@@ -75,7 +40,7 @@ pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, budget: &B
     Ok(CapturedLore { input: Some(lore) })
 }
 
-struct Selection<C> { selector: Option<LoreSelection<SharedText, C, KeyPatterns, SharedRng>> }
+struct Selection<C> { selector: Option<LoreSelection<SharedText, C, JsPatternEngine, SharedRng>> }
 impl<C: TokenCounter> LoreSelector for Selection<C> {
     fn apply_preparation_effect(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         if let Some(selector) = &mut self.selector { selector.apply_preparation_effect(effect, budget)?; }
@@ -96,9 +61,9 @@ impl<C: TokenCounter> LoreSelector for Selection<C> {
     fn take_effects(&mut self) -> Vec<Effect> { self.selector.as_mut().map_or_else(Vec::new, LoreSelection::take_effects) }
 }
 
-pub(super) fn stage<C: TokenCounter + Send + 'static>(capture: CapturedLore, text: SharedText, counter: C, rng: SharedRng,
-    limits: Arc<OutputLimits>) -> Box<dyn LoreSelector + Send> {
+pub(super) fn stage<C: TokenCounter + Send + 'static>(capture: CapturedLore, text: SharedText, counter: C, rng: SharedRng)
+    -> Box<dyn LoreSelector + Send> {
     let selector = capture.input.map(|input| LoreSelection::with_policy(input, text, counter,
-        KeyPatterns { limits, ..KeyPatterns::default() }, rng, LorePolicy::Owned));
+        JsPatternEngine::default(), rng, LorePolicy::Owned));
     Box::new(Selection { selector })
 }

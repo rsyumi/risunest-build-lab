@@ -2,11 +2,27 @@
   "schema": 1,
   "scope": "Every name the native generation routes return as an unsupported reservation or preparation, with the lane that removes the refusal. Lane IDs follow the Rust core completion program; route marks an exactness guard of the route itself.",
   "refusals": {
+    "cbs.local-time": { "lane": "L03/L07", "reason": "Local time and date forms without a valid capture of the time zone at reservation." },
+    "cbs.screenheight": { "lane": "L03/L07", "reason": "{{screenheight}} without a captured viewport height." },
+    "cbs.screenwidth": { "lane": "L03/L07", "reason": "{{screenwidth}} without a captured viewport width." },
     "generationJournalVersion": { "lane": "route", "reason": "The device holds a native generation journal written by a later build, which this build leaves intact." },
+    "hostRequest": { "lane": "L13", "reason": "A sub-request host callback the owner does not answer yet." },
+    "inlayViewScreen": { "lane": "L20", "reason": "Inline image generation requires a page host." },
+    "lua": { "lane": "L11", "reason": "A Lua host request the route does not answer, such as a Lua script mode." },
     "lua-host": { "lane": "L11", "reason": "After the reservation, a call the send has no service for, or a Lua host failure without a label of its own." },
+    "cipherChat": { "lane": "L16", "reason": "The TypeScript OpenAI send clears the legacy cipherChat setting before the request." },
+    "page-calls": { "lane": "route", "reason": "A trigger, button or form script needs a page operation and the page serves none." },
+    "regex-alternation-depth": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native alternation-depth compile limit." },
+    "regex-compiled-bytes": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native compiled-pattern byte limit." },
+    "regex-pattern-units": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native pattern-unit compile limit." },
+    "regex.host": { "lane": "route", "reason": "An active editprocess or editoutput script without the reservation's startup regex exclusion capture." },
+    "regex_nesting_depth": { "lane": "L04/L05", "reason": "A consumed lore regular expression exceeds the native parser nesting depth." },
     "requestBuild": { "lane": "route", "reason": "The provider request fails to build before dispatch, including an auxiliary request with stale records or missing character or conversation data needed for a selected rule or schema." },
+    "sendMode": { "lane": "route", "reason": "The reservation did not specify a recognized send intent." },
     "tools.graphmem": { "lane": "BR34 T7", "reason": "A selected internal:graphmem uses an unsupported embedding model or needs local embedding without a page host." },
     "tools.internal": { "lane": "BR34 T3/T5", "reason": "A selected module MCP entry internal: with a name that has no client, which fails the TypeScript send." },
-    "tools.stdio": { "lane": "BR34 T6", "reason": "Android and iOS leave stdio commands and invalid stdio configurations to the page. A supplied HTTP URL still uses the native remote client." }
+    "tools.stdio": { "lane": "BR34 T6", "reason": "Android and iOS leave stdio commands and invalid stdio configurations to the page. A supplied HTTP URL still uses the native remote client." },
+    "viewScreen": { "lane": "L20", "reason": "The initiating page cannot generate a non-inlay image after the reply." },
+    "nai-settings-text": { "lane": "route", "reason": "A stored NovelAI separator or starter that is not text, which the TypeScript NovelAI request throws for." }
   }
 }

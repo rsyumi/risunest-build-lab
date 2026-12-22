@@ -729,9 +729,9 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
 }
 
 #[test]
-fn page_schema_renders_without_an_open_conversation_even_in_plugin_memory_mode() {
+fn page_schema_history_requires_the_selected_conversation_even_in_plugin_memory_mode() {
     let settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","jsonSchemaEnabled":true,
-        "jsonSchema":"interface Summary {\n    a{{getvar::mood}}: string;\n}"});
+        "jsonSchema":"interface Summary {\n    {{lastmessage}}: string;\n}"});
     let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     for (mode, options) in [
         ("submodel", json!({"hasCurrentChar":true,"noMultiGen":true})),
@@ -741,7 +741,7 @@ fn page_schema_renders_without_an_open_conversation_even_in_plugin_memory_mode()
         request.conversation_id = None;
         request.host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
         let refusal = request.capture(&mut store, AGENT).unwrap().err();
-        assert_eq!(json!(refusal), Json::Null, "{mode}");
+        assert_eq!(json!(refusal), json!({"unsupported":"requestBuild"}), "{mode}");
     }
 }
 
@@ -890,9 +890,16 @@ fn plugin_primary_summaries_use_the_selected_cloud_format() {
     }
 }
 
+// A summary request the native transports cannot send as TS would is refused when the send is reserved, by name.
 #[test]
-fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_read() {
+fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let (openai, anthropic) = (fixture("openai"), fixture("anthropic"));
+    let cases = [
+        ("cipher chat", &openai, json!({"cipherChat":true}), "cipherChat"),
+    ];
+    for (label, fixture, patch, expected) in cases {
+        assert_eq!(plan(&settings(fixture, &patch), None).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
+    }
     // Only a request that reads the schema waits for the conversation to render it.
     let schema = "interface Summary {\n    answer: string; // {{char}}\n}";
     for (label, fixture, patch, defers) in [
@@ -905,9 +912,9 @@ fn memory_summary_plans_resolve_to_native_requests_and_defer_only_a_schema_they_
     ] {
         assert_eq!(plan(&settings(fixture, &patch), None).unwrap().defers_schema(), defers, "{label}");
     }
-    // TypeScript clears the old `cipherChat` setting before it sends.
-    for (fixture, patch) in [(&openai, json!({})), (&openai, json!({"cipherChat":true})), (&anthropic, json!({}))] {
-        assert!(plan(&settings(fixture, &patch), None).unwrap().provider_mut().is_some(), "{patch}");
+    // Without the patch each family resolves to its native request.
+    for fixture in [&openai, &anthropic] {
+        assert!(plan(&settings(fixture, &json!({})), None).unwrap().provider_mut().is_some());
     }
     // The memory target determines batching eligibility independently of the main model.
     let bedrock = "anthropic.claude-opus-4-6-v1";
