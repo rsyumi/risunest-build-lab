@@ -671,6 +671,8 @@ fn plugin_profile_uses_the_effective_provider_for_metadata_and_counts() {
             "model":{"id":id,"name":"Fixture","shortName":"F","fullName":"Synthetic","internalID":"fixture-v2",
                 "provider":4,"format":12,"flags":[0,6],"parameters":["temperature"],"tokenizer":10}}
     })).unwrap());
+    host.cbs = Some(serde_json::from_value(json!({"screenWidth":1,"screenHeight":1,"appVersion":"test","language":"en",
+        "browserLanguage":"en"})).unwrap());
     assert!(host.needs_exchange(true));
     host.plugins.as_mut().unwrap().replacer_after_request = 1;
     assert!(host.has_after_request(true));

@@ -22,8 +22,6 @@ import { ConversationSessionInactiveError } from '../storage/activeConversationS
 import { updateNativeOllamaGeneration } from '../storage/deviceSettings'
 import type { NativeGenerationPort, NativeGenerationRouteStatus } from '../storage/nativeGenerationPort'
 import type { WorkingSetCommit } from '../storage/persistentDataStore'
-import { submitNativeInput } from '../storage/nativeInput'
-import { runNativeScriptCommand } from '../storage/nativeScriptCommit'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
 import { configurePersistentDataRuntime, getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
 import { deferred } from '../storage/saveCoordinator.testSupport'
@@ -389,37 +387,6 @@ describe('the /multisend of a native run', () => {
         await expect(runInputInteraction('Hello', { signal, reservation })).resolves.toEqual({ kind: 'ended', text: 'Edited' })
         expect(sent).toEqual([{ rows: ['m1 row', 'm2 row', 'one'], reserved: true }])
         expect(boundary.send.mock.calls[0][1]).toBe(reservation)
-        expect(reservation.isCurrent()).toBe(true)
-        reservation.release()
-    })
-
-    it('stores the typed message once, after the replies to what its trigger sends', async () => {
-        native([[{ variables: { $a: '1' }, end: { text: 'Typed', sends: ['one|||two'] } }]])
-        const interaction = boundary.invoke.getMockImplementation()!
-        const append = async (expectedRevision: number, message: Message) => {
-            const { revision } = await store.commit({ expectedRevision, conversations: [{ type: 'replace-range', ...TARGET,
-                start: (await stored()).message.length, deleteCount: 0, messages: [message] }] })
-            return { kind: 'committed' as const, revision, affectedUnitKeys: [MESSAGES], emotions: [] }
-        }
-        boundary.invoke.mockImplementation(async (command, args) => {
-            if (command !== 'native_script_input') return interaction(command, args)
-            const { phase, expectedRevision, text } = args.request
-            return phase === 'chained' ? append(expectedRevision, { role: 'user', data: text, chatId: 'typed' }) : { kind: 'interactive', name: 'trigger-sends' }
-        })
-        let replies = 0
-        boundary.send.mockImplementation(async () => {
-            const reply = row(`reply-${++replies}`)
-            await runNativeScriptCommand(runtime, TARGET, ({ expectedRevision }) => append(expectedRevision, reply))
-            return true
-        })
-        const reservation = reserveGeneration()!
-        const { signal } = new AbortController()
-        const target = runtime.captureSelectedConversationTarget()!
-        await expect(submitNativeInput(runtime, { target, character: getDatabase().characters[1], text: 'Hello', historyWindow: false,
-            generation: { signal, reservation }, stopped: () => runtime.captureSelectedConversationTarget()?.navigationGeneration !== target.navigationGeneration })).resolves.toEqual({ kind: 'stored' })
-        const rows = ['m1 row', 'm2 row', 'one', 'reply-1 row', 'two', 'reply-2 row', 'Typed']
-        expect((await stored()).message.map(({ data }) => data)).toEqual(rows)
-        expect(live().message.at(-1)!.data).toBe('Typed')
         expect(reservation.isCurrent()).toBe(true)
         reservation.release()
     })

@@ -35,7 +35,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
         (json!({"preset":{"mainPrompt":"{{random::SAME::SAME}}"}}), false, None),
         (json!({"preset":{"maxContext":1,"maxResponse":0}}), false, Some(PreparationError::ContextLimit)),
         (json!({"root":{"banCharacterset":["Latin","Hang"]}}), false, None),
-        (json!({"preset":{"fallbackModels":{"model":["","unwired-target"]}}}), false, Some(PreparationError::Unsupported("model".into()))),
+        (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), false, Some(PreparationError::Unsupported("regex.host".into()))),
         (json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"beforeFailure","valueType":"value","value":"kept","indent":0}]}]},
             "messages":[{"role":"user","chatId":"tokenizer-after-trigger","data":"<|endoftext|>"}]}),

@@ -19,7 +19,6 @@ import { conversationPatchKeys } from '../storage/displayedDataChanges'
 import type { ConversationHistoryMapping } from '../storage/conversationJournalRebase'
 import type { GenerationEndRecord } from './generationEnd'
 import type { OpenAIChat } from './index.svelte'
-import type { NativeInputReply } from '../storage/nativeInput'
 import type { ChatOutputListener, ChatOutputListenerArg } from '../plugins/pluginChatOutputListeners'
 import { nativeTokenizeAnswer } from '../tokenizer.testSupport'
 import { LLMFormat } from '../model/types'
@@ -517,17 +516,9 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 await options.afterProof?.()
                 return proof
             }
-            // Without a script or a macro the input stage stores the submitted text as it is.
-            case 'native_script_input': {
-                const { expectedRevision, text } = args.request
-                const data = text || (database.useSayNothing ? '*says nothing*' : '')
-                if (!data) return { kind: 'unchanged', revision: expectedRevision } satisfies NativeInputReply
-                const start = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-                const { revision } = await current.raw.commit({ expectedRevision, conversations: [{ type: 'replace-range', characterId, conversationId,
-                    start, deleteCount: 0, messages: [{ role: 'user', data, chatId: `native-input-${start}` }] }] })
-                return { kind: 'committed', revision, affectedUnitKeys: [JSON.stringify(['messages', characterId, conversationId])],
-                    emotions: [] } satisfies NativeInputReply
-            }
+            // The TypeScript input stage stores the submitted text in these sends.
+            case 'native_script_input':
+                return { kind: 'declined', name: 'synthetic' } satisfies import('../storage/nativeInput').NativeInputReply
             default: throw new Error(`Unexpected boundary command: ${command}`)
         }
     })
@@ -1858,21 +1849,22 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { name: 'native, windowed selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true },
-        { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true },
-        { name: 'native, bounded HypaV3 selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, summary: true },
-        { name: 'refusal with the history option off', complete: false, historyLimit: false, nativeReply: false, triesNative: true },
-        { name: 'native with the history option on', complete: false, historyLimit: true, nativeReply: true, triesNative: true },
-        { name: 'TypeScript after native declines the history option', complete: false, historyLimit: true, nativeReply: false, triesNative: true },
-        { name: 'native, direct Claude', complete: false, historyLimit: true, nativeReply: true, triesNative: true, claude: true },
-        { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, openAi: true },
-        { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, boundFormat: 'openai' },
-        { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, boundFormat: 'anthropic' },
-        { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, boundFormat: 'mistral' },
-        { name: 'TypeScript after native declines a binding to a format no screen offers', complete: false, historyLimit: false, nativeReply: false, triesNative: true, boundFormat: 'nanogpt' },
-    ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, openAi, claude, boundFormat, summary }) => {
+        { name: 'native, windowed selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'native, complete selection', complete: true, historyLimit: false, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'native, bounded HypaV3 selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, summary: true },
+        { name: 'native, CBS input from a bounded HypaV3 selection', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: true },
+        { name: 'refusal with the history option off', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false },
+        { name: 'native with the history option on', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false },
+        { name: 'TypeScript after native declines the history option', complete: false, historyLimit: true, nativeReply: false, triesNative: true, cbs: false },
+        { name: 'native, direct Claude', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, claude: true },
+        { name: 'native, OpenAI-compatible Custom API', complete: false, historyLimit: false, nativeReply: true, triesNative: true, cbs: false, openAi: true },
+        { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
+        { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
+        { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'mistral' },
+        { name: 'TypeScript after native declines a binding to a format no screen offers', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false, boundFormat: 'nanogpt' },
+    ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat, summary }) => {
         const messageCount = 96
-        const h = await fixture({ messageCount, hypaV3: summary, hypaV3Summary: summary })
+        const h = await fixture({ messageCount, hypaV3: cbs || summary, hypaV3Summary: summary })
         let bound: string | undefined
         if (claude) h.database.aiModel = 'claude-sonnet-4-6'
         if (openAi || boundFormat === 'nanogpt') {
@@ -1897,6 +1889,10 @@ describe('ordinary native Send', () => {
         const device = await import('../storage/deviceSettings')
         const { isMetadataOnlySelectedConversation } = await import('../storage/selectedConversationLifecycle')
         device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit, generationHistoryLimitMultiplier: 1.5 })
+        if (cbs) {
+            const { getSelectedBoundedGenerationFallbackReason } = await import('./index.svelte')
+            expect(getSelectedBoundedGenerationFallbackReason()).toBeNull()
+        }
         h.options.unsupported = nativeReply ? '' : historyLimit ? 'memory' : 'fallbackModels'
         const provider = claude ? stubClaudeProvider() : boundFormat === 'anthropic'
             ? vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ content: [{ type: 'text', text: 'Unexpected TypeScript reply' }] }))
@@ -1919,7 +1915,8 @@ describe('ordinary native Send', () => {
         try {
             expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(!complete)
             const input = screen.querySelector<HTMLTextAreaElement>('textarea.input-text')!
-            const question = input.value = 'Synthetic screen question'
+            input.value = cbs ? 'Hello <char>' : 'Synthetic screen question'
+            const expectedInput = cbs ? 'Hello ' + h.current.selected().name : input.value
             input.dispatchEvent(new Event('input', { bubbles: true }))
             await h.current.svelte.tick()
             screen.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
@@ -1927,7 +1924,7 @@ describe('ordinary native Send', () => {
                 await h.pending()
                 const stored = await h.current.raw.readConversationWindow({ characterId, conversationId,
                     startIndex: messageCount, limit: 1 })
-                expect(stored?.value.messages[0]).toMatchObject({ role: 'user', data: question })
+                expect(stored?.value.messages[0]).toMatchObject({ role: 'user', data: expectedInput })
                 await h.finish()
             } else {
                 await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
@@ -1937,18 +1934,18 @@ describe('ordinary native Send', () => {
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(nativeReply ? 1 : 0)
             expect(provider).toHaveBeenCalledTimes(nativeReply ? 0 : 1)
             expect(h.reserveRequests.map(request => request.historyWindow)).toEqual(triesNative ? [historyLimit ? { multiplier: 1.5 } : undefined] : [])
-            expect(windowedAtReserve).toBe(triesNative ? !complete : undefined)
+            expect(windowedAtReserve).toBe(triesNative ? !complete && !cbs : undefined)
             if (triesNative) expect(h.reserveRequests[0].host.summaryAwareTotal).toBe(summary ? messageCount + 1 : undefined)
             if (bound && triesNative) expect(h.reserveRequests[0].effectivePresetId).toBe(bound)
             if (boundFormat === 'nanogpt') expect(h.current.fullReads.length).toBeGreaterThan(0)
-            if (nativeReply && !complete) {
+            if (nativeReply && !complete && !cbs) {
                 expect(isMetadataOnlySelectedConversation(selectedChat())).toBe(true)
                 expect(h.current.fullReads).toEqual([])
             }
             const stored = await h.current.raw.readConversationWindow({ characterId, conversationId,
                 startIndex: messageCount, limit: 3 })
             expect(stored?.value.messages).toMatchObject([
-                { role: 'user', data: question }, { role: 'char', data: nativeReply ? 'Synthetic native reply' : 'Synthetic TS reply' },
+                { role: 'user', data: expectedInput }, { role: 'char', data: nativeReply ? 'Synthetic native reply' : 'Synthetic TS reply' },
             ])
         } finally {
             if (get(doingChat)) screen.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')?.click()

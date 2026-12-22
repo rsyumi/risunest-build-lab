@@ -3353,6 +3353,18 @@ async fn a_reachable_dialog_reserves_only_with_a_page_that_answers_it() {
             (reservation, expected) => panic!("expected {expected:?}: {reservation:?}"),
         }
     }
+
+    // A script can build the name of a dialog, which only its run finds. Without the page the send then fails unsent.
+    let server = serve("200 OK", &reply(json!("Unused.")), false).await;
+    let card = start_trigger(json!([{"type":"triggerlua","code":"function onStart(id) _G['alert' .. 'Input'](id, 'name') end"}]));
+    let harness = setup_character(&server.origin, json!({}), None, card);
+    let reservation = harness.reservation_with_host(page_host(false)).await;
+    let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    let failure = status.failure.unwrap();
+    assert_eq!((status.phase, failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), server.requests()),
+        (Phase::Failed, "unsupported", Some("lua-host:alertInput"), Some("preparation"), 0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4259,7 +4271,6 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
         let igp = source == "deleted-igp";
         let root = if igp { json!({"igpPrompt":"<|im_start|>user Draw","subModel":"ollama-hosted"}) } else { json!({}) };
         let harness = setup_character(&server.origin, root, None, character);
-        assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }), "{source}");
         let reservation = harness.reservation_with_host(page_host(true)).await;
         let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{source}: {reservation:?}"); };
         let consumer = uuid::Uuid::new_v4().to_string();
@@ -4437,9 +4448,6 @@ async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
         character["lowLevelAccess"] = case["lowLevelAccess"].clone();
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
         let harness = setup_character(&server.origin, json!({}), None, character);
-        if label == "dialogs" {
-            assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
-        }
         let reservation = harness.reservation_with_host(page_host(true)).await;
         let Reservation::Ticket { ticket, page_calls: true, local_embedding: false, .. } = reservation
             else { panic!("{label}: {reservation:?}"); };
@@ -4578,7 +4586,6 @@ async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) 
     let stop = stop_at.is_some();
     let mut checkpoint = None;
     let mut listener_waits = Vec::new();
-    assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
     let reservation = reserve_dialog(&harness, windowed).await;
     let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}"); };
     let consumer = uuid::Uuid::new_v4().to_string();

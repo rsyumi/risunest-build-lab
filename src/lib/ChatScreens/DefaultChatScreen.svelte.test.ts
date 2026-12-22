@@ -540,8 +540,8 @@ it('sends a natively stored input under the reserved generation without the Type
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
-        text: '{{user}} says hi', historyWindow: false,
-        generation: expect.objectContaining({ signal: expect.any(AbortSignal), reservation: mocks.generate.mock.calls[0][1] }), stopped: expect.any(Function) })
+        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal),
+        reservation: mocks.generate.mock.calls[0][1], stopped: expect.any(Function) })
     expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.process).not.toHaveBeenCalled()
@@ -572,8 +572,8 @@ it('lets the native input stage see the Stop and a conversation change of its se
     mocks.bounded = true
     mocks.nativeInputAvailable = true
     const seen: [boolean, boolean][] = []
-    mocks.nativeInput.mockImplementation(async (_runtime, submit: { generation: { signal: AbortSignal }; stopped: () => boolean }) => {
-        const observe = () => seen.push([submit.generation.signal.aborted, submit.stopped()])
+    mocks.nativeInput.mockImplementation(async (_runtime, submit: { signal: AbortSignal; stopped: () => boolean }) => {
+        const observe = () => seen.push([submit.signal.aborted, submit.stopped()])
         observe()
         const target = mocks.target
         mocks.target = { ...target, navigationGeneration: 2 }

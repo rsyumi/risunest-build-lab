@@ -10,19 +10,17 @@ use crate::cbs_records;
 use crate::native_generation::cbs::{send_model_info, LuaSeed, PluginProvider};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
 use crate::native_generation::interaction::input_request;
-use crate::native_generation::operation::{history_id_vacant, StoredHistory};
+use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
-use crate::native_generation::prepare::{cbs_rows, PREPARATION_LIMITS};
+use crate::native_generation::prepare::PREPARATION_LIMITS;
 use crate::native_generation::Patterns;
 use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
-use crate::native_generation::service::{history_window_selector, GenerationError};
-use crate::native_tokenizer::GenerationCounter;
-use crate::persistent_store::generation::{past_history_limit, COMPLETE_HISTORY_BYTES, LONG_HISTORY_MULTIPLIER, MAX_HISTORY_BYTES};
+use crate::native_generation::service::{history_window_row, history_window_selector};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
-use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
+use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
@@ -30,10 +28,9 @@ use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, LuaMode,
     TriggerRunner};
 use risunest_ir::{json::parse_json, Budget, Text, Value as Ir};
 use risunest_prompt::machine::PromptInput;
-use risunest_records::history_window::{token_budget, Selector};
+use risunest_records::history_window::{token_budget, Selector, PAGE_SIZE};
 use risunest_records::modules::SelectedModules;
 use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
-use risunest_tokenizer::tiktoken::Encoding;
 use risunest_triggers::input::MessageIds;
 use risunest_triggers::runner::{admit, reaches_sends, reaches_tokenize, Dependencies, TriggerRun};
 use serde::{Deserialize, Serialize};
@@ -44,6 +41,9 @@ use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
+/// The most history the stage reads.
+const MAX_HISTORY_ROWS: usize = 4096;
+const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 /// The replies a replay can still find.
 const REMEMBERED: usize = 64;
 const SAYS_NOTHING: &str = "*says nothing*";
@@ -461,8 +461,8 @@ fn prepare<R: Rng + Send + 'static>(records: &mut Records, request: &InputReques
     clock: Arc<dyn Clock + Send + Sync>, new_id: &mut dyn FnMut() -> String, listeners: Option<&[(Text, bool)]>, lua: &mut InputLua,
     budget: &Budget) -> Result<Prepared, StageError> {
     let mut edits = BTreeMap::new();
-    // Opening the window of the option assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
-    if let Some(start) = records.input.history_start.filter(|_| request.initial() && request.history_window.is_some()) {
+    // Opening the window assigns ids once. A shorter trigger edit may reveal earlier rows on the fresh read.
+    if let Some(start) = records.input.history_start.filter(|_| request.initial()) {
         for (offset, row) in records.snapshot.history.messages.iter_mut().enumerate() {
             if !history_id_vacant(row, true) { continue; }
             let Some(fields) = row.as_object_mut() else { continue };
@@ -521,14 +521,25 @@ fn budget(cancel: Arc<AtomicBool>) -> Budget {
 enum ReadError { Reply(InputReply), Store(StoreError) }
 impl From<StoreError> for ReadError { fn from(error: StoreError) -> Self { Self::Store(error) } }
 
-/// How much history the stage reads whole, and at most.
-const HISTORY_BYTES: (usize, usize) = (COMPLETE_HISTORY_BYTES, MAX_HISTORY_BYTES);
+fn page(store: &PersistentStore, request: &InputRequest, lease: &str, start: usize, count: usize) -> Result<Vec<Value>, ReadError> {
+    let page = store.read_conversation_window(&ConversationWindowQuery {
+        character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
+        start_index: Some(start as i64), limit: Some(count as i64), anchor_message_id: None, anchor_occurrence: None,
+        before: None, after: None, skip_parser_work: None,
+    }, Some(lease))?.ok_or_else(|| ReadError::Reply(stale("missing-conversation")))?.value;
+    if page.start_index != start as i64 || page.messages.len() != count { return Err(ReadError::Reply(stale("history-gap"))); }
+    Ok(page.messages)
+}
+
+fn add_bytes(bytes: &mut usize, row: &Value) -> Result<(), ReadError> {
+    *bytes = bytes.saturating_add(serde_json::to_vec(row).map_err(StoreError::from)?.len());
+    if *bytes > MAX_HISTORY_BYTES { return Err(ReadError::Reply(failed("history-limit"))); }
+    Ok(())
+}
 
 /// The history the stage reads at the request's revision: the complete conversation, or the window `sendMain` opens
-/// with the option on (`prepareGenerationHistoryWindow` with memory `none`). A conversation past the first bound takes a
-/// window too, unless a record, a script or the text reads older messages and the second bound holds them.
-fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, (complete_bytes, max_bytes): (usize, usize), budget: &Budget)
-    -> Result<Records, ReadError> {
+/// with the option on (`prepareGenerationHistoryWindow` with memory `none`).
+fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, budget: &Budget) -> Result<Records, ReadError> {
     let root = store.generation_root_at_lease(false, lease)?;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(failed("preset"))) };
     let character = store.read_character(&request.character_id, Some(lease))?
@@ -541,46 +552,61 @@ fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str
         hypa_v3_window: None, root, preset: preset.value, mode: SendMode::Ordinary, streaming: None,
         defer_streaming_display: None, selected_preset_id: Some(request.effective_preset_id.clone()), host: None, record_units: None,
     };
-    let (character_id, conversation_id) = (request.character_id.as_str(), request.conversation_id.as_str());
-    if request.history_window.is_some_and(|window| !window.multiplier.is_finite() || window.multiplier < 1.0) {
-        return Err(ReadError::Reply(failed("history-window")));
-    }
-    if request.history_window.is_none() {
-        // A blank input runs no CBS and reads only the last row's role.
-        let start = if request.blank() { total.saturating_sub(1) } else { 0 };
-        let bytes = if cbs_rows(&request.text) { max_bytes } else { complete_bytes };
-        match store.generation_message_range(character_id, conversation_id, lease, start..total, bytes) {
-            Ok(messages) => {
-                snapshot.history.messages = messages;
-                return records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))));
+    let rows_and_window = match request.history_window {
+        None => None,
+        Some(window) => {
+            if !window.multiplier.is_finite() || window.multiplier < 1.0 { return Err(ReadError::Reply(failed("history-window"))); }
+            let selected = history_window_selector(&snapshot, total, window.multiplier).map_err(|_| ReadError::Reply(failed("history-window")))?;
+            match selected {
+                None => None,
+                Some((_, counter, _)) => {
+                    // `maxContext` as the Send route's window reads it from the effective preset.
+                    let max_context = snapshot.preset.get("maxContext").filter(|value| !value.is_null())
+                        .map_or(4000.0, |value| value.as_f64().unwrap_or_default());
+                    // Memory `none` keeps at least one row and extends to no summary.
+                    let mut selector = Selector::new(total, token_budget(max_context, window.multiplier), 1.0);
+                    let mut rows = Vec::new();
+                    let mut bytes = 0usize;
+                    while let Some(last) = selector.next() {
+                        let start = (last + 1).saturating_sub(PAGE_SIZE);
+                        let page = page(store, request, lease, start, last + 1 - start)?;
+                        for (offset, row) in page.into_iter().enumerate().rev() {
+                            if selector.next() != Some(start + offset) { return Err(ReadError::Reply(stale("history-gap"))); }
+                            if rows.len() >= MAX_HISTORY_ROWS { return Err(ReadError::Reply(failed("history-limit"))); }
+                            add_bytes(&mut bytes, &row)?;
+                            history_window_row(&row, &mut selector, &counter).map_err(|_| ReadError::Reply(failed("history-window")))?;
+                            rows.push(row);
+                            if selector.next().is_none() { break; }
+                        }
+                        if selector.next().is_some_and(|next| next >= start) { return Err(ReadError::Reply(stale("history-gap"))); }
+                    }
+                    rows.reverse();
+                    let selection = selector.finish();
+                    Some((rows, (selection.start, selection.ended_at_all_before)))
+                }
             }
-            Err(error) if !past_history_limit(&error) => return Err(error.into()),
-            Err(_) => {}
         }
-    }
-    let multiplier = request.history_window.map_or(LONG_HISTORY_MULTIPLIER, |window| window.multiplier);
-    // `maxContext` as the Send route's window reads it from the effective preset.
-    let max_context = snapshot.preset.get("maxContext").filter(|value| !value.is_null())
-        .map_or(4000.0, |value| value.as_f64().unwrap_or_default());
-    let whole = request.history_window.is_none();
-    let read = |snapshot: &mut PreparationSnapshot, counter| {
-        // Memory `none` keeps at least one row and extends to no summary.
-        let selector = Selector::new(total, token_budget(max_context, multiplier), 1.0);
-        store.generation_read_window(snapshot, character_id, conversation_id, lease, total, selector, counter, whole, max_bytes)
     };
-    // The window is an estimate of what the send reads, so a model whose tokens cannot be counted takes a general count.
-    let general = || GenerationCounter::Tiktoken(Encoding::O200kBase);
-    let counter = history_window_selector(&snapshot, total, multiplier).ok().flatten().map_or_else(general, |(_, counter, _)| counter);
-    let mut result = read(&mut snapshot, counter);
-    if matches!(result, Err(GenerationError::Preparation(_))) { result = read(&mut snapshot, general()); }
-    match result {
-        Ok(()) => {}
-        // A script reads messages past the limit. The interaction refuses it by the same limit, before any effect.
-        Err(GenerationError::Store(error)) if past_history_limit(&error) => return Err(ReadError::Reply(
-            if request.runs_trigger() { InputReply::Interactive { name: Cow::Borrowed("history-limit") } } else { failed("history-limit") })),
-        Err(GenerationError::Store(error)) => return Err(error.into()),
-        Err(GenerationError::Preparation(_)) => return Err(ReadError::Reply(failed("history-window"))),
-    }
+    let (rows, window) = match rows_and_window {
+        Some((rows, window)) => (rows, Some(window)),
+        // A blank input runs no CBS and reads only the last row's role.
+        None if request.blank() =>(if total == 0 { Vec::new() } else { page(store, request, lease, total - 1, 1)? }, None),
+        None => {
+            if total > MAX_HISTORY_ROWS { return Err(ReadError::Reply(failed("history-limit"))); }
+            let mut rows = Vec::with_capacity(total);
+            let mut bytes = 0usize;
+            while rows.len() < total {
+                let count = (total - rows.len()).min(128);
+                for row in page(store, request, lease, rows.len(), count)? {
+                    add_bytes(&mut bytes, &row)?;
+                    rows.push(row);
+                }
+            }
+            (rows, None)
+        }
+    };
+    snapshot.history.messages = rows;
+    snapshot.history.window = window.map(|(start, ended_at_all_before)| StoredWindow { start, ended_at_all_before });
     records(snapshot, total, budget).map_err(|error| ReadError::Reply(failed(failure_name(&error))))
 }
 
@@ -666,7 +692,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     if revision != request.expected_revision { return Ok(stale("revision")); }
     if request.phase == InputPhase::Handlers { return Ok(InputReply::Chained { text: request.text.clone() }); }
     let lease = store.acquire_revision(request.expected_revision)?.lease;
-    let read = read_records(store, request, &lease, HISTORY_BYTES, budget);
+    let read = read_records(store, request, &lease, budget);
     let released = store.release_revision(&lease);
     let mut records = match read {
         Ok(records) => { released?; records }

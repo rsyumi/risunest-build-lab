@@ -8664,10 +8664,11 @@ async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_w
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some([
-            ("doNotChangeSeperateModels", json!(true)), ("seperateModelsForAxModels", json!(true)), ("seperateModels", json!({"model":"unwired-target"})),
+            ("doNotChangeSeperateModels", json!(true)), ("seperateModelsForAxModels", json!(true)), ("seperateModels", json!({"model":"gpt4o"})),
+            ("cipherChat", json!(true)),
         ].map(|(key, value)| RootMutation::Set { key: key.into(), value }).into()), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Unsupported("model".into());
+    let original = PreparationError::Unsupported("cipherChat".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();

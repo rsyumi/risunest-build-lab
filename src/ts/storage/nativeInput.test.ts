@@ -16,7 +16,6 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
 import { captureNativeInputHost, runNativeInput, submitNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
-import type { CommandGeneration } from '../process/command'
 import { ConversationSessionInactiveError } from './activeConversationSession'
 import type { PersistentDataStore } from './persistentDataStore'
 import { getPersistentDataStore } from './persistentDataStoreFactory'
@@ -197,7 +196,7 @@ describe('runNativeInput', () => {
         let release!: (outcome: 'released' | 'fenced') => void
         const wait = vi.spyOn(runtime, 'waitForNativeGenerationTarget').mockImplementation(() => new Promise(resolve => { release = resolve }))
         const stop = new AbortController()
-        const stoppedInput = runNativeInput(runtime, { ...SUBMIT, generation: generation(stop.signal) })
+        const stoppedInput = runNativeInput(runtime, { ...SUBMIT, signal: stop.signal })
         stop.abort()
         await expect(stoppedInput).resolves.toEqual({ kind: 'ended', stored: false, message: null })
         const lost = runNativeInput(runtime, SUBMIT)
@@ -219,8 +218,6 @@ describe('runNativeInput', () => {
     })
 })
 
-const generation = (signal: AbortSignal): CommandGeneration => ({ signal, reservation: { isCurrent: () => true, release() {} } })
-
 describe('runNativeInput with scripts that need the page', () => {
     const interactive = { kind: 'interactive', name: 'trigger-effect-showAlert' }
 
@@ -228,9 +225,9 @@ describe('runNativeInput with scripts that need the page', () => {
         const { store, runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce(interactive).mockImplementation(async (_command, { request }) => commitInput(store, request))
         native.scripts.mockResolvedValue({ kind: 'ended', text: '' })
-        const send = generation(new AbortController().signal)
-        await expect(runNativeInput(runtime, { ...SUBMIT, generation: send })).resolves.toEqual({ kind: 'stored' })
-        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', send]])
+        const generation = { signal: new AbortController().signal, reservation: { isCurrent: () => true, release: () => {} } }
+        await expect(runNativeInput(runtime, { ...SUBMIT, ...generation })).resolves.toEqual({ kind: 'stored' })
+        expect(native.scripts.mock.calls).toEqual([['hello {{user}}', generation]])
         expect(requests().map(request => [request.phase, request.text])).toEqual([[undefined, 'hello {{user}}'], ['chained', '']])
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
     })
@@ -269,21 +266,12 @@ describe('runNativeInput with scripts that need the page', () => {
             message: language.risuNest.nativeGeneration.interaction })
     })
 
-    it('stores the input only once the messages its scripts sent have their replies', async () => {
-        const { store, runtime } = await inputRuntime()
-        native.invoke.mockResolvedValueOnce(interactive).mockImplementation(async (_command, { request }) => commitInput(store, request))
-        const hold = vi.spyOn(runtime, 'waitForNativeGenerationTarget')
-        native.scripts.mockImplementation(async () => { hold.mockResolvedValueOnce('fenced'); return { kind: 'ended', text: 'scripted' } })
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false, message: language.chatConversationActionFailed })
-        expect(liveRows()).toEqual(['m1', 'm2'])
-    })
-
     it('ends without the input when the send stops during a script', async () => {
         const { runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce(interactive)
         const stop = new AbortController()
         native.scripts.mockImplementation(async () => { stop.abort(); return { kind: 'ended', text: 'late' } })
-        await expect(runNativeInput(runtime, { ...SUBMIT, generation: generation(stop.signal) })).resolves.toEqual({ kind: 'ended', stored: false, message: null })
+        await expect(runNativeInput(runtime, { ...SUBMIT, signal: stop.signal })).resolves.toEqual({ kind: 'ended', stored: false, message: null })
         expect(requests()).toHaveLength(1)
     })
 })
@@ -565,7 +553,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const pause = runtime.withPausedPersistentWrites.bind(runtime)
         const stopDuringPause = vi.spyOn(runtime, 'withPausedPersistentWrites').mockImplementation((reason, operation) =>
             pause(reason, async (token) => { try { return await operation(token) } finally { if (inputRequests().at(-1)?.phase === 'handlers') early.abort() } }))
-        await expect(runNativeInput(runtime, withHandlers(1, { generation: generation(early.signal), stopped: () => early.signal.aborted })))
+        await expect(runNativeInput(runtime, withHandlers(1, { signal: early.signal, stopped: () => early.signal.aborted })))
             .resolves.toEqual({ kind: 'ended', stored: false, message: null })
         expect(handler).not.toHaveBeenCalled()
         stopDuringPause.mockRestore()
@@ -574,7 +562,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request))
         const late = new AbortController()
         handler.mockImplementation((text) => { late.abort(); return `${text} [handled]` })
-        await expect(runNativeInput(runtime, withHandlers(1, { generation: generation(late.signal), stopped: () => late.signal.aborted })))
+        await expect(runNativeInput(runtime, withHandlers(1, { signal: late.signal, stopped: () => late.signal.aborted })))
             .resolves.toEqual({ kind: 'ended', stored: false, message: null })
         expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['trigger', 'hello {{user}}'],
             ['handlers', 'hello {{user}}'], ['stopped', 'hello {{user}} [handled]']])

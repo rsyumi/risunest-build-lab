@@ -5,8 +5,8 @@ import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { waitForPluginStart } from '../plugins/pluginStartWait'
-import type { CommandGeneration } from '../process/command'
 import { isConversationStop } from '../process/conversationStop'
+import type { GenerationReservation } from '../process/generationState'
 import { usesTypeScript } from '../process/inputFallback'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
@@ -62,8 +62,10 @@ export interface NativeInputSubmit {
     /** The send's history window; null reads the whole conversation. */
     readonly historyWindow: { readonly multiplier: number } | null
     readonly host: NativeInputHost
-    /** The send this input belongs to. Its Stop withdraws a plugin handler call no handler has received yet. */
-    readonly generation?: CommandGeneration
+    /** The send's Stop, which withdraws a plugin handler call no handler has received yet. */
+    readonly signal?: AbortSignal
+    /** The send's reservation, under which the page sends what a script asks for. */
+    readonly reservation?: GenerationReservation
     /** Whether the send stopped or left the conversation during the input stage. */
     readonly stopped?: () => boolean
 }
@@ -127,23 +129,18 @@ function recordEmotions(character: NativeInputSubmit['character'], emotions: rea
  * reply is asked for again under the same request ID, which returns the first call's reply.
  */
 export async function runNativeInput(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome> {
-    const blocked = await untilWritable(runtime, submit)
-    if (blocked) return blocked
+    // A native generation holds the conversation until its reply is stored.
+    const held = await untilStopped(runtime.waitForNativeGenerationTarget(submit.target), submit.signal)
+    if (stopped(submit)) return ended(null)
+    if (held === 'fenced') return ended(language.chatConversationActionFailed)
+    if (await runtime.receiveInterrupted()) return ended(language.risuNest.nativeGeneration.receiveInterrupted)
     // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
     if (submit.host.plugins.editInput > 0 && submit.text !== '') return runStage(runtime, submit, submit.text, 'trigger')
     return runStage(runtime, submit, submit.text)
 }
 
-const stopped = (submit: NativeInputSubmit) => submit.generation?.signal.aborted || submit.stopped?.()
+const stopped = (submit: NativeInputSubmit) => submit.signal?.aborted || submit.stopped?.()
 const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', stored: false, message })
-
-/** Waits until the input can be stored, or ends the submit. A native generation holds the conversation until its reply is stored. */
-async function untilWritable(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome | null> {
-    const held = await untilStopped(runtime.waitForNativeGenerationTarget(submit.target), submit.generation?.signal)
-    if (stopped(submit)) return ended(null)
-    if (held === 'fenced') return ended(language.chatConversationActionFailed)
-    return await runtime.receiveInterrupted() ? ended(language.risuNest.nativeGeneration.receiveInterrupted) : null
-}
 
 function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
     if (!signal) return work
@@ -193,7 +190,7 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (!submit.generation?.signal.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
             if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
             reportInputNotices(reply)
         }
@@ -227,21 +224,19 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
     if (stopped(submit)) return ended(null)
     let scripts
     try {
-        scripts = await runInputInteraction(text, submit.generation)
+        const { signal, reservation } = submit
+        scripts = await runInputInteraction(text, signal && reservation && { signal, reservation })
     } catch (error) {
         return ended(isConversationStop(error) ? null : errorName(error))
     }
     if (stopped(submit)) return ended(null)
     if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(language.risuNest.nativeGeneration.interaction)
-    // A `/multisend` of the scripts has sent its own messages.
-    const blocked = await untilWritable(runtime, submit)
-    if (blocked) return blocked
     return submit.host.plugins.editInput > 0 ? runWithHandlers(runtime, submit, scripts.text) : runStage(runtime, submit, scripts.text, 'chained')
 }
 
 /** Serves the `handlers` call until it answers. Stop withdraws it while no handler has received it. */
 async function serveHandlers(operation: string, reply: Promise<NativeInputReply>, submit: NativeInputSubmit): Promise<NativeInputReply> {
-    const signal = submit.generation?.signal
+    const { signal } = submit
     let skipped = false
     const host = startNativeInputHost(operation, () => {
         skipped = !!stopped(submit)
@@ -330,10 +325,10 @@ export function nativeInputAvailable(): boolean {
  * and the TypeScript stage runs. Text that starts with `/` comes here once no command has taken it.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
-    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'generation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
+    submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'reservation' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
-    await waitForPluginStart(submit.generation?.signal)
-    if (submit.generation?.signal.aborted || submit.stopped?.()) return ended(null)
+    await waitForPluginStart(submit.signal)
+    if (submit.signal?.aborted || submit.stopped?.()) return ended(null)
     const host = captureNativeInputHost()
     if (!host.plugins.settled) return ended(language.risuNest.pluginStartup.requestRefused)
     const effectivePresetId = getEffectivePresetId(DBState.db)

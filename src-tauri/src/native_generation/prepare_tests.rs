@@ -425,9 +425,6 @@ fn response_features_decline_before_the_reservation() {
         "regexExcluded":false,"pageCalls":true,"emotionMiniLM":true});
     let image_host = merge(&legacy, &json!({"imageView":true}));
     for (patch, name) in [
-        (json!({"root":{"useStreaming":true},"character":{"triggerscript":[{"type":"manual","conditions":[],"effect":[
-            {"type":"triggerlua","code":"listenEdit('editOutput', function(id, text) return text .. alertInput(id, 'suffix'):await() end)"}
-        ]}]}}), "lua-host:alertInput"),
         (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
             "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
             "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
@@ -3502,28 +3499,28 @@ fn selected_declarative_start_triggers_use_card_and_module_order_and_permissions
     assert!(turn.messages.iter().any(|row| row.content == expected));
 }
 
+// Neither the calling module nor the card lends a module's script its low-level access.
 #[test]
-fn a_module_manual_target_is_screened_with_the_lua_callees_permissions_before_reservation() {
-    use crate::native_generation::service::{self, GenerationError};
+fn a_module_manual_target_runs_with_the_lua_callees_permissions() {
+    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     for permitted in [false, true] {
         let case = json!({"root":{"enabledModules":["caller","lua"],"modules":[
-            {"id":"caller","trigger":[{"type":"start","effect":[{"type":"v2RunTrigger","target":"generateImage","indent":0}]}]},
+            {"id":"caller","lowLevelAccess":!permitted,"trigger":[
+                {"type":"start","effect":[{"type":"v2RunTrigger","target":"paint","indent":0}]}]},
             {"id":"lua","lowLevelAccess":permitted,"trigger":[{"type":"start","effect":[
-                {"type":"triggerlua","code":"function onStart(id) end"}]}]}
-        ]},"character":{"lowLevelAccess":true}});
+                {"type":"triggerlua","code":"function paint(id) generateImage(id, 'sky', '') setChatVar(id, 'after', 'yes') end"}]}]}
+        ]},"character":{"lowLevelAccess":!permitted}});
         let (_directory, mut store, mut intent) = stored(&database(&case));
         intent.host = Some(lore_host());
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        if permitted {
-            let refusal = PreparationError::Unsupported("lua-host:generateImage".into());
-            assert_eq!(admitted(&snapshot), Err(refusal.clone()));
-            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
-            assert!(service::active_generations(&store).unwrap().is_empty());
-        } else {
-            assert!(service::reserve_ollama(&mut store, &intent).is_ok());
-        }
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        // The send asks its page to serve only the permitted call.
+        assert_eq!(admit_ollama(&snapshot).unwrap().page_calls, permitted);
+        let attempt = prepare_ollama_owned(&snapshot);
+        // No page serves this run, so a call that leaves the script ends it.
+        assert_eq!(attempt.result.err(), permitted.then(|| PreparationError::Invalid("cancelled".into())));
+        let state = stored_after(&snapshot.history.conversation, &attempt.variables).0;
+        assert_eq!(state.get("$after"), (!permitted).then_some(&json!("yes")));
     }
 }
 

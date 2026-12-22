@@ -58,8 +58,7 @@ fn searched(depth: &Value, total: usize) -> usize {
     }
 }
 
-/// Whether `text` names a CBS function that returns messages by index or as a list.
-pub(crate) fn cbs_rows(text: &str) -> bool {
+fn cbs_rows(text: &str) -> bool {
     text.match_indices("{{").any(|(at, _)| {
         let name: String = text[at..].trim_start_matches('{').chars().take_while(|c| !matches!(c, ':' | '{' | '}'))
             .filter(|c| !c.is_whitespace() && !matches!(c, '_' | '-')).map(|c| c.to_ascii_lowercase()).take(16).collect();

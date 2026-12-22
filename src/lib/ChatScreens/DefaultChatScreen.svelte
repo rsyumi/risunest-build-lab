@@ -463,12 +463,11 @@
             }
             // In the app each command loads the messages only when it works on them in the page.
             const appCommand = isTauri && submittedInput.startsWith('/')
-            const appGeneration: CommandGeneration = {
-                signal: generation.signal, reservation: generation,
-                withCompleteConversation: (run) => runSelectedConversationOperation('chat-command', run),
-            }
             if (appCommand) {
-                if (await runComposerCommand(submittedComposer, appGeneration)) return
+                if (await runComposerCommand(submittedComposer, {
+                    signal: generation.signal, reservation: generation,
+                    withCompleteConversation: (run) => runSelectedConversationOperation('chat-command', run),
+                })) return
                 if (refuseGenerationWhilePluginsWait()) return
             }
             const inputTarget = nativeInputAvailable() ? persistentRuntime.captureSelectedConversationTarget() : null
@@ -476,7 +475,7 @@
             // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
             const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
                 ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow,
-                    generation: appGeneration, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
+                    signal: generation.signal, reservation: generation, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
                 : null
             if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
                 if (nativeInput.kind === 'stored' || nativeInput.stored) {
