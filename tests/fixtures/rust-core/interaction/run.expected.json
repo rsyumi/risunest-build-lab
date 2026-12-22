@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/interaction.oracle.test.ts",
-  "fixtureSha256": "13db62d73c4fef7a40b15d73af0a19e682204a2b2f8d54d62d240aacf94ea40e",
+  "fixtureSha256": "86f733bf8a0dc599cbaecb9fff6dbc9b3475a00b7f2f7c60629bc16373641bb9",
   "tsSourceSha256": {
     "src/ts/selectedConversationOperations.ts": "16cdfdd5b6e7150e565f40307d0b29b15fd4cbc95513218c8675fc887459d639",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
@@ -926,6 +926,7 @@
           "$n": "6"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -1118,6 +1119,7 @@
           "$id": "[row-7]"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -1310,6 +1312,7 @@
           "$id": "[null]"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -1501,6 +1504,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -1678,6 +1682,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -1886,6 +1891,217 @@
           "$kept": "stored"
         },
         "note": "Trigger note.",
+        "notePreset": null,
+        "localLore": [],
+        "records": {
+          "name": "Synthetic character",
+          "desc": "Stored description.",
+          "firstMessage": "Synthetic greeting.",
+          "backgroundHTML": "",
+          "replaceGlobalNote": "",
+          "globalLore": [],
+          "personaPrompt": "Synthetic persona."
+        }
+      }
+    },
+    {
+      "id": "trigger-note-linked",
+      "result": {
+        "database": {
+          "preset": {
+            "id": "preset-a",
+            "name": "Synthetic preset",
+            "aiModel": "ollama-hosted",
+            "mainPrompt": "",
+            "jailbreak": "",
+            "globalNote": "",
+            "maxContext": 4000,
+            "maxResponse": 64,
+            "regex": [],
+            "localNetworkMode": false,
+            "localNetworkTimeoutSec": 600
+          },
+          "character": {
+            "type": "character",
+            "chaId": "character",
+            "name": "Synthetic character",
+            "chatPage": 0,
+            "desc": "Stored description.",
+            "firstMessage": "Synthetic greeting.",
+            "alternateGreetings": [],
+            "bias": [],
+            "globalLore": [],
+            "customscript": [],
+            "triggerscript": [
+              {
+                "comment": "press",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "v2GetAuthorNote",
+                    "outputVar": "before",
+                    "indent": 0
+                  },
+                  {
+                    "type": "v2SetAuthorNote",
+                    "value": "abc",
+                    "valueType": "value",
+                    "indent": 0
+                  }
+                ]
+              }
+            ],
+            "emotionImages": [],
+            "lowLevelAccess": false,
+            "replaceGlobalNote": "",
+            "backgroundHTML": "",
+            "sdData": [
+              [
+                "always",
+                "solo, 1girl"
+              ],
+              [
+                "negative",
+                ""
+              ],
+              [
+                "|character's appearance",
+                ""
+              ],
+              [
+                "current situation",
+                ""
+              ],
+              [
+                "$character's pose",
+                ""
+              ],
+              [
+                "$character's emotion",
+                ""
+              ],
+              [
+                "current location",
+                ""
+              ]
+            ],
+            "utilityBot": false,
+            "exampleMessage": "",
+            "creatorNotes": "",
+            "systemPrompt": "",
+            "tags": [],
+            "creator": "",
+            "characterVersion": "",
+            "personality": "",
+            "scenario": "",
+            "firstMsgIndex": -1,
+            "additionalData": {
+              "tag": [],
+              "creator": "",
+              "character_version": ""
+            },
+            "voicevoxConfig": {
+              "SPEED_SCALE": 1,
+              "PITCH_SCALE": 0,
+              "INTONATION_SCALE": 1,
+              "VOLUME_SCALE": 1
+            },
+            "additionalText": "",
+            "depth_prompt": {
+              "depth": 0,
+              "prompt": ""
+            },
+            "hfTTS": {
+              "model": "",
+              "language": "en"
+            },
+            "backgroundCSS": "",
+            "creation_date": 1767225600000,
+            "viewScreen": "none",
+            "newGenData": {
+              "prompt": "",
+              "negative": "",
+              "instructions": "",
+              "emotionInstructions": ""
+            },
+            "ttsMode": "",
+            "lastInteraction": 1767225600000
+          },
+          "conversation": {
+            "id": "conversation",
+            "name": "Synthetic conversation",
+            "note": "abc",
+            "fmIndex": -1,
+            "localLore": [],
+            "scriptstate": {
+              "$kept": "stored"
+            },
+            "authorNotePreset": {
+              "id": "shared",
+              "fingerprint": "3:1a47e90b"
+            },
+            "isStreaming": false,
+            "message": [
+              {
+                "role": "user",
+                "data": "First question.",
+                "chatId": "message-a"
+              },
+              {
+                "role": "char",
+                "data": "First answer.",
+                "chatId": "message-b"
+              },
+              {
+                "role": "user",
+                "data": "Second question.",
+                "chatId": "message-c"
+              }
+            ]
+          },
+          "rootChanges": {
+            "set": {
+              "authorNotePresets": [
+                {
+                  "id": "shared",
+                  "name": "Synthetic shared",
+                  "text": "Shared note."
+                }
+              ]
+            },
+            "removed": []
+          }
+        },
+        "outcome": "ran",
+        "events": [],
+        "redraw": {
+          "all": false,
+          "rows": []
+        },
+        "rows": [
+          {
+            "role": "user",
+            "data": "First question.",
+            "chatId": "message-a"
+          },
+          {
+            "role": "char",
+            "data": "First answer.",
+            "chatId": "message-b"
+          },
+          {
+            "role": "user",
+            "data": "Second question.",
+            "chatId": "message-c"
+          }
+        ],
+        "scriptstate": {
+          "$kept": "stored",
+          "$before": "Shared note."
+        },
+        "note": "abc",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -2108,6 +2324,7 @@
           "$order": "start-code-manual"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -2347,6 +2564,7 @@
           "$path": "outer-inner-end-inner"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -2550,6 +2768,7 @@
           "$later": "too"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -2771,6 +2990,7 @@
           "$count": "1"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -3024,6 +3244,7 @@
           "$order": "card-module"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -3237,6 +3458,7 @@
           "$a": "1"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -3448,6 +3670,7 @@
           "$b": "stored:lua:trigger"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -3665,6 +3888,7 @@
           "$b": "before:after"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -3855,6 +4079,7 @@
           "$data": "open \"door\" {{char}}"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -4054,6 +4279,7 @@
           "$length": "4"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -4240,6 +4466,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -4429,6 +4656,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [
           {
             "alwaysActive": true,
@@ -4699,6 +4927,7 @@
           "$order": "cardx-second-module4"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -4890,6 +5119,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -5085,6 +5315,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -5300,6 +5531,7 @@
           "$b": "before:after"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -5521,6 +5753,7 @@
           "$a": "first"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -5712,6 +5945,7 @@
           "$raw": "{\"data\":{\"item\":\"tea\",\"count\":\"2\",\"extra\":[\"milk\",\"sugar\"],\"a \\\"b\\\"\":\"\"}}"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -5902,6 +6136,7 @@
           "$raw": "{\"data\":{}}"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -6243,6 +6478,7 @@
           "$pick": "0"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -6448,6 +6684,7 @@
           "$b": "12"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -6686,6 +6923,7 @@
           "$b": "2"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -6940,6 +7178,7 @@
           "$second": "null"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -7222,6 +7461,7 @@
           "$again": "false"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -7413,6 +7653,7 @@
           "$b": "12"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -7643,6 +7884,7 @@
           "$b": "typed:after"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -7890,6 +8132,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -8118,6 +8361,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -8346,6 +8590,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -8581,6 +8826,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -8804,6 +9050,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -9036,6 +9283,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -9271,6 +9519,7 @@
           "$after": "answer!"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -9497,6 +9746,7 @@
           "$before": "1"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -9717,6 +9967,7 @@
           "$typed": "answer"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -9907,6 +10158,7 @@
           "$a": "1"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -10099,6 +10351,7 @@
           "$kept": "stored"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -10302,6 +10555,7 @@
           "$a": "1"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",
@@ -10568,6 +10822,7 @@
           "$name": "typed"
         },
         "note": "",
+        "notePreset": null,
         "localLore": [],
         "records": {
           "name": "Synthetic character",

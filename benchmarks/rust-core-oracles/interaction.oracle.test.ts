@@ -64,7 +64,7 @@ type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-
 type Case = {
     id: string
     action: Action
-    root?: RecordValue; preset?: RecordValue; character?: RecordValue; messages?: Message[]
+    root?: RecordValue; preset?: RecordValue; character?: RecordValue; conversation?: RecordValue; messages?: Message[]
     answers?: string[]; replies?: (string | null)[]; during?: During
 }
 
@@ -75,7 +75,7 @@ const now = 1_765_000_000_123
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
 function databaseFor(entry: Case): Database {
-    const conversation = { ...base.conversation, message: entry.messages ?? base.messages }
+    const conversation = { ...base.conversation, ...entry.conversation, message: entry.messages ?? base.messages }
     const character = { ...base.character, ...entry.character, chats: [conversation] }
     return structuredClone({ ...base.root, ...entry.root, botPresets: [{ ...base.preset, ...entry.preset }], characters: [character] }) as unknown as Database
 }
@@ -267,7 +267,7 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
         results.push(json({
             database: view, outcome, events, redraw,
             rows: saved.message.map((row: Message) => storedRow(row, given)),
-            scriptstate: saved.scriptstate ?? null, note: saved.note ?? null, localLore: saved.localLore ?? null,
+            scriptstate: saved.scriptstate ?? null, note: saved.note ?? null, notePreset: saved.authorNotePreset ?? null, localLore: saved.localLore ?? null,
             records: {
                 name: character.name, desc: character.desc, firstMessage: character.firstMessage,
                 backgroundHTML: character.backgroundHTML, replaceGlobalNote: character.replaceGlobalNote, globalLore: character.globalLore,

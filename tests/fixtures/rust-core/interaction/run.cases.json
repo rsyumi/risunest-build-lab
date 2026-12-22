@@ -257,6 +257,51 @@
       }
     },
     {
+      "id": "trigger-note-linked",
+      "action": {
+        "kind": "trigger",
+        "name": "press"
+      },
+      "root": {
+        "authorNotePresets": [
+          {
+            "id": "shared",
+            "name": "Synthetic shared",
+            "text": "Shared note."
+          }
+        ]
+      },
+      "conversation": {
+        "note": "abc",
+        "authorNotePreset": {
+          "id": "shared",
+          "fingerprint": "3:1a47e90b"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "press",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "v2GetAuthorNote",
+                "outputVar": "before",
+                "indent": 0
+              },
+              {
+                "type": "v2SetAuthorNote",
+                "value": "abc",
+                "valueType": "value",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "id": "trigger-by-name",
       "action": {
         "kind": "trigger",

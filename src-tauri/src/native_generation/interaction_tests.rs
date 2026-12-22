@@ -323,7 +323,7 @@ async fn every_press_does_what_the_typescript_press_did() {
         let store = lock(&store);
         let (character, saved) = read(&store);
         assert_eq!(others(&character, &RECORDS), others(&character_before, &RECORDS), "{id}");
-        let chat = ["message", "scriptstate", "note", "localLore"];
+        let chat = ["message", "scriptstate", "note", "authorNotePreset", "localLore"];
         assert_eq!(others(&saved, &chat), others(&before, &chat), "{id}");
         let root = store.read_root(None).unwrap().value;
         let records: serde_json::Map<String, Value> = RECORDS.iter()
@@ -346,8 +346,8 @@ async fn every_press_does_what_the_typescript_press_did() {
             continue;
         };
         let actual = json!({ "redraw": redrawn(end), "outcome": outcome(end), "events": events, "rows": rows(&saved, &before), "scriptstate": saved["scriptstate"], "note": saved["note"],
-            "localLore": saved["localLore"], "records": records });
-        for key in ["redraw", "outcome", "events", "rows", "scriptstate", "note", "localLore", "records"] {
+            "notePreset": saved["authorNotePreset"], "localLore": saved["localLore"], "records": records });
+        for key in ["redraw", "outcome", "events", "rows", "scriptstate", "note", "notePreset", "localLore", "records"] {
             if actual[key] != result[key] { different.push(format!("{id} {key}\n  actual   {}\n  expected {}", actual[key], result[key])); }
         }
     }

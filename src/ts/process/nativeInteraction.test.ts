@@ -34,12 +34,14 @@ const MESSAGES = JSON.stringify(['messages', 'char-b', 'b-chat'])
 const VARIABLES = JSON.stringify(['conversation', 'char-b', 'b-chat', 'scriptstate'])
 const ticket = { epoch: '7', sequence: '1' }
 const sendEnded: NativeGenerationRouteStatus = { ticket, phase: 'cancelled', pendingCommit: false, streaming: false, output: 'none', ...TARGET, committedRevision: null }
+const NOTE = JSON.stringify(['conversation', 'char-b', 'b-chat', 'note'])
+const NOTE_PRESET = JSON.stringify(['conversation', 'char-b', 'b-chat', 'authorNotePreset'])
 const press = { kind: 'trigger', name: 'press', id: 'row-1' } as const
 const row = (chatId: string, data = `${chatId} row`): Message => ({ role: 'char', data, chatId })
 
 type End = NonNullable<Extract<NativeInteractionReply, { kind: 'done' }>['end']>
 /** What a synthetic run does next: wait, then hand over a part or end. */
-interface Part { readonly wait?: Promise<unknown>; readonly refused?: string; readonly variables?: Record<string, string>; readonly edit?: string; readonly end?: Partial<End> }
+interface Part { readonly wait?: Promise<unknown>; readonly refused?: string; readonly variables?: Record<string, string>; readonly edit?: string; readonly note?: string; readonly end?: Partial<End> }
 interface Request { operation: string; expectedRevision: number; step: { kind: string; segment?: number; [field: string]: unknown }; [field: string]: unknown }
 
 const store = getPersistentDataStore()
@@ -83,7 +85,7 @@ function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], los
             const part = run.parts[run.at]
             await part.wait
             if (run.left) return { kind: 'done', end: end({ stopped: true }) }
-            return part.variables || part.edit !== undefined ? { kind: 'ready', segment: run.at + 1 } : { kind: 'done', end: end(part.end!) }
+            return part.variables || part.edit !== undefined || part.note !== undefined ? { kind: 'ready', segment: run.at + 1 } : { kind: 'done', end: end(part.end!) }
         }
         expect(command).toBe('native_script_interaction')
         const request = args.request as Request
@@ -105,14 +107,18 @@ function native(runs: readonly (readonly Part[] | NativeInteractionReply)[], los
             refused.add(part)
             return { kind: 'ready', segment, reason: part.refused }
         }
+        const units: NonNullable<WorkingSetCommit['unitMutations']>[number][] = [
+            ...(part.variables ? [{ type: 'set' as const, key: VARIABLES, value: { ...(await stored()).scriptstate, ...part.variables } }] : []),
+            ...(part.note === undefined ? [] : [{ type: 'set' as const, key: NOTE, value: part.note }, { type: 'delete' as const, key: NOTE_PRESET }]),
+        ]
         const commit: WorkingSetCommit = {
             expectedRevision: request.expectedRevision,
-            ...(part.variables && { unitMutations: [{ type: 'set', key: VARIABLES, value: { ...(await stored()).scriptstate, ...part.variables } }] }),
+            ...(units.length > 0 && { unitMutations: units }),
             ...(part.edit !== undefined && { conversations: [{ type: 'replace-range', ...TARGET, start: 1, deleteCount: 1, messages: [row('m2', part.edit)] }] }),
         }
         const { revision } = await store.commit(commit)
         run.at = segment
-        const reply = { kind: 'committed' as const, revision, affectedUnitKeys: [...part.edit === undefined ? [] : [MESSAGES], ...part.variables ? [VARIABLES] : []],
+        const reply = { kind: 'committed' as const, revision, affectedUnitKeys: [...part.edit === undefined ? [] : [MESSAGES], ...units.map(unit => unit.key)],
             ...(part.end && { end: end(part.end) }) }
         run.replies.set(segment, reply)
         return reply
@@ -136,7 +142,7 @@ beforeEach(async () => {
     const character = (id: string, chat: string, message: Message[]) => ({ type: 'character', chaId: id, name: id, chatPage: 0, chatFolders: [],
         globalLore: [], defaultVariables: '', triggerscript: [{ comment: 'press', type: 'manual', conditions: [], effect: [
             { type: 'setvar', operator: '=', var: 'typescript', value: '1' }] }],
-        chats: [{ id: chat, name: chat, note: '', localLore: [], message }] })
+        chats: [{ id: chat, name: chat, note: 'Copy.', authorNotePreset: { id: 'shared', fingerprint: 'synthetic' }, localLore: [], message }] })
     initial.characters = [character('char-a', 'a-chat', [row('a1')]), character('char-b', 'b-chat', [row('m1'), row('m2')])] as unknown as Database['characters']
     await store.open()
     const { revision } = await store.replaceFromDatabase(initial)
@@ -166,7 +172,7 @@ describe('runChatInteraction', () => {
         const dialog = deferred<void>()
         const run = native([[
             { variables: { $a: '1' } },
-            { wait: dialog.promise, variables: { $b: '2' }, edit: 'Edited.', end: { redraw: [null, '0'] } },
+            { wait: dialog.promise, variables: { $b: '2' }, edit: 'Edited.', note: 'Own note.', end: { redraw: [null, '0'] } },
         ]], lose)
         const before = { revision: runtime.revision, all: get(ScriptDisplayRebuildPointer) }
         const running = runChatInteraction(press, 1, operations())
@@ -178,7 +184,8 @@ describe('runChatInteraction', () => {
         await runtime.flushPendingDataLocally('renamed')
         dialog.resolve()
         await running
-        expect(live().scriptstate).toEqual({ $a: '1', $b: '2' })
+        expect(live()).toMatchObject({ scriptstate: { $a: '1', $b: '2' }, note: 'Own note.' })
+        expect(live()).not.toHaveProperty('authorNotePreset')
         expect((await stored()).message[1].data).toBe('Edited.')
         expect(runtime.getActiveConversationViewportSource()!.snapshot().storeRevision).toBe((await store.readRoot()).revision)
         expect((await store.readRoot()).value.username).toBe('Renamed meanwhile')

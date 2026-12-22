@@ -65,6 +65,12 @@ const cases = [
         { type: 'modifychat', index: '0', value: 'Edited {{char}}.' },
         { type: 'v2SetAuthorNote', value: 'Trigger note.', valueType: 'value', indent: 0 },
     ])) },
+    // The chat holds an old copy of a shared note. Writing the same text still makes it the chat's own.
+    { id: 'trigger-note-linked', action: run('press'), root: { authorNotePresets: [{ id: 'shared', name: 'Synthetic shared', text: 'Shared note.' }] },
+        conversation: { note: 'abc', authorNotePreset: { id: 'shared', fingerprint: '3:1a47e90b' } }, character: card(trigger('press', [
+            { type: 'v2GetAuthorNote', outputVar: 'before', indent: 0 },
+            { type: 'v2SetAuthorNote', value: 'abc', valueType: 'value', indent: 0 },
+        ])) },
     // A trigger whose type is not `manual` runs by its name, and one led by `triggercode` always runs.
     { id: 'trigger-by-name', action: run('press'), character: card(
         trigger('press', [setvar('order', 'start')], 'start'),
