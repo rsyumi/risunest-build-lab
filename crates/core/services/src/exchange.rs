@@ -117,11 +117,11 @@ pub enum Need {
     /// `setSelectedChatVariable(key, value)`: set the selected chat's variable `key`, through the active conversation
     /// session when it owns the chat, and answer with [`Reply::Written`].
     WriteChatVariable { key: &'static str, value: Text },
-    /// `new HypaProcesser().getEmbeds(input, purpose)`: embed `input` with the model and settings the database root
-    /// selects (`hypaModel`, `hypaCustomSettings`, the OpenAI key), a request body carrying [`EmbedInput::One`] as a
-    /// string and [`EmbedInput::Batch`] as an array of strings. Answer with [`Reply::Embedded`], or with
-    /// [`Reply::EmbedFailed`] for what `getEmbeds` threw.
-    Embed { purpose: EmbedPurpose, input: EmbedInput },
+    /// `new HypaProcesser()` holding `documents`, and its `similaritySearch(query)`: embed the documents the cache does
+    /// not hold and the query with the model and settings the database root selects (`hypaModel`,
+    /// `hypaCustomSettings`, the OpenAI key), and rank the documents. Answer with [`Reply::Ranked`], or with
+    /// [`Reply::SearchFailed`] for what the search threw.
+    Search { documents: Vec<Text>, query: Text },
 }
 
 /// Where a [`Need::Letterbox`] image goes on its square, in pixels.
@@ -214,11 +214,11 @@ pub enum Reply {
     Written,
     /// What `getChatVar` gave for a [`Need::ReadChatVariable`].
     ChatVariable(Text),
-    /// The vectors of a [`Need::Embed`], one per input string.
-    Embedded(Vec<Vec<f64>>),
-    /// `getEmbeds` threw: `Some` with the `message` of an `Error`, `None` for anything that is no `Error`, such as the
+    /// The documents of a [`Need::Search`], the closest first, `None` for a surplus vector.
+    Ranked(Vec<Option<Text>>),
+    /// The search threw: `Some` with the `message` of an `Error`, `None` for anything that is no `Error`, such as the
     /// JSON text of a failed response.
-    EmbedFailed(Option<Text>),
+    SearchFailed(Option<Text>),
 }
 
 /// What the owner does next.
@@ -279,22 +279,6 @@ impl Setting {
             Self::GoogleSearchEngineId => "risunestGoogleSearchEngineId",
         }
     }
-}
-
-/// The `inputType` of `getEmbeds`: `document` for the texts searched through, `query` for the text searched with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EmbedPurpose {
-    Document,
-    Query,
-}
-
-/// The input of a [`Need::Embed`].
-#[derive(Debug)]
-pub enum EmbedInput {
-    /// One string, which gives one vector.
-    One(Text),
-    /// An array of strings, which gives one vector per string in order.
-    Batch(Vec<Text>),
 }
 
 #[cfg(test)]

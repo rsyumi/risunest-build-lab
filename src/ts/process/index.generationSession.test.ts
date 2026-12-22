@@ -101,6 +101,10 @@ vi.mock('../util', async () => (await import('./tests/sendChatTestHarness')).uti
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(vi.fn(async (request: unknown, purpose: string) => {
     if (purpose === 'emotion') {
         mocks.events.push('igp-request')
+        // The provider answers with a list of choices unless the caller asks for one reply.
+        if (!(request as { noMultiGen?: boolean }).noMultiGen) {
+            return { type: 'multiline', result: [['char', '|igp'], ['char', '|other']] } satisfies requestDataResponse
+        }
         return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' } satisfies requestDataResponse
     }
     mocks.modelRequestCount += 1

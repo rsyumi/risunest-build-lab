@@ -276,9 +276,10 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text of any length is counted, also a whitespace run its encoder takes only in pieces.
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
         ("x".repeat(1_048_577), PreparationError::ContextLimit),
-        (format!("a{}x", " ".repeat(900_001)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
+        (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
         let case = json!({"messages":[{"role":"user","data":data,"chatId":"bounded"}]});
         let (_directory, mut store, intent) = stored(&database(&case));
@@ -3566,41 +3567,39 @@ fn graphmem_is_admitted_with_every_embedding_model() {
     }));
     let (_directory, mut store, intent) = stored(&card);
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    for page in [false, true] {
-        let mut host = lore_host();
-        host.page_calls = page;
-        snapshot.host = Some(host);
-        for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
-            Some("synthetic-unknown")] {
-            snapshot.root["hypaModel"] = json!(model);
-            assert_eq!(admitted(&snapshot), Ok(()), "{model:?} page={page}");
-        }
+    let mut host = lore_host();
+    host.page_calls = true;
+    snapshot.host = Some(host);
+    for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
+        Some("synthetic-unknown")] {
+        snapshot.root["hypaModel"] = json!(model);
+        assert_eq!(admitted(&snapshot), Ok(()), "{model:?}");
     }
 }
 
 #[test]
-fn tool_entries_without_a_client_refuse_under_their_name_before_reservation() {
-    use crate::native_generation::{cbs::PluginCapture, prepare::{admit_ollama, prepare_ollama_owned}, service::{self, GenerationError}};
+fn a_send_with_every_form_of_tool_entry_reserves() {
+    use crate::native_generation::{cbs::PluginCapture, prepare::admit_ollama, service};
     let report = |id: &str| Some(PluginCapture { settled: true, mcp_ids: vec![id.into()], ..Default::default() });
-    for (url, plugins, refusal) in [
-        (json!("https://mcp.example.invalid/mcp"), None, None),
-        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None, None),
-        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None, cfg!(mobile).then_some("tools.stdio")),
-        (json!("stdio:not json"), None, cfg!(mobile).then_some("tools.stdio")),
-        (json!("plugin:synthetic"), report("plugin:synthetic"), None),
-        (json!("plugin:synthetic"), None, None),
-        (json!("internal:fs"), None, None),
-        (json!("internal:risuai"), None, None),
-        (json!("internal:aiaccess"), None, None),
-        (json!("internal:googlesearch"), None, None),
-        (json!("internal:graphmem"), None, None),
-        (json!("internal:dice"), None, None),
-        (json!("internal:synthetic"), None, Some("tools.internal")),
-        // Entries `initializeMCPs` skips without an effect.
-        (json!("plugin:synthetic"), report("plugin:other"), None),
-        (json!("synthetic"), None, None),
-        (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None, None),
-        (json!(""), None, None),
+    for (url, plugins) in [
+        (json!("https://mcp.example.invalid/mcp"), None),
+        (json!("stdio:{\"url\":\"http://127.0.0.1:9/mcp\"}"), None),
+        (json!("stdio:{\"command\":\"node\",\"args\":[\"server.js\"]}"), None),
+        (json!("plugin:synthetic"), report("plugin:synthetic")),
+        (json!("plugin:synthetic"), None),
+        (json!("internal:fs"), None),
+        (json!("internal:risuai"), None),
+        (json!("internal:aiaccess"), None),
+        (json!("internal:googlesearch"), None),
+        (json!("internal:graphmem"), None),
+        (json!("internal:dice"), None),
+        // Entries `connectMCPs` skips or leaves out.
+        (json!("internal:synthetic"), None),
+        (json!("stdio:not json"), None),
+        (json!("plugin:synthetic"), report("plugin:other")),
+        (json!("synthetic"), None),
+        (json!("stdio:{\"url\":\"ws://mcp.example.invalid\"}"), None),
+        (json!(""), None),
     ] {
         let (_directory, mut store, mut intent) = stored(&lore_database(&json!({
             "root":{"modules":[{"id":"tool","mcp":{"url":url}}],"enabledModules":["tool"]},"preset":{"moduleIntergration":""}
@@ -3609,17 +3608,8 @@ fn tool_entries_without_a_client_refuse_under_their_name_before_reservation() {
         host.plugins = plugins;
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        if let Some(name) = refusal {
-            let refused = PreparationError::Unsupported(name.into());
-            assert_eq!(admitted(&snapshot), Err(refused.clone()), "{url}");
-            assert_eq!(prepare_ollama_owned(&snapshot).result.map(|_| ()), Err(refused.clone()), "{url}");
-            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refused),
-                "{url}");
-            assert!(service::active_generations(&store).unwrap().is_empty(), "{url}");
-        } else {
-            assert!(admit_ollama(&snapshot).is_ok(), "{url}");
-            assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{url}");
-        }
+        assert!(admit_ollama(&snapshot).is_ok(), "{url}");
+        assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{url}");
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{url}");
     }
 }

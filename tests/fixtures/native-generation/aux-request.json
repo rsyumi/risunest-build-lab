@@ -1095,7 +1095,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "{\"answer\":\"First summary.\"}"
+                "text": "{\"note\":\"First summary.\"}"
               }
             ],
             "stop_reason": "end_turn"
@@ -4100,8 +4100,8 @@
         }
       ],
       "result": {
-        "type": "multiline",
-        "result": []
+        "type": "fail",
+        "result": "Error: error in request:{\"choices\":[]}"
       }
     },
     {
