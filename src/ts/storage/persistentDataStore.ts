@@ -705,8 +705,6 @@ export interface NativeReceiveStore {
     readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>
     acknowledgeDelivery(request: NativeReceiveDelivery): Promise<NativeReceiveState>
     finish(header: LwwReceiveHeader, capability: NativeReceiveCapability): Promise<void>
-    /** Moves an operation that cannot go on toward its end, which admits ordinary commits again. */
-    release(request: Omit<NativeReceiveAdvance, 'generating'>): Promise<NativeReceiveAdvanceResult>
     retire(request: NativeReceiveRetire): Promise<{ status: 'pending' | 'retired' }>
     cleanup(capability: NativeReceiveCapability): Promise<boolean>
 }
