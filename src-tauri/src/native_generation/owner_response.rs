@@ -254,30 +254,50 @@ impl Response {
 
     pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
 
-    pub(super) fn refresh_host(&self, current: &mut PreparationSnapshot) -> Result<(), Refusal> {
-        let previous = &self.snapshot;
-        // The journal clears host values once preparation is ready; the executing owner retains that capture.
-        current.host = previous.host.clone();
-        // Compare GUI identities separately from the captured send override; equivalent ID/index/default forms agree.
-        if previous.selected_preset_id != current.selected_preset_id {
-            return Err(Refusal::Failed(descriptor("unsupported-output", Some("preset-selection-changed"), Some("output"))));
+    /// The GUI selection this send used. A binding or an override keeps its own preset instead.
+    pub(super) fn followed_preset(&self) -> Option<String> {
+        let id = &self.snapshot.preset["id"];
+        self.snapshot.selected_preset_id.clone()
+            .filter(|selected| id == selected.as_str() && self.snapshot.history.conversation["promptPresetId"] != *id)
+    }
+
+    // The journal clears host values once preparation is ready; the executing owner retains that capture. The settings
+    // stay those of the response, as on the page: a change during the request applies to this reply.
+    pub(super) fn refresh_host(&self, current: &mut PreparationSnapshot) {
+        current.host = self.snapshot.host.clone();
+    }
+
+    /// Before another request the send keeps the modules and the preset it was admitted with.
+    pub(super) fn keep_issued_modules(&self, current: &mut PreparationSnapshot) {
+        fn keep(current: &mut serde_json::Value, issued: &serde_json::Value, fields: &[&str]) {
+            for field in fields {
+                if current.get(field) == issued.get(field) { continue; }
+                match issued.get(field) {
+                    Some(value) => current[*field] = value.clone(),
+                    None => if let Some(current) = current.as_object_mut() { current.remove(*field); }
+                }
+            }
         }
-        // A changed module selection/configuration cannot reuse the captured contribution proof, and response
-        // processing must not rerun prompt stages to obtain one.
-        let module_fields = ["modules", "enabledModules", "moduleIntergration"];
-        let changed_modules = module_fields.iter().any(|field| previous.root[*field] != current.root[*field])
-            || previous.preset["moduleIntergration"] != current.preset["moduleIntergration"]
-            || previous.history.character["modules"] != current.history.character["modules"]
-            || previous.history.conversation["modules"] != current.history.conversation["modules"];
+        let issued = &self.snapshot;
+        if current.preset["id"] != issued.preset["id"] { current.preset = issued.preset.clone(); }
+        keep(&mut current.preset, &issued.preset, &["moduleIntergration"]);
+        keep(&mut current.root, &issued.root, &["modules", "enabledModules", "moduleIntergration"]);
+        keep(&mut current.history.character, &issued.history.character, &["modules"]);
+        keep(&mut current.history.conversation, &issued.history.conversation, &["modules"]);
         let embedded = |snapshot: &PreparationSnapshot| {
             let (selected, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
             [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")).cloned())
         };
-        if changed_modules || embedded(previous) != embedded(current) {
-            return Err(Refusal::Failed(descriptor("unsupported-output", Some("modules-changed"), Some("output"))));
+        if embedded(issued) != embedded(current) {
+            keep(&mut current.root, &issued.root, &["personas", "selectedPersona"]);
+            keep(&mut current.history.conversation, &issued.history.conversation, &["bindedPersona"]);
         }
+    }
 
-        Ok(())
+    // A send that read only the messages after the summary cannot run a script added since then that may read the rest.
+    pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
+        self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
+            && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
     }
 
     #[cfg(test)]
@@ -307,6 +327,7 @@ impl Response {
     }
 
     fn admit_output(&self, snapshot: &PreparationSnapshot, port: Option<&HostPort>) -> Result<Evaluation, StageError> {
+        if self.history_withheld(snapshot) { return Err(StageError::Unsupported("memory".into())); }
         let (evaluation, trigger_page) = prepare::admit_response(snapshot, &self.snapshot)?;
         let (page, embedding, cache) = self.output_hosts(port);
         prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding, cache)?;
@@ -317,22 +338,22 @@ impl Response {
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
         mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
-        self.refresh_host(&mut snapshot)?;
+        self.refresh_host(&mut snapshot);
         let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
         let Value::Text(reply) = value else {
             // processOutput trims first, so non-text fails there after TS saves its coerced, trimmed text.
             return fallback(descriptor("type", Some("trim"), Some("output")));
         };
+        // Settings changed since the request may ask for something this send cannot do. The reply is stored as received.
         let evaluation = match self.admit_output(&snapshot, port) {
             Ok(evaluation) => evaluation,
-            Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
-            Err(error) => return Err(stage_error(error)),
+            Err(error) => return fallback(failed(error)?),
         };
         let reply = Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?);
         let mut first = FirstChoice { save: &mut save_first, stored: false, inlays };
         match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes,
             Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut first, Some(value)) {
-            Err(Refusal::Failed(failure)) if failure.category == "limit" && !first.stored => fallback(failure),
+            Err(Refusal::Failed(failure)) if !first.stored => fallback(failure),
             result => result,
         }
     }
@@ -343,7 +364,7 @@ impl Response {
         budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
         mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
-        self.refresh_host(&mut snapshot)?;
+        self.refresh_host(&mut snapshot);
         let mut outputs = Vec::new();
         for line in value.array().ok_or_else(|| Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output"))))? {
             let Value::Text(text) = line else { return Err(Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output")))) };
@@ -358,21 +379,20 @@ impl Response {
         };
         let evaluation = match self.admit_output(&snapshot, port) {
             Ok(evaluation) => evaluation,
-            Err(StageError::Unsupported(name)) => return fallback(descriptor("unsupported-output", Some(&name), Some("output"))),
-            Err(error) => return Err(stage_error(error)),
+            Err(error) => return fallback(failed(error)?),
         };
         let mut checkpoint = FirstChoice { save: &mut save_first, stored: false, inlays };
         match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes,
             Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut checkpoint, first.as_ref()) {
-            // A later limit must not replace a processed, durable choice with its raw input.
-            Err(Refusal::Failed(failure)) if failure.category == "limit" && !checkpoint.stored => fallback(failure),
+            // A later failure must not replace a processed, durable choice with its raw input.
+            Err(Refusal::Failed(failure)) if !checkpoint.stored => fallback(failure),
             result => result,
         }
     }
 
     pub(super) fn apply_after_request_fallback(&self, mut snapshot: PreparationSnapshot, text: Text,
         budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
-        self.refresh_host(&mut snapshot)?;
+        self.refresh_host(&mut snapshot);
         let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
         raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
     }
@@ -458,14 +478,17 @@ impl Response {
     }
 
     pub(super) fn preview(self: &Arc<Self>, mut snapshot: PreparationSnapshot, message_time: u64, limits: Limits,
-        cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Option<StreamPreview>, Refusal> {
-        self.refresh_host(&mut snapshot)?;
+        cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Previewed, Refusal> {
+        self.refresh_host(&mut snapshot);
         let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
         let (page, embedding, cache) = self.output_hosts(port.as_deref());
-        let evaluation = match prepare::admit_stream_preview(&snapshot, &self.snapshot, lua_edit_output, page, embedding, cache) {
+        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Unsupported("memory".into())) }
+            else { prepare::admit_stream_preview(&snapshot, &self.snapshot, lua_edit_output, page, embedding, cache) };
+        let evaluation = match admitted {
             Ok(evaluation) => evaluation,
-            // An edit listener needs the missing counter. Keep reading and recheck before processing the reply.
-            Err(StageError::Unsupported(name)) if unavailable_tokenizer(&name) => return Ok(None),
+            // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
+            Err(StageError::Unsupported(_)) => return Ok(Previewed::Withheld(snapshot.mode.is_continue()
+                .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
             Err(error) => return Err(stage_error(error)),
         };
         let runtime = super::rng::RunEntropy::new(&self.draws());
@@ -503,7 +526,8 @@ impl Response {
                 .map_err(stage_error)?;
             Some(Box::new(PreviewListener { lua, seed }))
         } else { None };
-        Ok(Some(StreamPreview { text, scripts, budget, index, prefix, repeat_back, plugins, listener, message: None, remove_incomplete_response }))
+        Ok(Previewed::Ready(StreamPreview { text, scripts, budget, index, prefix, repeat_back, plugins, listener, message: None,
+            remove_incomplete_response }))
     }
 
     /// `shown` receives what the route shows for a failed plugin call of the run.
@@ -513,7 +537,7 @@ impl Response {
         replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
         latest: &LiveOutput, terminal_repeat: bool) -> Result<StorageText, Refusal> {
-        self.refresh_host(&mut snapshot)?;
+        self.refresh_host(&mut snapshot);
         let reply = match value {
             Value::Text(reply) => Reply::Streamed {
                 cumulative: reply.copy(budget).map_err(|error| compat(error, "output"))?,
@@ -529,9 +553,8 @@ impl Response {
         let evaluation = match self.admit_output(&snapshot, port) {
             Ok(evaluation) => evaluation,
             // A repeated EOF already has a processed preview for the owner to close. Save any newer paid text.
-            Err(StageError::Unsupported(name)) if !terminal_repeat && matches!(value, Value::Text(_)) && unavailable_tokenizer(&name) => {
-                return raw_fallback(&snapshot, value, descriptor("unsupported-output", Some(&name), Some("output")), budget, cancel, max_bytes);
-            }
+            Err(error) if !terminal_repeat && matches!(value, Value::Text(_)) =>
+                return raw_fallback(&snapshot, value, failed(error)?, budget, cancel, max_bytes),
             Err(error) => return Err(stage_error(error)),
         };
         let previous = previous.or_else(|| snapshot.history.messages.last().filter(|_| snapshot.mode.is_continue())
@@ -701,7 +724,9 @@ impl Response {
                     if !trigger_checkpointed && inline_choice.is_none() {
                         pass.latest.finish_emotions(emotion_names(pending), pass.terminal_repeat);
                     }
-                    if !pass.latest.publish_pass(text, Vec::new(), &inlays.borrow()) { return Err(Refusal::Cancelled); }
+                    let shown = stage.inline_shown(budget).map_err(stage_error)?;
+                    let shown = bounded_text(&shown, budget, max_bytes, "output")?;
+                    if !pass.latest.publish_image_wait(text, shown, &inlays.borrow()) { return Err(Refusal::Cancelled); }
                 } else {
                     if commit_listener.is_some() { writes.primary = Some(Arc::new(text)); }
                     listener_committed = true;
@@ -1285,8 +1310,25 @@ impl StreamPreview {
     }
 }
 
-fn unavailable_tokenizer(name: &str) -> bool {
-    matches!(name, "tokenizer" | "tokenizerModel")
+fn failed(error: StageError) -> Result<FailureDescriptor, Refusal> {
+    match stage_error(error) {
+        Refusal::Failed(failure) => Ok(failure),
+        cancelled => Err(cancelled),
+    }
+}
+
+pub(super) enum Previewed {
+    Ready(StreamPreview),
+    /// The text a continued row starts with.
+    Withheld(Option<Text>),
+}
+
+pub(super) fn withheld_text(prefix: Option<Text>, value: &Value, limits: Limits, cancel: &Cancellation, max_bytes: usize) -> Result<String, Refusal> {
+    let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
+    let Value::Text(received) = value else { return Err(missing_output()) };
+    let Some(mut text) = prefix else { return bounded_text(received, &budget, max_bytes, "output"); };
+    text.append(received).map_err(|error| compat(error, "output"))?;
+    bounded_text(&text, &budget, max_bytes, "output")
 }
 
 fn continue_base(snapshot: &PreparationSnapshot, budget: &Budget, stage: &str) -> Result<Text, Refusal> {

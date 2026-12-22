@@ -4482,7 +4482,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4495,15 +4495,18 @@ describe('ordinary native Send', () => {
         { name: 'an invalid reservation', reservation: 'invalid:effect' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
+        { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
-            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
+            : message ? language.risuNest.nativeGeneration[message]
             : language.risuNest.nativeGeneration.unsupported
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
+        if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
         const provider = h.stubProvider()
 
         const alerts = h.current.stores.alertStore
@@ -4518,12 +4521,12 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure ? 1 : 0)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        if (!reservation) expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {

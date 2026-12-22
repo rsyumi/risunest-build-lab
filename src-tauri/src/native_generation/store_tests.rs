@@ -851,8 +851,11 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         preset["regex"] = json!([{"type":"editoutput","in":"x","out":"y"}]);
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), replace_presets: Some(vec![preset]),
             ..Default::default() }).unwrap();
-        assert!(store.generation_owned_response_snapshot(&owner).unwrap().is_none());
-        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
+        // The owner stores the reply unprocessed: the new rule may need the rows this send skipped.
+        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        assert_eq!(response.history.offset(), start);
+        assert!(!service::hypa_v3_boundary_response_allowed(&response).unwrap());
+        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Running);
     }
 }
 
@@ -3042,6 +3045,12 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         assert_eq!(journal_body(&store), prior_journal);
         intent.mode = SendMode::Continue { used_continue_tokens };
 
+        // A reservation that never reached the page leaves the parent as it was.
+        let (lost, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
+        store.generation_withdraw_reservation(&lost, Some(&parent)).unwrap();
+        assert_error(store.generation_status(&lost), "expired-ticket");
+        assert!(store.generation_reroll_pending(&parent).unwrap());
+
         let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
         store.generation_bind_reroll(&ticket, "page").unwrap();
         assert!(!store.generation_reroll_pending(&parent).unwrap());
@@ -3917,7 +3926,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     for marker in ["inlayeddata", "inlayed", "inlay"] {
         let output = checkpoint(1, &format!("{{{{{marker}::{second}}}}}"));
         let result = store.generation_output_commit_with_inlays(&owner, &output, &PreparedVariablePlan::default(), &info,
-            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()]);
+            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[first.clone(), second.clone()], false);
         assert!(matches!(result, Err(ref error) if *error == invalid("missing-inlay")),
             "a deleted generated image cannot leave a {marker} marker in the reply: {result:?}");
     }
@@ -3931,7 +3940,7 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     let plan = PreparedVariablePlan::default();
     let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants };
     let keys = [first.clone(), second];
-    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys).unwrap();
+    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys, false).unwrap();
     let receipt = execution(&store, &owner.ticket).output_receipt.unwrap();
     store.delete_asset_alias("inlay", &first, store.revision().unwrap()).unwrap();
     assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "Edited")), &[], &keys), "missing-inlay");
