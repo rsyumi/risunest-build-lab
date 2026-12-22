@@ -23,8 +23,6 @@ import type { ProcessScriptCaptureContext } from 'src/ts/process/scripts'
 import { captureResidentCbsHistory } from 'src/ts/prepareCbsHistory'
 import { planChatParserHistory } from 'src/ts/chatParserHistory'
 import { createChatParserHistoryProjection } from 'src/ts/chatParserHistoryProjection'
-import { startNativeLiveReply } from 'src/ts/process/nativeLiveReply.svelte'
-import type { NativeGenerationStreamUpdate } from 'src/ts/storage/nativeGeneration'
 
 const imageMocks = vi.hoisted(() => ({
     mode: 'normal',
@@ -402,65 +400,6 @@ describe('Chats imperative mount lifecycle', () => {
             document.body.replaceChildren()
             vi.unstubAllGlobals()
             vi.restoreAllMocks()
-        }
-    })
-
-    test.each(['array', 'viewport'] as const)('replaces the transient reply with its durable row in the %s list', async (kind) => {
-        const stored = [makeMessage(0), makeMessage(1)]
-        const owner = makeCharacter(stored)
-        const { session, source } = makeViewportSource(owner)
-        const reply = makeMessage(stored.length, { data: 'synthetic streamed tail' })
-        const prefix = 'synthetic streamed'
-        let sendNext!: (update: NativeGenerationStreamUpdate) => void
-        const next = new Promise<NativeGenerationStreamUpdate>((resolve) => { sendNext = resolve })
-        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
-        const release = startNativeLiveReply({
-            ticket: { epoch: '1', sequence: '1' },
-            characterId: owner.chaId,
-            conversationId: owner.chats[0].id!,
-            messageId: reply.chatId!,
-            deferDisplay: false,
-            time: 42,
-        }, 'off', async (_ticket, have) => have === '1'
-            ? next
-            : { sequence: '1', keep: 0, append: prefix, closed: false })
-        try {
-            mounted = mount(ChatsHarness, {
-                target,
-                props: {
-                    initialCharacter: owner,
-                    initialMessages: kind === 'array' ? stored : undefined,
-                    initialViewportSource: kind === 'viewport' ? source : undefined,
-                },
-            })
-            const liveSelector = `[data-native-live-reply="${reply.chatId}"]`
-            await vi.waitFor(() => {
-                const live = target.querySelector<HTMLElement>(liveSelector)
-                expect(live?.dataset.chatIndex).toBe('2')
-                expect(live?.querySelector('[data-chat-probe]')?.getAttribute('data-message')).toBe(prefix)
-            })
-            const liveElement = target.querySelector(liveSelector)
-            sendNext({ sequence: '2', keep: prefix.length, append: ' tail', closed: true })
-            await vi.waitFor(() => expect(liveElement?.querySelector('[data-chat-probe]')?.getAttribute('data-message')).toBe(reply.data))
-            expect(target.querySelector(liveSelector)).toBe(liveElement)
-            expect(conversationStartProbe(target)?.dataset.index).toBe('-1')
-            expect(stored).toHaveLength(2)
-            expect(owner.chats[0].isStreaming).toBe(false)
-            expect(source.snapshot().rowAt(2)).toBeUndefined()
-
-            if (kind === 'viewport') session.append(reply)
-            else (mounted as HarnessInstance).setMessages([...stored, reply])
-            await vi.waitFor(() => {
-                expect(target.querySelector(liveSelector)).toBeNull()
-                expect(probeElements(target).filter((row) => row.dataset.message === reply.data)).toHaveLength(1)
-            })
-        } finally {
-            if (mounted) {
-                await unmount(mounted)
-                mounted = undefined
-            }
-            release()
-            source.dispose()
         }
     })
 
@@ -2106,6 +2045,30 @@ describe('Chats imperative mount lifecycle', () => {
         expect(target.querySelector('[data-chat-initial-loading]')).toBeNull()
         expect(chatMountProbe.mounts.filter((entry) => entry.index === 0)).toHaveLength(1)
         expect(chatMountProbe.unmounts).toEqual([])
+    })
+
+    test('prepares a row again when it turns out to have read a row edited meanwhile', async () => {
+        const messages = [makeMessage(0), makeMessage(1)]
+        const source = makePersistentViewportSource(messages)
+        const currentCharacter = makeMetadataOnlyCharacter()
+        const { resolve: prepare } = residentRowParserResolver(messages, source, currentCharacter)
+        let overtaken = false
+        const resolve = vi.fn(async (input: Parameters<LiveChatParserProjectionResolver['resolve']>[0]) => {
+            const projection = await prepare(input)
+            if (overtaken || input.row.absoluteIndex !== 1) return projection
+            overtaken = true
+            source.applyOptimisticRange(0, 1, [{ ...messages[0], data: 'edited row' }])
+            await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toEqual(['edited row']))
+            await domSettled()
+            input.dependencies!.all = true
+            return projection
+        })
+        mounted = mount(ChatsHarness, { target, props: { initialCharacter: currentCharacter,
+            initialViewportSource: source, parserProjectionResolver: { resolve } } })
+        await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message).sort())
+            .toEqual(['edited row', 'message-1']))
+        expect(target.querySelector('[data-chat-load-error]')).toBeNull()
+        expect(resolve.mock.calls.filter(([input]) => input.row.absoluteIndex === 1)).toHaveLength(2)
     })
 
     test.each(['history edit', 'revision advance'])('prepares a row again when a later pass follows a %s after its projection', async (change) => {

@@ -53,15 +53,12 @@
     } from 'src/ts/selectedConversationLiveParserProjection'
     import type { SelectedConversationOperations } from 'src/ts/selectedConversationOperations'
     import { yieldToMainThread } from 'src/ts/ui/yieldToUi'
-    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax'
     import { nextDisplayListenerOrder } from 'src/ts/process/luaDisplayTimeouts'
-    import { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } from 'src/ts/process/nativeLiveReply.svelte'
     import LoadingIndicator from 'src/lib/UI/GUI/LoadingIndicator.svelte'
     import { language } from 'src/lang'
     import {
         discardEditorDraft,
         discardEditorDraftsExcept,
-        editorDraftMatches,
         keepEditorDraft,
         pendingEditorDrafts,
         takeEditorDraft,
@@ -71,7 +68,6 @@
     import isEqual from 'lodash/isEqual'
     import { chatViewEvents } from 'src/ts/plugins/chatViewHost.svelte'
     import { reconcileChatViewportChildren } from 'src/ts/chatViewportDom'
-    import { ChatParserHistoryProjectionStaleError } from 'src/ts/chatParserHistoryProjection'
     import { hasSkippedAutoContent } from 'src/ts/chatContentVisibility'
 
     let {
@@ -277,7 +273,6 @@
     let pendingSourceHandoffAnchor: ChatViewportAnchor | null = null
     let pendingMissingRowsAnchor: ChatViewportAnchor | null = null
     let renderedConversationIdentity: string | null = null
-    let renderedSourceToken: string | undefined
     const renderedMessageIds = new Map<string, string | undefined>()
     let renderedStartOffset = 0
     let renderedOwnerId: string | null = null
@@ -331,140 +326,6 @@
         triggerscript: simpleChar.triggerscript,
     } : null)
     let parserCharacterStamp = $derived(createChatParserDependencyStamp(parserCharacter))
-    const currentChatId = $derived(currentCharacter?.chats?.[currentCharacter.chatPage]?.id)
-    const liveReply = $derived(getNativeLiveReply(currentCharacter?.chaId, currentChatId))
-    const liveReplyId = $derived(liveReply && liveReply.sequence !== '0' ? liveReply.messageId : undefined)
-    const liveSourceSnapshot = $derived.by(() => {
-        if (!liveReplyId) return null
-        void sourceUpdateRevision
-        return viewportSource?.snapshot() ?? null
-    })
-    // A viewport cache fill publishes another snapshot without changing the live row's parser inputs.
-    const liveSourceVersion = $derived(liveSourceSnapshot?.version)
-    const liveHistoryVersion = $derived(liveSourceSnapshot?.historyVersion)
-    const liveStoreRevision = $derived(liveSourceSnapshot?.storeRevision)
-    const liveStoredCount = $derived(liveSourceSnapshot?.totalMessages ?? messages?.length ?? 0)
-    const continuedId = $derived(liveReply?.continuedMessageId)
-    const liveReplyIndex = $derived(continuedId === undefined ? liveStoredCount : liveStoredCount - 1)
-    const visibleLiveReplyId = $derived.by(() => {
-        if (!liveReplyId || continuedId !== undefined) return undefined
-        const stored = liveSourceSnapshot
-            ? liveSourceSnapshot.rowAt(liveReplyIndex - 1)?.message.chatId === liveReplyId ||
-                viewportSource?.captureResidentRows?.().some(({ message }) => message.chatId === liveReplyId)
-            : messages?.some((message) => message.chatId === liveReplyId)
-        return stored ? undefined : liveReplyId
-    })
-    const continuedTail = $derived.by(() => {
-        if (!liveReplyId || continuedId !== liveReplyId || liveReplyIndex < 0) return undefined
-        return liveSourceSnapshot ? liveSourceSnapshot.rowAt(liveReplyIndex)?.message : messages?.[liveReplyIndex]
-    })
-    const continuedTailId = $derived(continuedTail?.chatId)
-    const liveMessage = $derived.by((): Message | undefined => {
-        if (!liveReplyId || !liveReply) return undefined
-        if (continuedId !== undefined) {
-            if (continuedTailId !== continuedId) return undefined
-            // An overlapping cache fill can replace the same stored row with a fresh object.
-            void liveSourceVersion
-            void liveHistoryVersion
-            void liveStoreRevision
-            void liveReplyIndex
-            const tail = viewportSource ? untrack(() => continuedTail) : continuedTail
-            return tail ? { ...tail, data: liveReply.text } : undefined
-        }
-        return visibleLiveReplyId ? {
-            role: 'char',
-            data: liveReply.text,
-            chatId: liveReply.messageId,
-            saying: liveReply.characterId,
-            time: liveReply.time,
-        } : undefined
-    })
-    const livePerformanceMode = $derived(liveReply?.mode ?? 'off')
-    const liveDeferDisplay = $derived(liveReply?.deferDisplay ?? false)
-    let liveReplyElement: HTMLDivElement | undefined = $state()
-    let liveParserRetry = $state(0)
-    let liveDisplay = $state.raw<{
-        message: Message
-        index: number
-        ticket: NonNullable<typeof liveReply>['ticket']
-        projection?: BoundedLiveChatParserProjection
-        signal?: AbortSignal
-        settled: () => void
-    }>()
-    const replacementId = $derived(continuedId !== undefined && liveMessage && liveDisplay?.ticket === liveReply?.ticket
-        && liveDisplay?.message.chatId === continuedId && liveDisplay.index === liveReplyIndex ? continuedId : undefined)
-
-    $effect(() => watchNativeLiveReplyTarget(currentCharacter?.chaId, currentChatId))
-
-    $effect(() => {
-        const reply = liveReply
-        const message = liveMessage
-        if (!reply || reply.sequence === '0') {
-            liveDisplay = undefined
-            return
-        }
-        const settled = () => acknowledgeNativeLiveReply(reply.characterId, reply.conversationId, reply.ticket, reply.sequence)
-        if (!message) {
-            liveDisplay = undefined
-            settled()
-            return
-        }
-        const index = liveReplyIndex
-        const ticket = reply.ticket
-        void $ReloadGUIPointer
-        void viewportSource
-        void viewportNavigationGeneration
-        void liveSourceVersion
-        void liveHistoryVersion
-        void liveStoreRevision
-        void liveParserRetry
-        const resolver = parserProjectionResolver
-        if (liveDeferDisplay || !resolver?.resolveTransientTail) {
-            liveDisplay = { message, index, ticket, settled }
-            return
-        }
-        const controller = new AbortController()
-        const replaceTail = continuedId !== undefined
-        void resolver.resolveTransientTail({
-            message,
-            storedTotalMessages: liveStoredCount,
-            replaceTail,
-            signal: controller.signal,
-            onStale: () => { if (!controller.signal.aborted) liveParserRetry += 1 },
-        }).then(async (tail) => {
-            const { signal } = controller
-            if (signal.aborted) return
-            const source = tail.messages[tail.projectedChatID]
-            if (tail.characterId !== reply.characterId || tail.conversationId !== reply.conversationId ||
-                tail.chatID !== index || tail.totalMessages !== index + 1 || !tail.context.transientReply ||
-                !source || source.role !== message.role || source.chatId !== reply.messageId || source.data !== reply.text) {
-                throw new ChatParserHistoryProjectionStaleError()
-            }
-            const projection = {
-                ...tail,
-                liveDelivery: { ticket, sequence: reply.sequence, ...(replaceTail && { replaceTail: true as const }) },
-            }
-            // Resolve once, before the body selects a translation key. History keeps the delivered source.
-            let prepared: string | undefined = message.data
-            if (hasCbsSyntax(message.data)) {
-                const { prepareNativeLiveDisplay } = await import('src/ts/parser/parser.svelte')
-                if (signal.aborted) return
-                prepared = (await prepareNativeLiveDisplay(projection, signal))?.text
-            }
-            if (!signal.aborted) liveDisplay = {
-                message, index, ticket, projection: { ...projection, parsedSource: prepared }, signal,
-                settled: () => { if (!signal.aborted) settled() },
-            }
-        }).catch((error) => {
-            if (controller.signal.aborted) return
-            if (!(error instanceof ChatParserHistoryProjectionStaleError) &&
-                !(error instanceof DOMException && error.name === 'AbortError')) {
-                console.warn('Unable to prepare native live reply display', error)
-            }
-            settled()
-        })
-        return () => controller.abort()
-    })
 
     $effect(() => {
         const characterImageSource = currentCharacter.image
@@ -593,7 +454,6 @@
 
     function resetViewport(scope: string, resetScroll: boolean): void {
         if (resetScroll) retainScreenAnchor()
-        renderedSourceToken = undefined
         renderedMessageIds.clear()
         if (activeScope !== null) {
             navigationGeneration += 1
@@ -680,11 +540,6 @@
             const indexHintText = mountedElements.get(key)?.dataset.chatViewportIndex
             const indexHint = indexHintText === undefined ? undefined : Number(indexHintText)
             for (const reason of reasons) pins.push({ key, reason, indexHint })
-            if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken &&
-                reasons.has('editor') && hasActiveEditor(key) && sourceSnapshot.indexOfKey(key as ConversationViewportKey) < 0) {
-                const nextKey = sourceSnapshot.keyAt(Number(mountedElements.get(key)?.dataset.chatIndex))
-                if (nextKey !== undefined && nextKey !== key) pins.push({ key: nextKey, reason: 'editor', indexHint })
-            }
         }
         const totalMessages = currentMessageCount(sourceSnapshot)
         const pair = sourceSnapshot ? latestPairIndices : []
@@ -706,7 +561,7 @@
         const streamingKey = totalMessages > 0
             ? currentMessageKey(totalMessages - 1, sourceSnapshot)
             : undefined
-        if ((currentChat?.isStreaming || continuedId !== undefined) && streamingKey !== undefined) {
+        if (currentChat?.isStreaming && streamingKey !== undefined) {
             pins.push({
                 key: streamingKey,
                 reason: 'streaming',
@@ -797,7 +652,7 @@
                 })
             }
         }
-        if ((currentChat?.isStreaming || continuedId !== undefined) && sourceSnapshot.totalMessages > 0) {
+        if (currentChat?.isStreaming && sourceSnapshot.totalMessages > 0) {
             const absoluteIndex = sourceSnapshot.totalMessages - 1
             desired.set(`streaming:${absoluteIndex}:${absoluteIndex + 1}`, {
                 startIndex: absoluteIndex,
@@ -1190,54 +1045,6 @@
         return result
     }
 
-    function liveChatProps(index: number, stored: Message) {
-        const display = () => liveDisplay?.message.chatId === stored.chatId && liveDisplay?.index === index
-            ? liveDisplay : undefined
-        const current = () => display()?.message ?? stored
-        const user = stored.role === 'user'
-        return {
-            get message() { return current().data },
-            get liveReplyMessage() { return current() },
-            get liveReplyDeferDisplay() { return liveDeferDisplay },
-            idx: index,
-            totalLength: index + 1,
-            isLastMemory: false,
-            get img() { return (user ? resolvedUserImage : resolvedCharacterImage) ?? '' },
-            get character() { return simpleChar },
-            get largePortrait() { return (user ? userIconPortrait : currentCharacter.largePortrait) ?? false },
-            role: stored.role,
-            get name() { return user ? currentUsername : currentCharacter.name },
-            isComment: stored.isComment ?? false,
-            disabled: stored.disabled ?? false,
-            messageGenerationInfo: stored.generationInfo,
-            get isOptimizedStreamingMessage() {
-                return livePerformanceMode !== 'off' || (DBState.db.streamingThoughtMode ?? 'recent') !== 'off' || liveDeferDisplay
-            },
-            get streamingOptimizationMode() { return livePerformanceMode },
-            get rawStreamingText() { return current().data },
-            get parserProjection() { return display()?.projection },
-            get parserAbortSignal() { return display()?.signal },
-            get onDisplaySettled() { return display()?.settled },
-        }
-    }
-
-    // Keep the viewport key and height tracking while the transient Chat owns this slot.
-    function mountContinuedReply(key: string, element: HTMLElement, index: number, stored: Message) {
-        const instance = mount(Chat, {
-            target: element,
-            context: windowLayerContext,
-            props: liveChatProps(index, stored),
-        })
-        mountInstances.set(key, instance)
-        renderedMessageIds.set(key, stored.chatId)
-        element.dataset.nativeLiveReply = stored.chatId
-        element.classList.add('is-latest-chat-row')
-        hasMountedUsableRow = true
-        initialRowsLoading = false
-        initialRowsLoadFailed = false
-        settleRowMountWaiters(key, true)
-    }
-
     function renderViewportRows(
         scope: string,
         result: ChatViewportResult,
@@ -1276,21 +1083,6 @@
             pendingMissingRowsAnchor = result.anchor
             return
         }
-        // Windowed adoption rotates every key. Keep the original edit intent only
-        // when the same message is still at the edited position on the same source.
-        if (sourceSnapshot && sourceSnapshot.sourceToken === renderedSourceToken) {
-            for (const [key, reasons] of pinReasons) {
-                if (!reasons.has('editor') || !hasActiveEditor(key) || sourceSnapshot.indexOfKey(key as ConversationViewportKey) >= 0) continue
-                const index = Number(mountedElements.get(key)?.dataset.chatIndex)
-                const nextKey = sourceSnapshot.keyAt(index)
-                const messageId = renderedMessageIds.get(key)
-                if (nextKey !== undefined && nextKey !== key && !mountedElements.has(nextKey) &&
-                    messageId && sourceSnapshot.rowAt(index)?.message.chatId === messageId) {
-                    remapMountedSourceRows(sourceSnapshot, key)
-                }
-            }
-        }
-        renderedSourceToken = sourceSnapshot?.sourceToken
         const activeStreamingIndex =
             (performanceMode !== 'off' ||
                 (DBState.db.streamingThoughtMode ?? 'recent') !== 'off' ||
@@ -1348,24 +1140,9 @@
                 }
                 continue
             }
-            let replacing = index === totalMessages - 1 && replacementId !== undefined && message.chatId === replacementId
-            if (replacing && (hasActiveEditor(key) || pendingConversationDrafts().some(draft => editorDraftMatches(draft, index, message)))) {
-                // Only the stored Chat can save the draft. Acknowledge each hidden frame until the editor closes.
-                liveDisplay?.settled()
-                replacing = false
-            }
-            const previous = mountedElements.get(key)
-            if (previous && previous.dataset.nativeLiveReply !== (replacing ? replacementId : undefined)) {
-                removeMountedRow(key)
-            }
             const element = ensureElement(key, row.index)
             element.dataset.chatIndex = String(index)
             currentRenderKeys.add(key)
-            if (replacing) {
-                if (!mountInstances.has(key)) mountContinuedReply(key, element, index, message)
-                orderedElements.push(element)
-                continue
-            }
             const messageLargePortrait = message.role === 'user'
                 ? (userIconPortrait ?? false)
                 : ((currentCharacter as character).largePortrait ?? false)
@@ -1703,7 +1480,7 @@
                 }
             }
 
-            const latest = visibleLiveReplyId === undefined && index === totalMessages - 1
+            const latest = index === totalMessages - 1
             element.classList.toggle('is-latest-chat-row', latest)
             element.classList.toggle('is-reroll-chat-row', index === rerollIndex)
             orderedElements.push(element)
@@ -2133,10 +1910,9 @@
             settleRowMountWaiters(key, false)
     }
 
-    function remapMountedSourceRows(nextSnapshot: ConversationViewportSnapshot, onlyKey?: string): void {
+    function remapMountedSourceRows(nextSnapshot: ConversationViewportSnapshot): void {
         const remapped: Array<{ previousKey: string; nextKey: string }> = []
         for (const [previousKey, element] of mountedElements) {
-            if (onlyKey !== undefined && previousKey !== onlyKey) continue
             const absoluteIndex = Number(element.dataset.chatIndex)
             if (!Number.isSafeInteger(absoluteIndex) || absoluteIndex < 0) continue
             const nextKey = nextSnapshot.keyAt(absoluteIndex)
@@ -2144,7 +1920,6 @@
             remapped.push({ previousKey, nextKey })
         }
         for (const key of [...rowParserProjections.keys()]) {
-            if (onlyKey !== undefined && key !== onlyKey) continue
             releaseRowParserProjection(key)
         }
         for (const { previousKey, nextKey } of remapped) {
@@ -2152,10 +1927,6 @@
             moveKeyedEntry(mountedElements, previousKey, nextKey)
             moveKeyedEntry(mountInstances, previousKey, nextKey)
             moveKeyedEntry(renderSignatures, previousKey, nextKey)
-            if (onlyKey !== undefined) {
-                moveKeyedEntry(renderedMessageIds, previousKey, nextKey)
-                if (blurredEditorPins.delete(previousKey)) blurredEditorPins.add(nextKey)
-            }
             moveKeyedEntry(pinReasons, previousKey, nextKey)
             moveKeyedEntry(playingMedia, previousKey, nextKey)
             moveKeyedEntry(measuredHeights, previousKey, nextKey)
@@ -2384,7 +2155,7 @@
             }
             const instance = mountInstances.get(key)
             const element = mountedElements.get(key)
-            if (!instance || !element || element.dataset.nativeLiveReply !== undefined || pendingRowMounts.has(key)) continue
+            if (!instance || !element || pendingRowMounts.has(key)) continue
             if (hasActiveEditor(key)) {
                 discardEditorDraft(currentCharacter.chaId, conversationId, draft)
                 continue
@@ -2624,6 +2395,8 @@
             if (projection.kind === 'complete') state.dependencies.all = true
             if (!isRowParserProjectionCurrent(key, state)) {
                 if (projection.kind === 'complete') projection.release()
+                finishRowPreparation(key, state)
+                queueReplacedRowParserProjection(key, state)
                 return
             }
             state.projection = projection
@@ -2648,6 +2421,11 @@
         })
     }
 
+    // The row changed under a preparation that the last reconcile still took for current.
+    function queueReplacedRowParserProjection(key: string, state: RowParserProjectionState): void {
+        if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
+    }
+
     function handleRowParserProjectionFailure(
         key: string,
         state: RowParserProjectionState,
@@ -2655,7 +2433,7 @@
         finishRowPreparation(key, state)
         releaseResolvedRowParserProjection(state)
         if (!isRowParserProjectionCurrent(key, state)) {
-            if (rowParserProjections.get(key) === state && !state.controller.signal.aborted) queueProjectionReconcile()
+            queueReplacedRowParserProjection(key, state)
             return
         }
         if (
@@ -3210,9 +2988,6 @@
     }
 
     function checkIfAtBottom(): boolean {
-        if (scrollContainer && liveReplyElement) {
-            return liveReplyElement.getBoundingClientRect().top <= scrollContainer.getBoundingClientRect().bottom + 100
-        }
         const sourceSnapshot = currentSourceSnapshot()
         const totalMessages = currentMessageCount(sourceSnapshot)
         if (!scrollContainer || totalMessages === 0) return true
@@ -3404,10 +3179,6 @@
     }
 
     export async function jumpToLatestMessage(): Promise<void> {
-        if (liveReplyElement) {
-            await jumpToBottom()
-            return
-        }
         hasNewUnreadMessage = false
         endRowReleaseHold()
         const totalMessages = currentMessageCount()
@@ -3508,34 +3279,16 @@
             rows.push({ index, top: rect.top, bottom: rect.bottom })
         }
         const startOffset = hasConversationStart() ? 1 : 0
-        const storedRowCount = currentMessageCount() + startOffset
-        const liveElement = liveReplyElement
-        if (liveElement) {
-            const rect = liveElement.getBoundingClientRect()
-            rows.push({ index: storedRowCount, top: rect.top, bottom: rect.bottom })
-        }
         const target = resolveChatViewportStep(
             rows,
             containerRect.top,
             containerRect.bottom - bottomInset,
-            storedRowCount + (liveElement ? 1 : 0),
+            currentMessageCount() + startOffset,
             direction,
         )
         if (target.kind === 'top') return jumpToTop()
         if (target.kind === 'bottom') return jumpToBottom()
         const options = { align: target.align, bottomInset }
-        if (liveElement && target.index === storedRowCount) {
-            initialLatestFollow = false
-            if (currentPendingJump()) {
-                navigationGeneration += 1
-                pendingJump = null
-                cancelStaleRowMountWaiters()
-            }
-            scrollRowIntoView(liveElement, options)
-            lastScrollTop = scrollContainer.scrollTop
-            viewportAnchor = captureDomAnchor()
-            return Promise.resolve(true)
-        }
         return target.index < startOffset
             ? jumpToConversationStartRow(options)
             : jumpTo(target.index - startOffset, options)
@@ -3547,18 +3300,16 @@
     $effect(() => {
         void $ReloadChatPointer
         if (!imagesReady && !hasRenderedChat) return
-        const liveId = visibleLiveReplyId
         const wasAtBottom = pendingSourceWasAtBottom ?? checkIfAtBottom()
         pendingSourceWasAtBottom = null
         reconcileViewport()
         const conversationIdentity = currentConversationHandoffIdentity()
         const isSameChat = conversationIdentity === previousConversationIdentity
-        const storedTotalMessages = currentMessageCount()
-        const totalMessages = storedTotalMessages + (liveId ? 1 : 0)
+        const totalMessages = currentMessageCount()
         if (isSameChat && totalMessages > previousLength) {
             const snapshot = currentSourceSnapshot()
-            const lastMessage = liveId ? { role: 'char' } : snapshot
-                ? snapshot.rowAt(storedTotalMessages - 1)?.message
+            const lastMessage = snapshot
+                ? snapshot.rowAt(totalMessages - 1)?.message
                 : messages?.at(-1)
             if (snapshot && !lastMessage) {
                 pendingSourceWasAtBottom = wasAtBottom
@@ -3704,19 +3455,6 @@
             {language.hypaV3Modal.retry}
         </button>
     </div>
-{/if}
-{#if visibleLiveReplyId && liveDisplay?.message.chatId === visibleLiveReplyId}
-    {#key visibleLiveReplyId}
-        <div
-            class="chat-message-container is-latest-chat-row"
-            data-native-live-reply={visibleLiveReplyId}
-            data-chat-index={liveDisplay.index}
-            style:overflow-anchor="none"
-            bind:this={liveReplyElement}
-        >
-            <Chat {...liveChatProps(liveDisplay.index, liveDisplay.message)} />
-        </div>
-    {/key}
 {/if}
 <div
     class="flex flex-col-reverse"
