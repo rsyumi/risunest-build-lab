@@ -1,0 +1,1392 @@
+use super::{cbs::Draws, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, preparation_effects::{self, PreparedVariablePlan}, prepare};
+use risunest_ir::{chat::MessageRole, clock::Fixed, Budget, Error as CompatError, Limits, Text, Value};
+use risunest_ir::stage::{ConversationRead, Effect, HostReply, HostRequest, LuaMode, MessageEdit, PageCall, ScriptMode, StageError, Step, TextProcessor, TriggerMode};
+use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, ResponseEffect, ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage, ResponseStages};
+use crate::persistent_store::generation::FailureDescriptor;
+use crate::native_script::lua_thread::RequestListenerNoticeSink;
+use crate::native_tokenizer::GenerationCountError;
+use risunest_tokenizer::id::TokenizerId;
+use super::{inputs::SendMode, live_output::LiveOutput, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
+use super::host_port::{HostAnswer, HostCall, HostPort, ScriptProgress, ScriptVariables, StreamRow};
+use super::scripts::dynamic_assets::{self, AssetMatches, DynamicAssets};
+use risunest_ir::stage::PluginHookKind;
+use risunest_ir::stage::ScriptRunner;
+use risunest_regex::runner::OutputLimits;
+use std::cell::RefCell;
+use std::sync::{Arc, OnceLock};
+
+mod stream_lua;
+pub(super) use stream_lua::Replay as StreamReplay;
+
+// Receives the text TS speaks for a reply with Auto Speech on, and whether the reply was streamed.
+pub(super) type SpeechSink = Arc<dyn Fn(String, bool) + Send + Sync>;
+
+type CommitListener<'a> = dyn FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal> + 'a;
+
+struct StreamPass<'a> {
+    previous: &'a str,
+    replay: Option<StreamReplay>,
+    latest: &'a LiveOutput,
+    terminal_repeat: bool,
+}
+
+struct FirstChoice<'a> {
+    save: &'a mut dyn FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
+    stored: bool,
+    inlays: &'a RefCell<Vec<String>>,
+}
+
+struct OutputWait<'a> {
+    publish: &'a mut dyn FnMut(Vec<Effect>) -> Result<(), StageError>,
+    inlays: &'a RefCell<Vec<String>>,
+}
+
+// Only a marker returned by the page for this send's image call participates in the deletion fence.
+fn record_image(inlays: &RefCell<Vec<String>>, reply: &HostReply) -> bool {
+    let HostReply::Value(Value::Text(text)) = reply else { return false; };
+    let Some(key) = super::host_port::image_key(text) else { return false; };
+    inlays.borrow_mut().push(key.to_owned());
+    true
+}
+
+impl FirstChoice<'_> {
+    fn checkpoint(&mut self, text: &str, effects: &PreparedVariablePlan, variants: Vec<String>) -> Result<(), Refusal> {
+        (self.save)(text, effects, variants)?;
+        self.stored = true;
+        Ok(())
+    }
+
+    fn inline_answer(&self, request: HostRequest, snapshot: &PreparationSnapshot, budget: &Budget,
+        hosts: Option<(Option<&HostPort>, &Cancellation)>) -> Result<HostReply, Refusal> {
+        let reply = answer_trigger(request, snapshot, budget, hosts).map_err(stage_error)?;
+        if !matches!(&reply, HostReply::Value(Value::Text(text)) if text.equals_ascii(b"null"))
+            && !record_image(self.inlays, &reply) {
+            return Err(Refusal::Failed(descriptor("stage", Some("inline-image-failed"), Some("output"))));
+        }
+        Ok(reply)
+    }
+}
+
+// Text admitted for storage. A failure means output application wrote this fallback and then rethrew.
+pub(super) struct StorageText {
+    /// None only for a buffered multiline reply with zero choices. An empty string still appends a row.
+    pub text: Option<String>,
+    pub effects: PreparedVariablePlan,
+    pub failure: Option<FailureDescriptor>,
+    pub igp: bool,
+    pub resend_chat: bool,
+    /// What the route shows for a failed plugin call: the handler's message, or the text of a lost sandbox.
+    pub message: Option<Vec<u16>>,
+    pub emotions: Vec<String>,
+    pub emotion_view: Option<Box<super::emotion::Pending>>,
+    pub count: Option<super::output_count::OutputCount>,
+    /// The texts of the output row's response variants, in order; empty when the stage committed none.
+    pub variants: Vec<String>,
+}
+
+fn emotion_names(effects: &[ResponseEffect]) -> Vec<String> {
+    let mut names = Vec::new();
+    for effect in effects {
+        if let ResponseEffect::Emotion(emotion) = effect {
+            if emotion.image.is_some() { super::scripts::record_emotion(&mut names, &emotion.name); }
+        }
+    }
+    names
+}
+
+pub(super) struct AutoContinue {
+    minimum: f64,
+    unfinished: bool,
+    carried: u64,
+    tokenizer: TokenizerId,
+    budget: Budget,
+}
+
+impl AutoContinue {
+    pub(super) fn capture(snapshot: &PreparationSnapshot, text: &Text, budget: &Budget) -> Result<Option<Self>, Refusal> {
+        let (minimum, unfinished) = prepare::auto_continue_settings(&snapshot.root);
+        if minimum <= 0.0 && !unfinished { return Ok(None); }
+        budget.work(text.len_units()).map_err(|error| compat(error, "auto-continue"))?;
+        let tokenizer = super::profile::snapshot_tokenizer(snapshot, budget).map_err(prepare::provider_error).map_err(stage_error)?;
+        let carried = match snapshot.mode { SendMode::Continue { used_continue_tokens } => used_continue_tokens, SendMode::Ordinary => 0 };
+        Ok(Some(Self { minimum, unfinished, carried, tokenizer, budget: budget.clone() }))
+    }
+
+    pub(super) fn follow_up(self, text: &Text, google: Option<u64>) -> Result<Option<FollowUp>, Refusal> {
+        self.budget.check().map_err(|error| compat(error, "auto-continue"))?;
+        let tokens = match google {
+            Some(total) => u32::try_from(total).map_err(|_| Refusal::Failed(descriptor("invalid", Some("token-count"), Some("output"))))?,
+            None => {
+                let counter = super::profile::resolve_counter(self.tokenizer).map_err(prepare::provider_error).map_err(stage_error)?;
+                self.budget.check().map_err(|error| compat(error, "auto-continue"))?;
+                counter.evaluate(text, &self.budget, false).map_err(|error| match error {
+                    GenerationCountError::Stage(error) => stage_error(error),
+                    GenerationCountError::Tokenizer(code) => Refusal::Failed(descriptor("tokenizer", Some(&code), Some("auto-continue"))),
+                })?
+            }
+        };
+        let Some((used_continue_tokens, unfinished)) = response::auto_continue_tokens(text, tokens, self.carried, self.minimum, self.unfinished)
+            else { return Ok(None); };
+        if used_continue_tokens > MAX_CONTINUE_TOKENS {
+            return Err(Refusal::Failed(descriptor("limit", Some("continue-tokens"), Some("auto-continue"))));
+        }
+        Ok(Some(FollowUp::Continue { used_continue_tokens, unfinished }))
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers() {
+    use super::cbs::{HostCapture, PluginCapture, PluginProvider};
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use serde_json::json;
+
+    let card = database(&json!({"root":{"autoContinueMinTokens":2,"autoContinueChat":false,"useStreaming":false},
+        "preset":{"aiModel":"custom","currentPluginProvider":"fixture","seperateModelsForAxModels":true,
+            "seperateModels":{"model":"ollama-hosted"}}}));
+    let (_directory, mut store, mut intent) = stored(&card);
+    // A custom plugin tokenizer without a callback counts the whole reply as one token.
+    let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false,
+        tokenizer: Some("custom".into()), model: None };
+    let mut host = HostCapture::new(Vec::new(), 0);
+    host.plugins = Some(PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
+    intent.host = Some(host);
+    let response = Response::new(store.generation_preparation_snapshot(&intent).unwrap(), "reply".into());
+    let current = store.generation_preparation_snapshot(&intent).unwrap();
+    assert_eq!(super::inputs::request_model(&current.preset, &current.root), "ollama-hosted");
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).unwrap();
+    let reply = Value::Text(Text::from_str("Several words in this reply.", &budget).unwrap());
+    let cancel = Cancellation::new();
+    let Ok(output) = response.apply(current, 1, &reply, &budget, &cancel, 4096, None, &RefCell::default(),
+        |_, _| panic!("no listener"), |_, _, _| panic!("no checkpoint"))
+        else { panic!("buffered reply failed"); };
+    assert!(output.failure.is_none());
+    let follow_up = super::output_count::send(output.count.unwrap(), super::owner::OwnerLimits::production().transport, &cancel).await.unwrap();
+    assert_eq!(follow_up, Some(FollowUp::Continue { used_continue_tokens: 1, unfinished: false }));
+}
+
+pub(super) enum Refusal {
+    Cancelled,
+    Failed(FailureDescriptor),
+}
+
+pub(super) fn descriptor(category: &str, detail: Option<&str>, stage: Option<&str>) -> FailureDescriptor {
+    FailureDescriptor { category: category.into(), detail: detail.map(Into::into), stage: stage.map(Into::into), http_status: None }
+}
+
+fn compat(error: CompatError, stage: &str) -> Refusal {
+    match error {
+        CompatError::Cancelled => Refusal::Cancelled,
+        CompatError::Limit(kind) => Refusal::Failed(descriptor("limit", Some(kind), Some(stage))),
+        CompatError::Allocation => Refusal::Failed(descriptor("limit", Some("allocation"), Some(stage))),
+        CompatError::Type { operation } => Refusal::Failed(descriptor("type", Some(operation), Some(stage))),
+        _ => Refusal::Failed(descriptor("compat", None, Some(stage))),
+    }
+}
+
+// Response CBS reads the owner's current stored context after HTTP, with the original target/preset and host
+// identities. One processor takes fresh draws across its input and every replacement parse.
+pub(super) struct Response {
+    snapshot: PreparationSnapshot,
+    message_id: String,
+    output_listener_notice: Option<RequestListenerNoticeSink>,
+    output_trigger_notice: Option<RequestListenerNoticeSink>,
+    pub(super) lua_request: Option<super::lua_admission::LuaRequest>,
+    pub(super) lua_embedding: Option<Arc<HostPort>>,
+    pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
+    pub(super) lua_transport: super::ollama_transport::TransportLimits,
+    #[cfg(test)]
+    entropy: Option<super::cbs::Entropy>,
+    #[cfg(test)]
+    count_origin: Option<url::Url>,
+    speech: Option<SpeechSink>,
+    pub(super) user_agent: Arc<str>,
+    output_limits: Arc<OutputLimits>,
+    asset_matches: OnceLock<AssetMatches>,
+}
+
+impl Response {
+    pub(super) fn new(mut snapshot: PreparationSnapshot, message_id: String) -> Self {
+        // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
+        snapshot.history.messages = Vec::new();
+        Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
+            lua_request: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
+            asset_matches: OnceLock::new() }
+    }
+
+    pub(super) fn answers_page_calls(&self) -> bool {
+        self.snapshot.host.as_ref().is_some_and(|host| host.page_calls)
+    }
+
+    pub(super) fn igp_primary_call(&self, streamed_tail: Option<&str>, hash: &str, budget: &Budget) -> Result<HostCall, Refusal> {
+        let message_id = output_text(streamed_tail.unwrap_or(&self.message_id), budget)?;
+        Ok(HostCall::IgpPrimary { message_id, output_hash: output_text(hash, budget)? })
+    }
+
+    pub(super) fn has_edit_output(&self) -> bool {
+        self.snapshot.host.as_ref().is_some_and(|host| host.has_edit_output())
+    }
+
+    // Response stages read fresh variables. Reuse the original map as the request hook's comparison base.
+    pub(super) fn take_schema_variables(&mut self, plan: PreparedVariablePlan) -> serde_json::Value {
+        let mut fields = match self.snapshot.history.conversation.get_mut("scriptstate").map(serde_json::Value::take) {
+            Some(serde_json::Value::Object(fields)) => fields,
+            _ => Default::default(),
+        };
+        for (name, value) in plan.assignments { fields.insert(format!("${name}"), value); }
+        for name in plan.removed { fields.remove(&format!("${name}")); }
+        serde_json::Value::Object(fields)
+    }
+
+    pub(super) fn has_before_request(&self) -> bool {
+        self.snapshot.host.as_ref().is_some_and(|host| host.has_before_request())
+    }
+
+    pub(super) fn set_output_notices(&mut self, listener: Option<RequestListenerNoticeSink>, trigger: Option<RequestListenerNoticeSink>) {
+        self.output_listener_notice = listener;
+        self.output_trigger_notice = trigger;
+    }
+
+    pub(super) fn set_regex_notice(&mut self, notice: Arc<dyn Fn() + Send + Sync>) {
+        self.output_limits = Arc::new(OutputLimits::new(Some(notice)));
+    }
+
+    pub(super) fn set_speech(&mut self, speech: Option<SpeechSink>) { self.speech = speech; }
+
+    /// The GUI selection this send used. A binding or an override keeps its own preset instead.
+    pub(super) fn followed_preset(&self) -> Option<String> {
+        let id = &self.snapshot.preset["id"];
+        self.snapshot.selected_preset_id.clone()
+            .filter(|selected| id == selected.as_str() && self.snapshot.history.conversation["promptPresetId"] != *id)
+    }
+
+    // The journal clears host values once preparation is ready; the executing owner retains that capture. The settings
+    // stay those of the response, as on the page: a change during the request applies to this reply.
+    pub(super) fn refresh_host(&self, current: &mut PreparationSnapshot) {
+        current.host = self.snapshot.host.clone();
+    }
+
+    /// Before another request the send keeps the modules and the preset it was admitted with.
+    pub(super) fn keep_issued_modules(&self, current: &mut PreparationSnapshot) {
+        fn keep(current: &mut serde_json::Value, issued: &serde_json::Value, fields: &[&str]) {
+            for field in fields {
+                if current.get(field) == issued.get(field) { continue; }
+                match issued.get(field) {
+                    Some(value) => current[*field] = value.clone(),
+                    None => if let Some(current) = current.as_object_mut() { current.remove(*field); }
+                }
+            }
+        }
+        let issued = &self.snapshot;
+        if current.preset["id"] != issued.preset["id"] { current.preset = issued.preset.clone(); }
+        keep(&mut current.preset, &issued.preset, &["moduleIntergration"]);
+        keep(&mut current.root, &issued.root, &["modules", "enabledModules", "moduleIntergration"]);
+        keep(&mut current.history.character, &issued.history.character, &["modules"]);
+        keep(&mut current.history.conversation, &issued.history.conversation, &["modules"]);
+        let embedded = |snapshot: &PreparationSnapshot| {
+            let (selected, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
+            [selected, bound].map(|persona| persona.and_then(|value| value.get("embeddedModule")).cloned())
+        };
+        if embedded(issued) != embedded(current) {
+            keep(&mut current.root, &issued.root, &["personas", "selectedPersona"]);
+            keep(&mut current.history.conversation, &issued.history.conversation, &["bindedPersona"]);
+        }
+    }
+
+    // A send that read only the messages after the summary cannot run a script added since then that may read the rest.
+    pub(super) fn history_withheld(&self, current: &PreparationSnapshot) -> bool {
+        self.snapshot.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_memo.is_some())
+            && !super::service::hypa_v3_boundary_response_allowed(current).unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pin_entropy(&mut self, entropy: super::cbs::Entropy) { self.entropy = Some(entropy); }
+    #[cfg(test)]
+    pub(super) fn set_count_origin(&mut self, origin: url::Url) { self.count_origin = Some(origin); }
+
+    fn dynamic_assets(&self, snapshot: &PreparationSnapshot, evaluation: &Evaluation, budget: &Budget,
+        cancel: Option<&Cancellation>) -> Result<Option<DynamicAssets>, StageError> {
+        use tokio::sync::Semaphore;
+        static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+        let Some(names) = dynamic_assets::names(evaluation, budget)? else { return Ok(None); };
+        let cancel = cancel.ok_or(StageError::Cancelled)?;
+        // The HTTP decoder reserves more than the response budget. Use the embedding limits with this reply's Stop.
+        let search_budget = Budget::new(prepare::PREPARATION_LIMITS, cancel.flag())?;
+        let operation = super::memory_http::Operation::admit(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(),
+            search_budget, cancel.clone()).map_err(super::memory_retrieval::terminal_failure)?;
+        let search = super::trigger_similarity::asset_search(snapshot, &operation, self.lua_cache.clone(), self.lua_transport,
+            self.lua_embedding.clone())?;
+        let matches = self.asset_matches.get_or_init(AssetMatches::default).clone();
+        Ok(Some(DynamicAssets::new(names, search, matches)))
+    }
+
+    fn output_hosts(&self, port: Option<&HostPort>) -> (bool, bool, bool) {
+        (port.is_some_and(HostPort::page_available), self.lua_embedding.as_deref().is_some_and(HostPort::page_available),
+            self.lua_cache.is_some())
+    }
+
+    fn admit_output(&self, snapshot: &PreparationSnapshot, port: Option<&HostPort>) -> Result<Evaluation, StageError> {
+        if self.history_withheld(snapshot) { return Err(StageError::Unsupported("memory".into())); }
+        let (evaluation, trigger_page) = prepare::admit_response(snapshot, &self.snapshot)?;
+        let (page, embedding, cache) = self.output_hosts(port);
+        prepare::admit_output_hosts(snapshot, &evaluation, trigger_page, page, embedding, cache)?;
+        Ok(evaluation)
+    }
+
+    pub(super) fn apply(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value,
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
+        mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot);
+        let fallback = |failure| raw_fallback(&snapshot, value, failure, budget, cancel, max_bytes);
+        let Value::Text(reply) = value else {
+            // processOutput trims first, so non-text fails there after TS saves its coerced, trimmed text.
+            return fallback(descriptor("type", Some("trim"), Some("output")));
+        };
+        // Settings changed since the request may ask for something this send cannot do. The reply is stored as received.
+        let evaluation = match self.admit_output(&snapshot, port) {
+            Ok(evaluation) => evaluation,
+            Err(error) => return fallback(failed(error)?),
+        };
+        let reply = Reply::Success(reply.copy(budget).map_err(|error| compat(error, "output"))?);
+        let mut first = FirstChoice { save: &mut save_first, stored: false, inlays };
+        match self.run(&snapshot, evaluation, message_time, reply, None, budget, max_bytes,
+            Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut first, Some(value)) {
+            Err(Refusal::Failed(failure)) if !first.stored => fallback(failure),
+            result => result,
+        }
+    }
+
+    /// A `multiline` result, whose texts each run as an output: the first is stored, and with two or more each becomes a
+    /// response variant. TS neither escapes it nor runs the after-request replacers on it.
+    pub(super) fn apply_multiline(&self, mut snapshot: PreparationSnapshot, message_time: u64, role: MessageRole, value: &Value,
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
+        mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot);
+        let mut outputs = Vec::new();
+        for line in value.array().ok_or_else(|| Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output"))))? {
+            let Value::Text(text) = line else { return Err(Refusal::Failed(descriptor("invalid", Some("multiline"), Some("output")))) };
+            outputs.push((role, text.copy(budget).map_err(|error| compat(error, "output"))?));
+        }
+        // A failure before the first output's scripts commits that output's trimmed text, as TS does when it throws.
+        let first = outputs.first().map(|(_, text)| text.copy(budget).map(Value::Text)).transpose()
+            .map_err(|error| compat(error, "output"))?;
+        let fallback = |failure| match &first {
+            Some(first) => raw_fallback(&snapshot, first, failure, budget, cancel, max_bytes),
+            None => Err(Refusal::Failed(failure)),
+        };
+        let evaluation = match self.admit_output(&snapshot, port) {
+            Ok(evaluation) => evaluation,
+            Err(error) => return fallback(failed(error)?),
+        };
+        let mut checkpoint = FirstChoice { save: &mut save_first, stored: false, inlays };
+        match self.run(&snapshot, evaluation, message_time, Reply::Multiline(outputs), None, budget, max_bytes,
+            Some((port, cancel)), &mut None, Some(&mut commit_listener), &mut checkpoint, first.as_ref()) {
+            // A later failure must not replace a processed, durable choice with its raw input.
+            Err(Refusal::Failed(failure)) if !checkpoint.stored => fallback(failure),
+            result => result,
+        }
+    }
+
+    pub(super) fn apply_after_request_fallback(&self, mut snapshot: PreparationSnapshot, text: Text,
+        budget: &Budget, cancel: &Cancellation, max_bytes: usize) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot);
+        let failure = descriptor("plugin", Some("result"), Some("replacer-after"));
+        raw_fallback(&snapshot, &Value::Text(text), failure, budget, cancel, max_bytes)
+    }
+
+    /// A buffered reply with the send's `escapeOutput`, escaped before the after-request replacers and the stage see
+    /// it; `None` when the setting is off.
+    pub(super) fn escape_reply(&self, value: &Value, budget: &Budget) -> Result<Option<Value>, Refusal> {
+        if !super::inputs::truth(&self.snapshot.history.character["escapeOutput"]) { return Ok(None); }
+        // `risuEscape` calls `text.replace`, so a reply that is not text fails before anything is stored.
+        let Value::Text(text) = value else { return Err(Refusal::Failed(descriptor("type", Some("replace"), Some("request")))) };
+        response::risu_escape(text, budget).map(|text| Some(Value::Text(text))).map_err(stage_error)
+    }
+
+    pub(super) fn draws(&self) -> Draws {
+        #[cfg(test)]
+        if let Some(entropy) = &self.entropy { return Draws::Pinned(entropy.clone()); }
+        Draws::Fresh
+    }
+
+    fn answer_lua(&self, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut super::lua_admission::LuaRecords,
+        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>,
+        hosts: Option<(Option<&HostPort>, &Cancellation)>, mut output: Option<OutputWait<'_>>)
+        -> Result<(HostReply, bool), StageError> {
+        use crate::native_script::lua_thread::{HostAnswer as LuaAnswer, HostCall as LuaCall};
+        use super::lua_admission::Served;
+        let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
+        let active = super::owner::OutputLua::begin(cancel);
+        let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
+            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport };
+        let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
+            let call = match call {
+                LuaCall::OutputWait(call, effects) => {
+                    if !active.stop_requested() {
+                        let Some(wait) = output.as_mut() else {
+                            return Served::Failed(StageError::Invalid("lua-output-wait".into()));
+                        };
+                        if let Err(error) = (wait.publish)(effects) { return Served::Failed(error); }
+                    }
+                    let Some(call) = call else { return Served::Now(LuaAnswer::Elapsed); };
+                    *call
+                }
+                call => call,
+            };
+            // A user Stop lets an open dialog finish, but cannot authorize another image write.
+            if matches!(call, LuaCall::Page(PageCall::Image { .. } | PageCall::GetMainImage { .. })) {
+                let answer = active.image(|| services.serve(call)).unwrap_or(Served::Failed(StageError::Cancelled));
+                if let (Some(wait), Served::Now(LuaAnswer::Page(reply))) = (&output, &answer) {
+                    record_image(wait.inlays, reply);
+                    if let Some(port) = page { wait.inlays.borrow_mut().extend(port.take_prepared_inlays()); }
+                }
+                return answer;
+            }
+            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_)) && active.stop_requested() {
+                return Served::Failed(StageError::Cancelled);
+            }
+            // Both editOutput and onOutput must stop after an open question, even without a variable publisher.
+            services.serve_until(call, Some(&active))
+        });
+        if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() && !active.stop_requested() { active.lost(); }
+        answer
+    }
+
+    fn plugin_stream_row(&self, snapshot: &PreparationSnapshot, time: u64, budget: &Budget) -> Result<StreamRow, Refusal> {
+        if snapshot.mode.is_continue() {
+            // The request has its own ID. Only the physical tail identifies the continued row.
+            let tail = snapshot.history.messages.last().ok_or_else(missing_output)?;
+            let id = tail["chatId"].as_str().filter(|id| !id.is_empty()).ok_or_else(missing_output)?;
+            return Ok(StreamRow {
+                index: snapshot.history.total() - 1,
+                chat_id: output_text(id, budget)?,
+                saying: output_text(tail["saying"].as_str().unwrap_or_default(), budget)?,
+                time: tail["time"].as_u64().unwrap_or_default(),
+                replace_tail: true,
+            });
+        }
+        Ok(StreamRow {
+            index: snapshot.history.total(),
+            chat_id: output_text(&self.message_id, budget)?,
+            saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
+            time,
+            replace_tail: false,
+        })
+    }
+
+    pub(super) fn preview(self: &Arc<Self>, mut snapshot: PreparationSnapshot, message_time: u64, limits: Limits,
+        cancel: &Cancellation, port: Option<Arc<HostPort>>, lua_edit_output: bool) -> Result<Previewed, Refusal> {
+        self.refresh_host(&mut snapshot);
+        let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
+        let (page, embedding, cache) = self.output_hosts(port.as_deref());
+        let admitted = if self.history_withheld(&snapshot) { Err(StageError::Unsupported("memory".into())) }
+            else { prepare::admit_stream_preview(&snapshot, &self.snapshot, lua_edit_output, page, embedding, cache) };
+        let evaluation = match admitted {
+            Ok(evaluation) => evaluation,
+            // The current settings need something this send cannot do. Keep reading and recheck before processing the reply.
+            Err(StageError::Unsupported(_)) => return Ok(Previewed::Withheld(snapshot.mode.is_continue()
+                .then(|| continue_base(&snapshot, &budget, "output")).transpose()?)),
+            Err(error) => return Err(stage_error(error)),
+        };
+        let runtime = super::rng::RunEntropy::new(&self.draws());
+        let mut base = super::cbs::RouteText::new(&evaluation.input, &budget, runtime.rng.clone(), runtime.clock.clone(),
+            snapshot.host.as_ref()).map_err(stage_error)?;
+        let (index, prefix) = if snapshot.mode.is_continue() {
+            // Scripts see the last publication, but cumulative updates always extend the original data.
+            (snapshot.history.total().checked_sub(1).ok_or_else(missing_output)?, Some(continue_base(&snapshot, &budget, "output")?))
+        } else {
+            let slot = Effect::Message(MessageEdit::Append { role: MessageRole::Char, data: Value::Text(output_text("", &budget)?),
+                chat_id: output_text(&self.message_id, &budget)? });
+            base.apply(&slot, &budget).map_err(stage_error)?;
+            (snapshot.history.total(), None)
+        };
+        // Only an initially sampled listener has a demand-paced stream. The terminal pass always checks fresh settings.
+        let seed = (lua_edit_output && prepare::has_output_listener(&snapshot, &evaluation)).then(|| base.clone());
+        let (text, mut scripts) = prepare::output_scripts_with_text(&snapshot, &evaluation, &budget, Box::new(base))
+            .map_err(stage_error)?.for_stream_preview();
+        scripts.set_output_limits(self.output_limits.clone());
+        scripts.set_dynamic_assets(self.dynamic_assets(&snapshot, &evaluation, &budget, Some(cancel)).map_err(stage_error)?);
+        let plugins = if self.has_edit_output() {
+            scripts.enable_plugin_output();
+            Some(PreviewPlugins { port: port.clone(), cancel: cancel.clone(),
+                row: self.plugin_stream_row(&snapshot, message_time, &budget)? })
+        } else { None };
+        let repeat_back = if scripts.needs_repeat_back(index as i64, &budget).map_err(stage_error)? {
+            let (row, source) = response::preview_repeat_back_row(&evaluation.input.conversation, &evaluation.input.character,
+                snapshot.mode.is_continue(), &budget).map_err(stage_error)?;
+            Some((row.map(|row| snapshot.history.offset() + row), source))
+        } else { None };
+        let remove_incomplete_response = super::inputs::truth(&snapshot.root["removeIncompleteResponse"]);
+        let listener = if let Some(seed) = seed {
+            scripts.enable_lua_output();
+            let lua = stream_lua::Preview::new(self.clone(), snapshot, evaluation, &runtime, message_time, port, cancel.clone(), &budget)
+                .map_err(stage_error)?;
+            Some(Box::new(PreviewListener { lua, seed }))
+        } else { None };
+        Ok(Previewed::Ready(StreamPreview { text, scripts, budget, index, prefix, repeat_back, plugins, listener, message: None,
+            remove_incomplete_response }))
+    }
+
+    /// `shown` receives what the route shows for a failed plugin call of the run.
+    pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: Option<&str>,
+        budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
+        shown: &mut Option<Vec<u16>>,
+        replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
+        mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
+        latest: &LiveOutput, terminal_repeat: bool) -> Result<StorageText, Refusal> {
+        self.refresh_host(&mut snapshot);
+        let reply = match value {
+            Value::Text(reply) => Reply::Streamed {
+                cumulative: reply.copy(budget).map_err(|error| compat(error, "output"))?,
+                previous: match previous {
+                    Some(shown) => output_text(shown, budget)?,
+                    None if snapshot.mode.is_continue() => continue_base(&snapshot, budget, "output")?,
+                    None => output_text("", budget)?,
+                },
+            },
+            Value::Undefined => Reply::EmptyStream,
+            _ => return Err(missing_output()),
+        };
+        let evaluation = match self.admit_output(&snapshot, port) {
+            Ok(evaluation) => evaluation,
+            // A repeated EOF already has a processed preview for the owner to close. Save any newer paid text.
+            Err(error) if !terminal_repeat && matches!(value, Value::Text(_)) =>
+                return raw_fallback(&snapshot, value, failed(error)?, budget, cancel, max_bytes),
+            Err(error) => return Err(stage_error(error)),
+        };
+        let previous = previous.or_else(|| snapshot.history.messages.last().filter(|_| snapshot.mode.is_continue())
+            .and_then(|row| row["data"].as_str())).unwrap_or_default();
+        let stream = StreamPass { previous, replay, latest, terminal_repeat };
+        self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
+            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays }, None)
+    }
+
+    /// `hosts` carries the output scripts' page and cancellation, even without a plugin. A streamed run that fails at
+    /// a plugin call leaves what the route shows for it in `shown`; a buffered run returns it with its fallback row.
+    /// `stream` carries the last publication and, at a repeated EOF, the corresponding Lua result.
+    fn run(&self, snapshot: &PreparationSnapshot, evaluation: Evaluation, message_time: u64, reply: Reply,
+        mut stream: Option<StreamPass<'_>>, budget: &Budget, max_bytes: usize,
+        hosts: Option<(Option<&HostPort>, &Cancellation)>, shown: &mut Option<Vec<u16>>,
+        commit_listener: Option<&mut CommitListener<'_>>, first: &mut FirstChoice<'_>, raw_reply: Option<&Value>)
+        -> Result<StorageText, Refusal> {
+        let draws = self.draws();
+        // Only a multiline reply can add variants.
+        let multiline = matches!(reply, Reply::Multiline(_));
+        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
+        let has_module_triggers = has_module_lua || evaluation.module_output;
+        let has_output_trigger = has_module_triggers || super::triggers::has_card_output(&snapshot.history.character);
+        let module_triggers = if has_module_triggers {
+            super::modules::copy_triggers(&evaluation.modules, budget).map_err(stage_error)?
+        } else {
+            Vec::new()
+        };
+        let tokenizer_failure = evaluation.output_tokens.as_ref().map(|tokens| tokens.failure.clone());
+        let runtime = super::rng::RunEntropy::new(&draws);
+        let route_scripts = prepare::output_scripts_with_runtime(snapshot, &evaluation, budget, &runtime).map_err(stage_error)?;
+        let (text, mut scripts) = route_scripts.for_response();
+        scripts.set_output_limits(self.output_limits.clone());
+        scripts.set_dynamic_assets(self.dynamic_assets(snapshot, &evaluation, budget, hosts.map(|(_, cancel)| cancel)).map_err(stage_error)?);
+        let mut records = super::lua_admission::LuaRecords::buffered_output();
+        let choices = match &reply { Reply::Multiline(outputs) => outputs.len(), Reply::EmptyStream => 0, _ => 1 };
+        let empty_choices = multiline && choices == 0;
+        let mut listener_passes = choices + usize::from(stream.is_none() && snapshot.mode.is_continue());
+        let has_listener = choices != 0 && prepare::has_output_listener(snapshot, &evaluation);
+        if has_listener {
+            if stream.is_some() {
+                records = stream_lua::records(self, snapshot, &evaluation, &runtime, message_time, budget).map_err(stage_error)?;
+            } else {
+                let seed = super::cbs::LuaSeed::capture(&evaluation.input, &evaluation.modules, runtime.rng.clone(),
+                    runtime.clock.clone(), snapshot.host.as_ref(), budget).map_err(stage_error)?;
+                records.set_seed(seed);
+            }
+            scripts.enable_lua_output();
+        }
+        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character)))
+            .then(|| Arc::new(OnceLock::new()));
+        let triggers = if has_output_trigger {
+            let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
+                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
+            Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
+        } else { None };
+        let module_lua = evaluation.module_lua;
+        let plugins = hosts.filter(|_| self.has_edit_output());
+        if plugins.is_some() { scripts.enable_plugin_output(); }
+        let mut character = evaluation.input.character;
+        // A screened Lua start handler runs nothing in output mode.
+        if triggers.is_none() {
+            character.define(output_text("triggerscript", budget)?, Value::Undefined, budget)
+                .map_err(|error| compat(error, "output"))?;
+        }
+        let mut conversation = evaluation.input.conversation;
+        // The store tracks a reroll with the final saved row, including the output metadata added at commit.
+        conversation.define(output_text("rerollRecovery", budget)?, Value::Undefined, budget)
+            .map_err(|error| compat(error, "output"))?;
+        let mut stage = ResponseStage::new(ResponseInput {
+            character,
+            conversation,
+            history_start: snapshot.history.offset(),
+            module_triggers,
+            reply,
+            continue_generation: snapshot.mode.is_continue(),
+            generation_id: output_text(&self.message_id, budget)?,
+            saying: output_text(snapshot.history.character["chaId"].as_str().unwrap_or_default(), budget)?,
+            generation_info: Value::Undefined,
+            prompt_info: Value::Undefined,
+            settings: ResponseSettings {
+                remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
+                ..ResponseSettings::default()
+            },
+        }, ResponseStages {
+            pass: PassPolicy::Defer,
+            text: Box::new(text),
+            scripts: Box::new(scripts),
+            triggers,
+            clock: Box::new(Fixed(message_time as f64)),
+        });
+        let output_at = snapshot.history.messages.len().checked_sub(usize::from(snapshot.mode.is_continue())).ok_or_else(missing_output)?;
+        let expected_id = if stream.is_some() && snapshot.mode.is_continue() {
+            snapshot.history.messages[output_at]["chatId"].as_str().ok_or_else(missing_output)?
+        } else { self.message_id.as_str() };
+        let live_row = |stage: &ResponseStage, output: usize, failure: Option<&FailureDescriptor>, with_variants: bool| {
+            let row = stage.conversation().get(b"message", budget).map_err(|error| compat(error, "output"))?
+                .and_then(Value::array).and_then(|rows| rows.get(output));
+            let Some(row) = row.filter(|_| output == output_at) else {
+                return Err(failure.cloned().map_or_else(missing_output, Refusal::Failed));
+            };
+            let get = |field: &[u8]| row.get(field, budget).map_err(|error| compat(error, "output"));
+            if !matches!(get(b"chatId")?, Some(Value::Text(id)) if id.as_unicode() == Some(expected_id)) {
+                return Err(missing_output());
+            }
+            let Some(Value::Text(data)) = get(b"data")? else { return Err(missing_output()); };
+            let text = bounded_text(data, budget, max_bytes, "output")?;
+            let variants = if with_variants { variant_texts(get(b"responseVariants")?, &self.message_id, budget, max_bytes)? } else { Vec::new() };
+            Ok((text, variants))
+        };
+        let mut step = stage.start(budget);
+        let mut output_records = super::lua_admission::LuaRecords::buffered_output();
+        let mut trigger_checkpointed = false;
+        let mut inline_choice = None;
+        let mut image_failed = false;
+        let mut plugin_failure = None;
+        let mut reported = 0;
+        let mut processed_choice = None;
+        let mut listener_history = ListenerHistory::default();
+        let mut commit_listener = commit_listener.filter(|_| has_listener || empty_choices);
+        let mut writes = ListenerWrites {
+            committed_index: (!empty_choices).then_some(snapshot.history.offset() + output_at),
+            ..Default::default()
+        };
+        let mut listener_committed = false;
+        let inlays = first.inlays;
+        let utterance = |text: &Text| text.utf8_accounting_len(budget).is_ok_and(|length| length <= max_bytes)
+            .then(|| preparation_effects::saved_text(text));
+        while let Ok(Step::NeedsHost(request)) = step {
+            let edit_output = matches!(&request,
+                HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }
+                | HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), .. });
+            // Publish the completed batch before another listener sees the first reply or the page reads the chat.
+            if let Some(commit) = commit_listener.as_deref_mut().filter(|_| edit_output) {
+                let pending = stage.pending_effects();
+                listener_committed |= writes.publish(snapshot, &pending[writes.cursor..], commit, budget, max_bytes)?;
+                writes.cursor = pending.len();
+            }
+            let completed = stage.buffered_results();
+            let new_choice = edit_output && multiline && completed.len() > reported;
+            let inline = stage.inline_wait();
+            // Stop closes the store before the page returns. Save the paid answer, including any
+            // completed substitutions, before each image and before a later candidate's listener.
+            if inline.is_some() || (new_choice && completed.len() > 1 && inline_choice.is_some()) {
+                let partial = || {
+                    let text = stage.inline_partial(budget).map_err(stage_error)?;
+                    bounded_text(&text, budget, max_bytes, "output")
+                };
+                let (text, variants) = if matches!(inline, Some((_, 0))) {
+                    (partial()?, Vec::new())
+                } else {
+                    let (text, _) = live_row(&stage, output_at, None, false)?;
+                    let mut variants = Vec::new();
+                    let include_partial = inline.is_some_and(|(_, index)| inline_choice == Some(index));
+                    if completed.len() > 1 || include_partial {
+                        for choice in completed { variants.push(bounded_text(choice, budget, max_bytes, "output")?); }
+                        if include_partial { variants.push(partial()?); }
+                    }
+                    (text, variants)
+                };
+                let pending = stage.pending_effects();
+                let plan = writes.finish(snapshot, pending)?;
+                first.checkpoint(&text, &plan, variants)?;
+                writes.saved.acknowledge(plan, snapshot);
+                writes.cursor = pending.len();
+                if let Some(pass) = &stream {
+                    if !trigger_checkpointed && inline_choice.is_none() {
+                        pass.latest.finish_emotions(emotion_names(pending), pass.terminal_repeat);
+                    }
+                    let shown = stage.inline_shown(budget).map_err(stage_error)?;
+                    let shown = bounded_text(&shown, budget, max_bytes, "output")?;
+                    if !pass.latest.publish_image_wait(text, shown, &inlays.borrow()) { return Err(Refusal::Cancelled); }
+                } else {
+                    if commit_listener.is_some() { writes.primary = Some(Arc::new(text)); }
+                    listener_committed = true;
+                }
+                if let Some((_, index)) = inline {
+                    inline_choice = Some(index);
+                    let reply = first.inline_answer(request, snapshot, budget, hosts)?;
+                    step = stage.resume(reply, budget);
+                    continue;
+                }
+            }
+            // Keep the spoken variant even if the next listener edits the stored first reply before the plugin runs.
+            if new_choice {
+                let mut primary = None;
+                if reported == 0 {
+                    let text = Arc::new(bounded_text(&completed[reported], budget, max_bytes, "output")?);
+                    first.checkpoint(&text, &PreparedVariablePlan::default(), Vec::new())?;
+                    if commit_listener.is_some() { writes.primary = Some(text.clone()); }
+                    if inline_choice.is_none() { primary = Some(text); }
+                }
+                processed_choice = primary.or_else(|| utterance(stage.buffered_utterance(reported)).map(Arc::new));
+                if let (Some(speech), Some(text)) = (&self.speech, processed_choice.as_deref()) { speech(text.clone(), false); }
+                reported = completed.len();
+            }
+            // Persist the parsed row before a trigger can block. Later waits only publish newly released effects.
+            let trigger = stage.output_trigger_started();
+            let mut checkpoint = |writes: &mut ListenerWrites, effects: &[ResponseEffect], initial: bool| -> Result<(), Refusal> {
+                let plan = writes.plan(snapshot, effects)?;
+                if (initial && !empty_choices) || !plan.is_empty() {
+                    if empty_choices {
+                        // No generated row yet, but Stop must keep writes released before this wait.
+                        let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
+                        commit(&plan, None)?;
+                    } else {
+                        let (text, variants) = live_row(&stage, output_at, None, multiline)?;
+                        first.checkpoint(&text, &plan, variants)?;
+                    }
+                    writes.saved.acknowledge(plan, snapshot);
+                }
+                Ok(())
+            };
+            if trigger {
+                let pending = stage.pending_effects();
+                if !trigger_checkpointed || writes.cursor < pending.len() {
+                    let released = &pending[writes.cursor..];
+                    checkpoint(&mut writes, released, !trigger_checkpointed)?;
+                    if let Some(pass) = stream.as_ref().filter(|_| !trigger_checkpointed) {
+                        pass.latest.finish_emotions(emotion_names(pending), pass.terminal_repeat);
+                    }
+                    writes.cursor = pending.len();
+                }
+                trigger_checkpointed = true;
+            }
+            step = match request {
+                HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload } if plugins.is_some() => {
+                    let Some((port, cancel)) = plugins else { unreachable!() };
+                    let row = stream.as_ref().map(|_| self.plugin_stream_row(snapshot, message_time, budget)).transpose()?;
+                    let (reply, failure) = plugin_output(payload, port, cancel, budget, ScriptProgress {
+                        processed_choice: processed_choice.take().as_deref().map(String::as_str),
+                        listener_committed: std::mem::take(&mut listener_committed),
+                        transient: row.as_ref().zip(stream.as_ref().map(|pass| pass.previous)),
+                        ..ScriptProgress::default()
+                    }, Some(&mut writes.saved), |_, effect| stage.apply_committed_variable(&effect, budget))?;
+                    let next = stage.resume(reply, budget);
+                    // The run ends at the reply it could not use, so a failed step names the plugin's cause.
+                    if next.is_err() { plugin_failure = failure; }
+                    next
+                }
+                mut request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. } => {
+                    let reply = if let Some(pass) = &mut stream {
+                        stream_lua::terminal(self, request, snapshot, &mut records, module_lua.as_slice(),
+                            pass.previous, pass.replay.take(), budget, hosts).map_err(stage_error)?
+                    } else {
+                        let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
+                        listener_history.prepare(&stage, &mut records, snapshot, view, budget).map_err(stage_error)?;
+                        let commit = commit_listener.as_deref_mut().ok_or_else(invalid_effects)?;
+                        let mut failure = None;
+                        let mut publish = |released: Vec<Effect>| {
+                            // The batch is still running. Its full journal reaches the stage only on return.
+                            let effects: Vec<_> = released.into_iter().map(ResponseEffect::Conversation).collect();
+                            listener_committed |= writes.publish(snapshot, &effects, commit, budget, max_bytes).map_err(|error| {
+                                failure = Some(error);
+                                StageError::Invalid("lua-output-wait".into())
+                            })?;
+                            Ok(())
+                        };
+                        let response = self.answer_lua(request, snapshot, &mut records, module_lua.as_slice(), budget,
+                            self.output_listener_notice.clone(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
+                        if let Some(error) = failure { return Err(error); }
+                        response.map_err(stage_error)?.0
+                    };
+                    if let Some((Some(port), _)) = hosts { inlays.borrow_mut().extend(port.take_prepared_inlays()); }
+                    listener_passes -= 1;
+                    let next = if stream.is_some() { stage.resume_stream_edit(reply, budget) }
+                        else { stage.resume_buffered_edit_with_records(reply, budget) };
+                    if listener_passes == 0 && next.is_ok() { drop(std::mem::take(&mut records)); }
+                    next
+                }
+                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => {
+                    drop(std::mem::take(&mut records));
+                    if let Some(slot) = trigger_seed.take() {
+                        let seed = slot.get().ok_or_else(|| stage_error(StageError::Invalid("lua-output-records".into())))?;
+                        output_records.set_seed(seed.clone());
+                    }
+                    let HostRequest::Lua { view, .. } = &mut request else { unreachable!() };
+                    let mut failure = None;
+                    let mut publish = |released: Vec<Effect>| {
+                        if !trigger_checkpointed { return Ok(()); }
+                        writes.lua_wait = true;
+                        let effects: Vec<_> = released.into_iter()
+                            .filter(|effect| snapshot.history.window.is_none() || !matches!(effect, Effect::ChatField { .. }))
+                            .map(ResponseEffect::Conversation).collect();
+                        checkpoint(&mut writes, &effects, false).map_err(|error| {
+                            failure = Some(error);
+                            StageError::Invalid("lua-output-wait".into())
+                        })
+                    };
+                    let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
+                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), hosts,
+                            Some(OutputWait { publish: &mut publish, inlays }))
+                    });
+                    if let Some(error) = failure { return Err(error); }
+                    match response {
+                        Ok((reply, _)) => stage.resume(reply, budget),
+                        Err(error) => Err(error),
+                    }
+                }
+                request @ (HostRequest::Page(_) | HostRequest::Wait { .. }) if trigger => {
+                    let image = matches!(request, HostRequest::Page(PageCall::Image { .. }));
+                    let next = answer_trigger(request, snapshot, budget, hosts).and_then(|reply| {
+                        if image { record_image(inlays, &reply); }
+                        stage.resume(reply, budget)
+                    });
+                    image_failed = image && matches!(next, Err(StageError::Host(_)));
+                    next
+                }
+                // RepeatBackSource is handled by the stage itself.
+                request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),
+            };
+        }
+        // TS speaks each buffered result before the current-chat pass, or just the final snapshot of a stream.
+        let speak = |result: &Text| if let Some(speech) = self.speech.as_ref() {
+            if let Some(text) = utterance(result) { speech(text, stream.is_some()); }
+        };
+        let speak_buffered = || {
+            for index in reported..stage.buffered_results().len() { speak(stage.buffered_utterance(index)); }
+        };
+        let mut message = None;
+        let mut emotion_view = None;
+        let (output, effects, failure, resend_chat, count) = match step {
+            Ok(Step::Done(ResponseOutcome::Applied(applied))) => {
+                if !applied.resend_chat {
+                    // An explicit emotion only replaces classification. An image requires the original
+                    // send's settings too, so enabling it during the main request cannot start a charge.
+                    let source = if super::emotion::image_enabled(&snapshot.history.character) {
+                        (applied.target == response::OutputTarget::Committed
+                            && super::emotion::image_enabled(&self.snapshot.history.character)).then_some(&self.snapshot)
+                    } else { (!applied.emotion_changed).then_some(snapshot) };
+                    emotion_view = source.and_then(|source| {
+                        // Include writes already checkpointed before another listener or a dialog.
+                        let renamed = applied.effects.iter().rev().find_map(|effect| match effect {
+                            ResponseEffect::Conversation(Effect::CharacterField { field, value }) if field.equals_ascii(b"name") => Some(value),
+                            _ => None,
+                        });
+                        super::emotion::Pending::capture(source, &applied.result, renamed, &self.user_agent, budget)
+                    });
+                }
+                if applied.target != response::OutputTarget::Committed {
+                    let mut effects = writes.finish(snapshot, &applied.effects)?;
+                    // The pass already includes the tail in any edited suffix. Otherwise only its existing timings
+                    // can change, and only if the stage retained ownership of that tail.
+                    if applied.target == response::OutputTarget::Tail && effects.messages.is_none() {
+                        let tail = snapshot.history.messages.get(applied.output).ok_or_else(missing_output)?;
+                        if tail.pointer("/generationInfo/stageTiming").is_some_and(serde_json::Value::is_object) {
+                            effects.messages = Some(preparation_effects::PreparedMessages { base_count: snapshot.history.total(),
+                                start: snapshot.history.offset() + applied.output, delete_count: 1, rows: vec![tail.clone()] });
+                        }
+                    }
+                    return Ok(StorageText { text: None, effects, failure: None, igp: false, resend_chat: applied.resend_chat, message: None,
+                        emotions: Vec::new(), emotion_view, count: None, variants: Vec::new() });
+                }
+                // For a stream, result is the final cumulative suffix before the prefix and output scripts.
+                if stream.is_some() { speak(&applied.result); }
+                else { speak_buffered(); }
+                // Count the semantic result even if a later parser or output trigger edited the stored row.
+                let count = super::output_count::request(snapshot, applied.result, budget);
+                let (count, failure) = match count {
+                    Ok(count) => (count, None),
+                    Err(Refusal::Failed(failure)) => (None, Some(failure)),
+                    Err(Refusal::Cancelled) => return Err(Refusal::Cancelled),
+                };
+                #[cfg(test)]
+                let count = count.map(|count| count.send_to(self.count_origin.clone()));
+                (applied.output, applied.effects, failure, applied.resend_chat, count)
+            }
+            Ok(Step::Done(ResponseOutcome::Stale { .. })) => return Err(missing_output()),
+            // A failed stream edit keeps the last preview. A trigger can fail before its first wait.
+            Err(error) if stream.is_some() && !stage.output_trigger_started() => return Err(match plugin_failure {
+                Some(PluginFailure { cause, message }) => {
+                    *shown = message;
+                    Refusal::Failed(descriptor("plugin", Some(cause), Some("output")))
+                }
+                None => stage_error(error),
+            }),
+            Err(error) => match stage_error(error) {
+                Refusal::Cancelled => return Err(Refusal::Cancelled),
+                Refusal::Failed(failure) => {
+                    speak_buffered();
+                    let failure = match plugin_failure {
+                        Some(PluginFailure { cause, message: shown }) => {
+                            message = shown;
+                            descriptor("plugin", Some(cause), Some("output"))
+                        }
+                        // Page exceptions may include private data. Keep only the failed operation.
+                        None if image_failed => descriptor("stage", Some("trigger-image-failed"), Some("output")),
+                        None => match tokenizer_failure.and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()) {
+                            Some(code) => descriptor("tokenizer", Some(&code), Some("output")),
+                            None => failure,
+                        },
+                    };
+                    let mut effects = stage.take_effects();
+                    let listener = records.failed_records();
+                    let declined = !listener.is_empty() && failure.category == "unsupported-output" && !first.stored;
+                    effects.extend(listener.into_iter().map(ResponseEffect::Conversation));
+                    // A decline before the first listener returns leaves no appended row for the stage to recover.
+                    if declined {
+                        if let (Some(value), Some((_, cancel))) = (raw_reply, hosts) {
+                            let mut output = raw_fallback(snapshot, value, failure, budget, cancel, max_bytes)?;
+                            output.effects = writes.finish(snapshot, &effects)?;
+                            return Ok(output);
+                        }
+                    }
+                    // Windowed trigger chat edits remain a draft until success. Character edits are immediate.
+                    effects.extend(output_records.failed_records().into_iter()
+                        .filter(|effect| snapshot.history.window.is_none() || matches!(effect, Effect::CharacterField { .. }))
+                        .map(ResponseEffect::Conversation));
+                    if empty_choices && (!effects.is_empty() || trigger_checkpointed) {
+                        return Ok(StorageText { text: None, effects: writes.finish(snapshot, &effects)?, failure: Some(failure),
+                            igp: false, resend_chat: false, message, emotions: Vec::new(), emotion_view: None,
+                            count: None, variants: Vec::new() });
+                    }
+                    (output_at, effects, Some(failure), false, None)
+                }
+            },
+            Ok(Step::NeedsHost(_)) => unreachable!("response host step was answered"),
+        };
+        let (text, variants) = live_row(&stage, output, failure.as_ref(), multiline)?;
+        let emotions = if stream.is_some() && (trigger_checkpointed || inline_choice.is_some()) { Vec::new() } else { emotion_names(&effects) };
+        let mut effects = writes.finish(snapshot, &effects)?;
+        // A remote token count can still wait after the last image has been inserted.
+        if inline_choice.is_some() && count.is_some() {
+            first.checkpoint(&text, &effects, variants.clone())?;
+            effects = PreparedVariablePlan::default();
+            if let Some(pass) = &stream {
+                if !pass.latest.publish_pass(text.clone(), Vec::new(), &inlays.borrow()) { return Err(Refusal::Cancelled); }
+            }
+        }
+        Ok(StorageText { text: Some(text), effects, failure, resend_chat, igp: super::igp::enabled(&snapshot.root), message, emotions, emotion_view, count, variants })
+    }
+}
+
+/// Track only storage acknowledgements. The stage retains every edit for later listeners and the original Continue base.
+#[derive(Default)]
+struct ListenerWrites {
+    saved: preparation_effects::SavedResponse,
+    committed_index: Option<usize>,
+    cursor: usize,
+    primary: Option<Arc<String>>,
+    lua_wait: bool,
+}
+
+impl ListenerWrites {
+    fn publish(&mut self, snapshot: &PreparationSnapshot, pending: &[ResponseEffect], commit: &mut CommitListener<'_>,
+        budget: &Budget, max_bytes: usize) -> Result<bool, Refusal> {
+        if pending.is_empty() { return Ok(false); }
+        let (plan, primary) = self.saved.listener(snapshot, pending, self.primary.is_some())
+            .map_err(|_| invalid_effects())?;
+        let changed = primary.map(|data| bounded_text(data, budget, max_bytes, "output")).transpose()?
+            .filter(|text| Some(text) != self.primary.as_deref());
+        let publish = !plan.is_empty() || changed.is_some();
+        if publish {
+            commit(&plan, changed.as_ref().or(self.primary.as_deref()).map(String::as_str))?;
+            self.saved.acknowledge(plan, snapshot);
+            if let Some(text) = changed { self.primary = Some(Arc::new(text)); }
+        }
+        Ok(publish)
+    }
+
+    fn finish(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<PreparedVariablePlan, Refusal> {
+        self.plan(snapshot, &effects[self.cursor..])
+    }
+
+    fn plan(&self, snapshot: &PreparationSnapshot, effects: &[ResponseEffect]) -> Result<PreparedVariablePlan, Refusal> {
+        let mut plan = self.saved.finish(snapshot, effects, self.committed_index).map_err(|_| invalid_effects())?;
+        // Lua returns its whole journal for later trigger reads. Omit names whose last write
+        // already matches the durable value, including when a later DSL wait drains them.
+        if self.lua_wait && plan.malformed_scriptstate.is_none() {
+            let mut seen = std::collections::BTreeSet::new();
+            for (name, value) in plan.assignments.iter().rev() {
+                if !seen.insert(name) { continue; }
+                let key = format!("${name}");
+                if plan.original[&key].as_ref() == (!plan.removed.contains(name)).then_some(value) {
+                    plan.original.remove(&key);
+                    plan.removed.remove(name);
+                }
+            }
+            plan.assignments.retain(|(name, _)| plan.original.contains_key(&format!("${name}")));
+        }
+        Ok(plan)
+    }
+}
+
+fn invalid_effects() -> Refusal {
+    Refusal::Failed(descriptor("invalid", Some("output-effects"), Some("output")))
+}
+
+/// Each pass gets a fresh Lua overlay. Rebuild the shared snapshot after a commit or record edit,
+/// otherwise carry just the last edit to each row.
+#[derive(Default)]
+struct ListenerHistory {
+    seen: usize,
+    edits: std::collections::BTreeMap<usize, usize>,
+}
+
+impl ListenerHistory {
+    fn prepare(&mut self, stage: &ResponseStage, records: &mut super::lua_admission::LuaRecords,
+        snapshot: &PreparationSnapshot, view: &mut risunest_ir::stage::LuaView, budget: &Budget) -> Result<(), StageError> {
+        let pending = stage.pending_effects();
+        if pending.is_empty() { return Ok(()); }
+        let mut rebase = false;
+        let mut fields = Vec::new();
+        for (position, effect) in pending.iter().enumerate().skip(self.seen) {
+            match effect {
+                ResponseEffect::Conversation(edit @ Effect::CharacterField { .. }) => fields.push(edit),
+                ResponseEffect::Conversation(edit @ Effect::ChatField { field, .. }) if field.equals_ascii(b"localLore") => fields.push(edit),
+                ResponseEffect::AppendMessage(_) | ResponseEffect::SetMessage { .. }
+                | ResponseEffect::Conversation(Effect::ChatField { .. }) => rebase = true,
+                ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, .. })) => {
+                    self.edits.insert(*index as usize, position);
+                }
+                _ => {}
+            }
+        }
+        if rebase || !fields.is_empty() {
+            records.rebase_listener(stage.conversation(), &fields, budget)?;
+            self.edits.clear();
+        }
+        self.seen = pending.len();
+        records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget)?;
+        for &position in self.edits.values() {
+            let ResponseEffect::Conversation(edit) = &pending[position] else { unreachable!() };
+            view.effects.push(edit.copy(budget)?);
+        }
+        Ok(())
+    }
+}
+
+/// The candidate texts of the response variants the stage committed on the output row. The store builds the stored
+/// candidates from its own row, as `precomputedResponseVariants` builds them from the row TS appended.
+fn variant_texts(variants: Option<&Value>, message_id: &str, budget: &Budget, max_bytes: usize) -> Result<Vec<String>, Refusal> {
+    let Some(variants) = variants else { return Ok(Vec::new()) };
+    fn get<'a>(value: &'a Value, field: &[u8], budget: &Budget) -> Result<Option<&'a Value>, Refusal> {
+        value.get(field, budget).map_err(|error| compat(error, "output"))
+    }
+    // Continue inherits the old group until the stage commits two or more results under the new chatId.
+    if !matches!(get(variants, b"groupId", budget)?, Some(Value::Text(id)) if id.as_unicode() == Some(message_id)) {
+        return Ok(Vec::new());
+    }
+    let invalid = || Refusal::Failed(descriptor("invalid", Some("response-variants"), Some("output")));
+    let candidates = get(variants, b"candidates", budget)?.and_then(Value::array).ok_or_else(invalid)?;
+    candidates.iter().map(|candidate| {
+        let messages = get(candidate, b"messages", budget)?.and_then(Value::array).ok_or_else(invalid)?;
+        let [message] = messages else { return Err(invalid()) };
+        let Some(Value::Text(data)) = get(message, b"data", budget)? else { return Err(invalid()) };
+        bounded_text(data, budget, max_bytes, "output")
+    }).collect()
+}
+
+// Dropping the guard applies a deferred Stop after the open dialog or timer and before the next effect.
+fn answer_trigger(request: HostRequest, snapshot: &PreparationSnapshot, budget: &Budget,
+    hosts: Option<(Option<&HostPort>, &Cancellation)>) -> Result<HostReply, StageError> {
+    use futures::executor::block_on;
+    use super::preparation_owner::{trigger_page_call, trigger_wait};
+    let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
+    let active = super::owner::OutputLua::begin(cancel);
+    let reply = match request {
+        HostRequest::Page(call) => {
+            let Some(port) = page else { active.lost(); return Err(StageError::Cancelled); };
+            let call = HostCall::page(call, Some(&snapshot.history.character), budget)?;
+            if active.stop_requested() { return Err(StageError::Cancelled); }
+            let image = matches!(call, HostCall::Image { .. });
+            let send = || block_on(trigger_page_call(port, call, cancel, budget));
+            let answer = if image { active.image(send).ok_or(StageError::Cancelled)? } else { send() };
+            if matches!(answer, Err(StageError::Cancelled)) && !cancel.is_cancelled() { active.lost(); }
+            answer
+        }
+        HostRequest::Wait { milliseconds } => block_on(trigger_wait(milliseconds, cancel, budget)).map_err(StageError::from),
+        request => return Err(StageError::Unsupported(prepare::host_refusal(&request).into())),
+    };
+    drop(active);
+    budget.check()?;
+    reply
+}
+
+const PLUGIN_LOST: &str = "Plugin sandbox terminated";
+const MAX_DIAGNOSTIC_UNITS: usize = 4096;
+
+// Why an `editoutput` call failed, and the text the route shows for it when that is not a fixed text.
+struct PluginFailure {
+    cause: &'static str,
+    message: Option<Vec<u16>>,
+}
+
+/// One `editoutput` chain over `payload` in the WebView. The response worker owns its thread, so it waits here; Stop
+/// ends the wait at once and the WebView drops what the handler returns later.
+fn plugin_output(payload: Value, port: Option<&HostPort>, cancel: &Cancellation, budget: &Budget,
+    mut progress: ScriptProgress<'_>, saved: Option<&mut preparation_effects::SavedResponse>,
+    mut committed: impl FnMut(&str, Effect) -> Result<(), StageError>)
+    -> Result<(HostReply, Option<PluginFailure>), Refusal> {
+    let failed = |message: &str, cause, shown: bool| -> Result<(HostReply, Option<PluginFailure>), Refusal> {
+        Ok((HostReply::Failed { message: output_text(message, budget)? },
+            Some(PluginFailure { cause, message: shown.then(|| message.encode_utf16().collect()) })))
+    };
+    let Value::Text(text) = payload else { return Err(Refusal::Failed(descriptor("invalid", Some("plugin-hook-payload"), Some("output")))) };
+    let Some(port) = port else { return failed(PLUGIN_LOST, "lost", true) };
+    let call = HostCall::Script { mode: output_text("editoutput", budget)?, text };
+    let variables = progress.transient.map(|_| ScriptVariables::default());
+    progress.variables = variables.clone();
+    let answer = futures::executor::block_on(port.call_script(call, cancel, budget, progress));
+    budget.check().map_err(|error| compat(error, "output"))?;
+    if let Some(variables) = variables {
+        let receipt = variables.take();
+        for (key, value) in &receipt.changes {
+            let Some(name) = key.strip_prefix('$') else { continue };
+            let value = match value {
+                Some(value) => prepare::stored_scalar(value, budget).map_err(|error| compat(error, "output"))?,
+                None => Value::Undefined,
+            };
+            committed(key, Effect::ChatVariable { name: output_text(name, budget)?, value }).map_err(stage_error)?;
+        }
+        // Preview writes are already in the fresh terminal snapshot. Only the terminal pass can rewrite stale rows.
+        if let Some(saved) = saved { saved.apply_committed_changes(receipt); }
+    }
+    match answer {
+        HostAnswer::Unchanged => Ok((HostReply::Value(Value::Undefined), None)),
+        // The runner ends the run at a value that is not text or nullish.
+        HostAnswer::Value(value) => {
+            let unusable = !matches!(value, Value::Text(_) | Value::Undefined | Value::Null);
+            Ok((HostReply::Value(value), unusable.then_some(PluginFailure { cause: "result", message: None })))
+        }
+        HostAnswer::Failed { message } => {
+            let shown = message.units().take(MAX_DIAGNOSTIC_UNITS).collect();
+            Ok((HostReply::Failed { message }, Some(PluginFailure { cause: "thrown", message: Some(shown) })))
+        }
+        HostAnswer::Cancelled => Ok((HostReply::Cancelled, None)),
+        HostAnswer::Lost => failed(PLUGIN_LOST, "lost", true),
+        HostAnswer::Limit => failed("plugin-limit", "limit", false),
+        HostAnswer::Fallback { .. } | HostAnswer::Invalid => failed("plugin-result", "result", false),
+    }
+}
+
+struct PreviewListener {
+    lua: stream_lua::Preview,
+    seed: super::cbs::RouteText,
+}
+
+struct PreviewPlugins {
+    port: Option<Arc<HostPort>>,
+    cancel: Cancellation,
+    row: StreamRow,
+}
+
+pub(super) struct StreamPreview {
+    text: super::scripts::SharedText,
+    scripts: super::scripts::ResponseScripts,
+    budget: Budget,
+    index: usize,
+    prefix: Option<Text>,
+    repeat_back: Option<(Option<usize>, HostReply)>,
+    listener: Option<Box<PreviewListener>>,
+    // The port and Stop of the sampled `editoutput` handlers each processed snapshot calls.
+    plugins: Option<PreviewPlugins>,
+    // What the route shows for the plugin call a failed snapshot ended at.
+    message: Option<Vec<u16>>,
+    remove_incomplete_response: bool,
+}
+
+impl StreamPreview {
+    pub(super) fn take_message(&mut self) -> Option<Vec<u16>> { self.message.take() }
+
+    pub(super) fn into_replay(self, graph: Option<&PreparedVariablePlan>) -> Option<StreamReplay> {
+        self.listener.and_then(|listener| listener.lua.into_replay(graph))
+    }
+
+    pub(super) fn process(&mut self, value: &Value, max_bytes: usize, previous: Option<&str>, graph: Option<&PreparedVariablePlan>)
+        -> Result<(String, Vec<String>), Refusal> {
+        let budget = &mut self.budget;
+        let has_listener = self.listener.is_some();
+        let interval = if has_listener { budget.restart_interval() } else { budget.restart_work_interval() };
+        interval.map_err(|error| compat(error, "output"))?;
+        let Value::Text(cumulative) = value else { return Err(missing_output()); };
+        if let Some(graph) = graph {
+            for (name, value) in &graph.assignments {
+                let value = prepare::stored_scalar(value, budget).map_err(|error| compat(error, "output"))?;
+                let effect = Effect::ChatVariable { name: output_text(name, budget)?, value };
+                self.text.apply(&effect, budget).map_err(stage_error)?;
+                if let Some(listener) = &mut self.listener {
+                    listener.seed.apply(&effect, budget).map_err(stage_error)?;
+                    listener.lua.acknowledge([(format!("${name}"), effect)].into());
+                }
+            }
+        }
+        let mut step = response::stream_snapshot_run(&mut self.scripts, cumulative, self.index, self.remove_incomplete_response,
+            self.prefix.as_ref(), budget)
+            .map_err(stage_error)?;
+        let previous = previous.or_else(|| self.prefix.as_ref().and_then(Text::as_unicode)).unwrap_or_default();
+        let mut edited_source = None;
+        let mut restore = false;
+        if let Some(listener) = &mut self.listener {
+            let Step::NeedsHost(request @ HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }) = step
+                else { return Err(stage_error(StageError::Invalid("stream-snapshot-lua".into()))) };
+            let (reply, effects) = listener.lua.answer(request, previous, budget).map_err(stage_error)?;
+            // Lua writes are visible to this run's CBS and repeat-back rules only.
+            for effect in effects {
+                self.text.apply(effect, budget).map_err(stage_error)?;
+                if let (Some((Some(row), _)), Effect::Message(MessageEdit::SetData { index, data: Value::Text(data) })) =
+                    (&self.repeat_back, effect) {
+                    if *index == *row as f64 { edited_source = Some(data); }
+                }
+            }
+            restore = !effects.is_empty();
+            step = self.scripts.resume(reply, budget).map_err(stage_error)?;
+        }
+        let mut committed = std::collections::BTreeMap::new();
+        let processed = loop {
+            step = match (step, &self.plugins) {
+                (Step::NeedsHost(HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), payload }),
+                    Some(plugins)) => {
+                    let (reply, failure) = plugin_output(payload, plugins.port.as_deref(), &plugins.cancel, budget, ScriptProgress {
+                        transient: Some((&plugins.row, previous)),
+                        ..ScriptProgress::default()
+                    }, None, |key, effect| {
+                        self.text.apply(&effect, budget)?;
+                        if has_listener { committed.insert(key.to_owned(), effect); }
+                        Ok(())
+                    })?;
+                    match self.scripts.resume(reply, budget) {
+                        Ok(step) => step,
+                        Err(error) => return Err(match failure {
+                            Some(PluginFailure { cause, message }) => {
+                                self.message = message;
+                                Refusal::Failed(descriptor("plugin", Some(cause), Some("output")))
+                            }
+                            None => stage_error(error),
+                        }),
+                    }
+                }
+                (Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index })), _)
+                    if chat_index == self.index as i64 => {
+                    let reply = match (edited_source, &self.repeat_back) {
+                        (Some(source), _) | (_, Some((_, HostReply::Value(Value::Text(source))))) =>
+                            HostReply::Value(Value::Text(source.copy(budget).map_err(|error| compat(error, "output"))?)),
+                        (_, Some((_, HostReply::Failed { message }))) =>
+                            HostReply::Failed { message: message.copy(budget).map_err(|error| compat(error, "output"))? },
+                        _ => return Err(stage_error(StageError::Invalid("stream-snapshot-source".into()))),
+                    };
+                    self.scripts.resume(reply, budget).map_err(stage_error)?
+                }
+                (step, _) => break response::stream_snapshot_text(step).map_err(stage_error)?,
+            };
+        };
+        let display = bounded_text(&processed, budget, max_bytes, "output")?;
+        if let Some(listener) = &mut self.listener {
+            for effect in committed.values() { listener.seed.apply(effect, budget).map_err(stage_error)?; }
+            listener.lua.acknowledge(committed);
+            if restore { self.text.reset(Box::new(listener.seed.clone())); }
+        }
+        let slot = Effect::Message(MessageEdit::SetData { index: self.index as f64, data: Value::Text(output_text(&display, budget)?) });
+        self.text.apply(&slot, budget).map_err(stage_error)?;
+        Ok((display, self.scripts.emotion_names()))
+    }
+}
+
+fn failed(error: StageError) -> Result<FailureDescriptor, Refusal> {
+    match stage_error(error) {
+        Refusal::Failed(failure) => Ok(failure),
+        cancelled => Err(cancelled),
+    }
+}
+
+pub(super) enum Previewed {
+    Ready(StreamPreview),
+    /// The text a continued row starts with.
+    Withheld(Option<Text>),
+}
+
+pub(super) fn withheld_text(prefix: Option<Text>, value: &Value, limits: Limits, cancel: &Cancellation, max_bytes: usize) -> Result<String, Refusal> {
+    let budget = Budget::new(limits, cancel.flag()).map_err(|error| compat(error, "output"))?;
+    let Value::Text(received) = value else { return Err(missing_output()) };
+    let Some(mut text) = prefix else { return bounded_text(received, &budget, max_bytes, "output"); };
+    text.append(received).map_err(|error| compat(error, "output"))?;
+    bounded_text(&text, &budget, max_bytes, "output")
+}
+
+fn continue_base(snapshot: &PreparationSnapshot, budget: &Budget, stage: &str) -> Result<Text, Refusal> {
+    let row = snapshot.history.messages.last().ok_or_else(missing_output)?;
+    let base = prepare::stored_scalar(&row["data"], budget).and_then(|value| value.stored_text(budget))
+        .map_err(|error| compat(error, stage))?;
+    match base {
+        Some(base) => Ok(base),
+        None => Text::from_str("", budget).map_err(|error| compat(error, stage)),
+    }
+}
+
+fn raw_fallback(snapshot: &PreparationSnapshot, value: &Value, failure: FailureDescriptor, stage_budget: &Budget, cancel: &Cancellation,
+    max_bytes: usize) -> Result<StorageText, Refusal> {
+    // An exhausted processing budget must not prevent storing the bounded, unprocessed reply.
+    let budget = Budget::new(*stage_budget.limits(), cancel.flag()).map_err(|error| compat(error, "fallback"))?;
+    let coerced;
+    let input = match value {
+        Value::Text(text) => text,
+        other => {
+            coerced = other.to_text(&budget).map_err(|error| compat(error, "fallback"))?;
+            &coerced
+        }
+    };
+    let combined;
+    let input = if snapshot.mode.is_continue() {
+        let mut text = continue_base(snapshot, &budget, "fallback")?;
+        text.append(input).map_err(|error| compat(error, "fallback"))?;
+        combined = text;
+        &combined
+    } else { input };
+    let text = input.trim(&budget).map_err(|error| compat(error, "fallback"))?;
+    let text = bounded_text(&text, &budget, max_bytes, "fallback")?;
+    Ok(StorageText { text: Some(text), effects: PreparedVariablePlan::default(), failure: Some(failure), igp: false, resend_chat: false, message: None,
+        emotions: Vec::new(), emotion_view: None, count: None, variants: Vec::new() })
+}
+
+fn missing_output() -> Refusal {
+    Refusal::Failed(descriptor("invalid", Some("missing-output"), Some("output")))
+}
+
+fn output_text(text: &str, budget: &Budget) -> Result<Text, Refusal> {
+    Text::from_str(text, budget).map_err(|error| compat(error, "output"))
+}
+
+fn bounded_text(text: &Text, budget: &Budget, max_bytes: usize, stage: &str) -> Result<String, Refusal> {
+    if text.utf8_accounting_len(budget).map_err(|error| compat(error, stage))? > max_bytes {
+        return Err(Refusal::Failed(descriptor("limit", Some("output-bytes"), Some(stage))));
+    }
+    Ok(preparation_effects::saved_text(text))
+}
+
+pub(super) fn stage_error(error: StageError) -> Refusal {
+    match error {
+        StageError::Cancelled => Refusal::Cancelled,
+        StageError::Unsupported(name) => Refusal::Failed(descriptor("unsupported-output", Some(&name), Some("output"))),
+        StageError::Limit(name) => Refusal::Failed(descriptor("limit", Some(&name), Some("output"))),
+        StageError::Invalid(name) => Refusal::Failed(descriptor("invalid", Some(&name), Some("output"))),
+        _ => Refusal::Failed(descriptor("stage", None, Some("output"))),
+    }
+}

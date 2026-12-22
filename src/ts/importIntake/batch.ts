@@ -48,14 +48,6 @@ function characterImportName(item: ImportIntakeItem): string {
     }
 }
 
-function presetImportName(item: ImportIntakeItem): string {
-    if (item.format === 'risup' || item.format === 'risupreset') {
-        const extension = `.${item.format}`
-        return item.name.toLowerCase().endsWith(extension) ? item.name.slice(0, -extension.length) + extension : item.name + extension
-    }
-    return jsonImportName(item.name)
-}
-
 function nativeOptions(context: SharedNativeFileOperationContext) {
     return { signal: context.signal, onStatus: context.onStatus }
 }
@@ -92,9 +84,11 @@ export async function importIntakeItem(
             return target.chaId
         }
         case 'preset': {
-            const { importPreset } = await import('../storage/database.svelte')
-            const data = await readImportSourceBytes(item.source, context.signal)
-            const index = await importPreset({ name: presetImportName(item), data })
+            const source = nativeImportSource(item.source)
+            if (!source) throw new Error(`${item.name} cannot be imported`)
+            const format = item.format === 'risup' || item.format === 'risupreset' ? item.format : 'json'
+            const { importPresetInOperation } = await import('../storage/nativePresetImportRoute')
+            const index = await importPresetInOperation(source, item.name, format, context)
             if (typeof index !== 'number') return null
             context.setLocation({ kind: 'preset' })
             return `preset:${index}`
@@ -153,7 +147,12 @@ async function importModuleBytes(
     item: ImportIntakeItem,
     context: SharedNativeFileOperationContext,
 ): Promise<string | null> {
-    const { importModuleData } = await import('../process/modules')
+    const { importModuleData, importNativeModuleJsonSource } = await import('../process/modules')
+    const source = nativeImportSource(item.source)
+    if (source) {
+        const result = await importNativeModuleJsonSource(source, item.name, context)
+        if (result !== undefined) return result
+    }
     const data = await readImportSourceBytes(item.source, context.signal)
     const location = await importModuleData({ name: jsonImportName(item.name), data, signal: context.signal })
     if (!location) return null

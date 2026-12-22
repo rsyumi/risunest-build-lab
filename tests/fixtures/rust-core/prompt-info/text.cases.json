@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "template",
+      "presets": [
+        {
+          "promptTemplate": [
+            { "type": "plain", "type2": "normal", "role": "system", "text": "  Header {{char}}.  " },
+            { "type": "persona", "innerFormat": "Persona: {{slot}}" },
+            { "type": "plain", "type2": "globalNote", "role": "system", "text": "Global." },
+            { "type": "chat", "rangeStart": 0, "rangeEnd": "end" }
+          ]
+        }
+      ]
+    },
+    { "id": "no-template", "presets": [{}] }
+  ]
+}

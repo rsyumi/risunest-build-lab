@@ -24,7 +24,10 @@ import '../stores.svelte'
 import * as alertModule from '../alert'
 import { loadV3Plugins } from './apiV3/v3.svelte'
 import { setDatabaseLite, type Database } from '../storage/database.svelte'
-import { keepPluginsOffForThisStart, loadPlugins, loadPluginsAfterAuthoritativeRestore, requestPluginReloadAfterSync, type RisuPlugin } from './plugins.svelte'
+import {
+    capturePluginParticipation, getV2PluginAPIs, keepPluginsOffForThisStart, loadPlugins,
+    loadPluginsAfterAuthoritativeRestore, requestPluginReloadAfterSync, type RisuPlugin,
+} from './plugins.svelte'
 import { pluginReloadWaiting, recordUserInput } from './pluginReloadActivity'
 
 function makePlugin(name: string, version: RisuPlugin['version']): RisuPlugin {
@@ -65,6 +68,18 @@ describe('plugins left off for this start', () => {
             requestPluginReloadAfterSync()
             for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
             expect(get(pluginReloadWaiting)).toBeNull()
+
+            const api = getV2PluginAPIs()
+            const hook = (text: string) => text
+            api.addRisuScriptHandler('process', hook)
+            try {
+                expect(capturePluginParticipation()).toEqual({
+                    settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
+                    replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
+                })
+            } finally {
+                api.removeRisuScriptHandler('process', hook)
+            }
             recordUserInput()
             for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0))
         } finally { vi.useRealTimers() }

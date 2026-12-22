@@ -1,16 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("src/ts/util", () => ({
-    encryptBuffer: async (data: Uint8Array) =>
-        data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
-    decryptBuffer: async (data: Uint8Array) =>
-        data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
-}));
-
-vi.mock("src/ts/rpack/rpack_js.js", () => ({
-    encodeRPack: async (data: Uint8Array) => data,
-    decodeRPack: async (data: Uint8Array) => data,
-}));
+// Load the utility re-exports without initializing the WebView.
+vi.mock("src/ts/util", () => import("../bufferCrypto"));
 
 import {
     createTranslatorPreset,
@@ -18,6 +10,7 @@ import {
     encodeTranslatorPresetFile,
     getCurrentTranslatorPresetFromState,
     getTranslatorPresetDownloadName,
+    normalizeImportedTranslatorPreset,
     normalizeTranslatorPresetState,
     translatorPresetImportExtensions,
     type TranslatorPresetStateLike,
@@ -94,6 +87,27 @@ describe("getCurrentTranslatorPresetFromState", () => {
 });
 
 describe("translator preset file codec", () => {
+    beforeEach(() => {
+        vi.stubGlobal("window", { crypto: globalThis.crypto });
+        const fetchMap = vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+            if (String(input).endsWith("rpack_map.bin")) {
+                return new Response(readFileSync("src/ts/rpack/rpack_map.bin"));
+            }
+            throw new Error("Unexpected request");
+        });
+        return () => {
+            fetchMap.mockRestore();
+            vi.unstubAllGlobals();
+        };
+    });
+
+    it("uses distinct default names for imported and exported blank names", async () => {
+        const blank = { name: "  ", prompt: "Hello 🌍", maxResponse: 1024 };
+        expect(normalizeImportedTranslatorPreset(blank)).toEqual({ ...blank, name: "Imported Preset" });
+        const encoded = await encodeTranslatorPresetFile(blank);
+        expect(await decodeTranslatorPresetFile(encoded)).toEqual({ ...blank, name: "Preset" });
+    });
+
     it("only allows .risutl files in the import picker", () => {
         expect(translatorPresetImportExtensions).toEqual(["risutl"]);
     });

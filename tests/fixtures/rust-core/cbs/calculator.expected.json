@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/cbs-host.oracle.test.ts",
+  "fixtureSha256": "3ce8558f0893cbc9456e919405c51578018bb03dbcf3f7bd0e599929efd11856",
+  "tsSourceSha256": {
+    "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
+    "src/ts/cbsPure.ts": "a2a213b60778d80c997124d5b68df8d516e6521b0c912c2ded8846421785569e",
+    "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
+    "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
+    "src/ts/process/cbsArithmetic.ts": "0c6fd6ef197b0ad9da6d51a1fce869dab383779668c6ca8f6ab67500d71ec32e",
+    "src/ts/process/displayCbsCompiler.ts": "4bc1291e80f7737bcb47d984875bb00ca57fc15aee70e4449e175f99e6937135",
+    "src/ts/process/infunctions.ts": "ee2ad5ac02c9f640d070bb07b45339936245ada2213e7a1bc24a7ceb2a09fdd6"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "stored-default-and-global",
+      "result": {
+        "main": "12.5|4",
+        "display": null
+      }
+    },
+    {
+      "id": "nested-calculation-and-replacement-order",
+      "result": {
+        "main": "12|9|3",
+        "display": null
+      }
+    },
+    {
+      "id": "power-results",
+      "result": {
+        "main": "4|-8|NaN|-Infinity|0|NaN|1|NaN|2|64|5e-324",
+        "display": "4|-8|NaN|-Infinity|0|NaN|1|NaN|2|64|5e-324"
+      }
+    }
+  ]
+}

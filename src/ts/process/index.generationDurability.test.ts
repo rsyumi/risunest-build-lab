@@ -42,6 +42,7 @@ const harness = vi.hoisted(() => {
     })
     const tokenize = vi.fn(async () => 8)
     const tokenizeNum = vi.fn(async () => [1])
+    const prefetchTokenIds = vi.fn(async (_texts: string[]) => new Map<string, number[]>())
     const runTrigger = vi.fn(async (_char?: any, _event?: string, _context?: any): Promise<any> => null)
     const processScriptFull = vi.fn(async (_char, data: string, _mode?: string) => ({
         data,
@@ -87,6 +88,7 @@ const harness = vi.hoisted(() => {
         requestChatData,
         tokenize,
         tokenizeNum,
+        prefetchTokenIds,
         runTrigger,
         processScriptFull,
         runInlayScreen,
@@ -120,6 +122,7 @@ vi.mock('../stores.svelte', () => ({
 vi.mock('../tokenizer', async () => (await import('./tests/sendChatTestHarness')).tokenizerModule({
     tokenize: harness.tokenize,
     tokenizeNum: harness.tokenizeNum,
+    prefetchTokenIds: harness.prefetchTokenIds,
 }))
 vi.mock('../alert', async () => (await import('./tests/sendChatTestHarness')).alertModule())
 vi.mock('../parser/chatML', async () => (await import('./tests/sendChatTestHarness')).chatMLModule({
@@ -131,6 +134,7 @@ vi.mock('../util', async () => (await import('./tests/sendChatTestHarness')).uti
     isLastCharPunctuation: harness.isLastCharPunctuation,
 }))
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(harness.requestChatData))
+vi.mock('./nativeImage', async () => (await import('./tests/sendChatTestHarness')).nativeImageModule())
 vi.mock('./stableDiff', async () => (await import('./tests/sendChatTestHarness')).stableDiffModule({
     stableDiff: harness.stableDiff,
 }))
@@ -702,18 +706,24 @@ describe('sendChat generation durability control flow', () => {
         expect(harness.CharEmotion.value()[character.chaId]?.at(-1)?.[0]).toBe('happy')
     })
 
-    it.each(['joy', 'Big Smile'])('picks the emotion %s from one reply of the auxiliary model', async (name) => {
+    it('builds the emotion bias from the token IDs of one batch', async () => {
         const character = harness.DBState.db.characters[0]
         character.viewScreen = 'emotion'
-        character.emotionImages = [['other', 'asset-a'], [name, 'asset-b']]
-        harness.requestChatData.mockImplementationOnce(async () => success('Kept response') as never)
-            .mockImplementationOnce(async (request: { noMultiGen?: boolean }) => (request.noMultiGen
-                ? success(` ${name}\n`)
-                : { type: 'multiline', result: [['char', name], ['char', 'other']] }) as never)
+        character.emotionImages = [['happy', 'asset'], ['sad', 'asset-2']]
+        harness.DBState.db.emotionProcesser = 'submodel'
+        harness.CharEmotion.set({ [character.chaId]: [['sad', 'asset-2', 1]] })
+        harness.prefetchTokenIds.mockImplementationOnce(async (texts) =>
+            new Map(texts.map((text) => [text, text === 'happy' ? [100] : [101]])))
+        harness.requests.push(success('Emotion response'), success('happy'))
 
         await expect(sendChat()).resolves.toBe(true)
 
-        expect(harness.CharEmotion.value()[character.chaId]?.at(-1)?.[0]).toBe(name)
+        expect(harness.prefetchTokenIds).toHaveBeenCalledOnce()
+        expect(harness.requestChatData).toHaveBeenCalledTimes(2)
+        const [request, purpose] = harness.requestChatData.mock.calls[1] as any[]
+        expect(purpose).toBe('emotion')
+        expect(request.bias).toEqual({ 100: 10, 101: -10 })
+        expect(harness.CharEmotion.value()[character.chaId]?.at(-1)).toEqual(['happy', 'asset', expect.any(Number)])
     })
 
     it('acknowledges before auto-continue recursion and before releasing doingChat', async () => {
