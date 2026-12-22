@@ -232,10 +232,9 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
-    /// output scripts keep their own mark.
+    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
+        Self { preparing: true, mcp: false, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,
@@ -409,7 +408,7 @@ impl HostPort {
     pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
+        let call = HostCall::Provider { name, argument, collect_stream: self.preparing && read_stream };
         let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
@@ -524,7 +523,6 @@ impl HostPort {
                         display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
                         Value::Array(items)
                     }
-                    PageCall::Speak(text) => Value::Text(text),
                     _ => return Err(HostAnswer::Invalid),
                 };
                 ("dialog", "type", alert, "msg", message)

@@ -7,7 +7,6 @@ use super::{
     ollama_transport::TransportLimits,
     owner::{HypaProgress, HypaProgressSink, OwnerHost},
     lua_admission::{self, LuaRecords},
-    lua_models::ModelHost,
     prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
     scripts::ProcessEmotions,
 };
@@ -436,7 +435,8 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let io = Cancellation::new();
     let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None,
         hypa_v3, plugin_port: plugin_port.map(|port| Arc::new(port.preparing())) };
-    let mut pending = Box::pin(aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned(), schema));
+    let pending = aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned(), schema);
+    tokio::pin!(pending);
     let (mut hard, mut soft) = (false, false);
     loop {
         tokio::select! { biased;
@@ -461,11 +461,11 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     }
 }
 
-/// The model request of a script. A user Stop of the send does not reach it.
+/// The model request of a script the user started. The send's Stop does not reach it.
 pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost, lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
+    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost) -> Result<HostReply, OwnerError> {
     let port = port.filter(|_| config.plan.needs_plugin_port());
-    aux_call(request, config, None, transport, operation, None, None, port, Some(host), lost).await
+    aux_call(request, config, None, transport, operation, None, None, port, Some(host), None).await
 }
 
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
@@ -634,8 +634,7 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resour
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
     let emotions = ProcessEmotions::default();
-    // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
-    let completion = Box::pin(drive(Work::Build(snapshot, resources.cache.clone(), emotions.clone()), resources)).await;
+    let completion = drive(Work::Build(snapshot, resources.cache.clone(), emotions.clone()), resources).await;
     if let Some(sink) = sink {
         let names = emotions.take();
         if !names.is_empty() { sink(names); }
@@ -644,7 +643,7 @@ pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resour
 }
 
 pub(super) async fn run_core(core: MachineCore, resources: Resources) -> Completion {
-    Box::pin(drive(Work::Start(core), resources)).await
+    drive(Work::Start(core), resources).await
 }
 
 async fn drive(mut work: Work, mut resources: Resources) -> Completion {
@@ -696,9 +695,6 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                 return Completion::failed(error.into(), FailureState::Work(work), resources);
             }
         };
-        if let Some(redraw) = resources.host.as_ref().and_then(|host| host.redraw.as_ref()) {
-            for row in progress.take_redraws() { redraw(row); }
-        }
         if !matches!(&progress, CoreYield::NeedsHost { core, .. } if core.queued_hypa_v3().is_some()) {
             hypa_queue.close();
         }
@@ -828,21 +824,17 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         let (mut records, operation) = (std::mem::take(&mut resources.lua), resources.operation.clone());
                         let notice = resources.host.as_ref().and_then(OwnerHost::request_listener_notice);
                         let lua_request = resources.host.as_ref().and_then(|host| host.lua_request.clone());
-                        let redraw = resources.host.as_ref().and_then(|host| host.redraw.clone());
                         core.seed_lua(&mut records);
                         let module_lua = core.module_lua.clone();
-                        let (host, plugin_port) = (resources.host.clone(), resources.plugin_port.clone());
                         let (port, lost) = (page.clone(), resources.page_lost.clone());
                         let (embedding, cache, transport) = (resources.embedding_port.clone(), resources.cache.clone(), resources.transport);
                         let run = move || {
-                            let models = host.as_ref().map(|host| ModelHost { host, port: plugin_port.as_deref(), lost: lost.as_deref() });
-                            let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(), models,
-                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport,
-                                redraw: redraw.as_ref() };
+                            let services = lua_admission::Services { snapshot: &snapshot, budget: operation.budget(), cancel: operation.cancel(),
+                                page: port.as_ref(), request: lua_request.as_ref(), embedding: embedding.as_deref(), cache: cache.as_ref(), transport };
                             let answer = lua_admission::answer(request, &snapshot, &mut records, module_lua.as_slice(), operation.budget(), notice,
                                 &mut |call| services.serve(call));
                             if matches!(answer, Err(StageError::Cancelled)) && !operation.cancel().is_cancelled() {
-                                if let Some(lost) = &lost { lost(); }
+                                if let Some(lost) = lost { lost(); }
                             }
                             (snapshot, names, records, answer)
                         };

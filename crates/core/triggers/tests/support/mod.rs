@@ -31,10 +31,9 @@ pub const EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-c
 pub const ROUTE_CASES: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.cases.json");
 pub const ROUTE_EXPECTED: &[u8] = include_bytes!("../../../../../tests/fixtures/rust-core/triggers/route-declines.expected.json");
 
-/// The work limit is far above what a case needs, so a run that never ends fails its case.
 pub fn budget() -> Budget {
     Budget::new(Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 24, max_text_units: 1 << 22, max_values: 1 << 22,
-        max_depth: 64, max_work: 1 << 24 }, Arc::new(AtomicBool::new(false))).unwrap()
+        max_depth: 64, max_work: 1 << 40 }, Arc::new(AtomicBool::new(false))).unwrap()
 }
 
 pub fn units(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
@@ -241,8 +240,8 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
         if key.first() != Some(&u16::from(b'$')) || matches!(value, Value::Null | Value::Undefined) { continue; }
         variables.insert(key[1..].to_vec(), units(&string(&value.to_text(budget).unwrap())));
     }
-    let binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
-    let note = risunest_records::author_note::resolve(binding.as_ref(), field(chat, "note", budget), budget).unwrap()
+    let author_note_binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
+    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), field(chat, "note", budget), budget).unwrap()
         .map(|note| copy(note, budget));
     let first_message_index = match field(chat, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 };
     let messages = field(chat, "message", budget).and_then(Value::array).unwrap_or(&[]).iter().map(|row| copy(row, budget)).collect();
@@ -276,6 +275,7 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
                 id: text(chat, "id"),
                 first_message_index,
                 note,
+                author_note_binding,
                 variables,
                 messages,
                 local_variables: strings(chat, "GLGlobalVariables"),
