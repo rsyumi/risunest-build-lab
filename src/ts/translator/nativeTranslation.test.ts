@@ -13,6 +13,20 @@ vi.mock('../alert', async importOriginal => ({
     ...await importOriginal<typeof import('../alert')>(), alertError: (message: string | Error) => { boundary.alerts.push(message) },
 }))
 vi.mock('localforage', async () => (await import('../plugins/localforage.testSupport')).localforageModule(new Map()))
+// The app build answers this module with its sibling.
+const page = vi.hoisted(() => ({ web: false, parts: [] as string[] }))
+vi.mock('./webTranslator', async importOriginal => {
+    const web = await importOriginal<typeof import('./webTranslator')>()
+    const app = await import('./webTranslator.native')
+    return { webTranslate: (...args) => (page.web ? web : app).webTranslate(...args) } satisfies typeof web
+})
+vi.mock('./bergamotTranslator', () => ({
+    // The user picks DeepLX while the first part is translated.
+    bergamotTranslate: async () => {
+        boundary.db.translatorType = 'deeplX'
+        return page.parts.shift()
+    },
+}))
 vi.mock('../storage/database.svelte', () => ({
     getDatabase: () => boundary.db as unknown as ReturnType<typeof import('../storage/database.svelte').getDatabase>,
     getCurrentCharacter: () => undefined,
@@ -23,7 +37,6 @@ import { invoke } from '@tauri-apps/api/core'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets, setRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { getDatabase } from '../storage/database.svelte'
-import { loadDeviceSettings } from '../storage/deviceSettings'
 // The translator first: imported after `./nativeTranslation`, it takes the real alert module instead of the mock.
 import { runTranslator, translate, translateHTML, type TranslateHTMLContext } from './translator'
 import { NATIVE_TRANSLATIONS_AT_ONCE } from './nativeTranslation'
@@ -37,13 +50,6 @@ function core(answer: (command: string, args: Record<string, any>) => unknown) {
         sent.push([command, args ?? {}])
         return answer(command, args ?? {})
     }) as typeof invoke)
-}
-
-/** The native Send setting of this installation, which the route follows. */
-function nativeSetting(enabled: boolean) {
-    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
-    loadDeviceSettings({ getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
-        removeItem: key => { markers.delete(key) }, flush: async () => {} })
 }
 
 function webFetch(answer: (url: string, init: RequestInit) => Response) {
@@ -72,13 +78,14 @@ function liveRowContext(): TranslateHTMLContext {
 beforeEach(() => {
     sent = []
     boundary.tauri = true
+    page.web = false
     boundary.alerts.length = 0
     boundary.db = {
         characters: [], presetRegex: [], translator: 'ko', translatorInputLanguage: 'en', aiModel: 'gpt', translatorType: 'deeplX',
         deeplOptions: { freeApi: false, key: '' }, deeplXOptions: { url: 'http://127.0.0.1:1188', token: '' },
         noWaitForTranslate: true, useExperimentalGoogleTranslator: false, usePlainFetch: false,
     }
-    nativeSetting(true)
+    boundary.tauri = true
     vi.mocked(invoke).mockReset()
 })
 
@@ -168,37 +175,66 @@ describe('translations in the app core', () => {
         expect(commands('translation_resume')).toEqual([{ session: 1, reply: { kind: 'failed', error: 'TypeError: Failed to fetch' } }])
     })
 
-    it('leaves the translation to TS when the app core declines it before any request, in web builds, and with the setting off', async () => {
-        const fetch = webFetch(url => new Response(JSON.stringify({ data: `TS ${new URL(url).pathname}` })))
-        core(() => ({ declined: 'translation-llm' }))
-        await expect(runTranslator('declined text', false, 'ko', 'en')).resolves.toBe('TS /translate')
-        expect(sent.map(([command]) => command)).toEqual(['translation_start'])
+    it('reports a start the app core declines or never answers without asking the service from the page', async () => {
+        const fetch = webFetch(() => new Response('{"data":"TS"}'))
+        core(() => ({ declined: 'services-budget' }))
+        await expect(runTranslator('declined text', false, 'ko', 'en')).resolves.toBe('declined text')
+        await expect(runTranslator('declined text', false, 'ko', 'en', undefined, undefined, 'throw')).rejects.toThrow(new Error('ERR::Translation failed'))
+        expect(boundary.alerts).toEqual(['ERR::Translation failed'])
         core(() => { throw 'command translation_start not found' })
-        await expect(runTranslator('unanswered text', false, 'ko', 'en')).resolves.toBe('TS /translate')
+        await expect(runTranslator('unanswered text', false, 'ko', 'en')).resolves.toBe('unanswered text')
+        expect(boundary.alerts).toEqual(['ERR::Translation failed', 'ERR::Translation failed'])
+        expect(commands('translation_start')).toHaveLength(3)
+        expect(fetch).not.toHaveBeenCalled()
+    })
 
-        sent = []
-        nativeSetting(false)
-        await expect(translate('setting off text', false)).resolves.toBe('TS /translate')
-        nativeSetting(true)
+    it('reads settings of another type as TS does', async () => {
+        core(() => ({ done: { returned: 'x', alert: null } }))
+        boundary.db = { ...boundary.db, translatorType: 5, translator: 7, translatorInputLanguage: null, deeplXOptions: undefined }
+        await runTranslator('Hello', false, 'ko', 'en')
+        expect(commands('translation_start')[0].request.settings).toMatchObject({ translatorType: '', translator: '7', inputLanguage: 'null' })
+        // TS throws on these too.
+        for (const deeplXOptions of [undefined, { url: 'http://127.0.0.1:1188', token: 7 }]) {
+            Object.assign(boundary.db, { translatorType: 'deeplX', deeplXOptions })
+            await expect(runTranslator('Hello', false, 'ko', 'en')).rejects.toThrow(TypeError)
+        }
+        expect(commands('translation_start')).toHaveLength(1)
+    })
+
+    it('goes on in the app core when the translator changes between two parts of a text', async () => {
+        boundary.db.translatorType = 'bergamot'
+        const fetch = webFetch(() => new Response('{"data":"TS"}'))
+        const answers = [{ done: { returned: 'second', alert: null } }, { done: { threw: 'Error: ERR::DeepLX API Error429' } }]
+        core(command => command === 'translation_start' ? answers.shift() : undefined)
+        page.parts = ['first', 'first']
+        await expect(runTranslator('one\n\ntwo', true, 'en', 'ja')).resolves.toBe('first\n\nsecond')
+        expect(commands('translation_start')[0].request).toMatchObject({ text: 'two', reverse: true, from: 'en', target: 'ja', live: false })
+        boundary.db.translatorType = 'bergamot'
+        await expect(runTranslator('three\n\nfour', true, 'en', 'ja')).resolves.toBe('three\n\nfour')
+        expect(boundary.alerts).toEqual(['ERR::DeepLX API Error429'])
+        expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('translates in the page in the web build', async () => {
+        page.web = true
+        const fetch = webFetch(url => new Response(JSON.stringify({ data: `TS ${new URL(url).pathname}` })))
         boundary.tauri = false
         await expect(translate('web text', false)).resolves.toBe('TS /translate')
-        boundary.tauri = true
-        // A setting the app core does not take stays with TS, which throws on it here.
-        boundary.db.deeplXOptions = { url: 'http://127.0.0.1:1188', token: 7 }
-        await expect(runTranslator('odd token text', false, 'ko', 'en')).rejects.toThrow(TypeError)
         expect(sent).toEqual([])
-        expect(fetch).toHaveBeenCalledTimes(4)
+        expect(fetch).toHaveBeenCalledTimes(1)
     })
 
     it('shows the alert and throws the error TS shows and throws', async () => {
         webFetch(() => { throw new TypeError('Failed to fetch') })
-        nativeSetting(false)
+        page.web = true
+        boundary.tauri = false
         await expect(runTranslator('Hello', false, 'ko', 'en')).resolves.toBe('Hello')
         const typescript = { alerts: [...boundary.alerts], thrown: String(await runTranslator('Hello', false, 'ko', 'en', undefined, undefined, 'throw').catch(error => error)) }
         expect(typescript).toEqual({ alerts: ['ERR::DeepLX API ErrorTypeError: Failed to fetch'], thrown: 'Error: ERR::DeepLX API ErrorTypeError: Failed to fetch' })
 
         boundary.alerts.length = 0
-        nativeSetting(true)
+        page.web = false
+        boundary.tauri = true
         core((_command, args) => args.request.throws ? { done: { threw: typescript.thrown } } : { done: { returned: 'Hello', alert: typescript.alerts[0] } })
         await expect(runTranslator('Hello', false, 'ko', 'en')).resolves.toBe('Hello')
         const thrown = await runTranslator('Hello', false, 'ko', 'en', undefined, undefined, 'throw').catch(error => error)
@@ -253,7 +289,7 @@ describe('the session cache', () => {
         expect(sent).toEqual([])
 
         doingChat.set(false)
-        nativeSetting(false)
+        boundary.tauri = false
         await expect(translate('cached text', false)).resolves.toBe('공유')
         await expect(translateHTML('<p>cached text</p>', false, '', 0, false, liveRowContext())).resolves.toBe('<p>공유</p>')
         expect(sent).toEqual([])

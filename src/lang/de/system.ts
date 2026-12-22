@@ -163,9 +163,11 @@ export const system = {
     luaOutputError: "Beim Ausführen des Lua-Listeners editOutput ist ein Fehler aufgetreten.",
     luaOutputTriggerError: "Beim Ausführen des Lua-Triggers onOutput ist ein Fehler aufgetreten.",
     nativeGeneration: {
-        unsupported: "Die Antwort konnte nicht generiert werden, da dieser Chat Einstellungen oder Inhalte enthält, die beim Generieren in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
+        unsupported: "Die Antwort konnte wegen einer Einstellung oder eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht generiert werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
+        anyPart: "Charakter, Modul oder Voreinstellung",
+        newerData: "Auf diesem Gerät befinden sich Daten einer neueren Version von RisuNest. Aktualisieren Sie die App und versuchen Sie es erneut.",
         requestHeader: "Die Nachricht konnte nicht gesendet werden, da ein Anfrage-Header einen Namen oder Wert enthält, der nicht gesendet werden kann.",
-        interaction: "Der Trigger oder die Schaltfläche konnte nicht ausgeführt werden, da Einstellungen oder Inhalte enthalten sind, die in der App nicht unterstützt werden. Deaktivieren Sie in den RisuNest-Einstellungen unter „Leistung“ die Option „Antworten in der App generieren“ und versuchen Sie es erneut.",
+        interaction: "Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.",
         continueReroll: "Die Antwort konnte nicht fortgesetzt werden, weil ihre Neugenerierung nicht abgeschlossen wurde. Öffnen Sie den Chat erneut und versuchen Sie es noch einmal.",
         receiveInterrupted: "Die Nachricht konnte nicht gesendet werden, da die Synchronisierung nicht abgeschlossen wurde. Verbinden Sie die Synchronisierung erneut oder trennen Sie die Verbindung, und versuchen Sie es dann noch einmal.",
     },
