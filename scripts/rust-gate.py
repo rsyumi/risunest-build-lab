@@ -1,4 +1,4 @@
-import argparse, json, os, re, shutil, subprocess, sys, threading, time
+import argparse, hashlib, io, json, os, re, shutil, subprocess, sys, tarfile, threading, time, tomllib, urllib.request
 from pathlib import Path
 
 SHA = re.compile(r'^[0-9a-f]{40}$')
@@ -251,7 +251,7 @@ def command_build(args):
     executable = find_test_executable(lines)
     names = list_tests(executable, os.getcwd())
     ignored = list_tests(executable, os.getcwd(), ignored=True)
-    times = Path(__file__).with_name('rust-gate-times.json')
+    times = Path(__file__).with_name(args.times)
     bins = partition(names, args.shards, json.loads(times.read_text(encoding='utf-8')) if times.exists() else {}, ignored)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -270,6 +270,8 @@ def place_executable(binary):
     executable = Path(os.environ['CARGO_TARGET_DIR']) / plan['executable']
     executable.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(Path(binary) / executable.name, executable)
+    # Artifacts lose the executable bit.
+    executable.chmod(0o755)
     return plan, executable
 
 
@@ -286,16 +288,33 @@ def test_environment():
     return env
 
 
+def keyring_run(command, env):
+    # The project's Linux script prepares the session bus and the keyring, then calls cargo; this cargo runs the built tests.
+    folder = Path(os.environ['RUNNER_TEMP']) / 'gate-cargo'
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / 'command').write_text('\n'.join(command) + '\n', encoding='utf-8')
+    cargo = folder / 'cargo'
+    cargo.write_text(f'#!/usr/bin/env bash\nmapfile -t command < "{folder}/command"\ncd "{os.getcwd()}"\nexec "${{command[@]}}"\n', encoding='utf-8')
+    cargo.chmod(0o755)
+    env['PATH'] = f"{folder}{os.pathsep}{env['PATH']}"
+    return ['dbus-run-session', '--', 'bash', 'scripts/linux-native-tests.sh', '--lib']
+
+
 def command_shard(args):
     plan, executable = place_executable(args.binary)
     shard = plan['shards'][args.index - 1]
-    label = f"app library shard {args.index}/{len(plan['shards'])}"
+    label = f"{args.suite} shard {args.index}/{len(plan['shards'])}"
     log = logs_dir() / f'{args.job}-shard.log'
-    code, seconds, text = stream([str(executable), '--test-threads=1', *shard['filters']], log, env=test_environment(), direct=True)
+    env = test_environment()
+    command = [str(executable), '--test-threads=1', *shard['filters']]
+    cwd = None
+    if args.keyring:
+        command, cwd = keyring_run(command, env), '..'
+    code, seconds, text = stream(command, log, cwd=cwd, env=env, direct=True)
     counts, failures, ok, children = classify('cargo', code, text, expect=shard['count'])
     ok = ok and counts['suites'] == 1
     counts.update(listed=plan['listed'], listed_ignored=plan['ignored'], shards=len(plan['shards']), estimated_seconds=shard.get('seconds', 0))
-    append(args.job, dict(job=args.job, label=label, kind='app-shard', exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
+    append(args.job, dict(job=args.job, label=label, kind='app-shard', suite=args.suite, exit=code, ok=ok, seconds=seconds, counts=counts, failures=failures, child_runs=children))
     return 0 if ok else 1
 
 
@@ -323,20 +342,37 @@ def command_comparators(args):
     return status
 
 
+def command_crate_source(args):
+    lock = tomllib.loads(Path(args.lock).read_text(encoding='utf-8'))
+    found = [package for package in lock['package'] if package['name'] == args.crate and package.get('source', '').startswith('registry+')]
+    assert len(found) == 1, f'Expected one registry package {args.crate}, found {len(found)}'
+    name = f"{args.crate}-{found[0]['version']}"
+    with urllib.request.urlopen(f'https://static.crates.io/crates/{args.crate}/{name}.crate', timeout=60) as response:
+        data = response.read()
+    assert hashlib.sha256(data).hexdigest() == found[0]['checksum'], f'{name} does not match the lock file'
+    target = Path(os.environ.get('CARGO_HOME') or Path.home() / '.cargo') / 'registry/src/gate'
+    target.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+        archive.extractall(target, filter='data')
+    print(f'unpacked {name}')
+
+
 def command_summary(args):
     needs = json.loads(os.environ.get('NEEDS') or '{}')
     records = []
     for path in sorted(Path(args.dir).glob('*.jsonl')):
         records += [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
     lines = []
-    shards = [record for record in records if record['kind'] == 'app-shard']
-    if shards:
+    for suite in ('app library', 'linux app library'):
+        shards = [record for record in records if record['kind'] == 'app-shard' and record['suite'] == suite]
+        if not shards:
+            continue
         totals = {key: sum(record['counts'].get(key, 0) for record in shards) for key in ('passed', 'failed', 'ignored')}
         listed, listed_ignored, planned = shards[0]['counts']['listed'], shards[0]['counts']['listed_ignored'], shards[0]['counts']['shards']
         complete = len(shards) == planned and totals['passed'] + totals['failed'] + totals['ignored'] == listed
         ok = all(record['ok'] for record in shards) and complete and totals['ignored'] == listed_ignored
         children = [child for record in shards for child in record.get('child_runs', [])]
-        lines.append(f"app library: {'pass' if ok else 'FAIL'} - {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored, listed {listed} ({listed_ignored} ignored), {len(shards)} of {planned} shards, longest {max(record['seconds'] for record in shards)} s, shortest {min(record['seconds'] for record in shards)} s")
+        lines.append(f"{suite}: {'pass' if ok else 'FAIL'} - {totals['passed']} passed, {totals['failed']} failed, {totals['ignored']} ignored, listed {listed} ({listed_ignored} ignored), {len(shards)} of {planned} shards, longest {max(record['seconds'] for record in shards)} s, shortest {min(record['seconds'] for record in shards)} s")
         for record in sorted(shards, key=lambda record: record['label']):
             lines.append(f"  {record['label']}: {'pass' if record['ok'] else 'FAIL'} {record['counts']['passed']} passed, {record['counts']['failed']} failed, {record['counts']['ignored']} ignored of {record['counts']['expected']} ({record['seconds']} s, estimated {record['counts'].get('estimated_seconds', '?')} s)")
         if children:
@@ -405,11 +441,14 @@ def main():
     build.add_argument('--job', required=True)
     build.add_argument('--out', required=True)
     build.add_argument('--shards', type=int, required=True)
+    build.add_argument('--times', default='rust-gate-times.json')
     build.add_argument('command', nargs=argparse.REMAINDER)
     shard = commands.add_parser('shard')
     shard.add_argument('--job', required=True)
     shard.add_argument('--binary', required=True)
     shard.add_argument('--index', type=int, required=True)
+    shard.add_argument('--suite', default='app library')
+    shard.add_argument('--keyring', action='store_true')
     filtered = commands.add_parser('filter')
     filtered.add_argument('--job', required=True)
     filtered.add_argument('--binary', required=True)
@@ -418,11 +457,14 @@ def main():
     comparators.add_argument('--job', required=True)
     comparators.add_argument('--binary', required=True)
     comparators.add_argument('tests', nargs='+')
+    source = commands.add_parser('crate-source')
+    source.add_argument('--lock', required=True)
+    source.add_argument('crate')
     summary = commands.add_parser('summary')
     summary.add_argument('--dir', required=True)
     summary.add_argument('--out', required=True)
     args = parser.parse_args()
-    handler = dict(verify=command_verify, exec=command_exec, build=command_build, shard=command_shard, filter=command_filter, comparators=command_comparators, summary=command_summary)[args.name]
+    handler = dict(verify=command_verify, exec=command_exec, build=command_build, shard=command_shard, filter=command_filter, comparators=command_comparators, summary=command_summary, **{'crate-source': command_crate_source})[args.name]
     sys.exit(handler(args) or 0)
 
 
