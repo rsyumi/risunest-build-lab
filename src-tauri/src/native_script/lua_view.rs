@@ -511,8 +511,6 @@ impl Overlay {
                     }
                     Effect::ChatField { field, value } => {
                         if field.equals_ascii(b"scriptstate") { state.stored.clear(); state.pending.clear(); }
-                        // A written note is the chat's own, so the chat no longer reads a preset.
-                        if field.equals_ascii(b"note") { upsert(&mut state.chat_fields, "authorNotePreset".into(), Value::Undefined); }
                         upsert(&mut state.chat_fields, unicode(field, "lua-view-field")?, copy_value(value, budget).map_err(ir_error)?);
                     }
                     Effect::CharacterField { field, value } => {

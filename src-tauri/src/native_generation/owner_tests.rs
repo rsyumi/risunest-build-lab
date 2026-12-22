@@ -6581,16 +6581,14 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same listener and triggercode boundaries as prompt admission.
+// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_unnamed_listeners() {
+fn response_admission_refuses_triggercode_and_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
-        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", None),
-        ("triggerlua", "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)", None),
-        ("triggerlua", "listenEdit(kind, function(id, value) return value end)", Some("lua-output"))] {
+        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
@@ -7408,8 +7406,8 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         end)"#}
     ]}]});
     let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
-    let unnamed = "listenEdit(kind, function(id, value) return value end)";
-    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (unnamed, false)] {
+    let structural = "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'char') return value end)";
+    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (structural, false)] {
         let release = Arc::new(Notify::new());
         let choices = if empty { json!([]) } else { json!([
             {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
@@ -7455,7 +7453,7 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
-        } else if code == unnamed {
+        } else if code == structural {
             assert_eq!(rows.get(harness.message_count).map(|row| &row["data"]), Some(&json!("Paid first.")));
             assert_eq!(rows.len(), harness.message_count + 1);
             assert_eq!(rows[harness.message_count]["role"], "char");

@@ -1316,27 +1316,42 @@ fn malformed_author_note_lists_read_as_empty_and_preserve_writes_before_and_afte
 }
 
 #[test]
-fn author_note_reads_follow_a_prior_view_note_and_the_persona_processor() {
+fn author_note_reads_follow_prior_view_note_and_link_assignments_and_the_persona_processor() {
     use risunest_cbs_experimental::cbs::processor::{Character,Chat,Database,Processor,Snapshot,Source};
     use risunest_ir::rng::Tape;
     use super::lua_view::PersonaProcessor;
-    // A written note is the chat's own, even with the text the link was made for.
-    for (raw, view_note) in [("😀", "manual note"), ("manual note", "😀"), ("😀", "😀")] {
+    for (raw, view_note, view_link, expected) in [
+        ("😀", "manual note", None, "manual note"),
+        ("manual note", "😀", None, "current note"),
+        ("😀", "😀", Some(json!({"id":"q", "fingerprint":"2:cb31c4b8"})), "other note"),
+    ] {
         let budget = budget();
         let records = Arc::new(ConversationSnapshot { lore_rng: Default::default(), module_lore: Arc::default(), history_start: 0, character:json!({}), messages:vec![],
             conversation:json!({"note":raw,"authorNotePreset":{"id":"p","fingerprint":"2:cb31c4b8"}}),
-            root:json!({"authorNotePresets":[{"id":"p","name":"Synthetic preset","text":"current note"}], "personaPrompt":"{{authornote}}"}) });
+            root:json!({"authorNotePresets":[{"id":"p","name":"Synthetic preset","text":"current note"},
+                {"id":"q","name":"Other synthetic preset","text":"other note"}], "personaPrompt":"{{authornote}}"}) });
         let text = |value| Text::from_str(value, &budget).unwrap();
-        let effects = vec![Effect::ChatField { field:text("note"), value:Value::Text(text(view_note)) }];
+        let mut effects = vec![Effect::ChatField { field:text("note"), value:Value::Text(text(view_note)) }];
+        let mut effective_chat = records.conversation.clone();
+        effective_chat["note"] = view_note.into();
+        if let Some(link) = view_link {
+            effects.push(Effect::ChatField { field:text("authorNotePreset"), value:json::parse_json(&link.to_string(), &budget).unwrap() });
+            effective_chat["authorNotePreset"] = link;
+        }
         // The capability starts after the view, while the conversation snapshot keeps its raw pre-view fields.
-        let parser = Snapshot { source:Source::Database(Box::new(Database { character:Some(Character { chat:Chat {
-            note:Some(Value::Text(text(view_note))), ..Chat::default() }, ..Character::default() }), ..Database::default() })), ..Snapshot::default() };
+        let root = super::lua_view::ir_value(&records.root, &budget).unwrap();
+        let chat = super::lua_view::ir_value(&effective_chat, &budget).unwrap();
+        let binding = risunest_records::author_note::Binding::from_records(&root, &chat, &budget).unwrap();
+        let note = risunest_records::author_note::resolve(binding.as_ref(), chat.get(b"note", &budget).unwrap(), &budget).unwrap()
+            .map(|value| copy_value(value, &budget).unwrap());
+        let parser = Snapshot { source:Source::Database(Box::new(Database { character:Some(Character { chat:Chat { note,
+            author_note_binding:binding, ..Chat::default() }, ..Character::default() }), ..Database::default() })), ..Snapshot::default() };
         let processor:PersonaProcessor = Rc::new(RefCell::new(Box::new(Processor::new(parser, Tape::new(Vec::new())))));
         let request = trigger_request("function onStart(id) return getAuthorsNote(id)..'|'..getPersonaDescription(id) end", "start", false,
             LuaDeadline::Listener, LuaView { effects, locals:vec![] }, &budget);
         let HostReply::Lua(reply) = answer(&mut host(), request, Context {owner:"char-b",triggers:&[],
             records:Records::ProcessedSnapshot(&records,&processor),cancellation:&Cancellation::default(),budget:&budget}).unwrap() else {panic!("Lua reply")};
-        assert_eq!(text_of(&reply.value), Some(format!("{view_note}|{view_note}").as_str()));
+        assert_eq!(text_of(&reply.value), Some(format!("{expected}|{expected}").as_str()));
         assert!(reply.effects.is_empty());
         assert_eq!(records.conversation["note"], raw);
         assert_eq!(records.conversation["authorNotePreset"]["id"], "p");

@@ -32,9 +32,10 @@
 //! request or effect, which becomes `Invalid("<name>-after-host")`. Cancellation and adapter misuse have no fallback.
 //! For a streamed script failure the owner retains its last processed publication.
 //!
-//! The declines are those of [`OutputScripts`] runs and of [`OutputTriggers::admit`], checked over the stored data
-//! before the first host request and the first effect. Registered `pluginV2.chatOutput` listeners are the owner's: they
-//! run after this stage.
+//! Declines, checked over the stored data before the first host request and the first effect: `groupChat`,
+//! `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
+//! and `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
+//! declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
 
 mod conversation;
 mod inline;
@@ -46,8 +47,8 @@ use conversation::tracked_reroll;
 use inline::InlineImages;
 pub use text::{auto_continue_tokens, inlay_emotion, risu_escape, trim_until_punctuation};
 
-use crate::machine::{apply_character_effect, invalid};
-use conversation::{length_after, message_id, messages, moves_messages, Commit};
+use crate::machine::{apply_character_effect, invalid, unsupported};
+use conversation::{message_id, messages, Commit};
 use risunest_ir::budget::Charge;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::clock::Clock;
@@ -57,7 +58,7 @@ use risunest_ir::stage::{
     TriggerRequest, TriggerRunner,
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
-use risunest_records::root::{copy, is_text};
+use risunest_records::root::is_text;
 use std::borrow::Cow;
 
 /// A provider reply (`requestDataResponse`).
@@ -77,10 +78,14 @@ pub enum Reply {
     EmptyStream,
 }
 
-/// What the stage reads from the settings.
+/// What the stage reads from the settings and the plugin registry.
 #[derive(Debug, Default)]
 pub struct ResponseSettings {
     pub remove_incomplete_response: bool,
+    /// `pluginV2.chatOutput.size`.
+    pub output_listeners: usize,
+    /// The send's chatroom is a group (`nowChatroom.type === 'group'`), whose speaking member CBS cannot name.
+    pub group_chat: bool,
 }
 
 #[derive(Debug)]
@@ -163,38 +168,29 @@ pub fn stream_snapshot_text(step: Step<ScriptOutput>) -> Result<Text, StageError
     }
 }
 
-/// Normalizes a listener's writes against the visible window (including the stream slot, when present), each by the
-/// messages the earlier ones left. A write to a message outside the window is dropped.
-pub fn normalize_edits(effects: Vec<Effect>, history_start: usize, length: usize) -> Result<Vec<Effect>, StageError> {
-    normalized(effects, false, history_start, length)
-}
-
-fn normalized(effects: Vec<Effect>, records: bool, history_start: usize, mut length: usize) -> Result<Vec<Effect>, StageError> {
-    for effect in &effects { validate_edit(effect, records)?; }
-    let mut kept = Vec::with_capacity(effects.len());
-    for mut effect in effects {
-        if let Effect::Message(edit) = &mut effect {
-            if let MessageEdit::SetData { index, .. } | MessageEdit::SetRole { index, .. } = edit {
-                let Some(position) = risunest_records::edits::window_at_index(*index, history_start, length) else { continue };
-                *index = (history_start + position) as f64;
-            }
-            length = length_after(edit, history_start, length);
-        }
-        kept.push(effect);
-    }
-    Ok(kept)
+/// Normalize a listener write against the visible window (including the stream slot, when present).
+/// A write outside the window is ignored.
+pub fn normalize_edit(effect: &mut Effect, history_start: usize, length: usize) -> Result<bool, StageError> {
+    validate_edit(effect, false)?;
+    Ok(normalize_index(effect, history_start, length))
 }
 
 fn validate_edit(effect: &Effect, records: bool) -> Result<(), StageError> {
     match effect {
-        Effect::ChatVariable { .. } | Effect::Message(MessageEdit::SetData { data: Value::Text(_), .. } | MessageEdit::SetRole { .. }
-            | MessageEdit::Cut { .. } | MessageEdit::Remove { .. } | MessageEdit::Append { .. } | MessageEdit::Insert { .. }
-            | MessageEdit::Replace { .. }) => Ok(()),
+        Effect::ChatVariable { .. } | Effect::Message(MessageEdit::SetData { data: Value::Text(_), .. }) => Ok(()),
         Effect::CharacterField { field, .. } if records && ["name", "desc", "firstMessage", "backgroundHTML"].iter()
             .any(|name| field.equals_ascii(name.as_bytes())) => Ok(()),
         Effect::ChatField { field, .. } if records && field.equals_ascii(b"localLore") => Ok(()),
         _ => Err(invalid("response-edit-effect")),
     }
+}
+
+fn normalize_index(effect: &mut Effect, history_start: usize, length: usize) -> bool {
+    if let Effect::Message(MessageEdit::SetData { index, .. }) = effect {
+        let Some(position) = risunest_records::edits::window_at_index(*index, history_start, length) else { return false };
+        *index = (history_start + position) as f64;
+    }
+    true
 }
 
 fn output_script_request(scripts: &mut dyn OutputScripts, input: Text, chat_index: i64, message_count: usize)
@@ -241,7 +237,6 @@ pub struct ResponseStages {
     /// make, as `Effect::ChatVariable` and `MessageEdit::{SetData, SetRole, Append}` (and the edits of the scripts).
     pub text: Box<dyn TextProcessor + Send>,
     pub scripts: Box<dyn OutputScripts + Send>,
-    /// `None` runs no output trigger, for a send whose card and modules have none.
     pub triggers: Option<Box<dyn OutputTriggers + Send>>,
     /// `Date.now()` for each commit's `time`.
     pub clock: Box<dyn Clock + Send>,
@@ -293,15 +288,7 @@ pub enum OutputTarget {
 pub enum ResponseOutcome {
     Applied(ResponseApplied),
     /// The output target was unavailable before or during response application.
-    Stale { result: Text, effects: Vec<ResponseEffect> },
-}
-
-/// The committed output message as the output trigger found it, for an owner that stores it before the trigger's edits.
-#[derive(Debug)]
-pub struct BeforeTrigger {
-    pub message: Value,
-    /// How many of the effects not yet taken were recorded before the trigger ran.
-    pub effects: usize,
+    Stale { effects: Vec<ResponseEffect> },
 }
 
 /// The output message the stage commits to, followed as `GenerationConversationOperation` follows it: owned while the
@@ -359,8 +346,6 @@ pub struct ResponseStage {
     multiline: bool,
     streamed: bool,
     stream_previous: Option<Text>,
-    /// The text of the streamed row before the last script run, until that row is in the conversation.
-    stream_shown: Option<Text>,
     continue_generation: bool,
     generation_id: Text,
     saying: Text,
@@ -387,7 +372,6 @@ pub struct ResponseStage {
     emotion_changed: bool,
     resend_chat: bool,
     deferred: Option<OwnedVec<Deferred>>,
-    before_trigger: Option<BeforeTrigger>,
 }
 
 /// `canRunTrigger` in output mode: the first effect is `triggercode` or `triggerlua`, or the type is `output`.
@@ -415,10 +399,10 @@ impl ResponseStage {
             Reply::Streamed { cumulative, previous } => (vec![(MessageRole::Char, cumulative)], false, Some(previous)),
         };
         Self { character, module_triggers, conversation, history_start, outputs, multiline, continue_generation, generation_id, saying,
-            streamed, stream_previous, stream_shown: None, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
+            streamed, stream_previous, generation_info, prompt_info, settings, stages, trigger: None, phase: Phase::Ready, pending: Vec::new(),
             progressed: false, image_started: false, next: 0, target: None, fallback: None, base: None, variants: Vec::new(),
             image_utterances: Vec::new(), result: None,
-            emotion_changed: false, resend_chat: false, deferred: None, before_trigger: None }
+            emotion_changed: false, resend_chat: false, deferred: None }
     }
 
     pub fn start(&mut self, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
@@ -499,29 +483,21 @@ impl ResponseStage {
     fn resume_edit(&mut self, mut reply: HostReply, records: bool, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {
         if !matches!(self.phase, Phase::Script { .. }) { return Err(invalid("response-edit")); }
         if let HostReply::Lua(reply) = &mut reply {
-            let slot = self.streamed && !self.continue_generation && self.target.is_none();
-            let length = messages(&self.conversation, budget)?.len() + usize::from(slot);
-            for effect in normalized(std::mem::take(&mut reply.effects), records, self.history_start, length)? {
+            let stored = messages(&self.conversation, budget)?.len();
+            let length = stored + usize::from(self.streamed && !self.continue_generation);
+            for effect in &reply.effects { validate_edit(effect, records)?; }
+            for mut effect in std::mem::take(&mut reply.effects) {
+                if !normalize_index(&mut effect, self.history_start, length) { continue; }
                 if matches!(effect, Effect::CharacterField { .. }) {
                     apply_character_effect(&mut self.character, &effect, budget)?;
                     if let Some(triggers) = self.stages.triggers.as_mut() {
                         triggers.apply_record(&effect, budget)?;
                     }
                 }
-                // The other edits count the streamed row among the messages.
-                if self.streamed && matches!(&effect, Effect::Message(edit) if !matches!(edit, MessageEdit::SetData { .. })) {
-                    if let Some(shown) = self.stream_shown.take() { self.append_row(MessageRole::Char, &shown, budget)?; }
-                }
                 self.share(&effect, budget)?;
-                if self.streamed {
-                    let row = match &self.target {
-                        Some(target) => self.owned(budget)?.then_some(target.index),
-                        None => Some(messages(&self.conversation, budget)?.len()),
-                    };
-                    if matches!((&effect, row), (Effect::Message(MessageEdit::SetData { index, .. }), Some(row))
-                        if *index == (self.history_start + row) as f64) { continue; }
-                }
-                self.record_edit(effect, budget)?;
+                if self.streamed && matches!(&effect, Effect::Message(MessageEdit::SetData { index, .. })
+                    if *index == (self.history_start + length - 1) as f64) { continue; }
+                self.record(ResponseEffect::Conversation(effect), budget)?;
             }
         }
         self.resume(reply, budget)
@@ -574,12 +550,6 @@ impl ResponseStage {
     /// The parsed reply is available even if the trigger failed before its first host request.
     pub fn output_trigger_started(&self) -> bool { self.trigger.is_some() }
 
-    /// `None` until the output trigger runs, and for a reply without outputs.
-    pub fn before_trigger(&self) -> Option<&BeforeTrigger> { self.before_trigger.as_ref() }
-
-    /// The committed output's index in [`Self::conversation`], where the output trigger left it.
-    pub fn output_index(&self) -> Option<usize> { self.target.as_ref().map(|target| target.index) }
-
     /// The active inline image wait as (streamed, candidate index). Output triggers can also request images.
     pub fn inline_wait(&self) -> Option<(bool, usize)> {
         match self.phase {
@@ -604,12 +574,16 @@ impl ResponseStage {
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }
         let length = messages(&self.conversation, budget)?.len();
+        if self.settings.group_chat { return Err(unsupported("groupChat")); }
+        // A multiline reply with no results commits nothing, so neither the listeners nor the inlay run.
+        let outputs = self.streamed || !self.outputs.is_empty();
+        if outputs && self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
         if self.output_trigger(budget)? {
-            if let Some(triggers) = self.stages.triggers.as_mut() {
-                triggers.admit(&self.character, &self.conversation, &self.module_triggers, budget)?;
+            match self.stages.triggers.as_mut() {
+                None => return Err(unsupported("outputTrigger")),
+                Some(triggers) => triggers.admit(&self.character, &self.conversation, &self.module_triggers, budget)?,
             }
         }
-        let outputs = self.streamed || !self.outputs.is_empty();
         // Streams capture the target before the first read, buffered replies only on the first output.
         if self.continue_generation && length == 0 && outputs { return Err(invalid("continue-empty-conversation")); }
         Ok(())
@@ -652,16 +626,10 @@ impl ResponseStage {
                 }
                 Event::Script(step) => match step {
                     Ok(Step::NeedsHost(HostRequest::Conversation(ConversationRead::RepeatBackSource { chat_index }))) => {
-                        let reply = if self.streamed && self.target.is_none() {
-                            preview_repeat_back_row(&self.conversation, &self.character, false, budget)?.1
+                        let reply = if self.streamed {
+                            preview_repeat_back_row(&self.conversation, &self.character, self.continue_generation, budget)?.1
                         } else {
-                            // A stream and the second run of a continue follow the reply's own message.
-                            let follows = self.streamed || matches!(self.phase, Phase::Script { second: true, .. });
-                            let at = match &self.target {
-                                Some(target) if follows && self.owned(budget)? => target.index as i64,
-                                _ => chat_index - self.history_start as i64,
-                            };
-                            repeat_back_source(&self.conversation, &self.character, None, at, budget)?.1
+                            repeat_back_source(&self.conversation, &self.character, None, chat_index - self.history_start as i64, budget)?.1
                         };
                         Event::Script(self.stages.scripts.resume(reply, budget))
                     }
@@ -692,9 +660,7 @@ impl ResponseStage {
                     match step {
                         Ok(Step::NeedsHost(request)) => return Ok(Step::NeedsHost(request)),
                         Ok(Step::Done(output)) => {
-                            for effect in output.effects {
-                                self.record_edit(effect, budget)?;
-                            }
+                            for effect in output.effects { self.record(ResponseEffect::Conversation(effect), budget)?; }
                             self.resend_chat = output.send_ai_prompt;
                             Event::Finish
                         }
@@ -712,10 +678,7 @@ impl ResponseStage {
                         deferred: self.deferred.take().expect("current-chat pass"),
                     })));
                 }
-                Event::Stale => {
-                    let result = match self.result.take() { Some(result) => result, None => Text::from_str("", budget)? };
-                    return Ok(Step::Done(ResponseOutcome::Stale { result, effects: self.take_effects() }));
-                }
+                Event::Stale => return Ok(Step::Done(ResponseOutcome::Stale { effects: self.take_effects() })),
             };
         }
     }
@@ -738,7 +701,6 @@ impl ResponseStage {
                 self.share(&Effect::Message(MessageEdit::SetData { index: index as f64, data: Value::Text(previous) }), budget)?;
                 index
             } else {
-                self.stream_shown = Some(previous.copy(budget)?);
                 self.share_stream_slot(previous, budget)?;
                 self.history_start + length
             };
@@ -763,7 +725,9 @@ impl ResponseStage {
         let ScriptOutput { text, emotion_changed, effects } = output;
         for effect in effects {
             self.stages.text.apply(&effect, budget)?;
-            self.record_edit(effect, budget)?;
+            let moves = conversation::moves_messages(&effect);
+            self.record(ResponseEffect::Conversation(effect), budget)?;
+            if moves { self.retarget(budget)?; }
         }
         for emotion in self.stages.scripts.take_emotions(budget)? { self.record(ResponseEffect::Emotion(emotion), budget)?; }
         let continuing = index == 0 && self.continue_generation;
@@ -820,7 +784,7 @@ impl ResponseStage {
     }
 
     fn commit_output(&mut self, index: usize, data: Text, budget: &Budget) -> Result<Event, StageError> {
-        if index == 0 && (self.continue_generation || self.target.is_some()) {
+        if index == 0 && self.continue_generation {
             if !self.owned(budget)? { return Ok(Event::Stale); }
             let current = self.target_message(budget)?;
             let message = if self.streamed { conversation::with_data(current, &data, budget)? }
@@ -902,11 +866,8 @@ impl ResponseStage {
         // `getOutputTarget()?.refresh()`: the fallback target is found again after the pass, whose writes stay.
         if self.fallback.is_some() && !self.fallback_owned(budget)? { return Ok(Event::Stale); }
         if !self.output_trigger(budget)? { return Ok(Event::Finish); }
-        let Some(triggers) = self.stages.triggers.as_mut() else { return Ok(Event::Finish) };
+        let Some(triggers) = self.stages.triggers.as_mut() else { return Err(unsupported("outputTrigger")) };
         let mut runner = triggers.runner(&self.conversation, budget)?;
-        if self.target.is_some() {
-            self.before_trigger = Some(BeforeTrigger { message: copy(self.target_message(budget)?, budget)?, effects: self.pending.len() });
-        }
         self.phase = Phase::Trigger;
         let step = runner.run(TriggerRequest { mode: TriggerMode::Output, display: None, manual_name: None, display_mode: false,
             temp_vars: None, trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }, budget);
@@ -954,27 +915,8 @@ impl ResponseStage {
 
     fn drain_trigger(&mut self, budget: &Budget) -> Result<(), StageError> {
         let effects = self.trigger.as_mut().map(|runner| runner.take_effects()).unwrap_or_default();
-        for effect in effects { self.record_edit(effect, budget)?; }
+        for effect in effects { self.record(ResponseEffect::Conversation(effect), budget)?; }
         Ok(())
-    }
-
-    /// Records an edit of a script or the output trigger, and follows the output message through it.
-    fn record_edit(&mut self, effect: Effect, budget: &Budget) -> Result<(), StageError> {
-        let moves = moves_messages(&effect);
-        if !(self.streamed && self.continue_generation) {
-            self.record(ResponseEffect::Conversation(effect), budget)?;
-            return if moves { self.retarget(budget) } else { Ok(()) };
-        }
-        if moves {
-            if let (Effect::Message(edit), Some(target)) = (&effect, self.target.as_mut()) {
-                let length = messages(&self.conversation, budget)?.len();
-                match conversation::moved_index(edit, target.index, target.id.as_ref(), self.history_start, length, budget)? {
-                    Some(index) => target.index = index,
-                    None => self.target = None,
-                }
-            }
-        }
-        self.record(ResponseEffect::Conversation(effect), budget)
     }
 
     /// A streamed Continue keeps its owned slot because imported rows can share a `chatId`. Other outputs are
@@ -1000,7 +942,6 @@ impl ResponseStage {
             }
         }
         let Some(output) = output else { return Ok(Event::Stale) };
-        if let Some(target) = self.target.as_mut() { target.index = output; }
         if self.streamed {
             if let Some(mode) = self.inlay(budget)? {
                 let row = &messages(&self.conversation, budget)?[output];
@@ -1068,22 +1009,16 @@ impl ResponseStage {
     }
 
     fn append_output(&mut self, role: MessageRole, data: &Text, budget: &Budget) -> Result<(), StageError> {
-        let index = messages(&self.conversation, budget)?.len();
-        let text = Value::Text(data.copy(budget)?);
-        let edit = Effect::Message(if self.streamed {
-            MessageEdit::SetData { index: (self.history_start + index) as f64, data: text }
-        } else {
-            MessageEdit::Append { role, data: text, chat_id: self.generation_id.copy(budget)? }
-        });
-        self.share(&edit, budget)?;
-        self.append_row(role, data, budget)
-    }
-
-    /// The appended output message, which the scripts already see.
-    fn append_row(&mut self, role: MessageRole, data: &Text, budget: &Budget) -> Result<(), StageError> {
         let message = self.commit_fields().appended(role, data, budget)?;
         let index = messages(&self.conversation, budget)?.len();
         self.track_reroll(&message, index, budget)?;
+        let data = Value::Text(data.copy(budget)?);
+        let edit = Effect::Message(if self.streamed {
+            MessageEdit::SetData { index: (self.history_start + index) as f64, data }
+        } else {
+            MessageEdit::Append { role, data, chat_id: self.generation_id.copy(budget)? }
+        });
+        self.share(&edit, budget)?;
         self.record(ResponseEffect::AppendMessage(message), budget)?;
         self.target = Some(Target { index, id: Some(self.generation_id.copy(budget)?) });
         Ok(())

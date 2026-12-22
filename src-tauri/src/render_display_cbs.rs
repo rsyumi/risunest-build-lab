@@ -355,6 +355,7 @@ impl<R: Rng + Send> DisplayCbs<R> {
             card.prebuilt_asset_exclude.get_or_insert_with(Vec::new);
             card.chat.variables = capture_variables(settings.get("templateDefaultVariables", budget)?, character.get(b"defaultVariables", budget)?,
                 conversation.get(b"scriptstate", budget)?, budget)?;
+            card.chat.author_note_binding = None;
             card.chat.messages = Vec::new();
             card.chat.window_start = None;
         }

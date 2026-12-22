@@ -494,6 +494,12 @@ pub(super) fn has_output_trigger(character: &Value) -> bool {
     output_effects(character).map(code_text).any(|code| identifiers(&code).any(|(_, word)| word == "onOutput"))
 }
 
+fn structural(code: &str) -> bool {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| reaching(&["setChatRole", "cutChat", "addChat", "removeChat", "insertChat", "setFullChatMain"]));
+    identifiers(code).any(|(_, word)| names.contains(&word))
+}
+
 fn source_text(code: &Text) -> Cow<'_, str> {
     code.as_unicode().map_or_else(|| Cow::Owned(String::from_utf16_lossy(&code.units().collect::<Vec<_>>())), Cow::Borrowed)
 }
@@ -564,12 +570,15 @@ pub(super) fn screen_selected_modules(history: &StoredHistory, modules: &[(Text,
                 _ => {}
             }
         }
+        // Response Lua cannot change the structure of the history.
+        if structural(&code) { return Err(unsupported("lua-output")); }
         codes.push(code);
     }
     // With any Lua module, both edit batches visit the card's first-effect scripts too.
     let character = &history.character;
     let output_trigger = has_output_trigger(character);
     for code in edit_effects(character).map(code_text) {
+        if structural(&code) { return Err(unsupported("lua-output")); }
         screen_code(&code, false, output_trigger, false)?;
     }
     screen_manual_targets(character, modules.iter().any(|(_, low_level)| *low_level))?;
@@ -615,11 +624,13 @@ pub(super) fn screen_output(character: &Value, streaming: bool) -> Result<(), Pr
     }
     if output_trigger {
         for code in output_effects(character).map(code_text) {
+            if structural(&code) { return Err(unsupported("lua-output")); }
             screen_code(&code, truth(&character["lowLevelAccess"]), true, false)?;
         }
     }
     if has_output_listener(character) {
         for code in edit_effects(character).map(code_text) {
+            if structural(&code) { return Err(unsupported("lua-output")); }
             // The batch initializes each card script, using the listener profile even for cards without a callback.
             // Stream previews publish row and variable edits only.
             screen_code(&code, false, output_trigger, streaming && declares_output_listener(&code))?;
@@ -1246,13 +1257,13 @@ mod tests {
             ("listenEdit('editDisplay', function(id, value) return value end)", Ok(())),
             ("function onOutput(id) setChat(id, 0, 'replacement') return false end", Ok(())),
             ("function onOutput(id) setDescription(id, 'd') end", Ok(())),
-            ("function onOutput(id) setChatRole(id, 0, 'user') end", Ok(())),
-            ("function onOutput(id) setFullChat(id, {}) end", Ok(())),
+            ("function onOutput(id) setChatRole(id, 0, 'user') end", declined("lua-output")),
+            ("function onOutput(id) setFullChat(id, {}) end", declined("lua-output")),
             ("listenEdit(kind, function(id, value) return value end)", declined("lua-output")),
             ("editOutputFuncs[1] = function(id, value) return value end", declined("lua-output")),
             ("rawset(_G, 'onOutput', print)", declined("lua-output")),
-            ("listenEdit('editOutput', function(id, value) setFullChat(id, {}) end)", Ok(())),
-            ("listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') end)", Ok(())),
+            ("listenEdit('editOutput', function(id, value) setFullChat(id, {}) end)", declined("lua-output")),
+            ("listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') end)", declined("lua-output")),
         ] {
             let card = character(code);
             assert_eq!(screen_output(&card, false), expected, "{code}");
@@ -1513,8 +1524,8 @@ mod tests {
             screen_selected_modules(&history, &modules, ordinary)
         };
         for code in [
-            "function onInput(id) setChatVar(id, 'input', 'seen') end function onOutput(id) removeChat(id, 0) end",
-            "listenEdit('editInput', function(id, s) return s .. '!' end) listenEdit('editOutput', function(id, s) removeChat(id, 0) return s end)",
+            "function onInput(id) setChatVar(id, 'input', 'seen') end function onOutput(id) end",
+            "listenEdit('editInput', function(id, s) return s .. '!' end) listenEdit('editRequest', function(id, r) return r end)",
         ] {
             assert_eq!(check(code, true), Ok(()), "{code}");
             assert_eq!(check(code, false), declined("modules"), "{code}");
@@ -1523,6 +1534,7 @@ mod tests {
             ("editDisplayFuncs[1] = function(id, s) return s end", "modules"),
             ("editInputFuncs[1] = function(id, s) return s end", "modules"),
             ("listenEdit('edit' .. 'Input', function(id, s) return s end)", "lua-edit-request"),
+            ("function onInput(id) removeChat(id, 0) end", "lua-output"),
         ] {
             assert_eq!(check(code, true), declined(refusal), "{code}");
         }

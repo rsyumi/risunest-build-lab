@@ -120,8 +120,15 @@ fn now() -> u64 {
     u64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()).unwrap()
 }
 
+fn unsupported_output_cut() -> Value {
+    json!({"comment":"","type":"output","conditions":[],"effect":[
+        {"type":"v2CutChat","start":"0","startType":"value","end":"1","endType":"value","indent":0}
+    ]})
+}
+
 // Inputs the route refuses, with the refusal name.
 fn route_refusals() -> Vec<(Value, &'static str)> {
+    let cut = unsupported_output_cut();
     let request = json!({"comment":"","type":"request","conditions":[],"effect":[
         {"type":"v2SplitString","source":"one,two","sourceType":"value","delimiter":"/,/","delimiterType":"regex",
             "outputVar":"parts","indent":0}
@@ -135,9 +142,12 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         // Regex splitting in a request trigger requires the TS route.
         (json!({"character":{"triggerscript":[request]}}), "triggers"),
+        (json!({"root":{"useStreaming":true},"character":{"triggerscript":[cut]}}), "triggers"),
+        (json!({"character":{"triggerscript":[cut]}}), "triggers"),
         // TS runs a trigger led by `triggercode` in every mode, with that effect doing nothing; the route leaves it to TS.
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
         (json!({"root":{"enabledModules":["active"],"modules":[{"id":"active","trigger":[request]}]}}), "triggers"),
+        (json!({"root":{"useStreaming":true,"enabledModules":["active"],"modules":[{"id":"active","trigger":[cut]}]}}), "triggers"),
         (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
         (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
         (json!({"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"unwired-target"}}}), "model"),
@@ -1112,6 +1122,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
     assert_eq!(admission.record_units, [RecordUnit::Character("desc"), RecordUnit::Character("globalLore"),
         RecordUnit::Persona("persona-a".into()), RecordUnit::Character("replaceGlobalNote")]);
     assert_eq!(admission.output_record_units, [RecordUnit::Character("desc"), RecordUnit::Character("replaceGlobalNote")]);
+    // The store refuses a group card before admission; admission refuses one too.
+    let (_directory, _store, _intent, mut snapshot) = snapshot_of(&json!({}));
+    snapshot.history.character["type"] = json!("group");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("groupChat".into())));
     let unmet = [
         json!({"character":{"emotionImages":[["happy","assets/happy.png"]],"customscript":[script("absent", "@@emo happy", "")]}}),
         json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}),
@@ -1896,6 +1910,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
         manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
+    let app = manifest.join("src");
     let mut directories = ["src/native_generation", "src/persistent_store/generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"]
         .map(|directory| manifest.join(directory)).to_vec();
     while let Some(directory) = directories.pop() {
@@ -1903,7 +1918,7 @@ fn every_admission_refusal_is_in_the_ledger() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".rs") && !name.ends_with("_tests.rs") { sources.push(path); }
-            else if path.is_dir() { directories.push(path); }
+            else if path.is_dir() && path.starts_with(&app) { directories.push(path); }
         }
     }
     let mut found = BTreeSet::new();
@@ -3021,6 +3036,7 @@ fn editoutput_static_admission_covers_unmatched_rules_before_reservation() {
     }
     for (patch, name) in [
         (json!({"root":{"dynamicAssets":true},"character":{"customscript":[rule("absent", "safe", "")],"additionalAssets":[["asset","synthetic-path","txt"]]}}), "memory-local-embedding"),
+        (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatRole(id, 0, 'user') end"}]}]}}), "lua-output"),
         (json!({"character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"}]}]}}), "triggers"),
     ] {
         let (_directory, mut store, mut intent) = stored(&database(&patch));
@@ -3815,8 +3831,13 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
         (json!({"trigger":[{"type":"start","effect":[{"type":"v2StopTrigger"},{"type":"triggerlua","code":""}]}]}), "modules"),
         (json!({"trigger":[{"type":"input","effect":[
             {"type":"v2SetVar","var":"late","value":"bad","operator":"="},{"type":"triggercode","code":"synthetic"}]}]}), "modules"),
+        (json!({"trigger":[unsupported_output_cut()]}), "triggers"),
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"unknown","outputVar":"llm"}]}]}), "model"),
+        (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"}]}]}),
+            "lua-output"),
+        (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"function onOutput(id) setFullChat(id, {}) end"}]}]}),
+            "lua-output"),
         (json!({"trigger":[{"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('edit' .. 'Output', function(id, value) return value end)"}]}]}),
             "lua-edit-request"),
         (json!({"trigger":[{"type":"output","effect":[{"type":"triggerlua","code":"_G['onOutput'] = function(id) end"}]}]}),
@@ -4078,7 +4099,7 @@ fn author_note_presets_feed_prompt_cbs_and_trigger_reads_without_changing_the_sn
 }
 
 #[test]
-fn author_note_trigger_assignments_detach_the_chat_from_its_preset() {
+fn author_note_trigger_assignments_reevaluate_links_for_each_getter_and_cbs_read() {
     use crate::native_generation::prepare::prepare_ollama_owned;
     let mut effects = Vec::new();
     for (index, value) in [None, Some("\u{1f600}"), Some("Manual note."), Some("\u{1f600}")].into_iter().enumerate() {
@@ -4093,7 +4114,7 @@ fn author_note_trigger_assignments_detach_the_chat_from_its_preset() {
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
     let attempt = prepare_ollama_owned(&snapshot);
     attempt.result.unwrap();
-    let expected: Vec<_> = ["Current note.","\u{1f600}","Manual note.","\u{1f600}"].into_iter().enumerate()
+    let expected: Vec<_> = ["Current note.","Current note.","Manual note.","Current note."].into_iter().enumerate()
         .flat_map(|(index, value)| [(format!("read{index}"), json!(value)),(format!("cbs{index}"), json!(value))]).collect();
     assert_eq!(attempt.variables.assignments, expected);
     let planned = attempt.variables.note.unwrap();

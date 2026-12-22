@@ -41,6 +41,7 @@ struct Character {
     first_message_index: f64,
     // `chat.note` as `authornote` reads it; see `note_text`.
     note: Units,
+    author_note_binding: Option<risunest_records::author_note::Binding>,
     // chaId + (chat.id ?? ''), the pickHashRand word.
     hash_word: Units,
     // chat.message.length.
@@ -282,6 +283,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
                 alternate_greetings: c.alternate_greetings,
                 first_message_index: c.chat.first_message_index,
                 note: note_text(c.chat.note.as_ref()),
+                author_note_binding: c.chat.author_note_binding,
                 hash_word,
                 count: c.chat.messages.len(),
                 rows: c.chat.messages.iter().map(row).collect(),
@@ -599,9 +601,10 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
     Ok(())
 }
 
-/// A written note is the chat's own, whatever preset the chat read before.
 pub(super) fn apply_note(host: &mut Host, value: &Value, budget: &StageBudget) -> Result<(), StageError> {
-    if host.data.character.is_none() { return Err(unsupported("character")); }
+    let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
+    let value = risunest_records::author_note::resolve(character.author_note_binding.as_ref(), Some(value), budget)?
+        .unwrap_or(&Value::Undefined);
     let reserve = |len: usize| budget.reserve_owned(size_of::<Note>().saturating_add(2 * size_of::<usize>())
         .saturating_add(len.saturating_mul(size_of::<u16>())));
     let (text, held) = match value {
