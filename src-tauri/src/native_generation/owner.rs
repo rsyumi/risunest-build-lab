@@ -144,6 +144,8 @@ pub(crate) struct OwnerHost {
     pub(super) redraw: Option<super::redraw::RedrawSink>,
     process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     hypa_progress: Option<HypaProgressSink>,
+    #[cfg(test)]
+    pub(super) openai_test_url: Option<String>,
 }
 
 impl OwnerHost {
@@ -209,7 +211,7 @@ impl OwnerHost {
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
             speech: None, regex_notice: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
-            lua_request: None, ban_updates: None })
+            lua_request: None, ban_updates: None, #[cfg(test)] openai_test_url: None })
     }
 }
 

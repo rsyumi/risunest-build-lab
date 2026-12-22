@@ -1,5 +1,5 @@
-//! HypaV3 summary memory, standard and experimental modes (`src/ts/process/memory/hypav3.ts`), over a stored record and
-//! injected tokenizer, retrieval, summary and `Math.random` services. Returned errors that carry memory
+//! HypaV3 summary memory, standard and serial experimental modes (`src/ts/process/memory/hypav3.ts`), over a stored
+//! record and injected tokenizer, retrieval, summary and `Math.random` services. Returned errors that carry memory
 //! publish it. Errors TS throws publish nothing, unless the run already made a summary: that summary is paid for, so
 //! every later error keeps it.
 mod data;
@@ -135,8 +135,6 @@ struct State {
     /// Experimental mode validates the full reduction before issuing any summary requests.
     planned: OwnedVec<OwnedVec<usize>>,
     next_batch: usize,
-    /// The host holds the requests of every planned batch and answers them in order.
-    together: bool,
     candidate: Option<PromptMessage>,
     selected: OwnedVec<bool>,
     important: OwnedVec<usize>,
@@ -165,7 +163,7 @@ struct State {
 }
 
 enum Call {
-    Count(usize), Candidate, Summarize(Text), SummarizeAll(Vec<Text>), NextSummary, Prepare(Vec<Text>, Charge, Option<OwnedVec<usize>>),
+    Count(usize), Candidate, Summarize(Text), Prepare(Vec<Text>, Charge, Option<OwnedVec<usize>>),
     PrepareQueries(Vec<Text>, Charge), Query(Text),
 }
 enum Finish {
@@ -323,7 +321,7 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
         Ok(Ok(Box::new(State {
             chats: input.chats, raw_memos, memory, tokens, max_context: input.max_context_tokens, start,
             reserved_tokens: 0.0, summarizing: false, has_new_summary: false, target: 0.0, available: 0.0,
-            batch: OwnedVec::new(budget)?, batch_end: 0, batch_tokens: 0.0, planned: OwnedVec::new(budget)?, next_batch: 0, together: false,
+            batch: OwnedVec::new(budget)?, batch_end: 0, batch_tokens: 0.0, planned: OwnedVec::new(budget)?, next_batch: 0,
             candidate: None,
             selected: OwnedVec::new(budget)?, important: OwnedVec::new(budget)?, recent: OwnedVec::new(budget)?,
             similar: OwnedVec::new(budget)?, random: OwnedVec::new(budget)?,
@@ -332,13 +330,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
             paragraph_weights: OwnedVec::new(budget)?, query_index: 0, totals: OwnedVec::new(budget)?, inserted: OwnedVec::new(budget)?,
             phase: Phase::Prefix { next: 0, end: deducted },
         })))
-    }
-
-    fn take_batch(state: &mut State, budget: &Budget) -> Result<(), StageError> {
-        state.batch = std::mem::replace(&mut state.planned.as_mut_slice()[state.next_batch], OwnedVec::new(budget)?);
-        state.next_batch += 1;
-        state.phase = Phase::Summary;
-        Ok(())
     }
 
     fn summarize_batch(state: &mut State, budget: &Budget) -> Result<Next, StageError> {
@@ -453,17 +444,9 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                             return Ok(Next::Finish(Finish::thrown(state, text(error, budget)?)));
                         }
                     }
-                    if state.next_batch == 0 && state.planned.as_slice().len() > 1 && self.summary.runs_together()
-                        && config.summary_limits.is_some_and(|limits| limits.concurrent > 1.0) {
-                        state.together = true;
-                        let mut inputs = Vec::new();
-                        for batch in state.planned.as_slice() { inputs.push(messages(&state.chats, batch.as_slice(), budget)?); }
-                        Self::take_batch(state, budget)?;
-                        return Ok(Next::Call(Call::SummarizeAll(inputs)));
-                    }
-                    if state.next_batch < state.planned.as_slice().len() {
-                        Self::take_batch(state, budget)?;
-                        if state.together { return Ok(Next::Call(Call::NextSummary)); }
+                    if let Some(batch) = state.planned.as_mut_slice().get_mut(state.next_batch) {
+                        state.batch = std::mem::replace(batch, OwnedVec::new(budget)?);
+                        state.next_batch += 1;
                         return Self::summarize_batch(state, budget);
                     }
                     let count = state.memory.summaries.as_slice().len();
@@ -927,8 +910,6 @@ impl<T: TokenCounter + Send, R: Retrieval + Send, S: SummaryService + Send, G: R
                     (Dependency::Tokenizer, self.tokenizer.count(TokenInput::Message(candidate), budget).map(|step| lift(step, Reply::Count)))
                 }
                 Call::Summarize(input) => (Dependency::Summary, self.summary.summarize(input, budget).map(|step| lift(step, Reply::Summary))),
-                Call::SummarizeAll(inputs) => (Dependency::Summary, self.summary.summarize_all(inputs, budget).map(|step| lift(step, Reply::Summary))),
-                Call::NextSummary => (Dependency::Summary, self.summary.following().map(|step| lift(step, Reply::Summary))),
                 Call::Prepare(documents, charge, groups) => {
                     let step = match groups {
                         Some(lengths) => self.retrieval.prepare_groups(documents, lengths.as_slice(), budget),

@@ -268,16 +268,16 @@ async fn null_bodies_do_not_wait_for_upstream_eof() {
 }
 
 #[tokio::test]
-async fn exposed_response_headers_fail_before_json_parsing() {
-    if isolate_loopback_test(concat!(module_path!(), "::exposed_response_headers_fail_before_json_parsing")) { return; }
+async fn any_response_header_value_leaves_the_reply_readable() {
+    if isolate_loopback_test(concat!(module_path!(), "::any_response_header_value_leaves_the_reply_readable")) { return; }
     for raw in [vec![255], "\u{100}".as_bytes().to_vec()] {
         let mut reply = Reply::plain(200, JSON); reply.headers.push(("X-Synthetic".into(), raw));
         let mut server = Loopback::new(vec![reply.clone(), reply]).await;
         let url = format!("{}/v1/embeddings", server.url);
         let input = request(url.clone()); let (operation, _, _) = operation();
-        assert!(native_plugin(url.clone(), input.body, input.headers, operation).await.is_err());
+        assert_eq!(native_plugin(url.clone(), input.body, input.headers, operation).await.unwrap().body, JSON);
         server.captured().await;
-        assert!(native_owner(url, limits()).await.is_err());
+        assert_eq!(native_owner(url, limits()).await.unwrap().body, JSON);
         server.captured().await;
     }
 }

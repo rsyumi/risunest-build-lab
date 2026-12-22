@@ -474,6 +474,18 @@ tokio::task_local! {
     pub(super) static OPENAI_MEMORY_LOOPBACK: url::Url;
 }
 
+/// A test reaches only this machine and names that no server answers.
+#[cfg(test)]
+pub(super) fn assert_local(url: &url::Url) {
+    let local = match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(name)) => !name.contains('.') || [".invalid", ".test", ".localhost"].iter().any(|end| name.ends_with(end)),
+        None => true,
+    };
+    assert!(local, "a test sends its requests to a loopback origin, not to {:?}", url.host_str());
+}
+
 #[cfg(test)]
 fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Error> {
     let loopback = OPENAI_MEMORY_LOOPBACK.try_with(Clone::clone).ok();
@@ -489,7 +501,7 @@ fn test_client(url: url::Url) -> Result<(url::Url, reqwest::Client), reqwest::Er
             .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()).build()
             .map(|client| (loopback, client));
     }
-    assert!(!matches!(url.host_str(), Some("api.openai.com" | "api.voyageai.com" | "generativelanguage.googleapis.com")), "tests must own the HTTP fixture");
+    assert_local(&url);
     plugin_client().map(|client| (url, client))
 }
 
@@ -644,11 +656,6 @@ fn response_headers(headers: &HeaderMap, gzip: bool, maximum: usize, budget: &Bu
         total = total.checked_add(name.as_str().len()).and_then(|n| n.checked_add(value.as_bytes().len()))
             .filter(|n| *n <= maximum).ok_or(Failure::Limit("native-http-header-bytes"))?;
         budget.work(value.as_bytes().len())?;
-        let value = std::str::from_utf8(value.as_bytes()).map_err(|_| transport("HTTP response headers are invalid", budget))?;
-        for scalar in value.chars() {
-            budget.work(1)?;
-            if scalar as u32 > 255 { return Err(transport("HTTP response headers are invalid", budget)); }
-        }
     }
     Ok(())
 }

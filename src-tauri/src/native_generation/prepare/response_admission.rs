@@ -22,7 +22,7 @@ pub(in crate::native_generation) fn admit_stream_preview(snapshot: &PreparationS
         super::lua_admission::edit_interactions(&snapshot.history.character, evaluation.module_lua.as_slice())
     } else { Default::default() };
     // A listener that may ask a page which is gone runs only on the final text.
-    if (lua.page.is_some() || lua.dynamic) && !(page && page_calls(snapshot)) { return Err(StageError::Unsupported("lua-host".into())); }
+    if (lua.page.is_some() || lua.dynamic) && !(page && page_calls(snapshot)) { return Err(StageError::Invalid("page-calls".into())); }
     check_output_hosts(snapshot, &evaluation, false, lua, page, embedding)?;
     Ok(evaluation)
 }

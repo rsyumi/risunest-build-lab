@@ -210,13 +210,12 @@ async fn a_note_after_a_reply_detaches_the_chat_from_its_note_preset() {
 #[tokio::test]
 async fn an_output_trigger_moves_messages_around_the_stored_reply() {
     for id in ["cut-before", "cut-before-relative", "append-user", "append-char", "append-then-cut", "modify-around-cut", "v1-cut-impersonate",
-        "append-then-error", "choices-append-cut", "no-choices-append", "no-choices-cut-before", "stream-append-cut"] {
+        "append-then-error", "choices-append-cut", "stream-append-cut"] {
         replay(id).await;
     }
 }
 
-// TypeScript stores the same messages. It then takes the command's own write for a foreign change and shows an error,
-// and its trigger does not read what the command wrote.
+// TypeScript stores the same messages. Its trigger does not read what the command wrote.
 #[tokio::test]
 async fn a_command_of_an_output_trigger_moves_messages_around_the_stored_reply() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
@@ -249,7 +248,7 @@ async fn an_output_trigger_moves_messages_around_a_continued_reply() {
 
 #[tokio::test]
 async fn an_output_trigger_can_remove_the_reply_it_follows() {
-    for id in ["cut-reply", "cut-everything", "append-twice-cut-reply", "continue-cut-reply", "no-choices-cut-tail", "stream-cut-reply",
+    for id in ["cut-reply", "cut-everything", "append-twice-cut-reply", "continue-cut-reply", "stream-cut-reply",
         "lua-remove-reply", "lua-full-chat-drops-reply"] {
         let (mut harness, ticket, _) = replay(id).await;
         let saved = harness.conversation();

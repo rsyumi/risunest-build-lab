@@ -246,7 +246,7 @@ async fn supa_memory_completion_success_keeps_the_credential_out_of_storage_and_
     }
 }
 
-pub(super) fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
+fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
     let mut host = output_host(false);
     host.plugins = Some(capture);
     harness.intent.host = Some(host);
@@ -255,7 +255,7 @@ pub(super) fn reserve_plugins(harness: &mut Harness, capture: crate::native_gene
     ticket
 }
 
-pub(super) fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
+fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
     -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
     tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(),
         Arc::default(), None, Some(port.clone())))
@@ -924,14 +924,13 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 38);
+    assert_eq!(entries.len(), 37);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 37);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 36);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
-        // The remote searches and the concurrent summaries of the experimental mode have their own replays.
-        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-")
-            || entry["id"] == "hypav3-experimental-concurrent-summaries" { continue; }
+        // The remote searches of the experimental mode have their own replay.
+        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-") { continue; }
         if entry["id"] == "hypav3-experimental-local-ranked" {
             Box::pin(compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold, LocalRun::Warm])).await;
         } else if matches!(entry["id"].as_str(), Some("hypav3-experimental-local-window-continue" | "hypav3-experimental-local-after-summary")) {
@@ -1876,11 +1875,8 @@ async fn memory_send_renders_the_stored_schema_for_the_summary_and_saves_only_th
         preset["proxyKey"] = json!("synthetic-summary-key");
         preset["jsonSchemaEnabled"] = json!(true);
         preset["strictJsonSchema"] = json!(true);
-        // Buffered Claude takes the extraction key from jsonSchema, with extractJson as its switch.
-        let (schema, key) = if format == 2 { ("{{getvar::field}}", "enabled") }
-            else { ("interface Summary {\n    {{getvar::field}}: string;\n}", "{{getvar::field}}") };
-        preset["jsonSchema"] = json!(schema);
-        preset["extractJson"] = json!(key);
+        preset["jsonSchema"] = json!("interface Summary {\n    {{getvar::field}}: string;\n}");
+        preset["extractJson"] = json!("{{getvar::field}}");
         let mut harness = setup_database(settings);
         verify_admission(&mut harness, Ok(()), id);
         let ready = harness.ready().await;
