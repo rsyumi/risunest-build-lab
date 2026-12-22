@@ -632,7 +632,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(),
+            records_written: Vec::new(), reply_place: None,
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -927,9 +927,8 @@ fn hypa_v3_summary_keeps_covered_rows_for_active_schema_history_reads() {
         ("summary", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("fallback", "ollama-hosted", HISTORY_SCHEMA, "", 0),
         ("extract", "gpt-5.4-pro", literal, first, 0),
-        ("claude-key", "claude-sonnet-4-6", literal, first, 0),
-        ("claude-schema", "claude-sonnet-4-6", first, "answer", 4),
-        ("claude-stream", "claude-sonnet-4-6", literal, first, 4),
+        ("claude-key", "claude-sonnet-4-6", first, "answer", 0),
+        ("claude-stream", "claude-sonnet-4-6", first, "answer", 4),
         ("raw-json", "gpt4o", literal, "answer", 4),
         ("no-structured-output", "gpt-5.4-pro", HISTORY_SCHEMA, "", 4),
         ("disabled", "gpt4o", HISTORY_SCHEMA, first, 4),
@@ -1727,7 +1726,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
+        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
@@ -1741,7 +1740,7 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         assert_eq!(effects_conversation(&store), before);
         let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }
@@ -4981,7 +4980,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),

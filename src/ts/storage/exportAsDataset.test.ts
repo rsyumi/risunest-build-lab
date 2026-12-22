@@ -52,7 +52,7 @@ describe('exportAsDataset', () => {
                 },
             ],
         })
-        mocks.downloadFile.mockReset().mockResolvedValue(true)
+        mocks.downloadFile.mockReset().mockResolvedValue(undefined)
         mocks.alertNormal.mockReset()
         mocks.alertError.mockReset()
         mocks.exportNativeDataset.mockReset().mockResolvedValue(undefined)
@@ -105,15 +105,6 @@ describe('exportAsDataset', () => {
         expect(mocks.materialize).not.toHaveBeenCalled()
         expect(mocks.alertNormal).not.toHaveBeenCalled()
         expect(mocks.alertError).not.toHaveBeenCalled()
-    })
-
-    it('reports no export when the file was not saved', async () => {
-        mocks.downloadFile.mockResolvedValue(false)
-        const { exportAsDataset } = await import('./exportAsDataset')
-
-        await exportAsDataset()
-
-        expect(mocks.alertNormal).not.toHaveBeenCalled()
     })
 
     it('stays silent when the export picker is cancelled', async () => {

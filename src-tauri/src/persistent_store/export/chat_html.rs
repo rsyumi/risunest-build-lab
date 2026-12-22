@@ -60,6 +60,13 @@ pub(crate) fn write_chat_html(
     let total = usize::try_from(metadata.total_messages).map_err(|_| StoreError::Validation {
         message: "invalid conversation size".to_owned(),
     })?;
+    let greeting = match conversation.get("fmIndex") {
+        None | Some(Value::Null) => Some(("alternateGreetings", Some(0))),
+        Some(index) if index.as_f64() == Some(-1.0) => Some(("firstMessage", None)),
+        Some(index) => index.as_f64()
+            .filter(|i| *i >= 0.0 && *i <= u32::MAX as f64 && i.fract() == 0.0)
+            .map(|i| ("alternateGreetings", Some(i as usize))),
+    };
     let character: Option<(String, Option<String>)> = connection.query_row(
         "SELECT name, archived_object FROM characters
          WHERE generation = ?1 AND character_id = ?2",
@@ -70,7 +77,14 @@ pub(crate) fn write_chat_html(
         return Err(StoreError::Validation { message: "pinned character does not exist".to_owned() });
     };
     if archive.is_some() { return Err(super::super::archive::archived_error(character_id)); }
-    let greeting = super::chat_greeting(connection, generation, character_id, conversation.get("fmIndex"))?;
+    let greeting = match greeting {
+        Some((field, index)) => super::character_field(connection, generation, character_id, field)?
+            .and_then(|mut value| match index {
+                Some(index) => value.get_mut(index).map(Value::take),
+                None => Some(value),
+            }),
+        None => None,
+    };
     let greeting = greeting.as_ref().filter(|value| !value.is_null())
         .map(|value| template_text(Some(value)).into_owned()).unwrap_or_default();
 

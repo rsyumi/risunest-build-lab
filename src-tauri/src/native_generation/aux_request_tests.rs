@@ -237,7 +237,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
-        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset", "request-listener",
         "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
@@ -636,10 +636,11 @@ async fn web_requests_block_plugin_models_without_offering_the_call() {
 #[test]
 fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
     let lua = json!({"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, data) return data end)"}]});
-    let request = json!({"comment":"","type":"request","conditions":[],"effect":[
-        {"type":"v2SplitString","source":"one,two","sourceType":"value","delimiter":"/,/","delimiterType":"regex",
+    let split = |source: &str| json!({"comment":"","type":"request","conditions":[],"effect":[
+        {"type":"v2SplitString","source":source,"sourceType":"value","delimiter":"/,/","delimiterType":"regex",
             "outputVar":"parts","indent":0}
     ]});
+    let request = split("{{axmodel}}");
     let proxy = json!({"subModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic",
         "forceReplaceUrl":"https://proxy.invalid/v1/chat/completions","proxyKey":"synthetic",
         "applyAdditionalParamsToAll":false,"additionalParams":[["n","5"]]});
@@ -661,9 +662,9 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
             json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
         ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), "cbs"),
-        ("Claude ignores the schema", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
-            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), ""),
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
         ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
@@ -720,13 +721,14 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
-        ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
+        ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "cbs"),
+        ("served card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[split("one,two")]}), ""),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
-            json!({}), json!({}), json!({}), "triggers"),
+            json!({}), json!({}), json!({}), "cbs"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),
     ];
     for (label, patch, options, plugins, card, expected) in cases {
@@ -948,7 +950,7 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
         ("dynamic Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,
             "jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
-        ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"answer","extractJson":"{{char}}"}),
+        ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}),
             None, "jsonSchema"),
         ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
     ];

@@ -1411,7 +1411,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                         if (followUp && ((autoContinueMinTokens > 0 && followUp.usedContinueTokens < autoContinueMinTokens)
                             || (autoContinueChat && followUp.unfinished))) {
                             lifecycle.responseCompleted = false
-                            if (!result.messageId) return false
+                            if (!followUp.messageId) return false
                             if (pendingEmotion) await finishEmotion(false)
                             lifecycle.responseCompleted = await sendChat({
                                 chatAdditonalTokens: arg.chatAdditonalTokens,
@@ -1423,7 +1423,7 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                                 followUpIsCurrent: canFollowUp,
                                 historyLimit: arg.historyLimit,
                                 autoContinueTarget: {
-                                    messageId: result.messageId, data: result.message,
+                                    messageId: followUp.messageId, data: followUp.data,
                                     parentTicket: followUp.parentTicket,
                                 },
                             }, reservation)
@@ -1453,13 +1453,8 @@ export async function sendChat(arg: SendChatArgs = {}, inheritedReservation?: Ge
                                 if (expected === undefined) return false
                                 if (result.ownsEmptyChoices) return result.ownsEmptyChoices()
                                 if (expected?.chatId == null) return false
-                                const output = await runtime.store.readConversationWindow({
-                                    ...outputTarget, limit: 1,
-                                    ...(!imageView && continuedIndex === undefined
-                                        && { anchorMessageId: expected.chatId, before: 0, after: 0 }),
-                                })
-                                return !!output && (continuedIndex === undefined || output.value.startIndex === continuedIndex)
-                                    && sameViewReply(output.value.messages[0], expected)
+                                const row = (await readOutputRow(expected.chatId))?.value.messages[0]
+                                return sameViewReply(row, expected)
                             }
                             if (!await ownsReply()) {
                                 lifecycle.diagnosticOutcome = 'stale'
@@ -3738,8 +3733,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {},
-            noMultiGen: true,
+            bias: {}
         },'emotion', abortSignal)
 
         const outputStillOwned = rq.type === 'success'
@@ -3939,7 +3933,6 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
-                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3961,11 +3954,10 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     return a[0]
                 })
                 try {
-                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
-                    const emotion = comparable(rq.result)
+                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(comparable(emo[0]) === emotion){
+                        if(emo[0] === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3976,8 +3968,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            const name = comparable(emo[0])
-                            if(name && emotion.includes(name)){
+                            if(emotion.includes(emo[0])){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion
