@@ -6652,6 +6652,17 @@ describe('ordinary native Send', () => {
         expect(get(h.current.stores.alertStore).type).toBe('none')
     })
 
+    it('shows the error of a preview that fails', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({
+            failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preview failure' },
+        })
+        const { showChatPreview } = await import('./chatPreview')
+        await showChatPreview()
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic preview failure') })
+        expect(get((await import('./index.svelte')).doingChat)).toBe(false)
+    })
+
     it('clears the preview dialog on target loss before publication', async () => {
         const h = await fixture({ messageCount: 2 })
         const send = await import('./index.svelte')
@@ -8421,8 +8432,9 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(h.database.presetChain).toBe('')
     })
 
-    it('clears only the hotkey preview wait on failed preset draws and shows the next request', async () => {
+    it('clears only the hotkey preview wait, shows a failed preset draw and shows the next request', async () => {
         const h = await fixture({ messageCount: 2 })
+        vi.stubGlobal('__TAURI_OS_PLUGIN_INTERNALS__', { platform: 'windows' })
         const { alertStore } = h.current.stores
         const { initHotkey } = await import('../hotkey')
         let keydown!: (event: KeyboardEvent) => Promise<void>
@@ -8436,7 +8448,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         h.database.presetChain = 'Other'
         h.options.chainRandom = () => { throw new Error('Synthetic draw failure') }
         await preview()
-        expect(get(alertStore).type).toBe('none')
+        expect(get(alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic draw failure') })
+        alertStore.set({ type: 'none', msg: '' })
 
         const replacement = { type: 'wait', msg: 'Loading...' } as const
         h.options.chainRandom = () => {

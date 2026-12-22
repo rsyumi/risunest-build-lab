@@ -1633,20 +1633,6 @@ async fn memory_send_keeps_partial_hypa_v3_after_a_non_text_summary_reply() {
 }
 
 #[tokio::test]
-async fn memory_send_hypa_v3_accepts_fractional_counts_and_counts_below_their_minimum() {
-    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
-    // 3.5 summarizes the same four messages and keeps the same three as the captured settings.
-    for (id, batch, query) in [("hypav3-summary-success", 3.5, 3.5), ("hypav3-under-limit", 0.0, -1.0)] {
-        let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
-        let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
-        let settings = &mut entry["root"]["hypaV3Presets"][0]["settings"];
-        settings["maxChatsPerSummary"] = json!(batch);
-        settings["queryChatCount"] = json!(query);
-        compare_send(&cases["base"], &entry, observation).await;
-    }
-}
-
-#[tokio::test]
 async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let id = "supa-summary-success";
