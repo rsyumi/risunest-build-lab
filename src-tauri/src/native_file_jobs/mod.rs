@@ -7352,7 +7352,7 @@ mod tests {
             "type": "character", "chaId": "owner", "name": "Speaker Ω", "firstMessage": "Greeting",
             "chatPage": 0, "chats": [
                 {"id": "active", "name": "Active", "message": [{"role":"user","data":"not clicked"}]},
-                {"id": "clicked", "name": "Clicked", "message": messages},
+                {"id": "clicked", "name": "Clicked", "fmIndex": -1, "message": messages},
             ]
         })]).unwrap();
         let revision = store.replace_commit(&stage, Some(0)).unwrap().revision;
@@ -7467,18 +7467,12 @@ mod tests {
         })));
         let characters = [
             json!({"type": "character", "chaId": "txt-character", "name": "主役 🧭",
-                "firstMessage": "first\r\nline", "alternateGreetings": ["alternate\r\nline"], "chatPage": 0, "chats": [
+                "firstMessage": "first\r\nline", "alternateGreetings": ["unused alternative"], "chatPage": 0, "chats": [
                     {"id": "txt-selected", "name": "Selected", "message": [{"role": "user", "data": "selected only"}]},
                     {"id": "txt-clicked", "name": "Clicked", "fmIndex": 0, "message": messages},
-                    {"id": "txt-empty", "name": "Empty", "fmIndex": -1, "message": []},
+                    {"id": "txt-empty", "name": "Empty", "message": []},
                 ]}),
             json!({"type": "character", "chaId": "txt-speaker", "name": "別の話者", "chatPage": 0, "chats": []}),
-            json!({"type": "character", "chaId": "txt-second", "name": "Second", "firstMessage": "first", "firstMsgIndex": 1,
-                "alternateGreetings": ["zero", "one"], "chatPage": 0, "chats": [
-                    {"id": "txt-follows", "name": "Follows", "message": []},
-                    {"id": "txt-null", "name": "Null", "fmIndex": null, "message": []},
-                    {"id": "txt-chosen", "name": "Chosen", "fmIndex": 0, "message": []},
-                ]}),
         ];
         let directory = TempDir::new().unwrap();
         let root = directory.path().join("native-file-jobs");
@@ -7528,7 +7522,8 @@ mod tests {
         let result = status.result.unwrap();
         assert_eq!(result.revision, revision);
         assert_eq!(result.source_bytes, bytes.len() as u64);
-        let mut expected = format!("--主役 🧭\nalternate\r\nline\n\n--主役 🧭\nfirst reply\nraw <tag>\n\n--Persona Ω\nuser reply\r\nline\n\n--別の話者\nknown speaker\n\n--Unknown Character\nmissing speaker");
+        let heading = "--主役 🧭\nfirst\r\nline\n\n";
+        let mut expected = format!("{heading}--主役 🧭\nfirst reply\nraw <tag>\n\n--Persona Ω\nuser reply\r\nline\n\n--別の話者\nknown speaker\n\n--Unknown Character\nmissing speaker");
         for index in 0..160 { expected.push_str(&format!("\n\n--Persona Ω\nmessage {index}")); }
         assert_eq!(String::from_utf8_lossy(&bytes), expected);
 
@@ -7539,23 +7534,9 @@ mod tests {
         let handoff = PathBuf::from(empty.result.unwrap().handoff_path.unwrap());
         assert!(handoff_name(&handoff, dataset_export::ALL_CHATS_PREFIX, dataset_export::CHAT_TEXT_SUFFIX));
         let empty_bytes = fs::read(&handoff).unwrap();
-        assert_eq!(empty_bytes, "--主役 🧭\nfirst\r\nline\n\n".as_bytes());
+        assert_eq!(empty_bytes, heading.as_bytes());
         assert!(cleanup_all_chats_handoff_path(&root, &handoff).unwrap());
         assert!(!handoff.exists());
-
-        // A chat that selects no greeting shows the one the character selects, and the first message without either.
-        for (character, chat, expected) in [
-            ("txt-character", "txt-selected", "--主役 🧭\nfirst\r\nline\n\n--Persona Ω\nselected only"),
-            ("txt-second", "txt-follows", "--Second\none\n\n"),
-            ("txt-second", "txt-null", "--Second\none\n\n"),
-            ("txt-second", "txt-chosen", "--Second\nzero\n\n"),
-        ] {
-            let status = run(NativeFileJobTask::chats(
-                &mut store, Some(directory.path().join("greeting.txt")), newer, character.to_owned(), text_kind(chat),
-            ).unwrap());
-            assert_eq!(status.state, JobState::Succeeded, "{chat}: {status:?}");
-            assert_eq!(fs::read_to_string(directory.path().join("greeting.txt")).unwrap(), expected, "{chat}");
-        }
 
         let missing = run(NativeFileJobTask::chats(
             &mut store, Some(destination_file.clone()), newer, character_id.clone(), text_kind("absent"),

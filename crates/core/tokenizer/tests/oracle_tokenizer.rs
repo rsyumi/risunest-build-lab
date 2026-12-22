@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{declines, declines_as, left_out, ready};
+use common::{declines, left_out, ready};
 use risunest_ir::chat::PromptMessage;
 use risunest_ir::provider::{HttpMethod, HttpRequestSpec, ResponseKind};
 use risunest_ir::stage::{Effect, HostReply, HostRequest, StageError, Step, TextContext, TextOutput, TextProcessor, TokenCounter, TokenInput};
@@ -417,12 +417,11 @@ fn oracle_strong_ban() {
         let mut key = "strongBan_".encode_utf16().collect::<Vec<_>>();
         key.extend(data.units());
         if cache_key(&data, &budget).unwrap().units().collect::<Vec<_>>() != key { return Err("the cache key differs from TS".into()); }
-        let tokenizer = text(&expected["tokenizer"], &budget);
-        let cached = (!expected["cache"].is_null()).then(|| text(&expected["cache"], &budget));
+        let cached = case.get("cache").map(|cache| text(cache, &budget));
         let bias = json::parse(case["bias"].as_str().unwrap(), &budget).unwrap();
         let mut ban = StrongBan::new(encoder);
         let mut host = Host::new(case["reply"].as_str());
-        let result = host.drive(ban.start(&data, bias, &tokenizer, cached.as_ref(), &budget), |reply| ban.resume(reply, &budget));
+        let result = host.drive(ban.start(&data, bias, cached.as_ref(), &budget), |reply| ban.resume(reply, &budget));
         // localStorage after the call: what the owner writes back, or the entry it read.
         let stored = result.as_ref().ok().and_then(|result| result.store.as_ref()).or(cached.as_ref()).map(|stored| stored.units().collect::<Vec<_>>());
         let expected_stored = (!expected["stored"].is_null()).then(|| units(&expected["stored"]));
@@ -559,6 +558,20 @@ fn uses_native_unicode(case: &Json, id: TokenizerId) -> bool {
         || class.starts_with("letter") || class == "number")
 }
 
+// The encoder has no IDs for a text with a run past its bound. The counter cuts the run, here once, and the tokens beside
+// the cut can differ from those TS merges there: by three where `:` and 150,000 `!` are one run.
+fn counted_in_pieces(id: TokenizerId, input: &Text, budget: &Budget, ts_count: usize) -> Result<(), String> {
+    match Encoder::new(id).encode(input, budget) {
+        Err(StageError::Unsupported(name)) if name == "tokenizer-regex-limit" => {}
+        encoded => return Err(format!("encoded {encoded:?}")),
+    }
+    let Step::Done(count) = Counter::new(id, ChatAccounting::default()).count(TokenInput::Text(input), budget)
+        .map_err(|error| format!("counted {error:?}"))? else { return Err("asked the host".into()) };
+    let difference = count as i64 - ts_count as i64;
+    println!("{id:?}: {count} tokens in pieces, {difference:+} against TS");
+    if difference.abs() <= 3 { Ok(()) } else { Err(format!("{count} tokens, TS counts {ts_count}")) }
+}
+
 // Compare exact IDs and counts for the shared Unicode classes. New classes can change both; their native IDs
 // and count must agree. Long runs may still hit the regex engine's limits.
 #[test]
@@ -587,7 +600,7 @@ fn oracle_web_encode() {
         model_loads(id, fetches)?;
         if case["id"].as_str().unwrap().ends_with("-run-over-limit") {
             screened_out += 1;
-            return declines_as(id, &input, &budget, "tokenizer-regex-limit");
+            return counted_in_pieces(id, &input, &budget, expected["ids"].as_array().unwrap().len());
         }
         let ts_ids = &expected["ids"];
         let ids = encode_now(id, &input, &budget).map_err(|error| format!("encoded {error:?}"))?;
@@ -615,6 +628,37 @@ fn oracle_web_encode() {
         if cfg!(feature = "huggingface") { (all - unicode - 2, unicode, 2) } else { (sentencepiece, 0, 0) });
     println!("web-encode: {native_unicode} native Unicode cases, {unicode_count_differences} count differences, {screened_out} regex limits");
     left_out_cases("web-encode", left, all - sentencepiece);
+}
+
+// A run of `count` characters drawn from `letters` with the oracle's pseudorandom sequence.
+fn drawn_letters(letters: &str, count: u64) -> String {
+    let mut state = 1u32;
+    (0..count).map(|_| {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        letters.as_bytes()[(state >> 16) as usize % letters.len()] as char
+    }).collect()
+}
+
+#[test]
+fn oracle_long_runs() {
+    let mut left = 0;
+    check("long-runs", &oracle_set!("long-runs"), |case, expected| {
+        let budget = budget();
+        let id = encode_with_tokenizer(&text(&case["tokenizer"], &budget));
+        let part = |name: &str| case[name].as_str().unwrap();
+        let count = case["run"]["count"].as_u64().unwrap();
+        let run = match case["run"]["letters"].as_str() {
+            Some(letters) => drawn_letters(letters, count),
+            None => case["run"]["repeat"].as_str().unwrap().repeat(count as usize),
+        };
+        let input = Text::from_str(&format!("{}{run}{}", part("before"), part("after")), &budget).unwrap();
+        if left_out(id).is_some() {
+            left += 1;
+            return declines(id, &input, &budget);
+        }
+        counted_in_pieces(ready(id), &input, &budget, expected["count"].as_u64().unwrap() as usize)
+    });
+    left_out_cases("long-runs", left, 26);
 }
 
 // A contract set: Node hashed the artifacts as the repository stores them.

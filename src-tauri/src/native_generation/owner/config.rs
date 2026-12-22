@@ -46,7 +46,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => schema.uses_variables(config.sends_schema(), preview),
             Self::Gemini(config) if !config.has_retry_request() => schema.uses_variables(true, preview),
-            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_variables(false, false),
+            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_anthropic_variables(),
             _ => false,
         }
     }
@@ -56,14 +56,17 @@ impl CompatibleProvider {
         let send_schema = match self {
             Self::OpenAiCompatible(config) => config.sends_schema(),
             Self::Gemini(config) if !config.has_retry_request() => true,
-            Self::Anthropic(config) if !preview && !config.is_streaming() => false,
+            Self::Anthropic(config) if !preview && !config.is_streaming() => {
+                config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
+                return Ok(());
+            }
+            Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
         match self {
             Self::OpenAiCompatible(config) => config.set_schema(schema, extract),
             Self::Gemini(config) => config.set_schema(schema, extract),
-            Self::Anthropic(config) => config.set_extract_json(extract),
             _ => unreachable!(),
         }
         Ok(())
@@ -77,8 +80,7 @@ impl CompatibleProvider {
             Self::NovelAi(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::NovelList(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::LegacyInstruct(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
-            // `requestEcho` always succeeds, and a stopped wait is not retried.
-            Self::Echo(_) => BufferedAttempts::OpenAi { remaining: 0 },
+            Self::Echo(config) => BufferedAttempts::OpenAi { remaining: config.retry_count() },
             Self::Anthropic(config) => BufferedAttempts::Anthropic { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) if config.is_vertex() => BufferedAttempts::Vertex { rule: config.attempt_rule(), tries: 0.0 },
             Self::Gemini(config) => BufferedAttempts::Gemini { rule: config.attempt_rule(), tries: 0.0 },
@@ -98,17 +100,17 @@ impl CompatibleProvider {
     }
 
     // Lend the single listing to the active model for all retries and follow-ups.
-    pub(in crate::native_generation) fn offer_tools(&mut self, session: &mut ToolSession) {
+    pub(in crate::native_generation) fn offer_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
         match self {
-            Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(&mut session.offered)),
+            Self::OpenAiCompatible(config) => config.offer(std::mem::take(offered)),
+            Self::Gemini(config) => config.offer(std::mem::take(offered)),
+            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(offered)),
             _ => {}
         }
     }
 
-    pub(in crate::native_generation) fn return_tools(&mut self, session: &mut ToolSession) {
-        session.offered = match self {
+    pub(in crate::native_generation) fn return_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        *offered = match self {
             Self::OpenAiCompatible(config) => config.take_offered(),
             Self::Gemini(config) => config.take_offered(),
             Self::Anthropic(config) if config.offers_tools() => config.take_offered(),
@@ -159,7 +161,7 @@ impl CompatibleProvider {
             Self::NovelList(config) => (Box::pin(novellist_transport::generate(prompt, config, limits, context, sink)).await, false, true),
             Self::LegacyInstruct(config) =>
                 (Box::pin(legacy_instruct_transport::generate(prompt, config, limits, context, sink)).await, false, true),
-            Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, false),
+            Self::Echo(config) => (Box::pin(echo_transport::generate(config, limits, context, sink)).await, false, config.is_unknown()),
             Self::Plugin(_) => unreachable!("plugin providers dispatch through the host port"),
             Self::BlockedPlugin(_) => {
                 // Unlike a plugin rejection, this failure names no model and can advance to another target.
@@ -177,12 +179,17 @@ impl ReadyConfig {
         matches!(self, Self::Compatible { provider: CompatibleProvider::Gemini(config), .. } if config.has_retry_request())
     }
 
-    pub(super) fn offer_tools(&mut self, session: &mut ToolSession) {
-        if let Self::Compatible { provider, .. } = self { provider.offer_tools(session); }
+    pub(in crate::native_generation) fn offer_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        if let Self::Compatible { provider, .. } = self { provider.offer_tools(offered); }
     }
 
-    pub(super) fn return_tools(&mut self, session: &mut ToolSession) {
-        if let Self::Compatible { provider, .. } = self { provider.return_tools(session); }
+    pub(in crate::native_generation) fn return_tools(&mut self, offered: &mut Vec<ir::provider::ToolSpec>) {
+        if let Self::Compatible { provider, .. } = self { provider.return_tools(offered); }
+    }
+
+    /// Whether the model has tools it fails a request for, as `multiGen` does.
+    pub(in crate::native_generation) fn rejects_tools(&self) -> bool {
+        matches!(self, Self::Compatible { provider: CompatibleProvider::OpenAiCompatible(config), .. } if config.rejects_tools())
     }
 
     pub(super) fn is_batch(&self) -> bool {
@@ -397,6 +404,9 @@ impl ReadyOllama {
         if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
+        // A script's model call reads the stored bans. The page can have stopped its updates by now.
+        self.response.lua_host = Some(OwnerHost { ban_updates: None, ..host.clone() });
+        self.response.redraw = host.redraw.clone();
         self.response.user_agent = host.user_agent.clone();
     }
 

@@ -121,11 +121,11 @@ const summarySeparator = "\n\n";
 function splitBySeparator(text: string, separator: string): string[] {
     try {
         const regexMatch = separator.match(/^\/(.+)\/([gimuy]*)$/);
-        const pattern = regexMatch
-            ? new RegExp(regexMatch[1], regexMatch[2])
-            : new RegExp(separator);
-        // An optional group that did not match leaves undefined between the parts.
-        return text.split(pattern).filter((part) => part !== undefined);
+        if (regexMatch) {
+            const [, pattern, flags] = regexMatch;
+            return text.split(new RegExp(pattern, flags));
+        }
+        return text.split(new RegExp(separator));
     } catch {
         return text.split("\n\n");
     }
@@ -196,17 +196,6 @@ export async function hypaMemoryV3(
     }
 }
 
-/** Both batch loops count whole messages, and the settings fields accept a fraction, zero or nothing. */
-function getRunSettings(): HypaV3Settings {
-    const { settings } = getCurrentHypaV3Preset();
-    return {
-        ...settings,
-        // A batch without a message would never make progress.
-        maxChatsPerSummary: Math.max(1, Math.ceil(settings.maxChatsPerSummary)),
-        queryChatCount: Math.max(0, Math.floor(settings.queryChatCount)),
-    };
-}
-
 async function hypaMemoryV3MainExp(
     chats: OpenAIChat[],
     currentTokens: number,
@@ -218,7 +207,7 @@ async function hypaMemoryV3MainExp(
     effectiveMessageMemos?: readonly string[],
 ): Promise<HypaV3Result> {
     const db = getDatabase();
-    const settings = getRunSettings();
+    const settings = getCurrentHypaV3Preset().settings;
 
     // Validate settings
     if (settings.recentMemoryRatio + settings.similarMemoryRatio > 1) {
@@ -1001,7 +990,7 @@ async function hypaMemoryV3Main(
     signal?: AbortSignal,
 ): Promise<HypaV3Result> {
     const db = getDatabase();
-    const settings = getRunSettings();
+    const settings = getCurrentHypaV3Preset().settings;
 
     // Validate settings
     if (settings.recentMemoryRatio + settings.similarMemoryRatio > 1) {

@@ -13,16 +13,11 @@
 
     let { item, ctx }: Props = $props();
 
-    function readSelection() {
-        const value = getSettingValue(item, ctx);
-        return item.options?.selectValue?.(value) ?? value;
-    }
-
-    let localValue: any = $state(untrack(() => readSelection()));
+    let localValue: any = $state(untrack(() => getSettingValue(item, ctx)));
 
     // Sync: DB → local (one-way read)
     $effect(() => {
-        localValue = readSelection();
+        localValue = getSettingValue(item, ctx);
     });
 
     // Write-back: local → DB (guarded — only fires on actual user changes)
@@ -30,7 +25,7 @@
         const val = localValue;
         if (val === UNINITIALIZED) return;
         untrack(() => {
-            if (val !== readSelection()) {
+            if (val !== getSettingValue(item, ctx)) {
                 setSettingValue(item, val, ctx);
             }
         });

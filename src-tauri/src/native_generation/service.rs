@@ -167,7 +167,7 @@ impl CapturedPlan {
         let settings = CapturedSettings::for_target(snapshot, target, records)?;
         let format = if matches!(settings, CapturedSettings::Ollama(_)) {
             let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                .map_err(super::inputs::budget_error)?;
             super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
         } else { None };
         Ok((settings, format))
@@ -185,12 +185,13 @@ impl CapturedPlan {
     }
 }
 
-// A preview captures each later provider only if the preceding body was blank.
+// A preview captures each later provider only if the preceding body was blank or its model rejected the tools.
 pub(super) fn preview_config<'a>(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &'a PreparationSnapshot,
     host: &OwnerHost, renamed: Option<&str>)
     -> Result<(ReadyConfig, std::vec::IntoIter<SendTarget<'a>>), PreparationError> {
     let mut targets = super::profile::send_targets(snapshot)?;
-    if !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
+    let rejects_tools = !prepared.tools.entries.is_empty() && targets.iter().any(|target| target.multi_gen);
+    if !rejects_tools && !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
     let mut targets = targets.into_iter();
     let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut None)?;
     let single = targets.len() == 0;
@@ -223,8 +224,7 @@ impl CapturedOllama {
 
 pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
-        let key = text(settings, "ollamaApiKey", "")?;
-        let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
+        let cloud = CloudRequest::new(text(settings, "ollamaApiKey", "")?);
         (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
     } else {
         (text(settings, "ollamaURL", "")?.to_owned(), None, text(settings, "ollamaModel", "")?, "ollamaModelName")
@@ -267,16 +267,15 @@ pub(crate) struct HypaV3WindowSettings {
 }
 
 impl HypaV3WindowSettings {
-    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<Self>, PreparationError> {
-        let max_context = db["maxContext"].as_f64().unwrap_or_default();
-        if !(max_context > 0.0) { return Ok(None); }
-        Ok(super::memory::hypa_v3_window_parameters(snapshot, db)?
-            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory }))
+    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Option<Self> {
+        let max_context = db["maxContext"].as_f64().filter(|max| *max > 0.0)?;
+        super::memory::hypa_v3_window_parameters(snapshot, db)
+            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory })
     }
 }
 
 pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
-    HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?)
+    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?))
 }
 
 pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
@@ -304,12 +303,9 @@ pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Resul
             return Ok(None);
         }
     }
-    match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
-        // Imported zero asks similarity search to include the entire prompt history.
-        Ok(Some(settings)) if settings.query_chat_count <= 0.0 || settings.query_chat_count.fract() != 0.0 => Ok(None),
-        Err(PreparationError::Unsupported(_)) => Ok(None),
-        result => result,
-    }
+    // Imported zero asks similarity search to include the entire prompt history.
+    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &db)
+        .filter(|settings| settings.query_chat_count > 0.0 && settings.query_chat_count.fract() == 0.0))
 }
 
 // RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
@@ -321,20 +317,8 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
     sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
 }
 
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { sources.extract = false; }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
-}
-
 /// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool }
+struct SchemaSources { extract: bool, interface: bool, claude: bool }
 
 impl SchemaSources {
     /// The sources whose text `matches`, or none when no request can render one.
@@ -349,7 +333,9 @@ impl SchemaSources {
             let Ok(input) = Text::from_str(text, &budget) else { return true };
             risunest_prompt::templates::json_schema::is_interface(&input)
         });
-        (extract || interface).then_some(Self { extract, interface })
+        // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
+        let claude = truth(&preset["extractJson"]) && schema.is_some();
+        (extract || interface || claude).then_some(Self { extract, interface, claude })
     }
 
     fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
@@ -358,7 +344,7 @@ impl SchemaSources {
             Profile::Gemini => self.extract || self.interface,
             Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
                 Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.extract,
+            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
             _ => false,
         })
     }
@@ -459,15 +445,21 @@ pub(crate) fn history_window_selector(
         hypav2: truth(&db["hypav2"]), hypa_v3: truth(&db["hypaV3"]),
     }) {
         HistoryMode::Complete => return Ok(None),
-        HistoryMode::HypaV3 => Some(HypaV3WindowSettings::from_snapshot(snapshot, &db)?.ok_or_else(|| super::inputs::unsupported("memory"))?),
+        HistoryMode::HypaV3 => match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
+            Some(settings) => Some(settings),
+            // Without its preset the run ends with an error.
+            None => return Ok(None),
+        },
         HistoryMode::Window => None,
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
+    // here, so a tokenizer that runs in the page does not count them either.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
+    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?
@@ -504,7 +496,7 @@ pub(crate) fn history_window_row(
             empty = Text::from_str("", &budget).map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
             &empty
         };
-        counter.evaluate(text, &budget, true).map(u64::from).map_err(|error| match error {
+        counter.evaluate(text, &budget).map(u64::from).map_err(|error| match error {
             GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
             GenerationCountError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.into_owned()),
             GenerationCountError::Stage(_) => PreparationError::Invalid("history-window-tokenizer".into()),
@@ -524,7 +516,7 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
             hosted_seen = true;
             if index != 0 {
                 let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
+                    .map_err(super::inputs::budget_error)?;
                 super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
                     .map_err(|_| super::inputs::unsupported("requestBuild"))?;
             }
@@ -648,6 +640,22 @@ pub(crate) fn wire_body(snapshot: &PreparationSnapshot, prepared: &PreparedOllam
     let config = captured.ready(&OwnerHost::new("synthetic").unwrap());
     let limits = owner::OwnerLimits::production();
     super::ollama_transport::request_bytes(prepared, &config.captured(), limits.transport, limits.compat)
+}
+
+// Runs the request triggers a prepared send waits for, as the owner does before the request.
+#[cfg(test)]
+pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut PreparedOllamaTurn) -> PreparationSnapshot {
+    let Some(mut messages) = prepared.before_request.take() else { return snapshot };
+    let context = super::ollama_transport::TransportContext::new(super::prepare::PREPARATION_LIMITS, super::ollama_decode::Cancellation::new()).unwrap();
+    let mut previous = None;
+    let edited = futures::executor::block_on(async {
+        let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
+        let rules = super::request_triggers::Rules::capture(&snapshot, Default::default(), &context.budget).ok()?;
+        edit.finish(rules, false).await.ok()
+    });
+    let Some((messages, _)) = edited else { panic!("the request triggers failed") };
+    super::ollama_transport::format_messages(prepared, Some(messages), &context.budget).unwrap();
+    snapshot
 }
 
 // Runs preparation under its gate; `ready` publishes the result while the gate is still held. Its send-effect and
@@ -809,8 +817,14 @@ fn joined_preparing_control(store: &mut PersistentStore, session: &PreparingSess
     result
 }
 
+// Summaries the run paid for are stored even where the settlement discards its other effects.
+fn keep_paid_memory(store: &mut PersistentStore, session: &PreparingSession, ending: bool) -> StoreResult<()> {
+    super::paid_memory::store_paid(store, &session.owner, session.lifecycle.id(), session.operation.paid_memory(), ending)
+}
+
 fn settle_preparing_hard(store: &mut PersistentStore, session: PreparingSession) -> StoreResult<Status> {
-    let result = store.generation_settle_preparing_hard(&session.owner, session.lifecycle.id());
+    let result = keep_paid_memory(store, &session, true)
+        .and_then(|()| store.generation_settle_preparing_hard(&session.owner, session.lifecycle.id()));
     match &result {
         Ok(status) if status.phase.terminal() && !status.pending_commit => session.lifecycle.release(),
         _ => session.lifecycle.defer_preparing_hard(),
@@ -819,6 +833,7 @@ fn settle_preparing_hard(store: &mut PersistentStore, session: PreparingSession)
 }
 
 fn settle_preparing_lost(store: &mut PersistentStore, session: PreparingSession) -> StoreResult<Status> {
+    keep_paid_memory(store, &session, true)?;
     let status = store.generation_settle_preparing_lost(&session.owner, session.lifecycle.id())?;
     if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
     Ok(status)
@@ -893,6 +908,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         None if matches!(&attempt.result, Ok(PreparedSend::Stopped)) => PreparingOutcome::Stopped,
         None => PreparingOutcome::Ready,
     };
+    keep_paid_memory(store, &session, false)?;
     let guard = session.lifecycle.preparing_guard();
     let status = match store.generation_complete_preparing_guarded(&session.owner, session.lifecycle.id(), outcome, &attempt.variables, &guard) {
         Ok(status) => status,
@@ -916,6 +932,7 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         return Ok(CompletedPreparation::Finished(ReadyPreparation::Existing(status)));
     }
     let Some(Ok(captured)) = captured else { unreachable!("only a real configured turn can be promoted") };
+    session.operation.paid_memory().clear();
     Ok(CompletedPreparation::Promote { session, payload, captured })
 }
 
@@ -976,6 +993,7 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
         let operation = super::preparation_owner::admit(live.clone())
             .map_err(|_| StoreError::Validation { message: "native-generation:preparation-owner-admission".into() })?;
         let lifecycle = Lifecycle::register_preparing(slot, &owner, live, operation.cancel().clone())?;
+        lifecycle.retain_paid_memory(operation.paid_memory().clone());
         // Read after registration: a caller that left earlier set the flag before signalling.
         if detached.load(Ordering::SeqCst) { lifecycle.release(); return Ok(PreparingBegin::Existing(store.generation_status(&ticket)?)); }
         match store.generation_begin_preparing(&owner, lifecycle.id())? {
@@ -985,7 +1003,7 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
     })).await?;
     let session = match begin { PreparingBegin::Started(session) => session, PreparingBegin::Existing(status) => return Ok(ReadyPreparation::Existing(status)) };
     let mut abandonment = PreparationAbandonment { deny: session.lifecycle.preparing_cancel(), work: session.operation.cancel().clone(), armed: true };
-    let result = prepare_started_ollama(session, host, access, embedding, plugins).await;
+    let result = Box::pin(prepare_started_ollama(session, host, access, embedding, plugins)).await;
     if result.is_ok() { abandonment.armed = false; }
     result
 }
@@ -1022,18 +1040,20 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     let (_, bound) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
     let embedded = bound.and_then(|persona| persona.get("embeddedModule"));
     let card = &snapshot.history.character;
-    let card_search = super::lua_admission::interactions(card, &[], &[]).similarity;
-    // A module's output batch visits the card's first-effect Lua scripts too.
-    let output_search = (card_search && super::lua_admission::has_output_trigger(card))
+    let card_lua = super::lua_admission::interactions(card, Default::default(), &[]);
+    let card_search = card_lua.similarity || card_lua.dynamic_low_level;
+    // A module's output batch or triggers can reach the card's scripts too.
+    let output_search = card_search
         || super::inputs::array(&snapshot.root["modules"]).iter().chain(embedded).any(|module| {
             let low_level = super::inputs::truth(&module["lowLevelAccess"]);
-            (card_search || low_level) && super::inputs::array(&module["trigger"]).iter()
+            low_level && super::inputs::array(&module["trigger"]).iter()
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
-                    && (card_search || effect["code"].as_str().is_some_and(|source| source.contains("similarity"))))
+                    && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
         });
+    let trigger_search = super::trigger_similarity::may_search(&snapshot, embedded);
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_active(&snapshot, &snapshot.root)
+        || snapshot.has_additional_text() || output_search || trigger_search {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -1054,15 +1074,14 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
-            // Preparation already selected the effective scripts. Keep the embedding port for output
-            // and reuse the preparation cache when either stage also runs a similarity search.
-            let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
-            let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
+            // Preparation already selected the effective scripts. Keep the embedding port for output when either stage
+            // also runs a similarity search. A script enabled during the request can still bring one, so the reply
+            // always has the cache, which opens nothing before a search.
+            let output_search = output_search || trigger_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
+            let cache = match cache { Some(cache) => cache, None => access.memory_cache()? };
             let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
-            if output_search {
-                if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }
-            }
+            if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(Some(cache), embedding.filter(|_| output_search)); }
             Ok(result)
         }
     }

@@ -1013,13 +1013,13 @@ fn finish_binding_receive(store: &mut PersistentStore, core: &LwwClient, header:
         }
     };
     let state = drive_receive(store, state, &[], |store, request| {
+        let apply = |store: &PersistentStore| -> Result<AdvanceResult> {
+            core.check()?;
+            Ok(store.advance_local_native_receive(request)?)
+        };
         match renderer {
-            Some(renderer) => renderer.with_receive_step(store, request, || core.check(),
-                |store| store.advance_local_native_receive(request)),
-            None => {
-                core.check()?;
-                Ok(store.advance_local_native_receive(request)?)
-            }
+            Some(renderer) => renderer.with_receive_step(store, request, apply),
+            None => apply(store),
         }
     })?;
     core.check()?;

@@ -75,7 +75,6 @@ export interface SettingOptions {
     
     // select
     selectOptions?: SelectOption[];
-    selectValue?: (value: any) => string | number;
     
     // segmented control
     segmentOptions?: SegmentOption[];

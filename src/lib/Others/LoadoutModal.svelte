@@ -1,5 +1,4 @@
 <script lang="ts">
-    import { currentLocale, language } from "src/lang";
     import {
         XIcon,
         StarIcon,
@@ -23,12 +22,12 @@
         persona: true,
     });
 
-    const loadOptionLabels: Record<LoadoutApplyOption, string> = $derived({
-        modules: language.modules,
-        globalVariables: language.dialogs.globalVariables,
-        preset: language.dialogs.preset,
-        persona: language.persona,
-    });
+    const loadOptionLabels: Record<LoadoutApplyOption, string> = {
+        modules: 'Modules',
+        globalVariables: 'Global Variables',
+        preset: 'Preset',
+        persona: 'Persona',
+    };
 
     let saveName = $state('');
 
@@ -77,7 +76,7 @@
 
     function formatDate(ts: number): string {
         const d = new Date(ts);
-        return d.toLocaleDateString(currentLocale(), {
+        return d.toLocaleDateString(undefined, {
             month: "short",
             day: "numeric",
             hour: "2-digit",
@@ -109,7 +108,7 @@
             >
                 {#if loadout.presetName}
                     <span
-                        >{language.dialogs.preset}: <span class="text-textcolor/60"
+                        >Preset: <span class="text-textcolor/60"
                             >{loadout.presetName}</span 
                         ></span
                     >
@@ -122,8 +121,8 @@
                 ? 'text-yellow-400'
                 : 'text-textcolor/20 hover:text-textcolor/50'}"
             onclick={(e) => toggleFavorite(loadout, e)}
-            aria-label={loadout.favorite ? language.dialogs.unfavorite : language.dialogs.favorite}
-            title={loadout.favorite ? language.dialogs.unfavorite : language.dialogs.favorite}
+            aria-label={loadout.favorite ? "Unfavorite" : "Favorite"}
+            title={loadout.favorite ? "Unfavorite" : "Favorite"}
         >
             <StarIcon
                 size={15}
@@ -133,8 +132,8 @@
         <button
             class="shrink-0 pr-3 py-2.5 transition-colors hover:text-red-400/50 text-textcolor/20"
             onclick={(e) => removeLoadout(loadout)}
-            aria-label={language.remove}
-            title={language.remove}
+            aria-label={"Remove"}
+            title={"Remove"}
         >
             <TrashIcon
                 size={15}
@@ -157,19 +156,19 @@
             class="flex items-center justify-between px-5 py-3 border-b border-textcolor/10 shrink-0"
         >
             <span class="text-base font-semibold text-textcolor/90"
-                >{language.dialogs.selectLoadout}</span
+                >Select Loadout</span
             >
             <button
                 class="text-textcolor/50 hover:text-textcolor/90 transition-colors"
                 onclick={close}
-                aria-label={language.close}
+                aria-label="Close"
             >
                 <XIcon size={18} />
             </button>
         </div>
 
         <div class="flex items-center gap-2 px-5 py-2.5 border-b border-textcolor/10 shrink-0 flex-wrap">
-            <span class="text-xs text-textcolor/40 uppercase tracking-wider font-medium mr-1">{language.dialogs.load}</span>
+            <span class="text-xs text-textcolor/40 uppercase tracking-wider font-medium mr-1">Load:</span>
             {#each Object.keys(loadOptions) as key}
                 {@const k = key as LoadoutApplyOption}
                 <button
@@ -192,7 +191,7 @@
                         class="flex items-center gap-1.5 mb-2 text-textcolor/50 text-xs uppercase tracking-wider font-medium"
                     >
                         <ClockIcon size={13} />
-                        <span>{language.dialogs.recent}</span>
+                        <span>Recently Used</span>
                     </div>
                     <div class="flex flex-col gap-1">
                         {#each getRecentLoadouts() as loadout (loadout.id)}
@@ -208,7 +207,7 @@
                         class="flex items-center gap-1.5 mb-2 text-textcolor/50 text-xs uppercase tracking-wider font-medium"
                     >
                         <UserIcon size={13} />
-                        <span>{language.dialogs.recentCharacter}</span>
+                        <span>Recently Used with This Character</span>
                     </div>
                     <div class="flex flex-col gap-1">
                         {#each getCharacterLoadouts() as loadout (loadout.id)}
@@ -224,7 +223,7 @@
                         class="flex items-center gap-1.5 mb-2 text-yellow-400/70 text-xs uppercase tracking-wider font-medium"
                     >
                         <StarIcon size={13} />
-                        <span>{language.dialogs.favorites}</span>
+                        <span>Favorites</span>
                     </div>
                     <div class="flex flex-col gap-1">
                         {#each getFavoriteLoadouts() as loadout (loadout.id)}
@@ -239,11 +238,11 @@
                     class="flex items-center gap-1.5 mb-2 text-textcolor/50 text-xs uppercase tracking-wider font-medium"
                 >
                     <ListIcon size={13} />
-                    <span>{language.dialogs.allLoadouts}</span>
+                    <span>All Loadouts</span>
                 </div>
                 {#if getAllLoadouts().length === 0}
                     <p class="text-textcolor/30 text-sm px-1">
-                        {language.dialogs.emptyLoadouts}
+                        No loadouts saved yet.
                     </p>
                 {:else}
                     <div class="flex flex-col gap-1">
@@ -259,7 +258,7 @@
             <input
                 type="text"
                 bind:value={saveName}
-                placeholder={language.dialogs.loadoutName}
+                placeholder="Loadout name…"
                 class="flex-1 min-w-0 bg-textcolor/5 hover:bg-textcolor/8 focus:bg-textcolor/10 border border-textcolor/10 focus:border-textcolor/25 rounded px-3 py-1.5 text-sm text-textcolor/80 placeholder:text-textcolor/25 outline-none transition-colors"
             />
             <button
@@ -270,7 +269,7 @@
                 }}
             >
                 <SaveIcon size={14} />
-                {language.dialogs.save}
+                Save
             </button>
         </div>
     </div>

@@ -220,7 +220,8 @@ export const hostSnapshots = {
 // A step is one risuChatParser call; `apply` writes [key, value or null] through setChatVar before it.
 // `projectedChatID`, `historyOffset`, `currentTime` and `triggerId` are the arg fields of that name, and `history`
 // builds its historyAccess: { length, rows: [[index, row]], complete: [rows], searches: [[role, before, count, rows]] }.
-// A step with `refusal` is the last of its case, and the adapter declines it with that reason. A case runs on the
+// A step with `refusal` is the last of its case, and the adapter declines it with that reason. A step with `native` is
+// one the product threw on, and the adapter returns that text. A case runs on the
 // page of `profile` (default `utc`) with Date fixed at `clock` (default `hostClock`).
 const cases = [];
 const add = (id, families, snapshot, steps, extra = {}) =>
@@ -348,7 +349,7 @@ add('write-apply', ['getvar', 'setvar'], 'full', [
 add('getglobalvar', ['getglobalvar'], 'full',
   ['{{getglobalvar::shared}}|{{getglobalvar::localonly}}|{{getglobalvar::blank}}|{{getglobalvar::missing}}|{{getglobalvar::toggle_demo}}|{{getglobalvar}}']);
 add('getglobalvar-no-character', ['getglobalvar'], 'noCharacter', ['{{getglobalvar::localonly}}|{{getglobalvar::blank}}']);
-add('getglobalvar-prototype', ['getglobalvar'], 'full', [{ text: '{{getglobalvar::toString}}', refusal: 'variable-prototype-key' }]);
+add('getglobalvar-prototype', ['getglobalvar'], 'full', [{ text: '{{getglobalvar::toString}}', native: 'null' }]);
 add('when-variables', ['blockStartMatcher:case:var', 'blockStartMatcher:case:toggle', 'blockStartMatcher:case:vis', 'blockStartMatcher:case:visnot',
   'blockStartMatcher:case:tis', 'blockStartMatcher:case:tisnot'], 'full', [
   '{{#when::var::mood}}V{{/when}}|{{#when::var::missing}}V{{:else}}v{{/when}}|{{#when::var::level}}L{{/when}}|{{#when::var::empty}}E{{:else}}e{{/when}}',
@@ -489,8 +490,8 @@ add('datetimeformat-names', ['date'], 'full',
   [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [0, 4], [0, 2]]
     .map(([month, day]) => `{{date::MMMM MMM dddd ddd DDDD::${Date.UTC(1970, month, day) * 1000}}}`));
 add('datetimeformat-zones', ['date'], 'full', ['{{date::MMMM YYYY DDDD HH A}}|{{date::MMMM DDDD HH::19526400000000}}'], { profile: 'newYork' });
-add('datetimeformat-zone-range', ['date'], 'full', [{ text: '{{date::YYYY::-3000000000000000}}', refusal: 'time-zone-range' }]);
-add('clock-zone-range', ['time@2'], 'full', [{ text: '{{time}}', currentTime: -3000000000000, refusal: 'time-zone-range' }]);
+add('datetimeformat-zone-range', ['date'], 'full', ['{{date::YYYY::-3000000000000000}}']);
+add('clock-zone-range', ['time@2'], 'full', [{ text: '{{time}}', currentTime: -3000000000000 }]);
 
 export const hostCases = cases;
 
