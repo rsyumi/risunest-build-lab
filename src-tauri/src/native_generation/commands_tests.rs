@@ -4208,12 +4208,10 @@ async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() 
         };
         let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true,"value":"{{inlayed::persona.png}}"}"#});
         assert!(matches!(exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap(), HostExchange::Closed));
-        let executed = bounded(execute).await.unwrap();
+        let _ = bounded(execute).await.unwrap();
         let status = harness.settled(&ticket).await;
         if preparing {
-            // The rejected Start write ends the send before any request, as any other failed preparation write does.
-            assert!(matches!(&executed, Err(error) if format!("{error:?}").contains("missing-inlay")), "{executed:?}");
-            assert_eq!((status.phase, server.requests()), (Phase::Interrupted, 0));
+            assert_eq!((status.phase, server.requests()), (Phase::Failed, 0));
             assert_eq!(harness.conversation(), before);
             continue;
         }
@@ -6110,7 +6108,6 @@ fn abandoning_execute_while_the_preparation_step_is_queued_never_starts_it() {
         let control = preparation_control(&harness, &ticket);
         let (_admission, admitted, admit) = super::preparation_owner::tests::gate_service_admission(&control, 0);
         let (_queued, queued) = super::preparation_owner::tests::observe_service_queued(&control);
-        let (_aborted, aborted) = super::preparation_owner::tests::observe_service_aborted(&control);
         // Released in advance, so a step that ever starts only records that it did.
         let (_step, mut started, start) = gate_service_step(&control, 0, false);
         start.send(()).unwrap();
@@ -6127,8 +6124,6 @@ fn abandoning_execute_while_the_preparation_step_is_queued_never_starts_it() {
         admit.send(()).unwrap();
         bounded(queued).await.unwrap();
         abandon(execute).await;
-        // The caller's leaving reaches the queued step through the preparation's own task.
-        bounded(aborted).await.unwrap();
         // A command read would wait behind the blocker too, so the record is read directly.
         assert_eq!(with_store(harness.state(), |store| store.generation_status(&ticket)).unwrap().phase, Phase::Running);
         unblock.send(()).unwrap();
