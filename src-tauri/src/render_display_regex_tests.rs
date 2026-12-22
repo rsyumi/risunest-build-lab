@@ -1,6 +1,6 @@
 use super::*;
 use crate::persistent_store::generation::preparation_tests::stored;
-use crate::render_display_cbs::{history::opened, read_display_records, DisplayTarget};
+use crate::render_display_cbs::{read_display_records, DisplayTarget};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::json::parse_json;
 use risunest_ir::rng::Tape;
@@ -82,11 +82,10 @@ fn base_host() -> DisplayHost {
 }
 
 // One case against what TS recorded; each difference as a line.
-fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost, on_demand: bool) -> Vec<String> {
+fn replay(file: &Json, case: &Json, expected: &Json, base: &DisplayHost) -> Vec<String> {
     let budget = budget();
     let (_directory, store, _) = stored(&database(file, case));
-    let records = if on_demand { opened(store, &TARGET, &budget) } else { read_display_records(&store, &TARGET, None, &budget) };
-    let records = match records {
+    let records = match read_display_records(&store, &TARGET, None, &budget) {
         Ok(records) => records,
         Err(error) => return vec![format!("read: {error:?}")],
     };
@@ -254,12 +253,7 @@ fn display_regex_replays_the_typescript_display() {
                 (_, Some(_)) => transient += 1,
                 _ => bounded += 1,
             }
-            // A listener that runs here writes variables only, so no tape adds a message to a history Rust reads.
-            let on_demand = if case["lua"].get("append").is_some() { &[false][..] } else { &[false, true] };
-            for &on_demand in on_demand {
-                mismatches.extend(replay(&file, case, result, &base, on_demand).into_iter()
-                    .map(|line| format!("{} on demand {on_demand}: {line}", case["id"])));
-            }
+            mismatches.extend(replay(&file, case, result, &base).into_iter().map(|line| format!("{}: {line}", case["id"])));
         }
         assert!(mismatches.is_empty(), "{} of {} cases differ:\n{}", mismatches.len(), cases.len(), mismatches.join("\n"));
         assert_eq!((bounded, transient, live), (72, 28, 26));
@@ -361,7 +355,7 @@ fn display_greeting_follows_the_normalized_index() {
             let mut scripts = DisplayScripts::new(&records, &base_host(), &PLAIN, OsEntropy, &budget).unwrap();
             let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
             let index = scripts.cbs().run(&Text::from_str("{{firstmsgindex}}", &budget).unwrap(), &row,
-                Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
+                complete_history(&records.messages, &budget).unwrap(), &budget).unwrap();
             let text = Text::from_str("Hi", &budget).unwrap();
             let mut live = LiveDisplayScripts::new(records, &base_host(), &PLAIN, None, OsEntropy, &budget).unwrap();
             let Step::Done(result) = live.start(DisplayScriptRow::Stored(1), &text, &budget).unwrap() else { panic!("host request") };
