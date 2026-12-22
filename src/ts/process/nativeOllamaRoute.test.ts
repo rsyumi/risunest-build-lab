@@ -1592,7 +1592,7 @@ describe('ordinary native Send', () => {
 
     it.each([false, true])('adopts listener edits and the first choice before plugin reads (restored=%s)', async restored => {
         const h = await fixture({ messageCount: 2 })
-        Object.assign(h.database, { aiModel: 'gpt-5.5', useStreaming: false, genTime: 3, ttsAutoSpeech: true, notification: true })
+        Object.assign(h.database, { aiModel: 'gpt-5.5', useStreaming: false, genTime: 3, ttsAutoSpeech: true })
         const log: string[] = []
         await stubSpeech(h, log)
         const { handoffNativePluginHost } = await import('./nativePluginHost')
@@ -1648,9 +1648,6 @@ describe('ordinary native Send', () => {
             await h.finish(false, true, 'revised', undefined, choices.map(text => ({ text, streamed: false })))
             if (sending) await expect(sending).resolves.toBe(true)
             await expectGenerationReleased(h)
-            // A restored page announces the reply after its release, with modules it loads for that.
-            await h.whenSent('desktop_notify')
-            expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body)).toEqual(['revised'])
             expect(log).toEqual(restored ? ['edit A', 'edit B', 'edit C']
                 : ['edit A', 'speak A!', 'edit B', 'speak BA!', 'edit C', 'speak Crevised'])
         } finally {
@@ -7973,7 +7970,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
+    it('preview summary uses only the captured Prompt body interceptor', async () => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -7984,10 +7981,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
-                const { value } = JSON.parse(answer.text)
-                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
-            })
+            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
+                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()

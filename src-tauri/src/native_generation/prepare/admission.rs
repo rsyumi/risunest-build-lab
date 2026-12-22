@@ -106,6 +106,10 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
+    if matches!(stage, AdmissionStage::Preview)
+        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
+        super::tool_entries::admit_model_tools(db)?;
+    }
     let banned = BannedScripts::compile(db)?;
     Ok((scripts, streaming, banned))
 }

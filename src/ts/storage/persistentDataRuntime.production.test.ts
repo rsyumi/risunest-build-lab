@@ -30,7 +30,7 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type NativeReceiveSource, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
+import { ArchivedCharacterError, ROOT_MEMBER_IDENTITIES, type ConversationMutation, type LwwApplyResult, type NativeConflictCopyRequest, type NativeReceiveRecovery, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { projectRootSelection } from './storeSelectors'
 import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
@@ -1534,7 +1534,7 @@ describe('received removal of the selected character or conversation', () => {
     const character = (chaId: string, chats: string[]) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: chats.map(chat) })
 
     async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2'],
-        beforeStartup?: (store: PersistentDataStore) => void | Promise<void>, content: object = {}) {
+        beforeStartup?: (store: PersistentDataStore) => void, content: object = {}) {
         workingSetResidency.setEvictionAllowed(windowed)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
@@ -1552,19 +1552,16 @@ describe('received removal of the selected character or conversation', () => {
         const store = await openStore() as PersistentDataStore
         const { revision } = await store.replaceFromDatabase(initial)
         const selectedId = initial.characters[selected].chaId
-        await beforeStartup?.(store)
+        beforeStartup?.(store)
         setDatabaseLite(projectCompleteScalableWorkingSet(initial, selectedId, revision, new Set([selectedId])))
         selectedCharID.set(selected)
         const saveFailures: unknown[] = []
-        const backgroundErrors: unknown[] = []
         const state = createProductionStateAdapter()
         let conflict: PersistentReceiveConflict | null = null
         const runtime = createPersistentDataRuntime({
             store, state, prepareDatabase: async (value) => value,
-            onBackgroundError: error => { backgroundErrors.push(error) },
             onReceiveConflictChanged: value => { conflict = value },
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
-            nativeGenerationRetry: { attempts: 4, delayMs: 0 },
         })
         await runtime.initializeActiveWorkingSet(getDatabase())
         expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
@@ -1591,23 +1588,8 @@ describe('received removal of the selected character or conversation', () => {
             }
             await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
         }
-        return { store, runtime, receive, saveFailures, backgroundErrors, atProjection, state, openStore, conflict: () => conflict }
+        return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
     }
-
-    /** As in the app core, an open receive refuses every commit but its own, which go through the returned function. */
-    function refuseCommitsBesideReceive(store: PersistentDataStore, ipc: ReturnType<typeof nativeReceiveIpc>) {
-        const write = store.commit.bind(store)
-        store.commit = async commit => {
-            const open = await ipc('pds_native_receive_recover') as { state: { phase: string } }[]
-            if (open.some(({ state }) => ['admitting', 'producing', 'finalizing'].includes(state.phase))) throw { code: 'commit-busy' }
-            return write(commit)
-        }
-        return write
-    }
-    const leaveReceiveOpen = async (ipc: ReturnType<typeof nativeReceiveIpc>, source: NativeReceiveSource) => {
-        await ipc('pds_native_receive_begin', { request: { source, candidate: await ipc('pds_native_receive_prepare', { request: source }) } })
-    }
-    const storedPage: NativeReceiveSource = { mode: 'stored', header: { bindingAuthority: '1', requestId: 'interrupted-page' } }
 
     it.each([false, true])('publishes a native startup drain and saves edits made during it (windowed=%s)', async windowed => {
         const deliveries: number[] = []
@@ -1677,168 +1659,6 @@ describe('received removal of the selected character or conversation', () => {
         expect((await store.readRoot()).value.username).toBe('Typed after rejected admission')
     })
 
-    it.each(['drain', 'stored'] as const)('completes a %s receive that finds the store busy at every step', async mode => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const before = runtime.revision
-        const width = !getDatabase().classicMaxWidth
-        const refused = new Map<string, number>()
-        const refuse = (command: string) => {
-            const times = refused.get(command) ?? 0
-            if (times === 2) return
-            refused.set(command, times + 1)
-            throw mode === 'stored' ? { code: 'library-operation-busy', status: 409, retryable: true } : { code: 'commit-busy' }
-        }
-        const steps = ['pds_native_receive_advance', 'pds_native_receive_read_page', 'pds_native_receive_acknowledge_delivery', 'pds_native_receive_retire',
-            ...(mode === 'stored' ? ['pds_lww_finish_receive'] : ['pds_native_receive_begin', 'pds_native_receive_cleanup'])]
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            apply: async () => {
-                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        installNativeReceive(store, async (command, args) => {
-            if (steps.includes(command)) refuse(command)
-            return ipc(command, args)
-        })
-        store.readNativeReceiveEvidence = async lease => {
-            if (lease.revision !== before) refuse('projection')
-            return nativeReceiveEvidence(lease.revision)
-        }
-        if (mode === 'drain') await runtime.drainLwwDeferred()
-        else await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'busy-store', incomingKeys: ['["root","classicMaxWidth"]'] })
-        await vi.waitFor(async () => {
-            expect(getDatabase().classicMaxWidth).toBe(width)
-            expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? [] : [expect.objectContaining({ finished: true })])
-        }, 5_000)
-        expect(Object.fromEntries(refused)).toEqual(Object.fromEntries([...steps, 'projection'].map(step => [step, 2])))
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        getDatabase().username = 'Typed after a busy receive'
-        await runtime.flushPendingDataLocally('after-busy-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after a busy receive')
-    })
-
-    it.each(['drain', 'stored'] as const)('finishes the %s receive that an earlier process left open before it saves an edit', async mode => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const width = !getDatabase().classicMaxWidth
-        let busy = 2
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            stageStored: async () => { if (busy-- > 0) throw { code: 'library-operation-busy', status: 409, retryable: true } },
-            apply: async () => {
-                const committed = await write({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        const write = refuseCommitsBesideReceive(store, ipc)
-        await leaveReceiveOpen(ipc, mode === 'stored' ? storedPage : { mode, bindingAuthority: '1' })
-        installNativeReceive(store, ipc)
-        getDatabase().username = 'Typed before the first drain'
-        runtime.markPersistentDataDirty(1)
-        await runtime.drainLwwDeferred()
-        await vi.waitFor(async () => expect(await ipc('pds_native_receive_recover')).toEqual(mode === 'drain' ? []
-            : [expect.objectContaining({ finished: true, state: expect.objectContaining({ outcome: 'processed' }) })]), 5_000)
-        expect(getDatabase()).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
-        await runtime.flushPendingDataLocally('after-leftover-receive')
-        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed before the first drain', classicMaxWidth: width })
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    })
-
-    it.each([
-        { code: 'server-unreachable', status: 503, retryable: true },
-        { code: 'validation', message: 'synthetic-damaged-body' },
-    ])('starts with working saves when an interrupted receive cannot go on ($code), and takes its page again', async failure => {
-        let failing = true
-        let ipc!: ReturnType<typeof nativeReceiveIpc>
-        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
-            ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                stageStored: async () => { if (failing) throw failure },
-                apply: async source => {
-                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
-                    const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
-                    return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            const write = refuseCommitsBesideReceive(store, ipc)
-            await leaveReceiveOpen(ipc, storedPage)
-            installNativeReceive(store, ipc)
-        })
-        expect(await ipc('pds_native_receive_recover')).toEqual([])
-        expect(await runtime.receiveInterrupted()).toBe(false)
-        expect(backgroundErrors).toEqual([])
-        getDatabase().username = 'Typed after the start'
-        await runtime.flushPendingDataLocally('after-interrupted-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after the start')
-        const receive = () => runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })
-        await expect(receive()).rejects.toMatchObject(failure)
-        failing = false
-        await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
-        expect(getDatabase()).toMatchObject({ username: 'Typed after the start', theme: 'received' })
-    })
-
-    it.each(['records', 'seal'] as const)('gives up an interrupted receive with a damaged history (%s), reports it once and takes the page again', async damage => {
-        let damaged: 'records' | 'seal' | null = damage
-        let ipc!: ReturnType<typeof nativeReceiveIpc>
-        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, async store => {
-            ipc = nativeReceiveIpc({
-                revision: async () => (await store.readRoot()).revision,
-                damaged: () => damaged,
-                apply: async source => {
-                    if (damaged) throw { code: 'validation', message: 'native-receive-record-integrity' }
-                    if (source.mode === 'drain') return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
-                    const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
-                    return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
-                },
-            })
-            const write = refuseCommitsBesideReceive(store, ipc)
-            await leaveReceiveOpen(ipc, storedPage)
-            installNativeReceive(store, ipc)
-        })
-        expect(await ipc('pds_native_receive_recover')).toEqual([])
-        expect(await runtime.receiveInterrupted()).toBe(false)
-        expect(backgroundErrors).toHaveLength(1)
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        getDatabase().username = 'Typed after the damage'
-        await runtime.flushPendingDataLocally('after-damaged-receive')
-        expect((await store.readRoot()).value.username).toBe('Typed after the damage')
-        damaged = null
-        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })).resolves.toMatchObject({ outcome: 'processed' })
-        expect(getDatabase()).toMatchObject({ username: 'Typed after the damage', theme: 'received' })
-        expect(backgroundErrors).toHaveLength(1)
-    })
-
-    it('shows and finishes a receive whose list of changes is damaged', async () => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            damaged: () => 'pages',
-            apply: async () => {
-                const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
-                return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        installNativeReceive(store, ipc)
-        await expect(runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","theme"]'] })).resolves.toMatchObject({ outcome: 'processed' })
-        expect(getDatabase().theme).toBe('received')
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-    })
-
-    it('reports a row that a startup drain cannot apply and keeps saving', async () => {
-        const failure = { code: 'validation', message: 'synthetic-damaged-row' }
-        let ipc!: ReturnType<typeof nativeReceiveIpc>
-        const { runtime, store, backgroundErrors } = await receiveRuntime(false, 1, 0, undefined, store => {
-            ipc = nativeReceiveIpc({ revision: async () => (await store.readRoot()).revision, apply: async () => { throw failure } })
-            refuseCommitsBesideReceive(store, ipc)
-            installNativeReceive(store, ipc)
-        })
-        expect(backgroundErrors).toEqual([expect.objectContaining(failure)])
-        expect(await ipc('pds_native_receive_recover')).toEqual([])
-        getDatabase().username = 'Typed after the refused row'
-        await runtime.flushPendingDataLocally('after-refused-row')
-        expect((await store.readRoot()).value.username).toBe('Typed after the refused row')
-    })
-
     it('recovers lost native admission and advance replies without duplicating the receive', async () => {
         const { runtime, store } = await receiveRuntime(false, 1)
         const before = runtime.revision
@@ -1873,86 +1693,32 @@ describe('received removal of the selected character or conversation', () => {
     it.each([
         { code: 'invalid-device-token', status: 401, retryable: false },
         { code: 'server-unreachable', status: 503, retryable: true },
-        { code: 'validation', message: 'synthetic-damaged-row' },
-        { code: 'validation', message: 'synthetic-damaged-history', damaged: 'seal' as const },
-        { code: 'cancelled' },
-    ])('ends a receive that stops with $code, saves edits at once and takes the page again', async ({ damaged, ...failure }) => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const width = !getDatabase().classicMaxWidth
-        const sync = new AbortController()
-        let failing = true
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            damaged: () => failing && damaged || null,
-            apply: async () => {
-                const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
-                if (failing) {
-                    getDatabase().username = 'Typed during the receive'
-                    runtime.markPersistentDataDirty(1)
-                    if (failure.code === 'cancelled') sync.abort()
-                    throw failure
-                }
-                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        const write = refuseCommitsBesideReceive(store, ipc)
-        installNativeReceive(store, ipc)
-        const receive = (signal?: AbortSignal) => runtime.applyStoredLwwReceive({ ...storedPage.header, incomingKeys: ['["root","classicMaxWidth"]'] }, undefined, signal)
-        await expect(receive(sync.signal)).rejects.toMatchObject(failure.code === 'cancelled' ? { name: 'AbortError' } : failure)
-        expect(await ipc('pds_native_receive_recover')).toEqual([])
-        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
-        // The step before the failure stays stored and shown.
-        expect(getDatabase()).toMatchObject({ username: 'Typed during the receive', classicMaxWidth: width })
-        await runtime.flushPendingDataLocally('after-ended-receive')
-        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed during the receive', classicMaxWidth: width })
-        failing = false
-        await expect(receive()).resolves.toMatchObject({ outcome: 'processed' })
-        expect(getDatabase().username).toBe('Typed during the receive')
-    })
-
-    it('leaves a receive that another window began in between open, and finishes it on the retry', async () => {
-        const { runtime, store } = await receiveRuntime(false, 1)
-        const ipc = nativeReceiveIpc({
-            revision: async () => (await store.readRoot()).revision,
-            apply: async source => {
-                expect(source).toEqual(storedPage)
-                const committed = await write({ expectedRevision: (await store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'theme', value: 'received' }] })
-                return { ...committed, affectedKeys: ['["root","theme"]'], heldKeys: [], deferredKeys: [] }
-            },
-        })
-        const write = refuseCommitsBesideReceive(store, ipc)
-        let begun = false
-        installNativeReceive(store, async (command, args) => {
-            if (command !== 'pds_native_receive_begin' || begun) return ipc(command, args)
-            begun = true
-            await leaveReceiveOpen(ipc, storedPage)
-            const [{ state }] = await ipc('pds_native_receive_recover') as { state: unknown }[]
-            return { status: 'recovery', state }
-        })
-        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'own-page', incomingKeys: [] })).rejects.toMatchObject({ code: 'commit-busy' })
-        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ source: storedPage, state: { phase: 'producing' } }])
-        await runtime.retryCommittedWorkingSetRefresh()
-        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ source: storedPage, finished: true, state: { outcome: 'processed' } }])
-        expect(getDatabase().theme).toBe('received')
-    })
-
-    it('preserves edits when a disconnect retires a receive that is still open', async () => {
+    ])('preserves edits until a disconnected producer retires after $code', async failure => {
         const { runtime, store } = await receiveRuntime(false, 1)
         const previous = (await store.readRoot()).value.username
         let disconnected = false
         const ipc = nativeReceiveIpc({
             revision: async () => (await store.readRoot()).revision,
             outcome: source => disconnected && source.mode === 'stored' ? 'superseded' : 'processed',
-            apply: async () => ({ revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }),
+            apply: async () => {
+                if (!disconnected) throw failure
+                return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+            },
         })
-        refuseCommitsBesideReceive(store, ipc)
-        await leaveReceiveOpen(ipc, storedPage)
         installNativeReceive(store, ipc)
         store.readNativeReceiveEvidence = async lease => {
             const evidence = nativeReceiveEvidence(lease.revision, disconnected ? '2' : '1')
             if (disconnected) evidence.identity.selectionEpoch = '2'
             return evidence
         }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'revoked', incomingKeys: [] }))
+            .rejects.toMatchObject(failure)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        // Releasing a send triggers both the terminal announcement and the send's own drain.
+        await expect(Promise.all([
+            runtime.drainLwwDeferred(), runtime.drainLwwDeferred(runtime.getStorageAuthorityEpoch()),
+        ])).resolves.toEqual([undefined, undefined])
+        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ finished: false, state: { phase: 'producing' } }])
         expect(await runtime.receiveInterrupted()).toBe(true)
         getDatabase().username = 'Typed while disconnected'
         runtime.markPersistentDataDirty(1)

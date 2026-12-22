@@ -82,27 +82,12 @@ export function admitDisplayEdit(owner: () => DisplayOwner, row: DisplayedRow & 
     return true
 }
 
-interface DisplayEditOptions { signal?: AbortSignal, onConversationCommit?: ConversationCommitObserver }
-
-/**
- * Writes the text over the row, unless the row has changed since the pass began. The pass shows what its rules leave
- * even when the write fails. Only a chat that was left ends it, which makes `owner` throw.
- */
+/** Writes the text over the row, unless the row has changed since the pass began. `owner` throws once its chat is left. */
 export async function editDisplayRow(
-    owner: () => DisplayOwner, target: DisplayedRow, data: string, options: DisplayEditOptions = {},
+    owner: () => DisplayOwner, target: DisplayedRow, data: string,
+    { signal, onConversationCommit }: { signal?: AbortSignal, onConversationCommit?: ConversationCommitObserver } = {},
 ): Promise<void> {
-    const opened = owner()
-    try { await writeDisplayRow(owner, opened, target, data, options) }
-    catch (error) {
-        owner()
-        console.error(error)
-    }
-}
-
-async function writeDisplayRow(
-    owner: () => DisplayOwner, { chat, database, session, selectedCharacterId }: DisplayOwner,
-    target: DisplayedRow, data: string, { signal, onConversationCommit }: DisplayEditOptions,
-): Promise<void> {
+    const { chat, database, session, selectedCharacterId } = owner()
     const { index, message } = target
     const shown = (row: Readonly<Message> | undefined): row is Message =>
         !!row && (!message || (row.chatId === message.chatId && row.data === message.data))
@@ -137,9 +122,10 @@ async function writeDisplayRow(
     if (!conversation || !shown(row) || !admits(row)) return
     const controller = await runtime.captureWindowedMessageMutation(conversation, index, row)
     try {
-        // A send can begin while the row is read.
-        if (!controller || signal?.aborted || waitForNativeSend(owner, displayed(row), data)) return
-        controller.bindTarget?.(0)?.replace({ ...row, data })
+        // The row can change while it is read, and a send can begin.
+        const held = controller?.chat.message[0]
+        if (!held || held.data !== row.data || signal?.aborted || waitForNativeSend(owner, displayed(row), data)) return
+        controller.bindTarget?.(0)?.replace({ ...held, data })
     } finally {
         controller?.release()
     }

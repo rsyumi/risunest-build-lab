@@ -109,8 +109,6 @@ pub(crate) struct Recovery {
     pub state: OperationState,
     pub source: Option<Source>,
     pub finished: bool,
-    /// Its records cannot be read. Only a release can follow.
-    pub damaged: bool,
 }
 /// The transport checks these keys outside the store transactions. The committing
 /// step must still select exactly the rows that were offered for that check.
@@ -138,25 +136,6 @@ pub(crate) struct StepFence {
 pub(crate) enum AdvanceResult {
     Advanced { state: OperationState, fence: StepFence },
     Stale { state: OperationState, fence: StepFence },
-}
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReleaseRequest { pub capability: Capability, pub expected_progress_token: String }
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "status", rename_all = "kebab-case")]
-pub(crate) enum ReleaseResult {
-    Advanced { state: OperationState, fence: StepFence },
-    Stale { state: OperationState, fence: StepFence },
-    /// The history could be neither read nor sealed, and nothing leads to it any more.
-    Abandoned,
-}
-impl From<AdvanceResult> for ReleaseResult {
-    fn from(result: AdvanceResult) -> Self {
-        match result {
-            AdvanceResult::Advanced { state, fence } => Self::Advanced { state, fence },
-            AdvanceResult::Stale { state, fence } => Self::Stale { state, fence },
-        }
-    }
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -355,16 +334,6 @@ impl Coordinator {
         let proof = self.cleanup.iter().position(|proof| proof.capability == *cap && proof.library_done && proof.device_done)
             .ok_or_else(|| invalid("native-receive-cleanup-incomplete"))?;
         self.cleanup.remove(proof);
-        self.vacate(cap)
-    }
-    /// Leaves a history whose records cannot be used. They stay where they are.
-    fn abandon(&mut self, cap: &Capability) -> StoreResult<()> {
-        self.require(cap)?;
-        if self.active_producer.as_ref() == Some(cap) { self.active_producer = None; }
-        self.cleanup.retain(|proof| proof.capability != *cap);
-        self.vacate(cap)
-    }
-    fn vacate(&mut self, cap: &Capability) -> StoreResult<()> {
         *self.slot_mut(cap.mode) = None;
         self.closed.push(ClosedRange { first: cap.sequence.0, last: cap.sequence.0 });
         self.closed.sort_by_key(|range| range.first);
@@ -661,14 +630,14 @@ fn encode(value: &impl Serialize) -> StoreResult<String> {
 }
 fn decode<T: DeserializeOwned>(raw: &str) -> StoreResult<T> {
     if raw.len() > MAX_RECORD_BYTES { return Err(invalid("native-receive-record-too-large")); }
-    let envelope: Envelope = serde_json::from_str(raw).map_err(|_| invalid("native-receive-record-integrity"))?;
+    let envelope: Envelope = serde_json::from_str(raw)?;
     if envelope.version != 1 || envelope.data.len() > MAX_DECODED_BYTES * 2 ||
         envelope.data.len() % 2 != 0 ||
         !envelope.data.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
         return Err(invalid("native-receive-record-integrity"));
     }
     let bytes = hex::decode(envelope.data).map_err(|_| invalid("native-receive-record-integrity"))?;
-    serde_json::from_slice(&bytes).map_err(|_| invalid("native-receive-record-integrity"))
+    Ok(serde_json::from_slice(&bytes)?)
 }
 fn read<T: DeserializeOwned>(db: &Connection, partition: Partition, key: &str) -> StoreResult<Option<T>> {
     let value: Option<(i64, Option<String>)> = db.query_row(&format!(
@@ -1395,13 +1364,6 @@ fn recovery_state(device: &Connection, library: &Connection, coordinator: &Coord
     operation_state(device, library, coordinator, cap)
 }
 
-/// Stands for a history without readable records, so everything it may have changed is unknown.
-fn damaged_state(library: &Connection, cap: &Capability) -> StoreResult<OperationState> {
-    Ok(OperationState { capability: cap.clone(), progress_token: digest(cap)?, phase: Phase::Cleanup,
-        revision: super::current_revision(library)?, outcome: None, foreign: Foreign::unknown(),
-        roots: None, device_plugins: None, device_revision: None })
-}
-
 fn require_retry_source(device: &Connection, request: &BeginRequest) -> StoreResult<()> {
     let cap = &request.candidate;
     let manifest = read_manifest(device, Partition::Device, cap)?.ok_or_else(|| invalid("native-receive-device-manifest-missing"))?;
@@ -1437,50 +1399,23 @@ fn unowned_intent_custody(device: &Connection, library: &Connection) -> StoreRes
         return Ok(());
     };
     for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-        history_custody(device, library, &coordinator, cap)?;
+        if let Some(proof) = coordinator.cleanup.iter().find(|proof| &proof.capability == cap) {
+            for (db, partition, root, done) in [(library, Partition::Library, &proof.roots.library, proof.library_done),
+                (device, Partition::Device, &proof.roots.device, proof.device_done)] {
+                if let Some(manifest) = read_manifest(db, partition, cap)? {
+                    if done || manifest.phase != Phase::Settled || manifest.root() != *root || manifest.delivered.as_ref() != Some(&proof.roots) {
+                        return Err(invalid("native-receive-cleanup-integrity"));
+                    }
+                } else if done && operation_namespace_exists(db, partition, cap)? {
+                    return Err(invalid("native-receive-cleanup-integrity"));
+                }
+            }
+        } else {
+            operation_state(device, library, &coordinator, cap)?;
+        }
     }
     if coordinator.active_producer.is_some() { return Err(StoreError::CommitBusy); }
     Ok(())
-}
-fn history_custody(device: &Connection, library: &Connection, coordinator: &Coordinator, cap: &Capability) -> StoreResult<()> {
-    let Some(proof) = coordinator.cleanup.iter().find(|proof| &proof.capability == cap) else {
-        return operation_state(device, library, coordinator, cap).map(|_| ());
-    };
-    for (db, partition, root, done) in [(library, Partition::Library, &proof.roots.library, proof.library_done),
-        (device, Partition::Device, &proof.roots.device, proof.device_done)] {
-        if let Some(manifest) = read_manifest(db, partition, cap)? {
-            if done || manifest.phase != Phase::Settled || manifest.root() != *root || manifest.delivered.as_ref() != Some(&proof.roots) {
-                return Err(invalid("native-receive-cleanup-integrity"));
-            }
-        } else if done && operation_namespace_exists(db, partition, cap)? {
-            return Err(invalid("native-receive-cleanup-integrity"));
-        }
-    }
-    Ok(())
-}
-/// Whether the records of a kept history are at fault, and not the database, the coordinator or the library.
-fn history_damaged(device: &Connection, library: &Connection, coordinator: &Coordinator, cap: &Capability) -> StoreResult<bool> {
-    coordinator.require(cap)?;
-    current_observation(device, library)?;
-    identity_digest(device, library)?;
-    match history_custody(device, library, coordinator, cap) {
-        Ok(()) => Ok(false),
-        Err(StoreError::Validation { message }) => {
-            crate::nlog!("warn", "a kept receive history cannot be read: {}", message);
-            Ok(true)
-        }
-        Err(error) => Err(error),
-    }
-}
-/// Whether a commit is refused only because a kept history is damaged. The page gives such a history up.
-pub(super) fn damaged_history_kept(device: &Connection, library: &Connection) -> StoreResult<bool> {
-    let device = Transaction::new_unchecked(device, TransactionBehavior::Deferred)?;
-    let library = Transaction::new_unchecked(library, TransactionBehavior::Deferred)?;
-    let Some(coordinator) = read_coordinator(&device)? else { return Ok(false) };
-    for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-        if history_damaged(&device, &library, &coordinator, cap)? { return Ok(true); }
-    }
-    Ok(false)
 }
 
 const INPUT_BUFFER_BYTES: usize = 64 * 1024;
@@ -1854,10 +1789,6 @@ impl PersistentStore {
         let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
         let mut slots = Vec::new();
         for cap in [coordinator.server_history.as_ref(), coordinator.local_history.as_ref()].into_iter().flatten() {
-            if history_damaged(&device, &library, &coordinator, cap)? {
-                slots.push(Recovery { state: damaged_state(&library, cap)?, source: None, finished: false, damaged: true });
-                continue;
-            }
             let state = recovery_state(&device, &library, &coordinator, cap)?;
             let mut source = None;
             let mut finished = false;
@@ -1876,7 +1807,7 @@ impl PersistentStore {
                     source = Some(if cap.mode == Mode::Stored { Source::Stored { header } } else { Source::Staged { header } });
                 }
             }
-            slots.push(Recovery { state, source, finished, damaged: false });
+            slots.push(Recovery { state, source, finished });
         }
         slots.sort_by_key(|slot| coordinator.active_producer.as_ref() != Some(&slot.state.capability));
         Ok(slots)
@@ -2831,55 +2762,6 @@ impl PersistentStore {
         }
         stored_step_custody(&device, &library, &state)
     }
-    /// One step that ends a producer which cannot go on, although its binding is still current. The rows it
-    /// stored stay, and its source stays neither applied nor finished, so a later receive takes the rest.
-    /// A history that can be neither read nor sealed holds back every commit for nothing, so it is given up.
-    pub(crate) fn release_native_receive(&self, log: Option<&Connection>, request: &ReleaseRequest) -> StoreResult<ReleaseResult> {
-        let cap = &request.capability;
-        let admission = self.acquire_intent_admission()?;
-        admission.require(self.device_store()?.connection())?;
-        let guards = || -> StoreResult<(Transaction<'_>, Transaction<'_>, Coordinator)> {
-            let device = kernel_guard(self.device_store()?.connection())?;
-            let library = kernel_guard(&self.connection)?;
-            let coordinator = read_coordinator(&device)?.ok_or_else(|| invalid("native-receive-coordinator-missing"))?;
-            Ok((device, library, coordinator))
-        };
-        let (device, library, coordinator) = guards()?;
-        if history_damaged(&device, &library, &coordinator, cap)? {
-            library.rollback()?;
-            device.rollback()?;
-        } else {
-            let active = coordinator.active_producer.as_ref() == Some(cap);
-            match self.seal_released(&admission, device, library, log, coordinator, request) {
-                Err(StoreError::Validation { message }) if active => {
-                    crate::nlog!("warn", "an open receive history cannot be sealed: {}", message);
-                }
-                result => return result.map(Into::into),
-            }
-        }
-        let (device, library, mut coordinator) = guards()?;
-        coordinator.abandon(cap)?;
-        write_coordinator(&device, &coordinator)?;
-        library.rollback()?;
-        admission.require_identity()?;
-        device.commit()?;
-        Ok(ReleaseResult::Abandoned)
-    }
-    fn seal_released(&self, admission: &lww::IntentAdmissionGuard, device: Transaction<'_>, library: Transaction<'_>,
-        log: Option<&Connection>, coordinator: Coordinator, request: &ReleaseRequest) -> StoreResult<AdvanceResult> {
-        let cap = &request.capability;
-        let log = reserve_log(log, cap.mode)?;
-        let state = operation_state(&device, &library, &coordinator, cap)?;
-        if state.progress_token != request.expected_progress_token {
-            return Ok(AdvanceResult::Stale { state, fence: unknown_step() });
-        }
-        // Everything was received once the library half of the seal is durable.
-        let kind = match settlement_kind(&device, &library, cap)? {
-            Some(kind @ (Settlement::CompleteSeal | Settlement::Terminal)) => kind,
-            _ => Settlement::Supersede,
-        };
-        settle_production(admission, device, library, log.as_ref(), coordinator, cap, kind)
-    }
     pub(crate) fn advance_local_native_receive(&self, request: &AdvanceRequest) -> StoreResult<AdvanceResult> {
         if request.capability.mode == Mode::Stored { return Err(invalid("native-receive-stored-guard-required")); }
         self.advance_native_receive(request, None, None)
@@ -3383,12 +3265,9 @@ impl PersistentStore {
         if ![&lm, &dm].iter().all(|manifest| history_validated(manifest, &[ValidationPurpose::Seal, ValidationPurpose::Cleanup])) {
             return Err(invalid("native-receive-validation-incomplete"));
         }
-        // Only a processed history is evidence for the page it came from: its exact owner finishes and
-        // acknowledges that page. A superseded one never settles its source, which starts again without it.
-        let evidence = [&lm, &dm].iter().any(|manifest| manifest.outcome != Some(Outcome::Superseded));
         let current_identity = identity_digest(&device, &library)? == cap.identity_digest;
-        if evidence && ((current_identity && log.as_ref().map(|log| stored_page_matches(log, &dm.origin)).transpose()?.unwrap_or(false)) ||
-            !retirement_proven(&device, &library, cap, &dm)?) {
+        if (current_identity && log.as_ref().map(|log| stored_page_matches(log, &dm.origin)).transpose()?.unwrap_or(false)) ||
+            !retirement_proven(&device, &library, cap, &dm)? {
             return Ok(RetireResult::Pending);
         }
         settle_manifests(&library, &device, &mut lm, &mut dm, &roots, Phase::Settled)?;
@@ -4439,82 +4318,6 @@ mod tests {
             // A legacy settlement must leave the superseded history untouched.
             store.settle_native_receive_transport(&log, &header).unwrap();
             assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Sealed));
-        }
-    }
-
-    #[test]
-    fn a_released_producer_admits_commits_and_its_source_is_received_again() {
-        for start in ["producing", "admitting", "finalizing", "sealed-library", "stored"] {
-            let directory = tempfile::tempdir().unwrap();
-            let logs = tempfile::tempdir().unwrap();
-            let log = stored_log(&logs.path().join("synthetic-operation-log.sqlite"));
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            let page = [("language", 0), ("additionalPrompt", 2)].map(|(field, index)| lww::Change { key: UnitKey::new(&["root", field]).unwrap(), ..input_change(index) });
-            let staged = baseline_input(&mut store, &[&page[..], &[input_change(1)]].concat(), format!("synthetic-release-{start}"));
-            let header = staged_header(&staged);
-            let source = if start == "stored" {
-                let body: String = store.device_store().unwrap().connection().query_row("SELECT body FROM lww_receive WHERE request_id=?1",
-                    [&header.request_id], |row| row.get(0)).unwrap();
-                put_stored_page(&log, &serde_json::from_str(&body).unwrap());
-                Source::Stored { header: header.clone() }
-            } else { staged.source.clone() };
-            let begin = |store: &mut PersistentStore| {
-                let request = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source: source.clone(), native_baseline: None };
-                let cap = request.candidate.clone();
-                (cap, if start == "stored" { store.begin_stored_native_receive(&log, &request) } else { store.begin_local_native_receive(&request) })
-            };
-            let step = |store: &PersistentStore, cap: &Capability| if start == "stored" { stored_step(store, &log, cap) } else { local_step(store, cap) };
-            let edit = |store: &mut PersistentStore| {
-                let mutations = vec![super::super::RootMutation::Set { key: "username".into(), value: serde_json::json!("Typed after the release") }];
-                store.commit(&super::super::WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(mutations), ..Default::default() })
-            };
-            let release = |store: &PersistentStore, cap: &Capability| {
-                let token = store.read_native_receive_state(cap).unwrap().progress_token;
-                store.release_native_receive(Some(&log), &ReleaseRequest { capability: cap.clone(), expected_progress_token: token })
-            };
-            if start == "admitting" { INTERRUPT_ADMISSION.with(|flag| flag.set(1)); }
-            let (cap, begun) = begin(&mut store);
-            if start == "admitting" { refused(begun, "synthetic-admission-interruption"); } else { input_state(begun.unwrap()); }
-            let reached = |store: &PersistentStore| match start {
-                "admitting" => true,
-                "finalizing" | "sealed-library" => phases(store, &cap) == (Phase::Finalizing, Phase::Finalizing),
-                _ => manifests(store, &cap).0.effect_pages > 0,
-            };
-            for _ in 0..1000 { if reached(&store) { break; } step(&store, &cap).unwrap(); }
-            assert!(reached(&store));
-            if start == "sealed-library" {
-                kernel_test::hook(7, || {});
-                first_failure(&store, &cap);
-                assert_eq!(phases(&store, &cap), (Phase::Sealed, Phase::Finalizing));
-            }
-            assert!(matches!(edit(&mut store), Err(StoreError::CommitBusy)));
-            let old = ReleaseRequest { capability: cap.clone(), expected_progress_token: "0".repeat(64) };
-            assert!(matches!(store.release_native_receive(Some(&log), &old).unwrap(), ReleaseResult::Stale { .. }));
-            for _ in 0..1000 { if sealed(&store, &cap) { break; } release(&store, &cap).unwrap(); }
-            let state = store.read_native_receive_state(&cap).unwrap();
-            // A receive whose library half was sealed has received everything.
-            let processed = start == "sealed-library";
-            assert_eq!(state.outcome, Some(if processed { Outcome::Processed } else { Outcome::Superseded }), "{start}");
-            assert_eq!(source_flags(&store, &header.request_id), (processed, false));
-            assert_eq!(active_producer(&store), None);
-            edit(&mut store).unwrap();
-            if processed { continue; }
-            let roots = state.roots.unwrap();
-            let delivery = DeliveryRequest { capability: cap.clone(), roots: roots.clone(), projection: settle_evidence(&mut store) };
-            store.acknowledge_native_receive_delivery(&delivery).unwrap();
-            assert!(store.lww_finish_receive(&header).is_err(), "nothing finishes a page that was not applied");
-            assert!(matches!(store.retire_native_receive(Some(&log), &RetireRequest { capability: cap.clone(), roots }).unwrap(), RetireResult::Retired));
-            for _ in 0..1000 { if store.cleanup_native_receive(&cap).unwrap() { break; } }
-            assert!(store.recover_native_receive().unwrap().is_empty());
-            assert!(store.lww_finish_receive(&header).is_err(), "the cleaned history does not finish it either");
-            let (again, begun) = begin(&mut store);
-            input_state(begun.unwrap());
-            for _ in 0..1000 { if sealed(&store, &again) { break; } step(&store, &again).unwrap(); }
-            assert_eq!(store.read_native_receive_state(&again).unwrap().outcome, Some(Outcome::Processed));
-            assert_eq!(source_flags(&store, &header.request_id), (true, false));
-            let root = store.read_root(None).unwrap().value;
-            assert_eq!((&root["language"], &root["additionalPrompt"]), (&serde_json::json!("value-0"), &serde_json::json!("value-2")));
-            assert_eq!(root["username"], "Typed after the release");
         }
     }
 
