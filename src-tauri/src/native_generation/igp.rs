@@ -5,7 +5,7 @@ use super::{
     cbs::{self, Draws},
     emotion,
     host_port::HostPort,
-    inputs::{effective_settings, unsupported, PreparationError, PreparationSnapshot},
+    inputs::{effective_settings, PreparationError, PreparationSnapshot},
     ollama_decode::Cancellation,
     ollama_transport::TransportLimits,
     owner_response::{descriptor, stage_error, Refusal},
@@ -35,9 +35,6 @@ fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_age
 
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
     if !enabled(db) { return Ok(()); }
-    if db["igpPrompt"].as_str().is_some_and(|prompt| cbs::uses_unavailable_registration(prompt, snapshot.host.as_ref())) {
-        return Err(unsupported("cbs"));
-    }
     resolve(snapshot, db, budget, "")?;
     Ok(())
 }

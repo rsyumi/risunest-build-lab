@@ -17,18 +17,6 @@ use crate::text_completion::stop_strings;
 use risunest_ir::provider::{FailureCategory, ProviderFailure};
 use risunest_ir::{Budget, Error, Text, Value};
 
-/// Where a buffered [`legacy`] request goes and which key it carries.
-#[derive(Default)]
-pub enum LegacyServer {
-    /// `db.textgenWebUIBlockingURL` with `db.mancerHeader`.
-    #[default]
-    Stock,
-    /// `db.textgenWebUIBlockingURL` without a key, for a custom model that lacks an address or a key.
-    WithoutKey,
-    /// The address and the key of a custom model.
-    Custom { url: Text, key: Text },
-}
-
 /// The database fields the two formats read.
 pub struct OobaSettings {
     /// `db.textgenWebUIBlockingURL`.
@@ -56,7 +44,6 @@ pub struct OobaSettings {
     pub ooba_args: Value,
     /// `db.mancerHeader`.
     pub mancer_header: Text,
-    pub legacy_server: LegacyServer,
     /// `getAdditionalParameters(aiModel)`.
     pub additional_params: Vec<(Text, Text)>,
 }

@@ -129,7 +129,6 @@ impl BufferedOutput {
         let trigger = output_input(input, &character, &input.conversation, modules, budget)?;
         let needs_page = runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), lua,
             host.is_some_and(|host| host.page_calls), budget).map_err(route_error)?;
-        super::cbs::admit_trigger_sources(input, host, &trigger.lists, "output", budget).map_err(route_error)?;
         let tokenize = runner::reaches_tokenize(&trigger, &output(), budget).map_err(route_error)?;
         let fields = runner::record_writes(&trigger, &output(), budget).map_err(route_error)?;
         Ok((needs_page, tokenize, fields))
@@ -216,6 +215,11 @@ pub(super) fn admit_start(input: &TriggerInput, page_calls: bool, budget: &Budge
     runner::reaches_page_calls(input, &start(), budget).map_err(route_error)
 }
 
+fn llm_mode(model: &Text) -> Result<&'static str, StageError> {
+    ["model", "submodel"].into_iter().find(|mode| model.equals_ascii(mode.as_bytes()))
+        .ok_or(StageError::Unsupported(Cow::Borrowed("model")))
+}
+
 fn llm_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
@@ -226,7 +230,7 @@ fn llm_error(error: PreparationError) -> StageError {
 pub(super) fn llm_plan(snapshot: &PreparationSnapshot, db: &serde_json::Value, model: &Text, streaming: bool, user_agent: &str)
     -> Result<AuxPlan, StageError> {
     let options = Overrides { no_multi_gen: true, use_streaming: streaming, ..Default::default() };
-    aux_request::resolve_script(aux_request::request_mode(model), options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
+    aux_request::resolve_script(llm_mode(model)?, options, snapshot, db, snapshot.host.as_ref(), user_agent).map_err(llm_error)
 }
 
 /// Screen the selected hooks once and each distinct request profile once, only when the start program calls a model.
@@ -237,7 +241,7 @@ pub(super) fn admit_llm(input: &TriggerInput, snapshot: &PreparationSnapshot, db
     let mut needs_port = false;
     runner::visit_llm_requests(input, &start(), budget, |model, streaming| {
         if request_triggers { return Err(StageError::Unsupported(Cow::Borrowed("triggers"))); }
-        let key = (aux_request::request_mode(model), streaming);
+        let key = (llm_mode(model)?, streaming);
         if seen.contains(&key) { return Ok(()); }
         if seen.is_empty() { aux_request::screen_request(snapshot, db, budget).map_err(llm_error)?; }
         needs_port |= llm_plan(snapshot, db, model, streaming, "")?.needs_plugin_port();

@@ -128,7 +128,7 @@ async fn token_bias(counter: &GenerationCounter, cloud: Option<&GoogleCloud>, na
                 continue;
             }
         }
-        let ids = counter.model_ids_async(&text, budget).await.map_err(|error| match error {
+        let ids = counter.model_ids(&text, budget).map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => StageError::Invalid(code.into()),
         })?;

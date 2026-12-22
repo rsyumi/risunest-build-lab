@@ -32,9 +32,13 @@ pub(super) fn schema(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<
         let text = SharedText::new(cbs::processor(&input, budget, &cbs::Draws::Fresh, snapshot.host.as_ref())?);
         prepare::RequestSchema::capture(&settings, &text, budget)
     };
-    capture().map_err(|error| match error {
+    capture().map_err(refusal)?.ok_or_else(|| unsupported("jsonSchema"))
+}
+
+pub(super) fn refusal(error: StageError) -> PreparationError {
+    match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),
         StageError::Limit(_) => unsupported("requestBudget"),
         _ => unsupported("requestBuild"),
-    })?.ok_or_else(|| unsupported("jsonSchema"))
+    }
 }

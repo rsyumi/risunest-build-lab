@@ -6,11 +6,11 @@ import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
-import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
+import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost } from './nativeGeneration'
+import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -20,7 +20,7 @@ export interface NativeInputHost {
     readonly timeZone: { readonly transitions: readonly (readonly [number, number])[]; readonly end: number }
     /** A recovery start keeps regex off. */
     readonly regexExcluded: boolean
-    readonly plugins: { readonly settled: boolean; readonly editInput: number }
+    readonly plugins: { readonly settled: boolean; readonly editInput: number; readonly provider?: NativePluginParticipation['provider'] }
 }
 
 /** `native_script_input`'s reply. */
@@ -29,7 +29,9 @@ export type NativeInputReply = {
     readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
-        readonly emotions: readonly (readonly [string, string])[] }
+        readonly emotions: readonly (readonly [string, string])[]
+        /** A limit stopped an `editinput` rule, and the row went on without it. */
+        readonly regexTimeoutNotice?: boolean }
     | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
     | { readonly kind: 'declined'; readonly name: string }
     | { readonly kind: 'stale'; readonly reason: string }
@@ -93,6 +95,7 @@ function reportInputNotices(reply: NativeInputReply) {
             else alertStore.set({ type: 'error', msg: message })
         } catch (error) { console.error(error) }
     }
+    if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
 }
 
 /** What `processScript` records for each matched `@@emo` rule, with this call's time. */
@@ -270,9 +273,10 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
 }
 
 export function captureNativeInputHost(now = Date.now()): NativeInputHost {
+    const { settled, provider } = capturePluginParticipation()
     return {
         ...captureNativeEnvironment(now),
-        plugins: { settled: capturePluginParticipation().settled, editInput: pluginV2.editinput.size },
+        plugins: { settled, editInput: pluginV2.editinput.size, ...(provider && { provider }) },
     }
 }
 

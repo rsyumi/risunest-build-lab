@@ -349,15 +349,27 @@ pub(super) struct Interactions {
     pub page: Option<&'static str>,
     pub similarity: bool,
     pub request: bool,
+    pub tokens: bool,
 }
 
+enum TokenScope { All, Preview, Response }
+
 impl Interactions {
-    fn scan(&mut self, source: &str, low_level: bool) {
+    fn scan(&mut self, source: &str, low_level: bool, scope: TokenScope) {
+        // Only a handler in this script gets a key for counting. It can use helpers anywhere in the script.
+        let mut trigger = matches!(scope, TokenScope::All);
+        let mut edit = false;
+        let mut tokens = false;
+        let mut lore = false;
         let mut ranges = non_code_ranges(source.as_bytes()).peekable();
         for (at, word) in identifiers(source) {
             while ranges.peek().is_some_and(|range| range.end <= at) { ranges.next(); }
             if ranges.peek().is_some_and(|range| range.contains(&at)) { continue; }
             match word {
+                "listenEdit" if !trigger => edit |= output_listener(&source[at + word.len()..]),
+                "onOutput" if matches!(scope, TokenScope::Response) => trigger = true,
+                "getTokens" => tokens = true,
+                "loadLoreBooks" | "loadLoreBooksMain" if low_level => lore = true,
                 "similarity" if low_level => self.similarity = true,
                 "request" if low_level => self.request = true,
                 "generateImage" if low_level => { self.page.get_or_insert("generateImage"); }
@@ -368,6 +380,7 @@ impl Interactions {
                 _ => {}
             }
         }
+        self.tokens |= (trigger || edit) && tokens || trigger && lore;
     }
 }
 
@@ -376,17 +389,17 @@ pub(super) fn interactions(character: &Value, modules: &[(Text, bool)], targets:
     let card = has_lua(character);
     if !card && modules.is_empty() { return needs; }
     let low_level = card && truth(&character["lowLevelAccess"]);
-    for code in lua_sources(character) { needs.scan(&code, low_level); }
-    for (code, low) in modules { needs.scan(&source_text(code), *low); }
+    for code in lua_sources(character) { needs.scan(&code, low_level, TokenScope::All); }
+    for (code, low) in modules { needs.scan(&source_text(code), *low, TokenScope::All); }
     let manual_low = low_level || modules.iter().any(|(_, low)| *low);
-    for name in targets { needs.scan(&source_text(name), manual_low); }
+    for name in targets { needs.scan(&source_text(name), manual_low, TokenScope::All); }
     for effect in array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"])) {
         let name = match effect["type"].as_str() {
             Some("runtrigger") => effect["value"].as_str(),
             Some("v2RunTrigger") => effect["target"].as_str(),
             _ => None,
         };
-        if let Some(name) = name { needs.scan(name, manual_low); }
+        if let Some(name) = name { needs.scan(name, manual_low, TokenScope::All); }
     }
     needs
 }
@@ -394,8 +407,8 @@ pub(super) fn interactions(character: &Value, modules: &[(Text, bool)], targets:
 /// Edit batches visit the card's first-effect scripts and selected modules with the safe key.
 pub(super) fn edit_interactions(character: &Value, modules: &[(Text, bool)]) -> Interactions {
     let mut needs = Interactions::default();
-    for code in edit_effects(character).map(code_text) { needs.scan(&code, false); }
-    for (code, _) in modules { needs.scan(&source_text(code), false); }
+    for code in edit_effects(character).map(code_text) { needs.scan(&code, false, TokenScope::Preview); }
+    for (code, _) in modules { needs.scan(&source_text(code), false, TokenScope::Preview); }
     needs
 }
 
@@ -404,8 +417,8 @@ pub(super) fn output_interactions(character: &Value, modules: &[(Text, bool)]) -
     let mut needs = Interactions::default();
     if !modules.is_empty() || has_output_trigger(character) {
         let low_level = truth(&character["lowLevelAccess"]);
-        for code in output_effects(character).map(code_text) { needs.scan(&code, low_level); }
-        for (code, low) in modules { needs.scan(&source_text(code), *low); }
+        for code in output_effects(character).map(code_text) { needs.scan(&code, low_level, TokenScope::Response); }
+        for (code, low) in modules { needs.scan(&source_text(code), *low, TokenScope::Response); }
     } else if has_output_listener(character) {
         return edit_interactions(character, modules);
     }
@@ -530,7 +543,7 @@ pub(super) fn screen_press(snapshot: &PreparationSnapshot, sources: &[LuaSource]
     }).chain(name.map(|name| (source_text(name), privileged))).collect::<Vec<_>>();
     for (code, low_level) in &codes {
         screen_source(code, *low_level, Route::Press)?;
-        needs.scan(code, *low_level);
+        needs.scan(code, *low_level, TokenScope::All);
     }
     sources_fit(codes.into_iter().map(|(code, _)| code), &snapshot.history, Limits::default())?;
     require_thread(&snapshot.history.character, true)?;
@@ -1581,6 +1594,35 @@ mod tests {
         assert!(check(true, "unused", image).is_ok());
         // A denied low-level call stays inside Lua. A non-leading effect never joins the edit batch.
         assert_eq!(check(false, "nested", image).unwrap().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_privileged_lore_triggers_need_the_refreshed_tokenizer() {
+        use super::super::prepare;
+
+        super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let issued = store.generation_preparation_snapshot(&intent).unwrap();
+        let mut current = store.generation_preparation_snapshot(&intent).unwrap();
+        current.preset["aiModel"] = json!("custom");
+        current.preset["currentPluginProvider"] = json!("uncaptured");
+        for (low_level, code, needs_counter) in [
+            (true, "function onOutput(id) loadLoreBooksMain(id, 1):await() end", true),
+            (true, "function onOutput(id) loadLoreBooks(id) end", true),
+            (false, "function onOutput(id) loadLoreBooksMain(id, 1):await() end", false),
+            (true, "listenEdit('editOutput', function(id, s) loadLoreBooksMain(id):await() return s end)", false),
+            (true, "listenEdit('editOutput', function(id, s) return s end) function onOutput(id) loadLoreBooks(id) end", true),
+        ] {
+            current.history.character["lowLevelAccess"] = json!(low_level);
+            current.history.character["triggerscript"] = json!([{"type":"output","comment":"","conditions":[],
+                "effect":[{"type":"triggerlua","code":code}]}]);
+            let preview = prepare::admit_stream_preview(&current, &issued, true, false, false, false);
+            assert_eq!(preview.map(|_| ()), Ok(()), "preview: {code}");
+            let (evaluation, trigger_page) = prepare::admit_response(&current, &issued).unwrap();
+            let result = prepare::admit_output_hosts(&current, &evaluation, trigger_page, false, false, false);
+            let expected = if needs_counter { Err(StageError::Unsupported("tokenizer".into())) } else { Ok(()) };
+            assert_eq!(result, expected, "low_level={low_level}: {code}");
+        }
     }
 
     // Before reservation, a send whose triggers hold Lua declines when the process has no Lua thread.

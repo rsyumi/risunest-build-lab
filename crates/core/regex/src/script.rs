@@ -4,7 +4,6 @@ use crate::flags;
 use risunest_ir::budget::{Budget, Charge, Error};
 use risunest_ir::stage::{ScriptMode, StageError};
 use risunest_ir::{Text, Value};
-use std::borrow::Cow;
 
 /// The `ScriptMode` string TS compares `customscript.type` with.
 pub fn mode_name(mode: ScriptMode) -> &'static str {
@@ -91,7 +90,7 @@ pub fn plan(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Resu
         budget.work(script.pattern.len_units() + script.replacement.len_units() + script.flag.len_units() + 1)?;
         entries.push(flags::parse_entry(script, source_index, budget)?);
     }
-    if entries.iter().any(|entry| entry.order != 0.0) { sort(&mut entries)?; }
+    if entries.iter().any(|entry| entry.order != 0.0) { sort(&mut entries); }
     Ok(entries)
 }
 
@@ -103,14 +102,14 @@ fn compare(left: &PlanEntry, right: &PlanEntry) -> f64 {
 
 /// `Array.prototype.sort` with the plan comparator. A `NaN` order (`<order x>`) makes the comparator inconsistent, so
 /// the result depends on V8's TimSort; below 64 entries that is one counted run finished by binary insertion, ported
-/// here. Larger plans with a `NaN` order would need the merge phase as well.
-fn sort(entries: &mut Vec<PlanEntry>) -> Result<(), StageError> {
+/// here. A larger plan with a `NaN` order is sorted the same way, so V8's merges can leave its rules around that one
+/// in another order.
+fn sort(entries: &mut Vec<PlanEntry>) {
     let length = entries.len();
-    if length < 2 { return Ok(()); }
-    if length >= 64 {
-        if entries.iter().any(|entry| entry.order.is_nan()) { return Err(StageError::Unsupported(Cow::Borrowed("script-order-nan"))); }
+    if length < 2 { return; }
+    if length >= 64 && !entries.iter().any(|entry| entry.order.is_nan()) {
         entries.sort_by(|left, right| compare(left, right).partial_cmp(&0.0).expect("finite comparator"));
-        return Ok(());
+        return;
     }
     // CountAndMakeRun.
     let mut run = 2;
@@ -130,7 +129,6 @@ fn sort(entries: &mut Vec<PlanEntry>) -> Result<(), StageError> {
         }
         entries[left..=start].rotate_right(1);
     }
-    Ok(())
 }
 
 /// An owned-bytes charge that grows with what it covers; growing replaces it, so it is one charge.
