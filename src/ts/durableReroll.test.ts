@@ -199,6 +199,26 @@ describe('durable response candidates', () => {
         expect(reopened.message.at(-1)?.data).toBe('original')
     })
 
+    it('keeps the tracked reply for recovery when the native finish outcome is unknown', async () => {
+        const f = fixture()
+        await expect(generateResponseCandidate({
+            ...f.options,
+            generate: async attempt => {
+                await f.options.generate()
+                await f.options.flush()
+                attempt!.finish = async () => { throw new Error('Synthetic lost finish acknowledgement') }
+                return true
+            },
+        })).rejects.toThrow('Synthetic lost finish acknowledgement')
+
+        const saved = f.persisted()
+        expect(saved.message.map(row => row.data)).toEqual(['question', 'new'])
+        expect(saved.rerollRecovery).toMatchObject({
+            phase: 'generating', outputs: { 'message:new': message('new') },
+        })
+        expect(f.chat).toEqual(saved)
+    })
+
     it.each([0, 1])('keeps the preceding turn after deleting response member %i and switching candidates', async removed => {
         const response = [message('a'), message('b'), message('c')]
         const variants = captureResponseVariants(response, () => 'original')
@@ -229,6 +249,7 @@ describe('durable response candidates', () => {
                 expect(continuation.commitMessage(message('continued'))).toBe(true)
                 continuation.release()
                 const interrupted = structuredClone(f.chat)
+                expect(interrupted.rerollRecovery?.outputs).toEqual({ 'message:continued': message('continued') })
                 recoverInterruptedReroll(interrupted, null)
                 expect(interrupted.message.map(row => row.data)).toEqual(['question', 'original'])
                 return true

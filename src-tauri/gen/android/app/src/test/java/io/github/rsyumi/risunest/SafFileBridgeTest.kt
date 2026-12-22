@@ -348,24 +348,26 @@ class SafFileBridgeTest {
 
   @Test
   fun `content spool persists its import destination for replay`() = runBlocking {
-    val root = temporaryDirectory()
-    val token = "31313131-3131-4131-8131-313131313131"
-    val store = SafSpoolStore(
-      root = root,
-      atomicPublisher = testAtomicPublisher,
-      tokenFactory = { UUID.fromString(token) },
-    )
+    for (destination in listOf(SafContentImportDestination.MODULE, SafContentImportDestination.PRESET)) {
+      val root = temporaryDirectory()
+      val token = "31313131-3131-4131-8131-313131313131"
+      val store = SafSpoolStore(
+        root = root,
+        atomicPublisher = testAtomicPublisher,
+        tokenFactory = { UUID.fromString(token) },
+      )
 
-    val batch = spoolOpenedFilesOnIo(
-      store,
-      listOf(TestSafSource("book.lorebook", 2) { ByteArrayInputStream(byteArrayOf(1, 2)) }),
-      importDestination = SafContentImportDestination.MODULE,
-    )
+      val batch = spoolOpenedFilesOnIo(
+        store,
+        listOf(TestSafSource("book.lorebook", 2) { ByteArrayInputStream(byteArrayOf(1, 2)) }),
+        importDestination = destination,
+      )
 
-    assertEquals(SafContentImportDestination.MODULE, batch.ready.single().importDestination)
-    assertEquals(SafContentImportDestination.MODULE, store.listReady().single().importDestination)
-    assertTrue(root.resolve("$token/source.json").readText().contains("\"importDestination\":\"module\""))
-    assertTrue(androidSpoolBatchScript("request", batch).contains("\"importDestination\":\"module\""))
+      assertEquals(destination, batch.ready.single().importDestination)
+      assertEquals(destination, store.listReady().single().importDestination)
+      assertTrue(root.resolve("$token/source.json").readText().contains("\"importDestination\":\"${destination.wireName}\""))
+      assertTrue(androidSpoolBatchScript("request", batch).contains("\"importDestination\":\"${destination.wireName}\""))
+    }
   }
 
   @Test
@@ -648,6 +650,77 @@ class SafFileBridgeTest {
     assertEquals(listOf(SafSpoolFailure("large.json", SPOOL_INTERRUPTED_CODE)), replay.failures)
     assertFalse(root.resolve(received).exists())
     assertEquals(SafSpoolBatch(replay.ready, emptyList()), replayReadySpoolBatch(restarted, emptySet()))
+  }
+
+  @Test
+  fun `a picker-only preset stays with its owner and is discarded once after restart`() {
+    val cases = listOf(
+      SafContentImportDestination.PRESET to "model.risup",
+      SafContentImportDestination.PRESET to "model.risupreset",
+      SafContentImportDestination.PRESET to "model.preset",
+      SafContentImportDestination.PRESET to "model.json",
+      SafContentImportDestination.TRANSLATOR_PRESET to "translation.risutl",
+      SafContentImportDestination.TRANSLATOR_PRESET_ANY to "renamed.json",
+      SafContentImportDestination.TRANSLATOR_PRESET_ANY to "renamed.risudat",
+      SafContentImportDestination.TRANSLATOR_PRESET_ANY to "renamed.png",
+      SafContentImportDestination.TRANSLATOR_PRESET_ANY to "renamed",
+    )
+    val empty = SafSpoolBatch(emptyList(), emptyList())
+    for ((destination, name) in cases) {
+      for (delivered in listOf(false, true)) {
+        val root = temporaryDirectory()
+        val store = SafSpoolStore(root, atomicPublisher = testAtomicPublisher)
+        val batch = store.spool(
+          listOf(TestSafSource(name, 2) { ByteArrayInputStream(byteArrayOf(1, 2)) }),
+          importDestination = destination,
+        )
+        val copy = batch.ready.single()
+        if (delivered) assertEquals(batch, markSpoolBatchDelivered(store, batch))
+        assertEquals(empty, replayReadySpoolBatch(store, setOf(copy.token)))
+        assertEquals(listOf(copy), store.listReady())
+
+        val restarted = SafSpoolStore(root, atomicPublisher = testAtomicPublisher)
+        val interrupted = SafSpoolFailure(name, SPOOL_INTERRUPTED_CODE, importDestination = destination)
+        val replay = replayReadySpoolBatch(restarted, emptySet())
+        assertEquals("$name delivered=$delivered", SafSpoolBatch(emptyList(), listOf(interrupted)), replay)
+        assertTrue(androidSpoolBatchScript("request", replay).contains("\"importDestination\":\"${destination.wireName}\""))
+        assertFalse(root.resolve(copy.token).exists())
+        assertEquals(empty, replayReadySpoolBatch(restarted, emptySet()))
+      }
+    }
+  }
+
+  @Test
+  fun `a live picker owns its preset at publication and failed cleanup reports its destination`() = runBlocking {
+    val root = temporaryDirectory()
+    val held = mutableSetOf<String>()
+    val token = "33333333-3333-4333-8333-333333333333"
+    val destination = SafContentImportDestination.TRANSLATOR_PRESET_ANY
+    val observer = SafSpoolStore(root, atomicPublisher = testAtomicPublisher)
+    var atPublication: SafSpoolBatch? = null
+    val store = SafSpoolStore(
+      root = root,
+      tokenFactory = { UUID.fromString(token) },
+      atomicPublisher = SafAtomicPublisher { source, target ->
+        if (target.name.startsWith(".cleanup-")) throw IOException("synthetic cleanup failure")
+        testAtomicPublisher.publish(source, target)
+        if (target.name == token) atPublication = replayReadySpoolBatch(observer, held)
+      },
+    )
+    val batch = spoolOpenedFilesOnIo(
+      store,
+      listOf(TestSafSource("renamed.png", 2) { ByteArrayInputStream(byteArrayOf(1, 2)) }),
+      importDestination = destination,
+      pickerTokens = held,
+    )
+    assertEquals(SafSpoolBatch(emptyList(), emptyList()), atPublication)
+    assertEquals(token, batch.ready.single().token)
+    assertEquals(batch.ready, observer.listReady())
+    assertTrue(observer.isDelivered(token))
+
+    val failure = SafSpoolFailure("renamed.png", "cleanup-failed", importDestination = destination)
+    assertEquals(SafSpoolBatch(emptyList(), listOf(failure)), replayReadySpoolBatch(store, emptySet()))
+    assertEquals(batch.ready, observer.listReady())
   }
 
   @Test
@@ -1477,7 +1550,7 @@ class SafFileBridgeTest {
     val store = SafDestinationStateStore(appData.resolve("destination.json"), testAtomicPublisher)
     val names = listOf("risunest-rescue-$id.risunest-rescue.zip", "risu-charx-$id.charx",
       "risu-charx-$id.jpeg", "risu-character-card-$id.json", "risu-character-card-$id.png",
-      "risu-module-$id.risum", "risu-dataset-$id.json")
+      "risu-module-$id.risum", "risu-dataset-$id.json", "preset-$id.json", "preset-$id.risup", "preset-$id.risutl")
     for (name in names) {
       val source = handoffs.resolve(name).apply { writeBytes(byteArrayOf(1)) }
       val owned = requireNotNull(resolveManagedExportSource(appData, source.path))
@@ -1663,6 +1736,20 @@ class SafFileBridgeTest {
     val moduleId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     val png = handoffs.resolve("risu-character-card-$pngId.png").apply { writeBytes(byteArrayOf(1)) }
     val module = handoffs.resolve("risu-module-$moduleId.risum").apply { writeBytes(byteArrayOf(2)) }
+    for (suffix in listOf("json", "risup", "risutl")) {
+      val presetId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      val preset = handoffs.resolve("preset-$presetId.$suffix").apply { writeBytes(byteArrayOf(3)) }
+      assertEquals(preset.canonicalFile, resolveManagedExportSource(appData, preset.path))
+      assertEquals(presetId, managedExportId(preset))
+      assertEquals(SafDestinationSourceKind.RISU_SAVE, managedExportSourceKind(preset))
+      assertTrue(managedExportHasNoPublicationPrerequisites(preset))
+      assertEquals(preset.canonicalFile, resolveManagedExportById(appData, presetId))
+      assertTrue(preset.delete())
+    }
+    for (name in listOf("preset-$moduleId.risupreset", "preset-${moduleId.uppercase()}.json", "preset-$moduleId.json.txt")) {
+      val rejected = handoffs.resolve(name).apply { writeBytes(byteArrayOf(4)) }
+      assertNull(resolveManagedExportSource(appData, rejected.path))
+    }
 
     assertEquals(png.canonicalFile, resolveManagedExportSource(appData, png.path))
     assertEquals(module.canonicalFile, resolveManagedExportSource(appData, module.path))
@@ -1735,6 +1822,8 @@ class SafFileBridgeTest {
     assertEquals("Leased.json", safeSafDestinationName("Leased.json"))
     assertEquals("character.png", safeSafDestinationName("character.png"))
     assertEquals("module.risum", safeSafDestinationName("module.risum"))
+    assertEquals("preset.risup", safeSafDestinationName("preset.risup"))
+    assertEquals("translation.risutl", safeSafDestinationName("translation.risutl"))
     assertEquals(
       "risunest-2026-08-29T00-00-00-000Z.risunest",
       safeSafDestinationName("risunest-2026-08-29T00-00-00-000Z.risunest"),

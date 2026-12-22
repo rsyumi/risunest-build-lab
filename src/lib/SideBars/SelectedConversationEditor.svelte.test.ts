@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createRawSnippet, mount, tick, unmount } from 'svelte'
-import { writable } from 'svelte/store'
+import { get, writable } from 'svelte/store'
 import { languageEnglish } from '../../lang/en'
-import { DBState } from 'src/ts/stores.svelte'
+import { DBState, selectedCharID } from 'src/ts/stores.svelte'
 import { createMetadataOnlySelectedConversation } from 'src/ts/storage/selectedConversationLifecycle'
 import { SelectedConversationPromotionStaleError } from 'src/ts/storage/activeWorkingSet.svelte'
 import { beginNavigationActivity, navigationActivity } from 'src/ts/ui/navigationActivity'
@@ -23,6 +23,7 @@ vi.mock('src/ts/stores.svelte', () => {
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getPersistentDataRuntime: () => ({
         captureSelectedConversationTarget: mocks.capture,
+        captureSelectedConversationAuthority: () => ({ overlay: {} }),
         acquireCompleteConversation: mocks.acquire,
         getActiveConversationSession: mocks.session,
         subscribeActiveConversationViewportSource: (listener: () => void) => {
@@ -34,14 +35,14 @@ vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
 
 let editor: ReturnType<typeof mount> | undefined
 const mounted = vi.fn()
-function show(active = true, close?: () => void) {
+function show(active = true, close?: () => void, markup = '<input aria-label="name" />') {
     editor = mount(SelectedConversationEditor, {
         target: document.body,
         props: {
             active,
             close,
             children: createRawSnippet(() => ({
-                render: () => '<input aria-label="name" />',
+                render: () => markup,
                 setup: mounted,
             })),
         },
@@ -106,6 +107,7 @@ afterEach(async () => {
     vi.restoreAllMocks()
     if (editor) await unmount(editor)
     editor = undefined
+    selectedCharID.set(0)
     document.body.replaceChildren()
 })
 
@@ -186,20 +188,26 @@ it('keeps the mounted editor and its lease across saves of the same session', as
     expect(document.activeElement).toBe(input)
 })
 
-it('keeps the mounted editor inert while another chat of the same character loads', async () => {
+it.each(['complete', 'metadata-only'])('keeps the mounted editor inert while another %s chat of the same character loads', async (destination) => {
     const first = { session: {}, release: vi.fn() }
     const second = deferred()
     mocks.session.mockReturnValue(first.session)
     mocks.acquire
         .mockResolvedValueOnce(first)
         .mockReturnValueOnce(second.promise)
-    DBState.db.characters[0].chats.push({ id: 'chat-b', message: [] } as any)
-    show()
+        .mockResolvedValue({ release: vi.fn() })
+    const character = DBState.db.characters[0]
+    const complete = { id: 'chat-b', name: '', note: '', localLore: [], message: [] }
+    character.chats.push(destination === 'metadata-only'
+        ? createMetadataOnlySelectedConversation({ id: 'chat-b', name: '', note: '', localLore: [] })
+        : complete)
+    show(true, undefined, '<select><option>Display</option><option>Additional Assets</option></select>')
     await vi.waitFor(() => expect(mounted).toHaveBeenCalledOnce())
-    const input = document.querySelector('input')!
-    expect(input.closest('[inert]')).toBeNull()
+    const tab = document.querySelector('select')!
+    tab.value = 'Additional Assets'
+    expect(tab.closest('[inert]')).toBeNull()
 
-    DBState.db.characters[0].chatPage = 1
+    character.chatPage = 1
     mocks.capture.mockReturnValue({
         characterId: 'char-a',
         conversationId: 'chat-b',
@@ -209,13 +217,16 @@ it('keeps the mounted editor inert while another chat of the same character load
     await tick()
     expect(mocks.acquire).toHaveBeenCalledTimes(2)
     expect(first.release).toHaveBeenCalledOnce()
-    expect(document.querySelector('input')).toBe(input)
-    expect(input.closest('[inert]')).not.toBeNull()
+    expect(document.querySelector('select')).toBe(tab)
+    expect(tab.value).toBe('Additional Assets')
+    expect(tab.closest('[inert]')).not.toBeNull()
     expect(document.querySelector('[role="alert"]')).toBeNull()
 
+    if (destination === 'metadata-only') character.chats[1] = complete
     second.resolve({ release: vi.fn() })
-    await vi.waitFor(() => expect(input.closest('[inert]')).toBeNull())
-    expect(document.querySelector('input')).toBe(input)
+    await vi.waitFor(() => expect(tab.closest('[inert]')).toBeNull())
+    expect(document.querySelector('select')).toBe(tab)
+    expect(tab.value).toBe('Additional Assets')
     expect(mounted).toHaveBeenCalledOnce()
 })
 
@@ -263,6 +274,54 @@ it('remounts the editor when the selected character changes', async () => {
     expect(document.querySelector('input')).toBeNull()
     second.resolve({ release: vi.fn() })
     await vi.waitFor(() => expect(mounted).toHaveBeenCalledTimes(2))
+})
+
+it('discards the previous draft and binds edits to the new windowed character', async () => {
+    const first = DBState.db.characters[0]
+    first.name = 'Alpha'
+    first.chats[0] = createMetadataOnlySelectedConversation({
+        id: 'chat-a', name: '', note: '', localLore: [],
+    })
+    DBState.db.characters.push({
+        ...first,
+        chaId: 'char-b',
+        name: 'Beta',
+        chats: [createMetadataOnlySelectedConversation({
+            id: 'chat-b', name: '', note: '', localLore: [],
+        })],
+    })
+    editor = mount(SelectedConversationEditor, {
+        target: document.body,
+        props: {
+            allowWindowed: true,
+            children: createRawSnippet(() => ({
+                render: () => '<input aria-label="name" />',
+                setup(element) {
+                    const owner = DBState.db.characters[get(selectedCharID)]
+                    const input = element as HTMLInputElement
+                    input.value = owner.name
+                    input.oninput = () => { owner.name = input.value }
+                },
+            })),
+        },
+    })
+    await tick()
+    const draft = document.querySelector('input')!
+    expect(draft.value).toBe('Alpha')
+    draft.value = 'Alpha draft'
+    draft.dispatchEvent(new Event('input'))
+
+    mocks.capture.mockReturnValue({ characterId: 'char-b', conversationId: 'chat-b' })
+    selectedCharID.set(1)
+    mocks.changed()
+    await tick()
+    const current = document.querySelector('input')!
+    expect(current.value).toBe('Beta')
+    expect(current.closest('[inert]')).toBeNull()
+    current.value = 'Beta edit'
+    current.dispatchEvent(new Event('input'))
+    expect(DBState.db.characters.map(character => character.name)).toEqual(['Alpha draft', 'Beta edit'])
+    expect(mocks.acquire).not.toHaveBeenCalled()
 })
 
 it('releases promotion that finishes after the panel closes', async () => {
