@@ -62,7 +62,7 @@ struct ReplySecrets {
 
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
-        let streaming = streaming && !projected.media_output();
+        let streaming = streaming && !projected.image_output();
         Self { projected, streaming, encoding: None, images: None, tool_records: ToolRecords::default(),
             tool_loop: ToolLoopSettings::default(), offered: Vec::new(),
             schema: None, extract_json: None, retry_request: None, mode: "model",
@@ -123,11 +123,9 @@ impl GeminiConfig {
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
-    pub(super) fn is_vertex(&self) -> bool { self.projected.is_vertex() }
-    // A custom Vertex model sends its own key instead of a token minted for the stored account.
-    fn mints_bearer(&self) -> bool { self.projected.vertex.is_some() }
+    pub(super) fn is_vertex(&self) -> bool { self.projected.vertex.is_some() }
     fn source(&self) -> &'static str {
-        if self.mints_bearer() { http::VERTEX_SOURCE }
+        if self.is_vertex() { http::VERTEX_SOURCE }
         else if self.images.is_some() { http::GEMINI_IMAGE_SOURCE }
         else { "native-generation-gemini" }
     }
@@ -148,11 +146,11 @@ impl GeminiConfig {
     #[cfg(test)]
     fn test_target(&self, mut spec: HttpRequestSpec) -> HttpRequestSpec {
         let Some(origin) = &self.origin else {
-            assert!(!self.mints_bearer(), "Vertex tests must own the HTTP fixture");
+            assert!(!self.is_vertex(), "Vertex tests must own the HTTP fixture");
             return spec;
         };
         let sent = reqwest::Url::parse(&spec.url).expect("request URL");
-        if self.mints_bearer() || sent.host_str() == Some("generativelanguage.googleapis.com") {
+        if self.is_vertex() || sent.host_str() == Some("generativelanguage.googleapis.com") {
             spec.headers.push(("Host".to_owned(), sent.host_str().expect("Google host").to_owned()));
         }
         let path = spec.url.strip_prefix(&sent.origin().ascii_serialization()).expect("request origin");
@@ -162,7 +160,7 @@ impl GeminiConfig {
 
     // Previews and auxiliary validation do not mint or expose a bearer token.
     pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let placeholder = self.mints_bearer().then(|| Text::from_str("[redacted]", budget)).transpose()?;
+        let placeholder = self.is_vertex().then(|| Text::from_str("[redacted]", budget)).transpose()?;
         self.build_with_bearer(messages, placeholder.as_ref(), budget)
     }
 
@@ -177,8 +175,10 @@ impl GeminiConfig {
         };
         let records = &self.tool_records;
         let mut inputs = projected.inputs();
-        if bearer.is_some() { inputs.bearer = bearer; }
-        build_request(&call, &inputs, &mut |marker| records.decode(marker, budget), budget)
+        inputs.bearer = bearer;
+        let built = build_request(&call, &inputs, &mut |marker| records.decode(marker, budget), budget)?;
+        if (built.spec.response == ResponseKind::Sse) != self.streaming { return Err(BuildError::Unsupported("useStreaming")); }
+        Ok(built)
     }
 
     fn diagnostic_headers(&self) -> impl Iterator<Item = &str> {
@@ -209,7 +209,7 @@ impl GeminiConfig {
             .flat_map(|(name, value)| http::header_secrets(name, value)));
         let diagnostics = Arc::new(DiagnosticSecrets::credentials(values().chain(self.diagnostic_headers()), budget)?);
         // A successful reply may contain ordinary header values or credentials removed before dispatch.
-        let replies = if !self.mints_bearer() { Arc::new(DiagnosticSecrets::new(values(), budget)?) }
+        let replies = if !self.is_vertex() { Arc::new(DiagnosticSecrets::new(values(), budget)?) }
             else if self.projected.settings.additional_params.is_empty() { Arc::clone(&diagnostics) }
             else { Arc::new(DiagnosticSecrets::credentials(values(), budget)?) };
         Ok((request, ReplySecrets { diagnostics, replies }))

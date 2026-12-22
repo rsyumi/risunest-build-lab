@@ -1,7 +1,6 @@
 //! The prompt machine and the stages that serve it.
 
 use super::*;
-use super::super::redraw::{self, Redraws};
 
 // The machine ends the send if the owner cannot serve a yielded host request.
 pub(in crate::native_generation) fn host_refusal(request: &HostRequest) -> &'static str {
@@ -60,8 +59,6 @@ struct MachineTrace {
     /// The run's CBS processor, which the request's own CBS reads after the machine finishes.
     text: Option<SharedText>,
     schema: Option<RequestSchema>,
-    /// The display refreshes of trigger effects the owner has not passed on.
-    redraws: Arc<Mutex<Redraws>>,
 }
 
 impl MachineTrace {
@@ -109,13 +106,6 @@ pub(in crate::native_generation) struct RawMachineCompletion {
 pub(in crate::native_generation) enum CoreYield {
     NeedsHost { core: MachineCore, request: HostRequest },
     Done(RawMachineCompletion),
-}
-
-impl CoreYield {
-    pub(in crate::native_generation) fn take_redraws(&self) -> Vec<Option<Value>> {
-        let trace = match self { Self::NeedsHost { core, .. } => &core.trace, Self::Done(done) => &done.trace };
-        std::mem::take(&mut *trace.redraws.lock().unwrap_or_else(PoisonError::into_inner)).rows
-    }
 }
 
 impl MachineCore {
@@ -251,8 +241,11 @@ fn chat_accounting(settings: &Settings<'_>, host: Option<&HostCapture>, budget: 
     let flags = if let Some(meta) = host.and_then(HostCapture::provider).and_then(|p| p.model_for(model.as_unicode()?)) {
         super::cbs::PluginProvider::flags(meta)
     } else {
-        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?.with_models(host);
-        risunest_providers::catalog::model_flags(&model, &source)
+        let source = profile::ProviderSource::new(settings, &["enableCustomFlags", "customFlags", "customModels"], budget)?;
+        risunest_providers::catalog::describe(&model, &source, budget).map_err(|error| match error {
+            risunest_providers::openai_compatible::BuildError::Budget(error) => StageError::from(error),
+            _ => StageError::Unsupported(Cow::Borrowed("model")),
+        })?.flags
     };
     let low_vision_quality = match settings.get("gptVisionQuality", budget)? {
         None | Some(Ir::Null) => true,
@@ -288,14 +281,14 @@ fn the_multimodal_term_reads_the_main_model_flags_and_the_vision_quality() {
     assert_eq!(read(json!({}), flags("openrouter", false, json!([]))), Ok((3, true, true, true)));
     assert_eq!(read(json!({}), model("custom")), Ok((3, true, false, true)));
     assert_eq!(read(json!({}), flags("custom", true, json!([0]))), Ok((3, true, true, true)));
-    // `getModelInfo` gives a model no list holds no flags, and the custom flags do not replace those.
-    assert_eq!(read(json!({}), flags("pluginmodel:::missing", true, json!([0]))), Ok((3, true, false, true)));
+    // A model the catalog does not hold cannot say whether it takes images, so the send does not run.
+    assert_eq!(read(json!({}), model("pluginmodel:::missing")), Err(StageError::Unsupported(Cow::Borrowed("model"))));
 }
 
 #[cfg(test)]
 #[test]
-fn output_get_tokens_counts_with_the_refreshed_tokenizer() {
-    use super::{ollama_decode::Cancellation, owner_response::Response};
+fn only_output_get_tokens_needs_the_refreshed_tokenizer() {
+    use super::{ollama_decode::Cancellation, owner_response::{descriptor, Response}};
     use crate::native_tokenizer::tests::with_generation_assets;
     use crate::persistent_store::generation::preparation_tests::{database, stored};
 
@@ -305,18 +298,18 @@ fn output_get_tokens_counts_with_the_refreshed_tokenizer() {
     let (_directory, mut store, mut intent) = stored(&card);
     let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
     host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(super::cbs::PluginProvider {
-        name: "first".into(), registered: true, tokenizer: Some("custom".into()), model: None,
+        name: "first".into(), registered: true, tokenizer: Some("custom".into()), tokenizer_function: false, model: None,
     }), ..Default::default() });
     intent.host = Some(host);
     let response = Response::new(store.generation_preparation_snapshot(&intent).unwrap(), "reply".into());
     let count = "return s .. getTokens(id, 'one two three'):await()";
-    for (model, provider, body, expected) in [
-        ("gemini-2.0-flash", "first", "return s .. ' edited'", "Reply edited"),
-        // Its model file is missing, so the count throws inside the listener.
-        ("gemini-2.0-flash", "first", count, "Reply"),
-        ("custom", "first", count, "Reply1"),
-        ("custom", "", count, "Reply3"),
-        ("custom", "second", count, "Reply3"),
+    let failure = |name| Some(descriptor("unsupported-output", Some(name), Some("output")));
+    for (model, provider, body, expected, failure) in [
+        ("gemini-2.0-flash", "first", "return s .. ' edited'", "Reply edited", None),
+        ("gemini-2.0-flash", "first", count, "Reply", failure("tokenizerModel")),
+        ("custom", "first", count, "Reply1", None),
+        ("custom", "", count, "Reply3", None),
+        ("custom", "second", count, "Reply", failure("tokenizer")),
     ] {
         let mut current = store.generation_preparation_snapshot(&intent).unwrap();
         current.preset["aiModel"] = json!(model);
@@ -329,7 +322,7 @@ fn output_get_tokens_counts_with_the_refreshed_tokenizer() {
         let Ok(result) = with_generation_assets(|_| None, || response.apply(current, 0, &reply, &budget, &cancel, 1024, None, &Default::default(), &Default::default(),
             |_, _| unreachable!("no later listener or plugin"), |_, _, _| unreachable!("no output trigger")))
             else { panic!("no response for {body}") };
-        assert_eq!(result.failure, None, "{model}/{provider}: {body}");
+        assert_eq!(result.failure, failure, "{model}/{provider}: {body}");
         assert_eq!(result.text.as_deref(), Some(expected), "{model}/{provider}: {body}");
     }
 }
@@ -363,7 +356,6 @@ fn the_google_count_adds_the_multimodal_terms_after_the_api_counts() {
 pub(in crate::native_generation) fn provider_error(error: PreparationError) -> StageError {
     match error {
         PreparationError::Unsupported(name) => StageError::Unsupported(Cow::Owned(name)),
-        PreparationError::Tokenizer(name) => StageError::Invalid(Cow::Owned(name)),
         _ => invalid("provider-profile"),
     }
 }
@@ -386,7 +378,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
             // Root and module settings can change between reservation and the owned snapshot.
             super::triggers::admit_llm(&trigger, snapshot, db, true, budget)?;
             super::memory::admit_summary(snapshot, db, true, budget)?;
-            super::request_triggers::admit(&trigger, budget)?;
+            super::request_triggers::admit(snapshot, &input, &trigger, budget)?;
         }
         let trigger_counts = super::triggers::reaches_counts(&trigger, budget)?;
         let screen = capture.bearing() || trigger_counts || super::memory::active(snapshot, db);
@@ -413,9 +405,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
             None => None,
         };
         let search = super::trigger_similarity::stage(snapshot, db, &trigger, runtime.cut.clone(), cache.clone(), budget)?;
-        let redraws = trace.redraws.clone();
-        let refresh = redraw::from_triggers(Arc::new(move |row| redraws.lock().unwrap_or_else(PoisonError::into_inner).push(row)));
-        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot), refresh);
+        let triggers = super::triggers::stage(trigger, scoped, tokens(), runtime.rng.clone(), search, page_calls(snapshot));
         let prompt_tokens = tokens();
         let memory = match memory {
             Some(stage) => stage,

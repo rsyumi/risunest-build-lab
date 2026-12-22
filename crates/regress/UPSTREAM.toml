@@ -18,14 +18,8 @@ modified_files = [
   "src/indexing.rs",
   "src/matchers.rs",
   "src/lib.rs",
-  "src/codepointset.rs",
-  "src/emit.rs",
-  "src/insn.rs",
-  "src/pikevm.rs",
-  "src/types.rs",
   "tests/tests.rs",
   "tests/syntax_error_tests.rs",
-  "tests/unicodesets.rs",
 ]
 
 [upstream_files]

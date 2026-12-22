@@ -15,7 +15,7 @@ import { selectRequestModel, type requestChatData, type requestDataResponse, typ
 import { getAdditionalParameters, type ModelModeExtended } from './shared'
 
 type Buffered = Extract<requestDataResponse, { type: 'success' | 'fail' | 'multiline' }>
-/** A stream the provider finished: its whole text. The text so far went to the progress channel, if there is one. */
+/** A stream the provider finished: its whole text. The text so far went to the progress channel. */
 type Finished = Buffered | { type: 'streaming', result: string }
 type Reply = { unsupported: string } | Finished | { type: 'fail', result: string, thrown: true }
 
@@ -69,7 +69,6 @@ function unsentArgument(arg: Parameters<typeof requestChatData>[0], direct: bool
     if (arg.imageResponse) return 'imageResponse'
     if (arg.useEmotion) return 'useEmotion'
     if (arg.rememberToolUsage) return 'rememberToolUsage'
-    if (arg.tools?.length && !arg.risuAccess) return 'tools'
     if (arg.PresensePenalty != null || arg.frequencyPenalty != null) return 'penalty'
     if (!direct && arg.staticModel) return 'staticModel'
 }
@@ -119,14 +118,6 @@ function streamReply(signal: AbortSignal | null, model: string | undefined,
     })
 }
 
-/** What a caller that takes no stream gets in place of a finished one. Claude answers every batch with a stream. */
-function finishedStream({ result, ...reply }: Extract<Finished, { type: 'streaming' }>): requestDataResponse {
-    return { ...reply, result: new ReadableStream<StreamResponseChunk>({ start: controller => {
-        if (result) controller.enqueue({ '0': result })
-        controller.close()
-    } }) }
-}
-
 /** Returns `undefined` when the caller's TypeScript route has to send the request. */
 export async function requestNativeAux(
     arg: Parameters<typeof requestChatData>[0], mode: ModelModeExtended, signal: AbortSignal | null,
@@ -134,10 +125,7 @@ export async function requestNativeAux(
 ): Promise<requestDataResponse | undefined> {
     if (!isTauri || !getNativeOllamaGeneration()) return
     const direct = caller === 'plugin'
-    if (!direct && arg.nativeAux !== 'stream') {
-        const reply = await sendNativeAux(arg, mode, signal, direct)
-        return reply?.type === 'streaming' ? finishedStream(reply) : reply
-    }
+    if (!direct && arg.nativeAux !== 'stream') return sendNativeAux(arg, mode, signal, direct) as Promise<Buffered | undefined>
     // Only a plugin provider streams to `runLLMModel`, which names the provider in its reply.
     return streamReply(signal, direct ? selectRequestModel(mode, arg.staticModel) : undefined,
         (stop, onText) => sendNativeAux(arg, mode, stop, direct, onText))
@@ -200,12 +188,12 @@ async function sendNativeAux(
         }
         if (cancelled) return aborted
         const db = getDatabase()
-        let nOverrides: string[] | undefined
+        let expectedNOverrides: string[] | undefined
         if (direct) {
             for (const [key, value] of getAdditionalParameters(selected)) {
                 if (key !== 'n' || !value) continue
                 if (isolatedSurrogate.test(value)) return declined('isolatedSurrogate')
-                nOverrides = [...(nOverrides ?? []), value]
+                expectedNOverrides = [...(expectedNOverrides ?? []), value]
             }
         }
         // A plugin model answers in this page. `requestChatDataMain` blocks only the models plugins register by ID.
@@ -217,15 +205,15 @@ async function sendNativeAux(
                 maxTokens, temperature, bias, noMultiGen, blockPlugins, useStreaming, forceStreaming,
                 ...(direct && {
                     direct, staticModel: arg.staticModel || undefined, expectedModel: arg.staticModel ? undefined : selected,
-                    genTime: db.genTime ?? 1, nOverrides,
+                    expectedGenTime: db.genTime ?? 1, expectedNOverrides,
                 }),
                 ...(onText && { acceptStream: true }),
                 // A nested call is never offered the tools of the conversation's MCP modules.
-                ...(arg.risuAccess && { risuAccess: true }),
+                hasTools: !!arg.tools?.length && !arg.risuAccess, ...(arg.risuAccess && { risuAccess: true }),
                 ...(imageSchema && { schema: imageSchema }),
-                hasCurrentChar: !!arg.currentChar, banCharacterset,
+                hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode),
                 ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins

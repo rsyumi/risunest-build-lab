@@ -10,13 +10,12 @@ use super::{
 };
 use risunest_ir::{
     chat::{PromptMessage, Role},
-    provider::{FailureCategory, OutputShape, ProviderFailure},
+    provider::{FailureCategory, ProviderFailure},
     stage::{HostReply, StageError, SubRequest},
     Budget, Text, Value as Ir,
 };
 use risunest_providers::{
-    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, novellist::project as novellist,
-    openai_compatible::project as openai, plugin,
+    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, openai_compatible::project as openai, plugin,
 };
 use risunest_records::preset::{MIRRORS, PROTECTED};
 use risunest_regex::engine::{CompiledPattern, DEFAULT_MATCH_LIMITS};
@@ -31,7 +30,7 @@ pub(super) fn settings(snapshot: &PreparationSnapshot) -> serde_json::Result<Str
 }
 
 fn expected_settings(snapshot: &PreparationSnapshot, renamed: Option<&Text>) -> serde_json::Result<String> {
-    let fields: [&[&str]; 10] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, novellist::FIELDS, plugin::FIELDS,
+    let fields: [&[&str]; 9] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, plugin::FIELDS,
         openai::OLLAMA_CLOUD_FIELDS, anthropic::OLLAMA_CLOUD_FIELDS, &risunest_services::image::DATABASE_KEYS,
         &["subModel", "customModels", "ollamaURL", "ollamaModel", "ollamaThinkingMode", "banCharacterset",
             "requestRetrys", "claudeRetrivalCaching", "jsonSchema", "cipherChat", "modelTools", "protectedPresetValues",
@@ -129,8 +128,6 @@ impl std::fmt::Debug for Image {
 }
 
 impl Request {
-    pub(super) fn aux_mut(&mut self) -> Option<&mut AuxPlan> { self.0.as_mut().map(|prompt| &mut prompt.plan) }
-
     pub(super) fn set_guard(&mut self, check: aux_request::AttemptGuard) {
         if let Some(prompt) = self.0.as_mut() { prompt.plan.guard = Some(check); }
     }
