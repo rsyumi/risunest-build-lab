@@ -3,7 +3,7 @@
 
 use super::response::ToolUse;
 pub use crate::common::tools::{DecodedToolCall, ToolResponsePart};
-use crate::common::tools::{arguments_object, tool_call_matches};
+use crate::common::tools::tool_call_matches;
 use super::settings::{Settings, ThinkingType};
 use super::BuildError;
 use crate::common::built::{finish, url_text};
@@ -145,7 +145,7 @@ fn tool_chats(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), E
     js::set_str(&mut input, "type", s("tool_use", budget)?, budget)?;
     js::set_str(&mut input, "id", J::Str(call.id.copy(budget)?), budget)?;
     js::set_str(&mut input, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut input, "input", arguments_object(&call.arg, budget)?, budget)?;
+    js::set_str(&mut input, "input", js::from_value(&call.arg, budget)?, budget)?;
     let result = tool_result_block(J::Str(call.id.copy(budget)?), &call.response, budget)?;
     Ok((Chat { role: "assistant", content: vec![input] }, Chat { role: "user", content: vec![result] }))
 }

@@ -1,15 +1,15 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-tools.oracle.test.ts",
-  "fixtureSha256": "ddb8f66f30bfd40377d484dbbf1f8132a4577e23db5a0eac06cf62a8ce75d393",
+  "fixtureSha256": "b30fc78367618ea54a07b4c6d28a39f43ddd1fd5dfad5d7b365552524fab6198",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01",
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268",
     "src/ts/process/mcp/pluginmcp.ts": "a02510a459221c40031e8ec5979834c9df0ef83ce65b01304757414eaf0e709e",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
-    "src/ts/process/request/openAI/responses.ts": "5d627c12c6491e6cbfe41249645b974353b73ab810837ed14ddff899838463f3"
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/request/openAI/responses.ts": "3c56fb4d3f84448fa7ebaf8621ea9c6d39283ef5a80bea872a34ee550d2b0d7c"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1602,28 +1602,10 @@
           "provider": 0,
           "mainImageInput": true
         },
-        "trace": [
-          {
-            "send": {
-              "url": "https://api.openai.com/v1/responses",
-              "method": "POST",
-              "headers": [
-                [
-                  "Content-Type",
-                  "application/json"
-                ],
-                [
-                  "Authorization",
-                  "Bearer sk-synthetic-openai"
-                ]
-              ],
-              "body": "{\"model\":\"gpt-4o\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Find it.\"}],\"role\":\"user\"},{\"type\":\"function_call\",\"call_id\":\"hist_2\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"old\\\"}\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"hist_2\",\"output\":\"Old fact.\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Found it.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Again.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"tools\":[{\"type\":\"function\",\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"type\":\"function\",\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
-            }
-          }
-        ],
+        "trace": [],
         "outcome": {
-          "type": "success",
-          "result": "From history."
+          "type": "thrown",
+          "error": "DataCloneError: #<Object> could not be cloned."
         },
         "stored": {
           "hist_2": {
@@ -1632,138 +1614,6 @@
               "name": "synthetic_lookup",
               "arg": {
                 "query": "old"
-              }
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "id": "history-odd-arguments",
-      "result": {
-        "model": {
-          "id": "gpt4o-response-api",
-          "internalID": "gpt-4o",
-          "format": 18,
-          "flags": [
-            "hasImageInput",
-            "hasFullSystemPrompt",
-            "hasStreaming",
-            "hasPrefill"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 0,
-          "mainImageInput": true
-        },
-        "trace": [
-          {
-            "send": {
-              "url": "https://api.openai.com/v1/responses",
-              "method": "POST",
-              "headers": [
-                [
-                  "Content-Type",
-                  "application/json"
-                ],
-                [
-                  "Authorization",
-                  "Bearer sk-synthetic-openai"
-                ]
-              ],
-              "body": "{\"model\":\"gpt-4o\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Find it.\"}],\"role\":\"user\"},{\"type\":\"function_call\",\"call_id\":\"none\",\"name\":\"synthetic_lookup\",\"arguments\":\"{}\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"none\",\"output\":\"Old fact.\"},{\"type\":\"function_call\",\"call_id\":\"null\",\"name\":\"synthetic_lookup\",\"arguments\":\"{}\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"null\",\"output\":\"Old fact.\"},{\"type\":\"function_call\",\"call_id\":\"text\",\"name\":\"synthetic_lookup\",\"arguments\":\"not json\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"text\",\"output\":\"Old fact.\"},{\"type\":\"function_call\",\"call_id\":\"number\",\"name\":\"synthetic_lookup\",\"arguments\":\"5\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"number\",\"output\":\"Old fact.\"},{\"type\":\"function_call\",\"call_id\":\"list\",\"name\":\"synthetic_lookup\",\"arguments\":\"[\\\"a\\\"]\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"list\",\"output\":\"Old fact.\"},{\"type\":\"function_call\",\"call_id\":\"object\",\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":[\\\"old\\\"]}\",\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"object\",\"output\":\"Old fact.\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Found it.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Again.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"tools\":[{\"type\":\"function\",\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"type\":\"function\",\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
-            }
-          }
-        ],
-        "outcome": {
-          "type": "success",
-          "result": "From history."
-        },
-        "stored": {
-          "none": {
-            "call": {
-              "id": "none",
-              "name": "synthetic_lookup"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "null": {
-            "call": {
-              "id": "null",
-              "name": "synthetic_lookup",
-              "arg": null
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "text": {
-            "call": {
-              "id": "text",
-              "name": "synthetic_lookup",
-              "arg": "not json"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "number": {
-            "call": {
-              "id": "number",
-              "name": "synthetic_lookup",
-              "arg": "5"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "list": {
-            "call": {
-              "id": "list",
-              "name": "synthetic_lookup",
-              "arg": "[\"a\"]"
-            },
-            "response": [
-              {
-                "type": "text",
-                "text": "Old fact."
-              }
-            ]
-          },
-          "object": {
-            "call": {
-              "id": "object",
-              "name": "synthetic_lookup",
-              "arg": {
-                "query": [
-                  "old"
-                ]
               }
             },
             "response": [
@@ -4800,6 +4650,72 @@
               {
                 "type": "text",
                 "text": "Fact one."
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "history-from-other-family-json-clone",
+      "result": {
+        "model": {
+          "id": "gpt4o-response-api",
+          "internalID": "gpt-4o",
+          "format": 18,
+          "flags": [
+            "hasImageInput",
+            "hasFullSystemPrompt",
+            "hasStreaming",
+            "hasPrefill"
+          ],
+          "parameters": [
+            "temperature",
+            "top_p",
+            "frequency_penalty",
+            "presence_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 0,
+          "mainImageInput": true
+        },
+        "trace": [
+          {
+            "send": {
+              "url": "https://api.openai.com/v1/responses",
+              "method": "POST",
+              "headers": [
+                [
+                  "Content-Type",
+                  "application/json"
+                ],
+                [
+                  "Authorization",
+                  "Bearer sk-synthetic-openai"
+                ]
+              ],
+              "body": "{\"model\":\"gpt-4o\",\"input\":[{\"content\":[{\"type\":\"input_text\",\"text\":\"Be brief.\"}],\"role\":\"system\"},{\"content\":[{\"type\":\"input_text\",\"text\":\"Find it.\"}],\"role\":\"user\"},{\"type\":\"function_call\",\"call_id\":\"hist_2\",\"name\":\"synthetic_lookup\",\"arguments\":{\"query\":\"old\"},\"status\":\"completed\"},{\"type\":\"function_call_output\",\"call_id\":\"hist_2\",\"output\":\"Old fact.\"},{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Found it.\",\"annotations\":[]}]},{\"content\":[{\"type\":\"input_text\",\"text\":\"Again.\"}],\"role\":\"user\"}],\"max_output_tokens\":300,\"tools\":[{\"type\":\"function\",\"name\":\"synthetic_lookup\",\"description\":\"Looks up a synthetic fact.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"}},\"required\":[\"query\"]}},{\"type\":\"function\",\"name\":\"synthetic_clock\",\"description\":\"Reads the synthetic clock.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"store\":false,\"temperature\":0.8,\"top_p\":0.9,\"stream\":false}"
+            }
+          }
+        ],
+        "outcome": {
+          "type": "success",
+          "result": "From history."
+        },
+        "stored": {
+          "hist_2": {
+            "call": {
+              "id": "hist_2",
+              "name": "synthetic_lookup",
+              "arg": {
+                "query": "old"
+              }
+            },
+            "response": [
+              {
+                "type": "text",
+                "text": "Old fact."
               }
             ]
           }

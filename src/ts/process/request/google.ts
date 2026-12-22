@@ -2,13 +2,11 @@ import { fetchNative, textifyReadableStream } from "src/ts/globalApi.svelte"
 import { LLMFlags, LLMFormat, type LLMModel } from "src/ts/model/modellist"
 import { getDatabase, setDatabase } from "src/ts/storage/database.svelte"
 import { isTauri } from "src/ts/platform"
-import { getNativeOllamaGeneration } from "src/ts/storage/deviceSettings"
 import { base64url, simplifySchema } from "src/ts/util"
 import { v4 } from "uuid"
-import { newInlayMetadata, saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
+import { saveInlayedSignature, setInlayAsset, writeInlayImage, type InlaySignature } from "../files/inlays"
 import { extractJSON, getGeneralJSONSchema } from "../templates/jsonSchema"
 import { callTool, decodeToolCall, encodeToolCall } from "../mcp/mcp"
-import { toolArgumentsObject } from "../mcp/toolArguments"
 import { alertError } from "src/ts/alert";
 import { addFetchLog } from "src/ts/globalApi.svelte"
 import type { RequestDataArgumentExtended, requestDataResponse, StreamResponseChunk } from './request'
@@ -238,7 +236,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
                                 parts: [{
                                     functionCall: {
                                         name: segment.call.call.name,
-                                        args: toolArgumentsObject(segment.call.call.arg)
+                                        args: segment.call.call.arg
                                     }
                                 }]
                             })
@@ -439,7 +437,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
         return /^gemini-3-.*-preview$/.test(modelId) || /^gemini-3\.[5678]-flash/.test(modelId)
     }
 
-    const nativeVertex = arg.modelInfo.format === LLMFormat.VertexAIGemini && isTauri && getNativeOllamaGeneration()
+    const nativeVertex = arg.modelInfo.format === LLMFormat.VertexAIGemini && isTauri
     const customKeyOnly = usesCustomModelKeyOnly(arg.aiModel) || (nativeVertex && !!arg.customURL)
     const memoryOnly = nativeVertex && !customKeyOnly
     const effectiveRegion = isVertexGlobalOnlyModel(arg.modelInfo.internalID) ? 'global' : REGION
@@ -621,7 +619,7 @@ export async function requestGoogleCloudVertex(arg:RequestDataArgumentExtended):
     return requestGoogle(url, body, headers, arg, !memoryOnly)
 }
 
-async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended, logFetch:boolean, metadata = newInlayMetadata()):Promise<requestDataResponse> {
+async function requestGoogle(url:string, body:any, headers:{[key:string]:string}, arg:RequestDataArgumentExtended, logFetch:boolean):Promise<requestDataResponse> {
     
     const db = getDatabase()
 
@@ -649,7 +647,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
             }
         }
 
-        return requestGoogle(url, body, headers, arg, logFetch, metadata)
+        return requestGoogle(url, body, headers, arg, logFetch)
     }
 
     // process the text parts into a single text response
@@ -782,8 +780,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
 
                         imgHTML.src = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`
                         await writeInlayImage(imgHTML, {
-                            id: id,
-                            metadata,
+                            id: id
                         })
                         rDatas.push({
                             text: `{{inlayeddata::${id}}}`
@@ -953,7 +950,7 @@ async function requestGoogle(url:string, body:any, headers:{[key:string]:string}
         let attempt = 0
         do {
             attempt++
-            resRec = await requestGoogle(url, body, headers, arg, logFetch, metadata)
+            resRec = await requestGoogle(url, body, headers, arg, logFetch)
             
             if (resRec.type != 'fail') {
                 break

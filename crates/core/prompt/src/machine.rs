@@ -593,14 +593,6 @@ fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: us
     Ok(Some(adopted))
 }
 
-/// Whether the stages before the history removed every message of the window.
-fn loaded_messages_removed(ctx: &Ctx, conversation: Conversation<'_>, history_start: usize) -> Result<bool, StageError> {
-    let budget = ctx.budget();
-    let Some(adopted) = adopted_messages(ctx, conversation, history_start, &budget)? else { return Ok(false) };
-    let removed = Conversation::new(&adopted)?.messages(&budget)?.is_empty();
-    Ok(removed)
-}
-
 /// The stored character with every character write the stages before the history made, in order; `None` when they
 /// made none.
 fn written_character(ctx: &Ctx, character: &Value, budget: &Budget) -> Result<Option<Value>, StageError> {
@@ -702,17 +694,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let trigger = ctx.trigger(start_trigger()).await?;
     tokens += f64::from(trigger.tokens);
     if trigger.stop_sending { return Ok(failed(ctx, PromptFailure::StopSending)); }
-    if greeting_outside_window && loaded_messages_removed(ctx, conversation, history_offset)? {
-        // Nothing stands in for the greeting any more. Its own scripts can write the character and the messages, so both
-        // are read again below.
-        let budget = ctx.budget();
-        let written = written_character(ctx, &input.character, &budget)?;
-        let character = match &written { Some(written) => Character::new(written)?, None => character };
-        let source = history::greeting_source(character, conversation, &budget)?;
-        let greeting = history::greeting(ctx, &source, character, &template, prompt_settings).await?;
-        tokens += ctx.count(&greeting).await?;
-        chats.push(prompt.add(greeting));
-    }
     // `currentChar` is the stored character, which the trigger's and its Lua's writes changed in place.
     let budget = ctx.budget();
     let written = written_character(ctx, &input.character, &budget)?;

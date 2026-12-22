@@ -3,11 +3,11 @@
   "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
   "fixtureSha256": "fc11a9e914ecd9a0ddf7d6d224c20c641c080af983a7b199653d81af795c0a18",
   "tsSourceSha256": {
-    "src/ts/process/triggers.ts": "a740db2fc4b7d7e89b4538a78e729182b9a186a95b945da343db54d53107f797",
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
     "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
-    "src/ts/process/scriptConversationAccess.ts": "13503fce23556ff67059b027c3735ef82416fab56974c184a73d422f5573b51e"
+    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

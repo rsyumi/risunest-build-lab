@@ -151,7 +151,7 @@ export function getGeneralJSONSchema(schema?:string, excludes:string[] = []){
 }
 
 export function extractJSON(data:string, format:string){
-    const extract = (data:any, format:string):string => {
+    const extract = (data:any, format:string) => {
         try {
             if(data === undefined || data === null){
                 return ''
@@ -167,7 +167,11 @@ export function extractJSON(data:string, format:string){
                 return `${current ?? ''}`
             }
             else if(typeof current === 'object'){
-                return extract(current, fp.slice(1).join('.'))
+                return extractJSON(current, fp.slice(1).join('.'))
+            }
+            else if(Array.isArray(current)){
+                const index = parseInt(fp[1])
+                return extractJSON(current[index], fp.slice(1).join('.'))
             }
             else{
                 return `${current ?? ''}`

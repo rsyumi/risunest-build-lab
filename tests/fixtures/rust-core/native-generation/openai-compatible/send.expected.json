@@ -3,18 +3,18 @@
   "generator": "benchmarks/generation-send/openai-oracle.test.ts",
   "fixtureSha256": "fdcbaef69bebc34ae2987f0da4ed29b8a31d6b697c712697089a722552ab70b2",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "a6e25203f3dc83011ef476d96fa296dcba0ed41cf155af127bd674d090834e7b",
-    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
-    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
+    "src/ts/process/index.svelte.ts": "0190774043c32db038207c6afeb08db4a99f39a791eb98a2bd82cb30bd4cb1ea",
+    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
+    "src/ts/process/request/openAI/requests.ts": "51c962e0f07929efb5a7eb0faaa60dda63e6ab6f5efb2dd4a8b062a407c15ea3",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
-    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
+    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
-    "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a"
+    "src/ts/storage/database.svelte.ts": "87aa782b096bc613499728516c3d6e8226e6a1f14497fd627bf10bcaa1b94f1b",
+    "src/ts/storage/effectiveIdentityState.ts": "342cd2036608a533e4d00eed778ce0af390c9857af5f1a6e7dcb46efbc5606c0"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -4735,13 +4735,13 @@
               "Bearer sk-synthetic-oracle-proxy-key-7f3a"
             ]
           ],
-          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":\"{\\\"query\\\":\\\"picture\\\",\\\"size\\\":2}\"}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}"
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":{\"query\":\"picture\",\"size\":2}}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}"
         },
         "wire": {
           "origin": "primary",
           "method": "POST",
           "path": "/v1/chat/completions",
-          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":\"{\\\"query\\\":\\\"picture\\\",\\\"size\\\":2}\"}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
+          "body": "{\"model\":\"gpt-3.5-turbo\",\"messages\":[{\"role\":\"system\",\"content\":\"Synthetic main.\\n\\nSynthetic description.\\n\\nSynthetic persona.\"},{\"role\":\"assistant\",\"content\":\"Synthetic greeting.\"},{\"role\":\"user\",\"content\":\"Find facts.\"},{\"role\":\"assistant\",\"content\":\"Before.\",\"tool_calls\":[{\"id\":\"call_text\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_lookup\",\"arguments\":\"{\\\"query\\\":\\\"cats\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"Synthetic fact.\\nSecond line 한글.\",\"tool_call_id\":\"call_text\"},{\"role\":\"assistant\",\"content\":\"\\n\\nMiddle.\",\"tool_calls\":[{\"id\":\"call_image\",\"type\":\"function\",\"function\":{\"name\":\"synthetic_picture\",\"arguments\":{\"query\":\"picture\",\"size\":2}}}]},{\"role\":\"tool\",\"content\":\"Image caption.\",\"tool_call_id\":\"call_image\"},{\"role\":\"assistant\",\"content\":\"\\n\\nAfter.\"},{\"role\":\"user\",\"content\":\"Second question.\"},{\"role\":\"assistant\",\"content\":\"\\n\\nUnknown marker text.\"},{\"role\":\"user\",\"content\":\"Third question.\"},{\"role\":\"assistant\",\"content\":\"Quirk text.\"},{\"role\":\"user\",\"content\":\"Last question.\"}],\"max_tokens\":64,\"stream\":false,\"temperature\":0.8,\"top_p\":1,\"frequency_penalty\":0.7,\"presence_penalty\":0.7,\"top_k\":0,\"thinking_tokens\":null}",
           "headers": [
             [
               "content-type",
