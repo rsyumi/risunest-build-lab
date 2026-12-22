@@ -105,6 +105,9 @@ impl Default for Dependencies {
     fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false, page: false } }
 }
 
+/// Takes the display refreshes of a run as [`TriggerRun::take_refreshes`] names them.
+pub type RefreshSink = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
+
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
 /// to the end. `P` evaluates CBS against the trigger variables, `C` counts tokens, `E` compiles regular expressions,
 /// `R` is `Math.random` and `I` draws the ids of appended messages. Without [`TriggerRun::with_similarity`] a run that
@@ -121,6 +124,7 @@ pub struct TriggerRun<P, C, E, R, I> {
     effects: Vec<Effect>,
     console: Vec<Value>,
     refreshes: Vec<Option<Value>>,
+    refresh: Option<RefreshSink>,
     rejected: Option<(Text, Text)>,
     stop: Option<Arc<AtomicBool>>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
@@ -220,7 +224,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
-            refreshes: Vec::new(), rejected: None, stop: None,
+            refreshes: Vec::new(), refresh: None, rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None, records: false, page: false }
     }
@@ -287,6 +291,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self
     }
 
+    /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
+    /// behind [`TriggerRunner`].
+    pub fn with_refresh_sink(mut self, sink: RefreshSink) -> Self {
+        self.refresh = Some(sink);
+        self
+    }
+
     /// The display refreshes asked for since the last call: the message index of `v2UpdateChatAt`, or none for
     /// `v2UpdateGUI`. The page makes them.
     pub fn take_refreshes(&mut self) -> Vec<Option<Value>> { std::mem::take(&mut self.refreshes) }
@@ -307,6 +318,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     fn settle(&mut self, result: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
         if !matches!(result, Ok(Step::NeedsHost(_))) { self.running = None; }
+        if let Some(refresh) = &self.refresh {
+            for row in self.refreshes.drain(..) { refresh(row.as_ref()); }
+        }
         match result {
             Ok(Step::NeedsHost(request)) => {
                 let flush_variables = matches!(&request, HostRequest::Wait { .. }
@@ -533,11 +547,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
             .flat_map(|body| &body.effects).find_map(|effect| effect.op.record_write());
         if let Some(name) = write { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
     }
-    // The reply's receipt has no place yet for the note or for message edits other than new text.
-    if buffered_output && (mode != "output" || reaches(|op| matches!(op, Op::SetNote { .. } | Op::CutChat { .. } | Op::Impersonate { .. })
-        || stored_commands(op).any(|command| command.kind.restructures()))) {
-        return Err(unsupported("trigger-buffered-output"));
-    }
+    if buffered_output && mode != "output" { return Err(unsupported("trigger-buffered-output")); }
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
         if !dependencies.stop_sending && !buffered_output { return Err(unsupported("trigger-stop-sending")); }
@@ -739,10 +749,6 @@ pub fn record_writes(input: &TriggerInput, request: &TriggerRequest, budget: &Bu
         if !fields.contains(&field) { fields.push(field); }
     }
     Ok(fields)
-}
-
-fn stored_commands(op: &Op) -> impl Iterator<Item = &Command> {
-    match op { Op::Command { stored: Some(commands), .. } => commands.as_slice(), _ => &[] }.iter()
 }
 
 /// The decline of an effect that makes a [`HostRequest::Page`] when the owner does not answer one.
@@ -1573,9 +1579,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             let key = cmd.key.as_ref().map(|key| self.parse_conversation(key)).transpose()?;
             let labels = cmd.labels.as_ref().map(|labels| self.parse_conversation(labels)).transpose()?;
             let kind = cmd.kind;
-            if script::declined_command(kind, self.mode == "manual") || self.buffered_output && kind.restructures() {
-                return Err(unsupported(reason));
-            }
+            if script::declined_command(kind, self.mode == "manual") { return Err(unsupported(reason)); }
             let (waiting, call) = match kind {
                 CommandKind::Notice => (Waiting::Page, PageCall::Normal(Value::Text(arg))),
                 CommandKind::Speak => (Waiting::Page, PageCall::Speak(arg)),
@@ -1804,10 +1808,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     self.set_var(frame, &name, value)?;
                 }
                 Effect::Message(mut edit) => {
-                    if self.buffered_output {
-                        let MessageEdit::SetData { index, data: Value::Text(_) } = &mut edit else {
-                            return Err(unsupported("trigger-buffered-output"));
-                        };
+                    if let (true, MessageEdit::SetData { index, .. }) = (self.buffered_output, &mut edit) {
                         // Resolve from the chat with the reply appended. The receipt edits earlier
                         // rows against the pre-append history and saves the reply's final row separately.
                         let start = self.chat.history_start;
@@ -2816,6 +2817,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::SetNote { value } => {
                 let value = self.src(frame, value)?;
                 self.chat.note = copy_value(&value.value, budget)?;
+                // The chat no longer reads a preset's note.
+                self.chat.author_note_binding = None;
                 self.emit(Effect::ChatField { field: literal("note", budget)?, value: value.value })?;
             }
             Op::ResetDict { var } => {

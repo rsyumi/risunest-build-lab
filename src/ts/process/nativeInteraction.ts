@@ -15,7 +15,7 @@ import { holdScriptRun } from './generationBackground'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { captureNativeHost, capturePreparingProviders, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
-import { rebuildScriptDisplayRow, requestScriptDisplayRefresh } from './scriptDisplayRefresh'
+import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { CommandGeneration } from './command'
 
@@ -197,10 +197,7 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
 /** Shows what the end of a run leaves to the page, and throws what TypeScript throws. */
 function finish(end: InteractionEnd, isCurrent: () => boolean): Outcome {
     if (isCurrent()) {
-        for (const row of end.redraw ?? []) {
-            if (row === null) requestScriptDisplayRefresh({ all: true })
-            else rebuildScriptDisplayRow(row)
-        }
+        applyScriptRedraws(end.redraw ?? [])
         if (end.timedOut) noticeScriptTimeout(false)
         if (end.listenerFailed) alertStore.set({ type: 'error', msg: language.risuNest.luaInputError })
     }

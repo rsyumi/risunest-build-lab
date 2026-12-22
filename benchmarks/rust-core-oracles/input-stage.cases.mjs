@@ -1,7 +1,7 @@
 // Writes tests/fixtures/rust-core/input/stage.cases.json, the synthetic submits of the input stage oracle
 // (`input-stage.oracle.test.ts`). Add cases here, run `node benchmarks/rust-core-oracles/input-stage.cases.mjs`, then
-// regenerate the expected file with RUST_CORE_ORACLE_WRITE=1. A case's `decline` names the error of `native_script_input`;
-// the oracle still records what TS does with it.
+// regenerate the expected file with RUST_CORE_ORACLE_WRITE=1. A case's `decline` names what `native_script_input`
+// declines; the oracle still records what TS does with it.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'

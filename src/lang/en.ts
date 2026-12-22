@@ -2370,7 +2370,6 @@ export const languageEnglish = {
             loadNow: 'Load plugins',
             syncUnfinished: 'Plugins have not loaded because synchronization did not finish.',
             requestRefused: 'Try again after plugins load.',
-            notReady: 'Some plugins are not ready yet and were left out.',
             reloadOnInput: 'Click the screen to reload plugins.',
         },
         imageTranslation: {

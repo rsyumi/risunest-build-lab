@@ -4,18 +4,16 @@ import { language } from '../../lang'
 import { alertStore } from '../alert'
 import { isTauri } from '../platform'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
-import { waitForPluginStart } from '../plugins/pluginStartWait'
 import { isConversationStop } from '../process/conversationStop'
-import { usesTypeScript } from '../process/inputFallback'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
+import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
-import { getDeviceSettings } from './deviceSettings'
+import { getDeviceSettings, getNativeOllamaGeneration } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
 import type { NativeGenerationHost } from './nativeGeneration'
-import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
 
@@ -32,10 +30,12 @@ export interface NativeInputHost {
 export type NativeInputReply = {
     readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
     readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
+    readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
         readonly emotions: readonly (readonly [string, string])[] }
     | { readonly kind: 'unchanged'; readonly revision: number; readonly text?: string }
+    | { readonly kind: 'declined'; readonly name: string }
     /** Nothing ran: the scripts need the page, a model or token counts, as `name` says. */
     | { readonly kind: 'interactive'; readonly name: string }
     | { readonly kind: 'stale'; readonly reason: string }
@@ -66,7 +66,7 @@ export interface NativeInputSubmit {
 export type NativeInputOutcome =
     /** The input is in the conversation, or a blank input added nothing: send without the TypeScript input stage. */
     | { readonly kind: 'stored' }
-    /** Nothing ran: the native send is off or the native engine declined the scripts, so the TypeScript input stage runs. */
+    /** Nothing ran: the TypeScript input stage runs. */
     | { readonly kind: 'declined'; readonly name: string }
     /**
      * The submit ends. `stored` says the input reached the conversation, so the composer is cleared;
@@ -75,8 +75,6 @@ export type NativeInputOutcome =
     | { readonly kind: 'ended'; readonly stored: boolean; readonly message: string | null }
 
 const COMMAND = 'native_script_input'
-/** Tries of a call, each on the revision another writer left. Scripts that ran before it are not run again. */
-const ATTEMPTS = 8
 
 function failureMessage(name: string): string {
     return `Native generation input: ${name}`
@@ -121,10 +119,11 @@ function recordEmotions(character: NativeInputSubmit['character'], emotions: rea
  * reply is asked for again under the same request ID, which returns the first call's reply.
  */
 export async function runNativeInput(runtime: PersistentDataRuntime, submit: NativeInputSubmit): Promise<NativeInputOutcome> {
-    // A native generation holds the conversation until its reply is stored.
-    const held = await untilStopped(runtime.waitForNativeGenerationTarget(submit.target), submit.signal)
-    if (stopped(submit)) return ended(null)
-    if (held === 'fenced') return ended(language.chatConversationActionFailed)
+    const { characterId, conversationId } = submit.target
+    // The TypeScript stage waits for a native generation that still holds the target.
+    if (runtime.getNativeGenerationGuards().some(entry => entry.characterId === characterId && entry.conversationId === conversationId)) {
+        return { kind: 'declined', name: 'generation-guard' }
+    }
     if (await runtime.receiveInterrupted()) return ended(language.risuNest.nativeGeneration.receiveInterrupted)
     // `processScript` calls the `editinput` plugin handlers for an input that is not blank.
     if (submit.host.plugins.editInput > 0 && submit.text !== '') return runStage(runtime, submit, submit.text, 'trigger')
@@ -133,16 +132,6 @@ export async function runNativeInput(runtime: PersistentDataRuntime, submit: Nat
 
 const stopped = (submit: NativeInputSubmit) => submit.signal?.aborted || submit.stopped?.()
 const ended = (message: string | null): NativeInputOutcome => ({ kind: 'ended', stored: false, message })
-
-function untilStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
-    if (!signal) return work
-    return new Promise((resolve, reject) => {
-        const stop = () => resolve(undefined)
-        signal.addEventListener('abort', stop, { once: true })
-        if (signal.aborted) stop()
-        work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
-    })
-}
 
 /**
  * Without handlers, the whole stage is atomic. With handlers, adopt the trigger first. After the handlers,
@@ -182,7 +171,10 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
             return ended(failureMessage(errorName(error)))
         }
         const { reply, adoption } = result
-        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) reportInputNotices(reply)
+        if (!submit.signal?.aborted && runtime.getStorageAuthorityEpoch() === authorityEpoch) {
+            if (reply.redraw) applyScriptRedraws(reply.redraw.rows)
+            reportInputNotices(reply)
+        }
         switch (reply.kind) {
             case 'committed':
                 // The commit went into a library this WebView no longer shows.
@@ -193,10 +185,15 @@ async function runStage(runtime: PersistentDataRuntime, submit: NativeInputSubmi
                 return adoption.kind === 'adopted' ? { kind: 'stored' } : { kind: 'ended', stored: true, message: null }
             case 'unchanged':
                 return phase === 'trigger' ? runWithHandlers(runtime, submit, reply.text ?? text) : { kind: 'stored' }
+            case 'declined':
+                // Only the first call can hand this submit back to TypeScript.
+                if (phase && phase !== 'trigger') return ended(failureMessage(reply.name))
+                return stopped(submit) ? ended(null) : { kind: 'declined', name: reply.name }
             case 'interactive':
                 return runInteractively(runtime, submit, text)
             case 'stale':
-                if (reply.reason === 'revision' && attempt < ATTEMPTS) continue
+                // A history window is read again once after another revision landed first.
+                if (reply.reason === 'revision' && attempt === 1) continue
                 return ended(language.chatConversationActionFailed)
             case 'failed':
                 return ended(reply.message ?? failureMessage(reply.name))
@@ -218,7 +215,7 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
         return ended(isConversationStop(error) ? null : errorName(error))
     }
     if (stopped(submit)) return ended(null)
-    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(language.risuNest.nativeGeneration.interaction)
+    if (scripts.kind === 'declined') return scripts
     return submit.host.plugins.editInput > 0 ? runWithHandlers(runtime, submit, scripts.text) : runStage(runtime, submit, scripts.text, 'chained')
 }
 
@@ -282,8 +279,10 @@ async function runWithHandlers(runtime: PersistentDataRuntime, submit: NativeInp
                     return ended(null)
                 }
                 return runStage(runtime, submit, reply.text, 'chained')
+            case 'declined':
+                return ended(failureMessage(reply.name))
             case 'stale':
-                if (reply.reason === 'revision' && attempt < ATTEMPTS) continue
+                if (reply.reason === 'revision' && attempt === 1) continue
                 return ended(language.chatConversationActionFailed)
             case 'failed':
                 return ended(reply.message ?? failureMessage(reply.name))
@@ -304,25 +303,21 @@ export function captureNativeInputHost(now = Date.now()): NativeInputHost {
 
 /** Whether the input stage runs natively here: where the native send runs. */
 export function nativeInputAvailable(): boolean {
-    return isTauri && !usesTypeScript()
+    return isTauri && getNativeOllamaGeneration()
 }
 
 /**
- * The input stage of a chat-screen submit, run natively where the native send runs. Anywhere else it is `declined`
- * and the TypeScript stage runs. Text that starts with `/` comes here once no command has taken it.
+ * The input stage of a chat-screen submit, run natively where the native send runs. Anywhere else,
+ * and for a slash command, it is `declined` and the TypeScript stage runs.
  */
 export async function submitNativeInput(runtime: PersistentDataRuntime,
     submit: Pick<NativeInputSubmit, 'target' | 'character' | 'text' | 'signal' | 'stopped'> & { readonly historyWindow: boolean }): Promise<NativeInputOutcome> {
     if (!nativeInputAvailable()) return { kind: 'declined', name: 'unavailable' }
-    await waitForPluginStart(submit.signal)
-    if (submit.signal?.aborted || submit.stopped?.()) return ended(null)
-    const host = captureNativeInputHost()
-    if (!host.plugins.settled) return ended(language.risuNest.pluginStartup.requestRefused)
+    if (submit.text.startsWith('/')) return { kind: 'declined', name: 'command' }
     const effectivePresetId = getEffectivePresetId(DBState.db)
-    if (!effectivePresetId) return ended(failureMessage('preset'))
+    if (!effectivePresetId) return { kind: 'declined', name: 'preset' }
     return runNativeInput(runtime, {
-        // The store keeps an isolated surrogate as U+FFFD, and a command string cannot carry one.
-        ...submit, text: prepareNativePersistenceValue(submit.text, 'message'), effectivePresetId, host,
+        ...submit, effectivePresetId, host: captureNativeInputHost(),
         historyWindow: submit.historyWindow ? { multiplier: getDeviceSettings().generationHistoryLimitMultiplier } : null,
     })
 }

@@ -1,15 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
-import { language } from '../../lang'
-import { alertStore } from '../stores.svelte'
+import '../stores.svelte'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import {
     cancelPluginReloadAfterSync, loadPlugins, requestPluginReloadAfterSync, type RisuPlugin,
 } from '../plugins/plugins.svelte'
-import { recordUserInput } from '../plugins/pluginReloadActivity'
 import { localforageInstance } from '../plugins/localforage.testSupport'
 import { pluginStartupGate } from '../plugins/pluginStartupGate'
-import { waitForPluginStart } from '../plugins/pluginStartWait'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
@@ -271,7 +268,7 @@ describe('native plugin participation capture', () => {
             expect(scripts()?.scriptProviders, 'script providers').toEqual([alpha, beta])
             db.fallbackModels = { ...fallbackModels, model: ['custom', 'pluginmodel:::missing'] }
             const selected = scripts()
-            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
+            expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }, alpha])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
             // An emotion or image request can use a plugin that neither the reply nor a summary selects.
@@ -305,48 +302,9 @@ describe('native plugin participation capture', () => {
         expect(captureNativeHost().plugins).toEqual(emptyParticipation)
     })
 
-    it('waits for a script that finishes, and goes on past one that does not after telling the user once', async () => {
-        const { frame } = await startSyntheticPlugin()
-        const settled = () => captureNativeHost().plugins?.settled
-        let waited = false
-        const waiting = waitForPluginStart().then(() => { waited = true })
-        await new Promise(resolve => setTimeout(resolve, 60))
-        expect(waited).toBe(false)
-        reportGuestSettled(frame.contentWindow)
-        await waiting
-        expect(settled()).toBe(true)
-
-        await loadV3Plugins([])
-        await startSyntheticPlugin()
-        const stop = new AbortController()
-        stop.abort()
-        await waitForPluginStart(stop.signal)
-        expect(settled()).toBe(false)
-        const shown: string[] = []
-        const unsubscribe = alertStore.subscribe(({ type, msg }) => { if (type === 'toast') shown.push(msg) })
-        try {
-            await waitForPluginStart(undefined, 1)
-            expect(settled()).toBe(true)
-            await waitForPluginStart(undefined, 1)
-            expect(shown).toEqual([language.risuNest.pluginStartup.notReady])
-        } finally {
-            unsubscribe()
-            alertStore.set({ type: 'none', msg: '' })
-        }
-        // The next load starts over.
-        getDatabase().plugins = []
-        await loadPlugins()
-        await startSyntheticPlugin()
-        expect(settled()).toBe(false)
-    })
-
-    it('reports a startup wait and an in-flight load as unsettled, and a reload that a reply holds back as settled', async () => {
-        getDatabase().plugins = []
+    it('reports a startup wait, an in-flight load and a deferred sync reload as unsettled', async () => {
         pluginStartupGate.state.set({ phase: 'waiting', since: Date.now() })
         try {
-            // Only an enabled plugin is waited for.
-            expect(captureNativeHost().plugins?.settled).toBe(true)
-            getDatabase().plugins = [{ enabled: true, version: '3.0' } as RisuPlugin]
             expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
         } finally {
             pluginStartupGate.state.set({ phase: 'released', since: 0 })
@@ -358,16 +316,11 @@ describe('native plugin participation capture', () => {
         await loading
         expect(captureNativeHost().plugins).toEqual(emptyParticipation)
 
-        // The reload cannot start before the reply ends, so waiting for it would hold the reply for nothing.
-        const { frame, api } = await startSyntheticPlugin()
-        reportGuestSettled(frame.contentWindow)
-        api.addRisuScriptHandler('process', (text: string) => text)
         doingChat.set(true)
         requestPluginReloadAfterSync()
-        recordUserInput()
-        await new Promise(resolve => setTimeout(resolve, 0))
-        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, editProcess: 1 })
-        doingChat.set(false)
-        await vi.waitFor(() => expect(getV3PluginInstance(syntheticPlugin.name)).toBeUndefined())
+        await Promise.resolve()
+        expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
+        cancelPluginReloadAfterSync()
+        expect(captureNativeHost().plugins).toEqual(emptyParticipation)
     })
 })

@@ -240,8 +240,8 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
         if key.first() != Some(&u16::from(b'$')) || matches!(value, Value::Null | Value::Undefined) { continue; }
         variables.insert(key[1..].to_vec(), units(&string(&value.to_text(budget).unwrap())));
     }
-    let author_note_binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
-    let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), field(chat, "note", budget), budget).unwrap()
+    let binding = risunest_records::author_note::Binding::from_records(database, chat, budget).unwrap();
+    let note = risunest_records::author_note::resolve(binding.as_ref(), field(chat, "note", budget), budget).unwrap()
         .map(|note| copy(note, budget));
     let first_message_index = match field(chat, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 };
     let messages = field(chat, "message", budget).and_then(Value::array).unwrap_or(&[]).iter().map(|row| copy(row, budget)).collect();
@@ -275,7 +275,6 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
                 id: text(chat, "id"),
                 first_message_index,
                 note,
-                author_note_binding,
                 variables,
                 messages,
                 local_variables: strings(chat, "GLGlobalVariables"),

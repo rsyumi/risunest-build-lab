@@ -7,15 +7,10 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
     !evaluation.module_lua.as_slice().is_empty() || super::lua_admission::has_output_listener(&snapshot.history.character)
 }
 
-fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation) -> Result<(), PreparationError> {
-    super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.lua())
-}
-
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation)
     -> Result<(), PreparationError> {
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
-    admit_module_output(snapshot, evaluation)?;
-    super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.lua(), evaluation.module_manual_targets.as_slice())
+    Ok(())
 }
 
 pub(super) enum OutputScope { Preflight, EditOnly, Response }
@@ -32,6 +27,8 @@ pub(in crate::native_generation) fn admit_stream_preview(snapshot: &PreparationS
     let lua = if lua_edit_output && has_output_listener(snapshot, &evaluation) {
         super::lua_admission::edit_interactions(&snapshot.history.character, evaluation.module_lua.as_slice())
     } else { Default::default() };
+    // A listener that may ask a page which is gone runs only on the final text.
+    if (lua.page.is_some() || lua.dynamic) && !(page && page_calls(snapshot)) { return Err(StageError::Unsupported("lua-host".into())); }
     check_output_hosts(snapshot, &evaluation, false, lua, page, embedding, cache)?;
     Ok(evaluation)
 }
@@ -40,33 +37,16 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
     -> Result<(Evaluation, bool), StageError> {
     let check = || -> Result<(Evaluation, bool), PreparationError> {
         let db = effective_settings(snapshot)?;
-        let chara = &snapshot.history.character;
-        let streaming = snapshot.streaming.unwrap_or_else(|| issued.requested_streaming());
         // Revalidate response hosts and effects only.
-        super::lua_admission::screen_output(chara, streaming)?;
-        if super::lua_admission::has_output_listener(chara) || super::lua_admission::output_runs_lua(chara) {
-            super::lua_admission::screen_history(&snapshot.history)?;
-            super::lua_admission::require_thread(chara, false)?;
-        }
         plugin_participation(&db, snapshot.host.as_ref())?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
-        admit_module_output(snapshot, &evaluation)?;
-        if !evaluation.lua().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }
         Ok((evaluation, trigger_page))
     };
     check().map_err(output_script_error)
-}
-
-pub(super) fn admit_lua_hosts(snapshot: &PreparationSnapshot, db: &Value, lua: &super::lua_admission::Interactions, page: bool)
-    -> Result<bool, StageError> {
-    if let Some(name) = lua.page.filter(|_| !page) {
-        return Err(StageError::Unsupported(format!("lua-host:{name}").into()));
-    }
-    Ok(lua.similarity && super::trigger_similarity::model(snapshot, db)? == super::trigger_similarity::Model::Local)
 }
 
 // A script adopted after the request may require a port the original send did not retain.
@@ -84,10 +64,10 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     let page = page && page_calls(snapshot);
     if !page && inline_image(&snapshot.history.character) { return Err(StageError::Unsupported("inlayViewScreen".into())); }
     if trigger_page && !page { return Err(StageError::Unsupported("triggers".into())); }
-    if admit_lua_hosts(snapshot, &snapshot.root, &lua, page)? && !embedding {
+    // Scripts run without a page or a model they name. A call that cannot be made fails by the name of its host.
+    if lua.similarity && !embedding && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
         return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
-    if lua.similarity && !cache { return Err(StageError::Unsupported("lua-host:similarity".into())); }
     if evaluation.dynamic_assets {
         if super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local && !embedding {
             return Err(StageError::Unsupported("memory-local-embedding".into()));
@@ -141,7 +121,6 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
             && !array(&chara["additionalAssets"]).is_empty()
             && super::scripts::has_scripts(snapshot, db, &evaluation.modules, budget)?;
         let requirements = if !matches!(scope, OutputScope::EditOnly) && (evaluation.output_modules() || super::triggers::has_card_output(chara)) {
-            if evaluation.output_calls { super::lua_admission::screen_called(&snapshot.history).map_err(output_script_error)?; }
             super::triggers::BufferedOutput::admit_selected(evaluation, snapshot.host.as_ref(), evaluation.output_lua(chara), budget)?
         } else { (false, false, Vec::new()) };
         let mut scripts = output_scripts(snapshot, evaluation, budget, &Draws::Fresh)?;
@@ -158,8 +137,10 @@ pub(super) fn admit_output_scripts(snapshot: &PreparationSnapshot, db: &Value, e
         return Err(unsupported(reason));
     }
     if matches!(scope, OutputScope::EditOnly) { return Ok((trigger_page, tokenize, Vec::new())); }
-    let called = if evaluation.output_calls { super::lua_admission::record_writes(chara) } else { Vec::new() };
+    let called = if evaluation.output_calls {
+        super::lua_admission::record_writes(chara, evaluation.lua(), evaluation.module_manual_targets.as_slice())
+    } else { Vec::new() };
     // A script changed after the reservation acquires no new unit: its write fails when it is made.
-    let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara)).chain(called));
+    let units = record_units(snapshot, fields.into_iter().chain(super::lua_admission::output_record_writes(chara, evaluation.lua())).chain(called));
     Ok((trigger_page, tokenize, units))
 }

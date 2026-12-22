@@ -1300,8 +1300,8 @@ pub(crate) mod tests {
             if key.first() != Some(&u16::from(b'$')) || matches!(value, Value::Null | Value::Undefined) { continue; }
             variables.insert(key[1..].to_vec(), value.to_text(budget).unwrap().units().collect());
         }
-        let author_note_binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget).unwrap();
-        let note = risunest_records::author_note::resolve(author_note_binding.as_ref(), get(conversation, "note", budget), budget)
+        let binding = risunest_records::author_note::Binding::from_records(&input.root, conversation, budget).unwrap();
+        let note = risunest_records::author_note::resolve(binding.as_ref(), get(conversation, "note", budget), budget)
             .unwrap().map(|note| copy(note, budget).unwrap());
         let snapshot = Database {
             character: Some(CbsCharacter {
@@ -1315,7 +1315,7 @@ pub(crate) mod tests {
                     id: text(conversation, "id"),
                     window_start: input.history_start,
                     first_message_index: match get(conversation, "fmIndex", budget) { Some(Value::Number(index)) => *index, _ => -1.0 },
-                    note, author_note_binding,
+                    note,
                     variables,
                     messages: get(conversation, "message", budget).and_then(Value::array).unwrap_or_default().iter()
                         .map(|row| copy(row, budget).unwrap()).collect(),
@@ -1834,7 +1834,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (96, 53));
+        assert_eq!((cases, declined), (96, 52));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -2241,20 +2241,6 @@ pub(crate) mod tests {
             Ok(Step::NeedsHost(request)) => panic!("{request:?} before a decline"),
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn inputs_the_machine_does_not_prepare_are_declined_before_any_host_request() {
-        // CBS that changes nothing, so only the admission checks decline.
-        let declined = |edit: &dyn Fn(&mut Replay, &Budget)| {
-            let (mut replay, budget) = base_replay(|_, _, _| {});
-            replay.stages.text = Box::new(Passthrough);
-            replay.stages.lore = Box::new(UnreachedLore);
-            edit(&mut replay, &budget);
-            declined_at_start(replay, &budget)
-        };
-        let character = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.character, key, json, budget);
-        assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
     }
 
     fn history_processor(rows: &Value, window_start: Option<usize>, budget: &Budget) -> Box<dyn TextProcessor + Send> {

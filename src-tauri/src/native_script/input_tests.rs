@@ -446,7 +446,7 @@ fn a_script_that_needs_the_page_or_the_network_is_named_before_any_effect() {
         ("trigger-effect-v2RunLLM", true, stored_trigger(json!([value("v2RunLLM")]))),
         ("trigger-effect-checkSimilarity", true, stored_trigger(json!([{"type": "checkSimilarity", "source": "a", "value": "b", "inputVar": "out"}]))),
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
-        ("lua-std:collectgarbage", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "collectgarbage('count')"}]))),
+        ("lua-host:alertNormal", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "alertNormal('x')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
         // A `triggercode`-first trigger runs for input whatever its type.
         ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
@@ -477,7 +477,7 @@ fn with_handlers(store: &PersistentStore, text: &str, phase: InputPhase) -> Inpu
 }
 
 #[test]
-fn only_the_initial_call_needs_every_plugin_and_handlers_check_their_own_authority() {
+fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
     let trigger = with_handlers(&store, "hello {{user}}", InputPhase::Trigger);
@@ -490,7 +490,7 @@ fn only_the_initial_call_needs_every_plugin_and_handlers_check_their_own_authori
     assert_eq!(run(&mut store, &replaced).unwrap(), stale("stale-authority"));
     let mut starting = with_handlers(&store, "hello", InputPhase::Trigger);
     starting.host.plugins.settled = false;
-    assert_eq!(run(&mut store, &starting).unwrap(), failed("plugins-starting"));
+    assert_eq!(run(&mut store, &starting).unwrap(), declined("plugins-starting"));
     for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, InputReply::Chained { text: String::new() }),
         ("", InputPhase::Trigger, failed("invalid.phase")), ("", InputPhase::Whole, InputReply::Unchanged { revision, lua: InputLua::default() })] {
         let request = with_handlers(&store, text, phase);
@@ -578,13 +578,13 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
 
     // Lua precedes the handlers too. Even an unsupported listener installed by a handler belongs to the next submit.
     let (_directory, mut store) = fixture_with(|database| {
-        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "collectgarbage('count')"}]))]);
+        database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([{"type": "triggerlua", "code": "alertNormal('x')"}]))]);
     });
     let request = with_handlers(&store, "hello", InputPhase::Chained);
     assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
     assert_eq!(rows(&store)[3]["data"], "hello");
     let next = with_handlers(&store, "again", InputPhase::Trigger);
-    assert_eq!(run(&mut store, &next).unwrap(), InputReply::Interactive { name: "lua-std:collectgarbage".into() });
+    assert_eq!(run(&mut store, &next).unwrap(), InputReply::Interactive { name: "lua-host:alertNormal".into() });
 }
 
 #[test]
@@ -713,7 +713,7 @@ fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
 
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
 // each case, the command stores the rows, chat variables and records TypeScript stored and reports the emotions it recorded,
-// or fails as the case names.
+// or declines as the case names.
 #[test]
 fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     use sha2::{Digest, Sha256};
@@ -727,7 +727,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     let (cases, recorded) = (cases["cases"].as_array().unwrap(), expected["cases"].as_array().unwrap());
     assert_eq!(cases.len(), recorded.len());
     let base = &recorded[0]["result"]["database"]["root"];
-    let mut refused = 0;
+    let mut declined = 0;
     for (case, recorded) in cases.iter().zip(recorded) {
         let id = case["id"].as_str().unwrap();
         assert_eq!(recorded["id"], case["id"]);
@@ -772,8 +772,8 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             submit_with_handlers(&mut store, &request, handlers, result)
         };
         if let Some(name) = case["decline"].as_str() {
-            assert_eq!(reply, failed(name), "{id}");
-            refused += 1;
+            assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
+            declined += 1;
             continue;
         }
         let emotions = match (reply, result["rejected"].as_str()) {
@@ -813,29 +813,51 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         let errors = if id == "lua-handler-errors" { json!(["input boom", "edit boom"]) } else { json!([]) };
         assert_eq!(result["errors"], errors, "{id}");
     }
-    assert_eq!(refused, 1);
+    assert_eq!(declined, 1);
 }
 
 #[test]
-fn an_input_that_cannot_run_is_refused_before_any_effect() {
-    type Case = (&'static str, fn(&mut Value), fn(&mut InputRequest));
-    let cases: [Case; 4] = [
-        ("plugins-starting", |_| {}, |request| request.host.plugins.settled = false),
-        ("character-type", |database| database["characters"][0]["type"] = json!("group"), |_| {}),
-        ("preset", |_| {}, |request| request.effective_preset_id = "preset-missing".into()),
-        ("history-window", |_| {}, |request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 })),
+fn every_decline_is_decided_before_any_effect() {
+    fn nested(depth: usize) -> Value { (0..depth).fold(json!(0), |inner, _| json!([inner])) }
+    type Case = (&'static str, Box<dyn Fn(&mut Value)>, Box<dyn Fn(&mut InputRequest)>);
+    let none = || -> Box<dyn Fn(&mut Value)> { Box::new(|_| {}) };
+    let keep = || -> Box<dyn Fn(&mut InputRequest)> { Box::new(|_| {}) };
+    let cases: Vec<Case> = vec![
+        ("command", none(), Box::new(|request| request.text = "/echo hi".into())),
+        ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
+        ("character-type", Box::new(|database| database["characters"][0]["type"] = json!("group")), keep()),
+        ("preset", none(), Box::new(|request| request.effective_preset_id = "preset-missing".into())),
+        ("history-limit", Box::new(|database| {
+            let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
+            let template = rows[0].clone();
+            for index in rows.len()..=MAX_HISTORY_ROWS {
+                let mut row = template.clone();
+                row["chatId"] = json!(format!("row-{index}"));
+                rows.push(row);
+            }
+        }), keep()),
+        ("history-window", none(), Box::new(|request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 }))),
     ];
-    for (name, change, adjust) in cases {
-        let (_directory, mut store) = fixture_with(|database| {
-            database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
-                {"type": "setvar", "operator": "=", "var": "first", "value": "1"},
-            ]))]);
-            change(database);
-        });
-        let revision = store.revision().unwrap();
+    let mut covered = Vec::new();
+    for (name, edit, adjust) in cases {
+        let (_directory, mut store) = fixture_with(|database| edit(database));
+        let (revision, count) = (store.revision().unwrap(), store.read_conversation_metadata("char-b", "conv-beta", None)
+            .unwrap().unwrap().value.total_messages);
         let mut request = request(&store, "hello");
         adjust(&mut request);
-        assert_eq!(run(&mut store, &request).unwrap(), failed(name), "{name}");
-        assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3), "{name}");
+        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+        assert_eq!(store.revision().unwrap(), revision, "{name}");
+        assert_eq!(store.read_conversation_metadata("char-b", "conv-beta", None).unwrap().unwrap().value.total_messages, count, "{name}");
+        covered.push(name);
     }
+    // The store already refuses a record deeper than the stage reads, so the read that declines as `records` is shown
+    // on the reader itself.
+    let deep = json!({ "deepSetting": nested(PREPARATION_LIMITS.max_depth + 8) });
+    assert!(ir(&deep, &budget(Arc::new(AtomicBool::new(false)))).is_err());
+    covered.push("records");
+    covered.sort_unstable();
+    covered.dedup();
+    let mut names = DECLINES.to_vec();
+    names.sort_unstable();
+    assert_eq!(covered, names);
 }

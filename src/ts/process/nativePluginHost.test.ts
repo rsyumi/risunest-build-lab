@@ -841,7 +841,9 @@ describe('native plugin host exchange', () => {
         ])
     })
 
-    it('collects a preparing provider stream before the primary request phase', async () => {
+    it.each(['before the primary request phase', 'after the reply'])('collects a nested provider stream %s', async time => {
+        const nested = (exchange: NativeHostExchange) => time === 'after the reply' ? followUp(exchange) : exchange
+        const preparing = time === 'after the reply' ? undefined : true
         const chunks = ['First', ' second']
         const stream = new ReadableStream<string>({
             pull(controller) {
@@ -855,13 +857,14 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return providerRequest(true, true)
+            if (!answer) return nested(providerRequest(preparing, true))
             answers.push(answer)
             if (answer.chunk) return { state: 'more' }
             host!.stop()
-            return providerRequest(true, true, 'next', '23')
-        }, { preparingProviders: prepareProviders(), bufferedProviders: true, requestPhase: new Promise<void>(() => {}) }).finished
-        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'preparing stream parts').toEqual([
+            return nested(providerRequest(preparing, true, 'next', '23'))
+        }, { preparingProviders: prepareProviders(), bufferedProviders: true,
+            requestPhase: preparing ? new Promise<void>(() => {}) : Promise.resolve() }).finished
+        expect(answers.map(part => [part.index, part.chunk, JSON.parse(part.text).value]), 'nested stream parts').toEqual([
             [0, true, { kind: 'open' }], [1, true, { kind: 'delta', value: 'First' }],
             [2, true, { kind: 'delta', value: ' second' }], [3, undefined, { kind: 'end' }],
         ])

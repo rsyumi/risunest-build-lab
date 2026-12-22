@@ -1,23 +1,19 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
 
-const native = vi.hoisted(() => ({ invoke: vi.fn(), scripts: vi.fn(), usesTypeScript: vi.fn<(declined?: boolean) => boolean>(), runtime: 'web' as 'web' | 'tauri' }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({ runtime: native.runtime, os: 'windows' })))
-vi.mock('../process/inputFallback', () => ({ usesTypeScript: native.usesTypeScript } satisfies Partial<typeof import('../process/inputFallback')>))
+const native = vi.hoisted(() => ({ invoke: vi.fn(), scripts: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../process/nativeInteraction', () => ({ runInputInteraction: native.scripts } satisfies Partial<typeof import('../process/nativeInteraction')>))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { alertStore, CharEmotion, CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
-import { loadPlugins, pluginV2, type RisuPlugin } from '../plugins/plugins.svelte'
-import { pluginStartupGate } from '../plugins/pluginStartupGate'
+import { alertStore, CharEmotion, CurrentTriggerIdStore, ReloadChatPointer, selectedCharID } from '../stores.svelte'
+import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
-import { captureNativeInputHost, runNativeInput, submitNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
+import { captureNativeInputHost, runNativeInput, type NativeInputHost, type NativeInputReply, type NativeInputSubmit } from './nativeInput'
 import { ConversationSessionInactiveError } from './activeConversationSession'
 import type { PersistentDataStore } from './persistentDataStore'
-import { getPersistentDataStore } from './persistentDataStoreFactory'
 import { createPersistentDataRuntime, type PersistentDataRuntime } from './persistentDataRuntime'
 import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
 import { projectCompleteScalableWorkingSet } from './workingSetCatalog'
@@ -37,8 +33,6 @@ afterEach(() => {
     vi.restoreAllMocks()
     native.invoke.mockReset()
     native.scripts.mockReset()
-    native.usesTypeScript.mockReset()
-    native.runtime = 'web'
     workingSetResidency.clear()
     CharEmotion.set({})
     alertStore.set({ type: 'none', msg: '' })
@@ -143,6 +137,7 @@ describe('runNativeInput', () => {
 
     it.each([
         ['unchanged', { kind: 'unchanged', revision: 0 }, { kind: 'stored' }],
+        ['declined', { kind: 'declined', name: 'trigger' }, { kind: 'declined', name: 'trigger' }],
         ['failed', { kind: 'failed', name: 'cbs.lorebook' }, { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }],
         ['stale', { kind: 'stale', reason: 'protected-target' }, { kind: 'ended', stored: false, message: language.chatConversationActionFailed }],
     ] as const)('maps a %s reply without adopting anything', async (_kind, reply, outcome) => {
@@ -167,38 +162,27 @@ describe('runNativeInput', () => {
         expect(get(alertStore)).toMatchObject({ type: 'toast', msg: language.risuNest.scriptTimeout })
     })
 
-    it('runs again under a new request ID while other revisions land first, up to a limit', async () => {
+    it('runs once more under a new request ID after another revision landed first', async () => {
         const { store, runtime } = await inputRuntime()
-        native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' }).mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
+        native.invoke.mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
             .mockImplementationOnce(async (_command, { request }) => commitInput(store, request))
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-        expect(new Set(requests().map(request => request.requestId)).size).toBe(3)
+        const [first, second] = requests()
+        expect(second.requestId).not.toBe(first.requestId)
         expect(liveRows()).toEqual(['m1', 'm2', 'native-row'])
 
         native.invoke.mockReset()
         native.invoke.mockResolvedValue({ kind: 'stale', reason: 'revision' })
         await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
             message: language.chatConversationActionFailed })
-        expect(requests()).toHaveLength(8)
+        expect(requests()).toHaveLength(2)
     })
 
-    it('waits for the reply of a native generation that holds the conversation, until Stop', async () => {
-        const { store, runtime } = await inputRuntime()
-        native.invoke.mockImplementation(async (_command, { request }) => commitInput(store, request))
-        let release!: (outcome: 'released' | 'fenced') => void
-        const wait = vi.spyOn(runtime, 'waitForNativeGenerationTarget').mockImplementation(() => new Promise(resolve => { release = resolve }))
-        const stop = new AbortController()
-        const stoppedInput = runNativeInput(runtime, { ...SUBMIT, signal: stop.signal })
-        stop.abort()
-        await expect(stoppedInput).resolves.toEqual({ kind: 'ended', stored: false, message: null })
-        const lost = runNativeInput(runtime, SUBMIT)
-        release('fenced')
-        await expect(lost).resolves.toEqual({ kind: 'ended', stored: false, message: language.chatConversationActionFailed })
-        const stored = runNativeInput(runtime, SUBMIT)
-        expect(wait).toHaveBeenLastCalledWith(TARGET)
+    it('leaves a target a native generation holds to the TypeScript stage without calling native', async () => {
+        const { runtime } = await inputRuntime()
+        runtime.installNativeGenerationGuard({ epoch: '7', sequence: '1' }, TARGET)
+        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'declined', name: 'generation-guard' })
         expect(native.invoke).not.toHaveBeenCalled()
-        release('released')
-        await expect(stored).resolves.toEqual({ kind: 'stored' })
     })
 
     it('keeps the input and says why while a receive without its connection holds the library', async () => {
@@ -225,6 +209,7 @@ describe('runNativeInput with scripts that need the page', () => {
     })
 
     it.each([
+        ['the interaction declines too', async () => ({ kind: 'declined', name: 'lua-std:collectgarbage' }), { kind: 'declined', name: 'lua-std:collectgarbage' }],
         ['a script throws', async () => { throw new Error('Synthetic boom') }, { kind: 'ended', stored: false, message: 'Synthetic boom' }],
         ['the conversation was left', async () => { throw new ConversationSessionInactiveError() }, { kind: 'ended', stored: false, message: null }],
     ])('does not store the input when %s', async (_name, scripts, outcome) => {
@@ -235,29 +220,6 @@ describe('runNativeInput with scripts that need the page', () => {
         expect(requests()).toHaveLength(1)
     })
 
-    it('pays for the scripts once when another writer lands before the rest of the stage', async () => {
-        const { store, runtime } = await inputRuntime()
-        native.invoke.mockResolvedValueOnce(interactive).mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
-            .mockResolvedValueOnce({ kind: 'stale', reason: 'revision' })
-            .mockImplementation(async (_command, { request }) => commitInput(store, request))
-        native.scripts.mockResolvedValue({ kind: 'ended', text: 'scripted' })
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'stored' })
-        expect(native.scripts).toHaveBeenCalledOnce()
-        expect(requests().map(request => request.text)).toEqual(['hello {{user}}', 'scripted', 'scripted', 'scripted'])
-    })
-
-    it('leaves scripts the native engine declines to TypeScript, and keeps the text where there is none', async () => {
-        const { runtime } = await inputRuntime()
-        native.invoke.mockResolvedValue(interactive)
-        const declined = { kind: 'declined', name: 'lua-std:collectgarbage' } as const
-        native.scripts.mockResolvedValue(declined)
-        native.usesTypeScript.mockImplementation(scripts => !!scripts)
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual(declined)
-        native.usesTypeScript.mockReturnValue(false)
-        await expect(runNativeInput(runtime, SUBMIT)).resolves.toEqual({ kind: 'ended', stored: false,
-            message: language.risuNest.nativeGeneration.interaction })
-    })
-
     it('ends without the input when the send stops during a script', async () => {
         const { runtime } = await inputRuntime()
         native.invoke.mockResolvedValueOnce(interactive)
@@ -265,53 +227,6 @@ describe('runNativeInput with scripts that need the page', () => {
         native.scripts.mockImplementation(async () => { stop.abort(); return { kind: 'ended', text: 'late' } })
         await expect(runNativeInput(runtime, { ...SUBMIT, signal: stop.signal })).resolves.toEqual({ kind: 'ended', stored: false, message: null })
         expect(requests()).toHaveLength(1)
-    })
-})
-
-describe('submitNativeInput', () => {
-    const submit = { target: TARGET, character: SUBMIT.character, text: 'hello', historyWindow: false }
-    const start = async () => {
-        const harness = await inputRuntime()
-        // The plugin loader keeps the store of the web build.
-        getPersistentDataStore()
-        native.runtime = 'tauri'
-        native.invoke.mockImplementation(async (_command, { request }) => commitInput(harness.store, request))
-        return harness.runtime
-    }
-
-    it('runs text that starts with a slash natively, with an isolated surrogate as the store keeps it', async () => {
-        const runtime = await start()
-        await expect(submitNativeInput(runtime, { ...submit, text: '/shrug \ud83d' })).resolves.toEqual({ kind: 'stored' })
-        expect(requests().map(request => request.text)).toEqual(['/shrug \ufffd'])
-    })
-
-    it('waits for plugins that start, and keeps the text while they wait for sync', async () => {
-        const runtime = await start()
-        getDatabase().plugins = []
-        const loading = loadPlugins()
-        expect(captureNativeInputHost().plugins.settled).toBe(false)
-        await expect(submitNativeInput(runtime, submit)).resolves.toEqual({ kind: 'stored' })
-        expect(requests()[0]).toMatchObject({ host: { plugins: { settled: true } } })
-        await loading
-
-        native.invoke.mockClear()
-        getDatabase().plugins = [{ enabled: true, version: '3.0' } as RisuPlugin]
-        pluginStartupGate.state.set({ phase: 'waiting', since: Date.now() })
-        try {
-            await expect(submitNativeInput(runtime, submit)).resolves.toEqual({ kind: 'ended', stored: false,
-                message: language.risuNest.pluginStartup.requestRefused })
-        } finally { pluginStartupGate.state.set({ phase: 'released', since: 0 }) }
-        expect(native.invoke).not.toHaveBeenCalled()
-    })
-
-    it('leaves the stage to TypeScript only where the native send is off', async () => {
-        const runtime = await start()
-        native.usesTypeScript.mockReturnValue(true)
-        await expect(submitNativeInput(runtime, submit)).resolves.toEqual({ kind: 'declined', name: 'unavailable' })
-        native.usesTypeScript.mockReturnValue(false)
-        getDatabase().botPresetsId = 99
-        await expect(submitNativeInput(runtime, submit)).resolves.toMatchObject({ kind: 'ended', stored: false, message: expect.stringContaining('preset') })
-        expect(native.invoke).not.toHaveBeenCalled()
     })
 })
 
@@ -385,11 +300,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
         const seen: unknown[] = []
+        const drawnOver: unknown[] = []
+        ReloadChatPointer.set({})
+        const stopWatching = ReloadChatPointer.subscribe(rows => { if (rows[900]) drawnOver.push([rows[900], chat().scriptstate?.$a]) })
         pluginV2.editinput.add(text => {
             seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a, text, get(alertStore).msg])
             chat().scriptstate = { $a: 'h' }
@@ -398,7 +316,10 @@ describe('runNativeInput with editinput plugin handlers', () => {
         })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        stopWatching()
         expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
+        expect(drawnOver[0]).toEqual([1, '1'])
+        expect(get(ReloadChatPointer)[900]).toBe(1)
         alertStore.set({ type: 'none', msg: '' })
         expect(alertStore.hasDialogs()).toBe(false)
         const [trigger, retry, handlers, chained, last] = inputRequests()
@@ -423,6 +344,20 @@ describe('runNativeInput with editinput plugin handlers', () => {
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
         expect(seen).toEqual([['', language.risuNest.luaInputError]])
         expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: 'hello {{user}}' })
+    })
+
+    // The Rust replay of these recorded cases holds the native reply to the same `text`.
+    const recorded = (JSON.parse(readFileSync('tests/fixtures/rust-core/input/stage.expected.json', 'utf8')) as
+        { cases: { id: string, result: { lua?: { text: string } } }[] }).cases.flatMap(({ id, result }) => result.lua ? [{ id, text: result.lua.text }] : [])
+    it.each(recorded)('gives the plugin handlers the text the input listeners of $id returned', async ({ text }) => {
+        const { store, runtime } = await inputRuntime()
+        handlersNative(store)
+        native.invoke.mockResolvedValueOnce({ kind: 'unchanged', revision: runtime.revision, text })
+        const seen: string[] = []
+        pluginV2.editinput.add(value => { seen.push(value); return `${value}:plugin` })
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        expect(seen).toEqual([text])
+        expect(inputRequests().at(-1)).toMatchObject({ phase: 'chained', text: `${text}:plugin` })
     })
 
     it('runs the handlers outside the paused writes, then the stage over their text', async () => {
@@ -468,6 +403,27 @@ describe('runNativeInput with editinput plugin handlers', () => {
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
         expect(inputRequests().map(request => [request.phase, request.text])).toEqual([['trigger', 'hello {{user}}'], ['handlers', 'scripted'],
             ['chained', 'scripted [handled]']])
+    })
+
+    it('allows only the initial static decline to return the submit to TypeScript', async () => {
+        const { store, runtime } = await inputRuntime()
+        const declined = { kind: 'declined', name: 'preset' }
+        native.invoke.mockResolvedValueOnce(declined)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual(declined)
+        expect(inputRequests().map(request => request.phase)).toEqual(['trigger'])
+
+        let current = true
+        native.invoke.mockImplementationOnce(async () => {
+            current = false
+            return declined
+        })
+        await expect(runNativeInput(runtime, withHandlers(1, { stopped: () => !current })))
+            .resolves.toEqual({ kind: 'ended', stored: false, message: null })
+
+        handlersNative(store)
+        native.invoke.mockImplementationOnce((_command, { request }) => commitTrigger(store, request)).mockResolvedValueOnce(declined)
+        await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'ended', stored: false, message: 'Native generation input: preset' })
+        expect(chat().scriptstate).toEqual({ $a: '1' })
     })
 
     it('keeps the composer when a trigger commit requires a refresh', async () => {

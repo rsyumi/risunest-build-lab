@@ -269,9 +269,16 @@ async fn stop_or_a_lost_page_during_a_plugin_step_keeps_the_stored_reply() {
             if lost {
                 if on_view { page.app.state::<PersistentStoreState>().reset_renderer_session().unwrap(); }
                 else {
-                    // Another document takes over the send. The hook of the first cannot run again there.
-                    commands::host_exchange(page.handle(), page.ticket.clone(), uuid::Uuid::new_v4().to_string(), true, None, None, None)
-                        .await.unwrap();
+                    // Another document takes over the send. It gets neither the hook of the first nor a later one.
+                    let other = uuid::Uuid::new_v4().to_string();
+                    loop {
+                        match bounded(commands::host_exchange(page.handle(), page.ticket.clone(), other.clone(), true, None, None, Some(25_000)))
+                            .await.unwrap() {
+                            HostExchange::Closed => break,
+                            call @ HostExchange::Call { .. } => panic!("{id}: another document took {call:?}"),
+                            _ => {}
+                        }
+                    }
                 }
             } else {
                 bounded(commands::cancel(page.handle(), page.ticket.clone(), CancelReason::User)).await.unwrap();

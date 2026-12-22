@@ -8,7 +8,7 @@ use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::borrow::Cow;
 use std::ops::Range;
 
-fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
+fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
 /// `'user'` or `'char'`.
 pub fn role_text(role: MessageRole, budget: &Budget) -> Result<Text, StageError> {
@@ -153,7 +153,7 @@ pub fn edit_window_messages(stored: &mut Value, window_start: usize, edit: &Mess
             let message = edit_message(*role, data, chat_id, budget)?;
             rebuild(messages, 0..length, None, Some((at, message)), budget)
         }
-        _ => Err(unsupported("message-edit")),
+        _ => Err(invalid("message-edit")),
     }
 }
 
@@ -200,6 +200,10 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
             Ok(state.define(key, copy(value, budget)?, budget)?)
         }
         Effect::ChatField { field, value } => {
+            // A written note is the chat's own, so the chat no longer reads a preset.
+            if field.equals_ascii(b"note") && conversation.get(b"authorNotePreset", budget)?.is_some() {
+                define(conversation, "authorNotePreset", Value::Undefined, budget)?;
+            }
             let value = copy(value, budget)?;
             Ok(conversation.define(field.copy(budget)?, value, budget)?)
         }
@@ -213,7 +217,7 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
             define(conversation, "message", stored, budget)
         }
         Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => Ok(()),
-        _ => Err(unsupported("effect")),
+        _ => Err(invalid("effect")),
     }
 }
 

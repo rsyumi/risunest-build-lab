@@ -824,7 +824,7 @@ fn a_command_edits_the_messages_the_later_effects_read() {
         Effect::ChatVariable { name, value: Value::Text(value) } => Some((string(name), string(value))),
         _ => None,
     }).collect();
-    assert_eq!(variables, [("last".to_owned(), "sent\n\n<Comment>\nnoted\n</Comment>".to_owned()), ("count".to_owned(), "1".to_owned())]);
+    assert_eq!(variables, [("last".to_owned(), "sent<Comment>\nnoted\n</Comment>".to_owned()), ("count".to_owned(), "4".to_owned())]);
 }
 
 /// A run of a route contract case. With `off` the case's switches are off, as the route owner sets them; otherwise the
