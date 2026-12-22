@@ -7,7 +7,7 @@ use super::{
 use crate::persistent_store::{
     commands::{hypa::native_cache::{CacheOpened, NativeCache}, PersistentStoreState},
     generation::{self, CancelReason, DispatchClaim, FailureDescriptor},
-    lww, sync_selection::{BindingSelectionChange, SyncTarget}, ConversationMutation, PersistentStore, RootMutation, StoreError, StoreResult, WorkingSetCommit,
+    lww, receive_batches, sync_selection::{BindingSelectionChange, SyncTarget}, ConversationMutation, PersistentStore, RootMutation, StoreError, StoreResult, WorkingSetCommit,
 };
 use loopback::{serve, Reply};
 use risunest_ir::Budget;
@@ -2616,7 +2616,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            "host" => (Phase::Failed, "First", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card, so the reply is stored as received.
+            "host" => (Phase::Failed, "Firstseed{setvar::parsed::yes}} reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -3298,7 +3299,7 @@ async fn streamed_send_final_uses_the_latest_fenced_variables_and_the_absolute_p
 
 #[test]
 fn streamed_send_preview_has_a_fresh_work_interval() {
-    use super::{ollama_decode::Cancellation, owner_response::{Refusal, Response}};
+    use super::{ollama_decode::Cancellation, owner_response::{Previewed, Refusal, Response}};
     use risunest_ir::{Text, Value as Ir};
 
     let mut harness = output_harness("http://127.0.0.1:9", &json!({}));
@@ -3309,8 +3310,8 @@ fn streamed_send_preview_has_a_fresh_work_interval() {
     limits.response.max_work = 128 * 1024;
     let budget = Budget::new(limits.compat, cancel.flag()).unwrap();
     let response = Arc::new(Response::new(pinned, "synthetic-streamed-reply".into()));
-    let mut preview = response.preview(current, 0, limits.response, &cancel, None, false)
-        .unwrap_or_else(|_| panic!("preview context must fit")).expect("preview has no tokenizer dependency");
+    let Ok(Previewed::Ready(mut preview)) = response.preview(current, 0, limits.response, &cancel, None, false)
+        else { panic!("preview context must fit") };
     let mut cumulative = "x".repeat(1024);
     let mut previous: Option<String> = None;
     for frame in 0..192 {
@@ -4358,6 +4359,11 @@ async fn ollama_charset_retry_picks_up_a_new_request_trigger_without_a_replacer(
     let task = harness.execute(ready);
     server.seen().await;
     install_request_trigger(&mut harness);
+    // A module enabled between the attempts takes part from the next send.
+    let module = json!([{"id":"late","trigger":[{"type":"request","comment":"","conditions":[],"effect":[
+        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"module","valueType":"value","indent":0}]}]}]);
+    harness.commit(WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key: "modules".into(), value: module },
+        RootMutation::Set { key: "enabledModules".into(), value: json!(["late"]) }]), ..Default::default() });
     release.notify_one();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
@@ -5638,6 +5644,150 @@ async fn the_dispatch_claim_waits_within_its_bound_for_device_admission_a_render
             assert_eq!((server.requests().len(), harness.messages().len()), (1, 4));
         }
     } }
+}
+
+// Another device's changes arrive in steps, and every other commit is refused until the last one.
+fn begin_receive(store: &mut PersistentStore) -> receive_batches::Capability {
+    let source = receive_batches::Source::Drain { binding_authority: store.lww_binding_authority().unwrap() };
+    let candidate = store.prepare_native_receive(&source).unwrap();
+    store.begin_local_native_receive(&receive_batches::BeginRequest { candidate: candidate.clone(), source, native_baseline: None }).unwrap();
+    assert!(store.generation_blocking_receive().unwrap().is_some());
+    candidate
+}
+
+fn finish_receive(store: &PersistentStore, capability: &receive_batches::Capability) {
+    for _ in 0..100 {
+        let state = store.read_native_receive_state(capability).unwrap();
+        if state.phase == receive_batches::Phase::Sealed { return; }
+        store.advance_local_native_receive(&receive_batches::AdvanceRequest { capability: capability.clone(),
+            expected_progress_token: state.progress_token, generating: vec![] }).unwrap();
+    }
+    panic!("the receive did not finish");
+}
+
+// Reports the first segment after `skipped` ones once it has ended. Every look at an unfinished receive is one segment.
+fn after_segment(harness: &Harness, skipped: usize) -> impl std::future::Future<Output = ()> {
+    let (ended, segment) = oneshot::channel();
+    let mut faults = (0..skipped).map(|_| None).collect::<Vec<_>>();
+    faults.push(Some(Fault::After(Box::new(move |_| { let _ = ended.send(()); }))));
+    harness.faults(faults);
+    async move { tokio::time::timeout(std::time::Duration::from_secs(10), segment).await.expect("the send did not keep waiting").unwrap() }
+}
+
+// The process that sent the request has ended, and another one opens the library.
+fn restart_owner(store: &PersistentStore, ticket: &Ticket) {
+    let mut stored: Value = serde_json::from_str(&journal(store)).unwrap();
+    stored["journal"]["records"][ticket.sequence.0.to_string()]["session"] = json!(uuid::Uuid::new_v4().to_string());
+    store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2", [stored.to_string().as_str(), JOURNAL_KEY]).unwrap();
+}
+
+#[tokio::test]
+async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it_cannot() {
+    for case in ["preparation", "ends", "outlives", "stop"] {
+        let server = serve(vec![reply(r#""Done.""#, None)]).await;
+        let mut harness = setup(&server.origin, json!({}), None);
+        let since = now_millis();
+        let ticket = harness.reserve();
+        if case == "preparation" {
+            let receive = begin_receive(&mut harness.store);
+            let waiting = after_segment(&harness, 3);
+            let preparing = harness.preparing(&ticket);
+            waiting.await;
+            finish_receive(&harness.store, &receive);
+            assert!(matches!(prepared(preparing).await, Ok(ReadyPreparation::Ready(_))));
+            assert_send_effects(&harness, since);
+            continue;
+        }
+        let ready = harness.ready_for(&ticket, RegistryLimits::PRODUCTION).await;
+        let receive = begin_receive(&mut harness.store);
+        let waiting = after_segment(&harness, if case == "outlives" { 0 } else { 3 });
+        let mut limits = OwnerLimits::production();
+        if case == "outlives" { limits.receive_wait = std::time::Duration::from_millis(50); }
+        let task = harness.execute_with(ready, limits);
+        waiting.await;
+        assert!(server.requests().is_empty(), "{case}");
+        match case {
+            "ends" => finish_receive(&harness.store, &receive),
+            "stop" => { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+            _ => {}
+        }
+        let execution = finish(task).await;
+        if case == "ends" {
+            assert_eq!(phase(&execution), Phase::Completed);
+            assert_output_row(&harness, &ticket, &execution, "Done.");
+            assert_eq!(server.requests().len(), 1);
+        } else {
+            finish_receive(&harness.store, &receive);
+            let status = service::resolve_owner(&mut harness.store, &ticket).unwrap();
+            assert_eq!(status.phase, if case == "stop" { Phase::Cancelled } else { Phase::Failed }, "{case}: {:?}", execution.diagnostic);
+            assert_eq!(harness.evidence(&ticket).failure,
+                if case == "stop" { None } else { failure("interrupted", Some("receive-pending"), Some("dispatch")) }, "{case}");
+            assert_eq!((server.requests().len(), harness.messages().len()), (0, harness.message_count), "{case}");
+        }
+        assert_send_effects(&harness, since);
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends() {
+    // The receive ends within the wait, outlives it, or outlives the process that sent the request. Stop and a lost
+    // connection to the provider end the turn meanwhile.
+    for (streaming, case) in [(false, "ends"), (false, "outlives"), (false, "restart"), (false, "stop"),
+        (true, "ends"), (true, "outlives"), (true, "restart"), (true, "stop"), (true, "error"), (true, "error-restart")] {
+        let name = format!("{case}, streaming={streaming}");
+        let release = Arc::new(Notify::new());
+        let part = |content: &str, done: bool| stream_line(&json!({"model":"synthetic-model","created_at":"2026-10-25T00:00:00Z",
+            "message":{"role":"assistant","content":content},"done":done}));
+        let server = serve(vec![match (streaming, case) {
+            (false, _) => gated(&release, reply(r#""{{addvar::counter::1}}Paid reply.""#, None)),
+            (true, "error" | "error-restart") => Reply::InterruptedStream(vec![(part("Paid reply.", false), None), (b"{".to_vec(), Some(release.clone()))]),
+            (true, _) => Reply::Stream(vec![(part("Paid reply.", false), None), (part("", true), Some(release.clone()))]),
+        }]).await;
+        let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":streaming},"conversation":{"scriptstate":{"$counter":"0"}}}));
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let mut limits = OwnerLimits::production();
+        // No periodic save takes the observed segment or keeps the text for a restart.
+        limits.stream_checkpoint_interval = std::time::Duration::from_secs(120);
+        if matches!(case, "outlives" | "restart") { limits.receive_wait = std::time::Duration::from_millis(50); }
+        let task = harness.execute_with(ready, limits);
+        server.seen().await;
+        if streaming {
+            let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
+            assert_eq!(&*live_text(&live).await, "Paid reply.", "{name}");
+        }
+        let receive = begin_receive(&mut harness.store);
+        // The response context is read first, then the reply is offered.
+        let waiting = after_segment(&harness, match case { "ends" | "stop" => 3, "error" | "error-restart" => 0, _ => 1 });
+        release.notify_one();
+        waiting.await;
+        assert_eq!(harness.messages().len(), harness.message_count, "{name}");
+        if case == "stop" { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
+        if case == "ends" { finish_receive(&harness.store, &receive); }
+        let execution = finish(task).await;
+        let expected = match case { "stop" => Phase::Cancelled, "error" | "error-restart" => Phase::Failed, "restart" => Phase::Interrupted, _ => Phase::Completed };
+        if case == "ends" {
+            assert_eq!(phase(&execution), expected, "{name}");
+        } else {
+            assert!(execution.result.is_err(), "{name}: {:?}", execution.result);
+            assert!(service::resolve_owner(&mut harness.store, &ticket).is_err(), "{name}");
+            assert_eq!((harness.store.generation_status(&ticket).unwrap().phase, harness.messages().len()),
+                (Phase::Running, harness.message_count), "{name}");
+            finish_receive(&harness.store, &receive);
+            if case.ends_with("restart") {
+                restart_owner(&harness.store, &ticket);
+                assert_eq!(harness.store.generation_recover(&ticket).unwrap().phase, expected, "{name}");
+            }
+        }
+        for _ in 0..2 { assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, expected, "{name}"); }
+        let messages = harness.messages();
+        assert_eq!(messages.len(), harness.message_count + 1, "{name}");
+        assert_eq!(messages.last().unwrap()["data"], "Paid reply.", "{name}");
+        // Only the saved text survives the process, and a stream carries no variable command here.
+        let counter = if streaming || case == "restart" { "0" } else { "1" };
+        assert_eq!(harness.conversation()["scriptstate"]["$counter"], counter, "{name}");
+        assert_eq!(server.requests().len(), 1, "{name}");
+    }
 }
 
 // `sendChat` builds `promptInfo` before it prepares the request, so the row keeps what the send started with whatever the
@@ -7379,13 +7529,13 @@ async fn editoutput_revalidates_new_unsafe_unmatched_rules_before_append() {
 }
 
 #[tokio::test]
-async fn editoutput_rejects_a_module_activated_by_the_captured_preset_during_http() {
+async fn editoutput_uses_the_modules_of_the_response() {
     for change in ["activate", "selected-config", "unselected-config"] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
         let selected = change != "activate";
         let mut harness = output_harness(&server.origin, &json!({
-            "root":{"modules":[{"id":"late-module","regex":[output_rule("seed", "module result")],
+            "root":{"modules":[{"id":"late-module","regex":[output_rule("result", "module")],
                 "lorebook":[{"id":"late-module","key":"","alwaysActive":true,"content":"@@keep_activate_after_match\nMODULE_ACTIVE","insertorder":100}]},
                 {"id":"unselected","name":"Unselected"}],"enabledModules":if selected {json!(["late-module"])}else{json!([])}},
             "preset":{"moduleIntergration":""},"character":{"loreSettings":{"tokenBudget":1000,"scanDepth":10,"recursiveScanning":false},
@@ -7402,29 +7552,29 @@ async fn editoutput_rejects_a_module_activated_by_the_captured_preset_during_htt
             harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
         } else {
             let mut modules = harness.store.read_root(None).unwrap().value["modules"].clone();
-            if change == "selected-config" { modules[0]["regex"][0]["out"] = json!("changed module result"); }
+            if change == "selected-config" { modules[0]["regex"][0]["out"] = json!("changed module"); }
             else { modules[1]["name"] = json!("Changed unrelated module"); }
             harness.commit(WorkingSetCommit { root_mutations: Some(vec![RootMutation::Set { key:"modules".into(), value:modules }]), ..Default::default() });
         }
         release.notify_one();
         let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Failed, "{change}");
-        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("modules-changed"), Some("output")));
-        assert_eq!(harness.messages().len(), harness.message_count);
-        assert!(execution.output.is_none());
+        assert_eq!(phase(&execution), Phase::Completed, "{change}: {:?}", execution.diagnostic);
+        assert_output_row(&harness, &ticket, &execution,
+            if change == "selected-config" { "character changed module" } else { "character module" });
         assert_eq!(harness.store.generation_effects_evidence(&ticket).unwrap().unwrap(), effects);
         assert_eq!(server.requests().len(), 1);
     }
 }
 #[tokio::test]
-async fn response_does_not_retarget_a_preset_switched_during_http_or_after_request() {
+async fn response_follows_a_preset_switched_during_http_or_after_request() {
     use super::{cbs::PluginCapture, host_port::{HostExchange, HostPort}};
     use std::time::Duration;
 
-    for after_request in [false, true] {
+    for (after_request, bound) in [(false, false), (true, false), (false, true)] {
         let release = Arc::new(Notify::new());
         let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
+        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]},
+            "conversation":if bound { json!({"promptPresetId":"preset-a"}) } else { json!({}) }}));
         let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
         let mut other = original.clone();
         other["id"] = json!("preset-b");
@@ -7455,10 +7605,11 @@ async fn response_does_not_retarget_a_preset_switched_during_http_or_after_reque
             assert!(matches!(port.exchange(consumer, true, Some(id), Some(answer), Duration::ZERO).await.unwrap(), HostExchange::Idle));
         } else { release.notify_one(); }
         let execution = finish(task).await;
-        assert_eq!(phase(&execution), Phase::Failed);
-        assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("preset-selection-changed"), Some("output")));
-        assert_eq!(harness.messages().len(), harness.message_count);
-        assert!(execution.output.is_none());
+        assert_eq!(phase(&execution), if after_request { Phase::Failed } else { Phase::Completed }, "{:?}", execution.diagnostic);
+        if after_request {
+            assert_eq!(harness.evidence(&ticket).failure, failure("plugin", Some("result"), Some("replacer-after")));
+        }
+        assert_output_row(&harness, &ticket, &execution, if after_request { "42" } else if bound { "original" } else { "other" });
         assert_eq!(server.requests().len(), 1);
     }
 }
@@ -7515,27 +7666,33 @@ async fn editoutput_retains_a_captured_override_independent_of_gui_selection() {
 }
 
 #[tokio::test]
-async fn editoutput_detects_numeric_gui_selection_changed_by_catalog_reorder() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
-    let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    let mut other = original.clone();
-    other["id"] = json!("preset-b");
-    other["regex"] = json!([output_rule("seed", "other")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![original.clone(), other.clone()]), ..Default::default() });
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![other, original]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("preset-selection-changed"), Some("output")));
-    assert_eq!(harness.messages().len(), harness.message_count);
-    assert!(execution.output.is_none());
-    assert_eq!(server.requests().len(), 1);
+async fn editoutput_follows_the_gui_selection_after_a_catalog_reorder_or_deletion() {
+    for change in ["reorder", "delete", "delete-override"] {
+        let release = Arc::new(Notify::new());
+        let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
+        let mut harness = output_harness(&server.origin, &json!({"preset":{"regex":[output_rule("seed", "original")]}}));
+        let original = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
+        let mut other = original.clone();
+        other["id"] = json!("preset-b");
+        other["regex"] = json!([output_rule("seed", "other")]);
+        let mut catalog = vec![original.clone(), other.clone()];
+        if change == "delete-override" {
+            catalog.reverse();
+            harness.intent.effective_preset_id = "preset-a".into();
+        }
+        harness.commit(WorkingSetCommit { replace_presets: Some(catalog), ..Default::default() });
+        let ready = harness.ready().await;
+        let ticket = ready.ticket().clone();
+        let task = harness.execute(ready);
+        server.seen().await;
+        let catalog = if change == "reorder" { vec![other, original] } else { vec![other] };
+        harness.commit(WorkingSetCommit { replace_presets: Some(catalog), ..Default::default() });
+        release.notify_one();
+        let execution = finish(task).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{change}: {:?}", execution.diagnostic);
+        assert_output_row(&harness, &ticket, &execution, "other");
+        assert_eq!(server.requests().len(), 1);
+    }
 }
 
 #[tokio::test]

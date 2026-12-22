@@ -12,7 +12,6 @@
     import { tokenizeAccurate } from "src/ts/tokenizer";
     import { DBState } from "src/ts/stores.svelte";
     import LoreBookList, { getLoreTokenHistory } from "./LoreBookList.svelte";
-    import type { CbsHistoryAccess } from "src/ts/cbsHistoryAccess";
     import { onDestroy } from "svelte";
 
     interface Props {
@@ -44,12 +43,13 @@
     }: Props = $props();
     
     let open = $derived(isOpen)
-    const tokenHistory = getLoreTokenHistory()?.(() => open ? value.content : null)
+    const tokenHistory = getLoreTokenHistory()
+    const HistoryEditor = $derived(tokenHistory?.(value.content))
     let disposed = false
     onDestroy(() => { disposed = true })
 
-    async function getTokens(data:string, history:CbsHistoryAccess | undefined){
-        const count = await tokenizeAccurate(data, undefined, undefined, history)
+    async function getTokens(data:string){
+        const count = await tokenizeAccurate(data)
         // A count that resolves after the prompt changed again is dropped.
         if(!disposed && data === value.content){
             tokens = count
@@ -257,10 +257,10 @@
             {/if}
             <span class="text-textcolor mt-4 mb-2">{language.prompt}</span>
             <TextAreaInput highlight autocomplete="off" bind:value={value.content} />
-            {#if tokenHistory?.pending}
-                <span class="mt-2 mb-2 text-sm min-h-[1lh]"></span>
+            {#if HistoryEditor}
+                <HistoryEditor />
             {:else}
-                {#await getTokens(value.content, tokenHistory?.access)}
+                {#await getTokens(value.content)}
                     <span class="text-textcolor2 mt-2 mb-2 text-sm">{tokens} {language.tokens}</span>
                 {:then e}
                     <span class="text-textcolor2 mt-2 mb-2 text-sm">{e} {language.tokens}</span>

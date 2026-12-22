@@ -4,7 +4,6 @@ import {  type character, type Chat, type Database, getCurrentCharacter, getData
 import type { MultiModal, OpenAIChat } from "./process/index.svelte";
 import { supportsInlayImage } from "./process/files/inlays";
 import { risuChatParser } from "./parser/parser.svelte";
-import type { CbsHistoryAccess } from "./cbsHistoryAccess";
 import { hasCbsSyntax, unescapeBiasText } from "./parser/cbsSyntax";
 import { tokenizeTransformers } from "./process/transformers";
 import { globalFetch } from "./globalApi.svelte";
@@ -752,17 +751,16 @@ export async function tokenize(data:string, db?:Database) {
     return (await encodeCounts([data], db))[0]
 }
 
-export async function tokenizeAccurate(data:string, consistantChar?:boolean, db?:Database, historyAccess?:CbsHistoryAccess) {
-    return (await tokenizeAccurateList([data], consistantChar, db, historyAccess))[0]
+export async function tokenizeAccurate(data:string, consistantChar?:boolean, db?:Database) {
+    return (await tokenizeAccurateList([data], consistantChar, db))[0]
 }
 
 // tokenizeAccurate for each text, as one batch where counts run natively.
-export async function tokenizeAccurateList(texts:string[], consistantChar?:boolean, db?:Database, historyAccess?:CbsHistoryAccess):Promise<number[]> {
+export async function tokenizeAccurateList(texts:string[], consistantChar?:boolean, db?:Database):Promise<number[]> {
     return await encodeCounts(texts.map((data) => risuChatParser(data.replace('{{slot}}',''), {
         tokenizeAccurate: true,
         consistantChar: consistantChar,
         db,
-        historyAccess,
     })), db)
 }
 
