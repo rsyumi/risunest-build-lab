@@ -13,8 +13,8 @@ pub(crate) mod tests;
 pub(crate) use actor::Reply;
 use actor::{Actor, Links, Msg, StartCall};
 use http::Http;
-use page::{PageBatch, PageQueue};
-pub(crate) use page::PageRequest;
+use page::PageBatch;
+pub(crate) use page::{PageQueue, PageRequest};
 pub(crate) use servers::{error_text, tool_names, Admission, McpServer};
 use servers::{Health, Timing, TIMING};
 use crate::native_services::http::NativeHttp;
@@ -177,6 +177,16 @@ impl McpOwner {
         if !Arc::ptr_eq(registry.google.as_ref()?, client) { return None; }
         Some(self.page.ask_identified(request))
     }
+
+    /// The app's owner, whose page also runs the Hugging Face models of native requests.
+    pub(crate) fn for_app() -> Self {
+        let owner = Self::default();
+        crate::native_generation::page_model::initialize(&owner);
+        owner
+    }
+
+    /// The requests this owner's page serves.
+    pub(crate) fn page(&self) -> Arc<PageQueue> { self.page.clone() }
 
     fn registry(&self) -> MutexGuard<'_, Registry> { lock(&self.registry) }
 

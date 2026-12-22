@@ -361,6 +361,31 @@ it('records encodeWithTokenizer over the tiktoken corpus and every tokenizer nam
     expect(settleOracle(set, results, { generator, tsSources: [tokenizerSource, 'src/ts/tokenizer/gemmaTokenizer.ts'] })).toMatch(/^(written|matched)$/)
 }, 120_000)
 
+type LongRunCase = OracleCase & {
+    tokenizer: string; before: string; run: { repeat: string; count: number } | { letters: string; count: number }; after: string
+}
+
+// A fixed pseudorandom sequence, which the Rust replay repeats.
+function drawnLetters(letters: string, count: number) {
+    let state = 1
+    let text = ''
+    for (let index = 0; index < count; index++) {
+        state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
+        text += letters[(state >>> 16) % letters.length]
+    }
+    return text
+}
+
+it('records the counts of texts with a long run', async () => {
+    const set = readOracleCases<LongRunCase>('tokenizer', 'long-runs')
+    const results = []
+    for (const { tokenizer, before, run, after } of set.cases) {
+        const text = 'repeat' in run ? run.repeat.repeat(run.count) : drawnLetters(run.letters, run.count)
+        results.push({ count: (await encodeWithTokenizer(before + text + after, tokenizer)).length })
+    }
+    expect(settleOracle(set, results, { generator, tsSources: [tokenizerSource, 'src/ts/tokenizer/gemmaTokenizer.ts'] })).toMatch(/^(written|matched)$/)
+}, 120_000)
+
 type GoogleAnswer = { status: number; body: string } | { status: number; bytes: number[] } | { throws: string }
 type GoogleStep = { call: 'encode' | 'chat'; model: number; text: Text; name?: string; additional?: number; decline?: string }
 type GoogleCase = OracleCase & { models: string[]; token: string | null; steps: GoogleStep[]; responses: GoogleAnswer[] }

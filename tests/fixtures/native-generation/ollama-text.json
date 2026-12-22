@@ -2039,7 +2039,6 @@
     },
     {
       "id": "trigger-triggercode-any-mode",
-      "decline": "triggers",
       "observeTriggers": true,
       "conversation": {
         "scriptstate": {
@@ -2285,7 +2284,6 @@
     },
     {
       "id": "trigger-decline-command",
-      "decline": "triggers",
       "observeTriggers": true,
       "character": {
         "triggerscript": [
@@ -2368,7 +2366,6 @@
     },
     {
       "id": "trigger-decline-similarity",
-      "decline": "memory-local-embedding",
       "observeTriggers": true,
       "character": {
         "lowLevelAccess": true,
@@ -2416,7 +2413,6 @@
     },
     {
       "id": "trigger-decline-request-type",
-      "decline": "triggers",
       "observeTriggers": true,
       "character": {
         "triggerscript": [
@@ -3114,6 +3110,305 @@
       },
       "responseContent": "{{getvar::hp}}|{{getvar::seen}}",
       "expectedOutput": "6|6"
+    },
+    {"id":"cbs-lorebook","decline":"cbs","now":1767312245678,"timeZone":"UTC","root":{"modules":[{"id":"lore-module","name":"Lore module","lorebook":[{"key":"unmatched-module-lore","secondkey":"","insertorder":100,"comment":"module-lore","content":"Module {{char}} text.","mode":"normal","alwaysActive":false,"selective":false,"id":"module-lore","extentions":{"risu_case_sensitive":false}}]}],"enabledModules":["lore-module"]},"preset":{"mainPrompt":"Lore {{lorebook}} end."},"character":{"globalLore":[{"key":"unmatched-global-lore","secondkey":"","insertorder":100,"comment":"global-lore","content":"Global \"quoted\" text.","mode":"normal","alwaysActive":false,"selective":false,"id":"global-lore"}]},"conversation":{"localLore":[{"key":"unmatched-local-lore","secondkey":"","insertorder":100,"comment":"local-lore","content":"Local\ntext.","mode":"normal","alwaysActive":false,"selective":false,"id":"local-lore"}]}},
+    {"id":"cbs-message-times","decline":"cbs","now":1767312245678,"timeZone":"America/New_York","preset":{"mainPrompt":"Prompt {{messagetime}}|{{messagedate}}|{{messageidleduration}}|{{idleduration}}|{{messageunixtimearray}}."},"character":{"customscript":[{"type":"editprocess","in":"ROW","out":"{{messagetime}}/{{messagedate}}/{{messageidleduration}}"}]},"messages":[{"role":"user","data":"First ROW.","chatId":"time-a","time":1751372645000},{"role":"char","data":"Answer ROW.","chatId":"time-b"},{"role":"user","data":"Second ROW.","chatId":"time-c","time":1767308522999}]},
+    {"id":"cbs-character-lists","decline":"cbs","now":1767312245678,"timeZone":"UTC","preset":{"subModel":"synthetic-sub","mainPrompt":"Lists {{axmodel}}|{{previouschatlog::1}}|{{previouschatlog::9}}|{{previouschatlog::x}}|{{emotionlist}}|{{assetlist}}|[{{declare::seen}}]."},"character":{"emotionImages":[["happy","assets/happy.png"],["sad, quiet","assets/sad.png"]],"additionalAssets":[["map","assets/map.png","png"]]}},
+    {"id":"cbs-metadata","decline":"cbs","now":1767312245678,"timeZone":"UTC","preset":{"mainPrompt":"Meta {{metadata::unknown}}|{{metadata}}|{{metadata::ModelName}}|{{metadata::modelshortname}}|{{metadata::modelformat}}|{{metadata::browserlang}}|{{metadata::lang}}|{{metadata::maxcontext}}."}},
+    {"id":"cbs-triggers","observeTriggers":true,"responseContent":"{{getvar::first}}|{{getvar::second}}|{{getvar::third}}","expectedOutput":"Calm Synthetic character|First row.|[] fr-FR","now":1767312245678,"timeZone":"UTC","conversation":{"scriptstate":{"$name":"second","$mood":"calm"}},"messages":[{"role":"user","data":"First row.","chatId":"trigger-a"},{"role":"char","data":"First answer.","chatId":"trigger-b"},{"role":"user","data":"Read ROW.","chatId":"trigger-c"}],"character":{"customscript":[{"type":"editprocess","in":"ROW","out":"{{getvar::first}}|{{getvar::second}}|{{getvar::third}}"}],"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"v2SetVar","operator":"=","var":"first","valueType":"value","value":"{{#if {{equal::{{getvar::mood}}::calm}}}}Calm {{char}}{{/if}}","indent":0},{"type":"v2SetVar","operator":"=","var":"{{getvar::name}}","valueType":"value","value":"{{previouschatlog::0}}","indent":0},{"type":"v2SetVar","operator":"=","var":"third","valueType":"value","value":"{{lorebook}} {{metadata::browserlang}}","indent":0}]}]}},
+    {
+      "id": "trigger-module-manual-display",
+      "observeTriggers": true,
+      "conversation": {
+        "scriptstate": {
+          "preserve": "value",
+          "$order": "begin"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card start",
+                "operator": "="
+              },
+              {
+                "type": "runtrigger",
+                "value": "shared"
+              },
+              {
+                "type": "v2RunTrigger",
+                "target": "module-display",
+                "indent": 0
+              },
+              {
+                "type": "v2SystemPrompt",
+                "location": "promptend",
+                "value": "order",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "shared",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card manual",
+                "operator": "="
+              }
+            ]
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "id": "trigger-module",
+            "name": "Trigger module",
+            "description": "",
+            "trigger": [
+              {
+                "comment": "shared",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module manual",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "module-display",
+                "type": "display",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module display",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "",
+                "type": "display",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>unselected display",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "uncalled",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>uncalled manual",
+                    "operator": "="
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "enabledModules": [
+          "trigger-module"
+        ]
+      },
+      "responseContent": "{{getvar::order}}",
+      "expectedOutput": "begin>card start>card manual>module manual>module display"
+    },
+    {
+      "id": "trigger-any-mode-effects",
+      "observeTriggers": true,
+      "conversation": {
+        "scriptstate": {
+          "preserve": "value",
+          "$order": "begin"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggercode",
+                "code": "synthetic"
+              },
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card code",
+                "operator": "="
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "display",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onStart(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">card lead\") end\n"
+              },
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card after",
+                "operator": "="
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card before",
+                "operator": "="
+              },
+              {
+                "type": "triggerlua",
+                "code": "function onStart(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">card beside\") end\n"
+              },
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card end",
+                "operator": "="
+              }
+            ]
+          },
+          {
+            "comment": "",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>unselected",
+                "operator": "="
+              },
+              {
+                "type": "triggercode",
+                "code": "synthetic"
+              },
+              {
+                "type": "triggerlua",
+                "code": "function onStart(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">unselected script\") end\n"
+              }
+            ]
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "id": "trigger-module",
+            "name": "Trigger module",
+            "description": "",
+            "trigger": [
+              {
+                "comment": "",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "triggercode",
+                    "code": "synthetic"
+                  },
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module code",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "",
+                "type": "request",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "triggerlua",
+                    "code": "function onStart(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module lead\") end\n"
+                  },
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module after",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "",
+                "type": "start",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module before",
+                    "operator": "="
+                  },
+                  {
+                    "type": "triggercode",
+                    "code": "synthetic"
+                  },
+                  {
+                    "type": "triggerlua",
+                    "code": "function onStart(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module beside\") end\n"
+                  },
+                  {
+                    "type": "v2SystemPrompt",
+                    "location": "promptend",
+                    "value": "order",
+                    "valueType": "var",
+                    "indent": 0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "enabledModules": [
+          "trigger-module"
+        ]
+      },
+      "responseContent": "{{getvar::order}}",
+      "expectedOutput": "begin>card code>card lead>card after>card before>card beside>card end>module code>module lead>module after>module before>module beside"
     }
   ],
   "effectMessages": [

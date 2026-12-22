@@ -141,6 +141,7 @@ pub(crate) fn message(entry: &Jv, b: &Budget) -> PromptMessage {
                 height: item.get("height").map(Jv::num),
                 extra: Vec::new(),
             }).collect()),
+            "tool_calls" | "tool_call_id" => result.extra.push((t(key, b), to_value(value, b))),
             other => panic!("message field {other} is not mapped"),
         }
     }

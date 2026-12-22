@@ -2,7 +2,7 @@ use super::{
     aux_request::{self, AuxContext, AuxPlan, Overrides},
     emotion::{self, Failure},
     host_port::HostPort,
-    inputs::{unsupported, PreparationError, PreparationSnapshot},
+    inputs::{budget_error, PreparationError, PreparationSnapshot},
     memory_http::{Executor, Operation},
     memory_retrieval::terminal_failure,
     owner::OwnerLimits,
@@ -33,28 +33,26 @@ pub(super) struct Plan {
 }
 
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<Plan, PreparationError> {
-    let refused = |_| unsupported("requestBudget");
-    let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).map_err(refused)?;
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Arc::default()).map_err(budget_error)?;
     let overrides = Overrides { max_tokens: Some(30.0), has_current_char: true, ..Default::default() };
-    let aux = emotion::request_plan("emotion", overrides, snapshot, db, user_agent, &budget)?;
+    let aux = emotion::request_plan("emotion", overrides, snapshot, db, user_agent)?;
     let counter = profile::snapshot_counter(snapshot, &budget)?;
     let cloud = profile::google_count(snapshot, db, &budget)?;
     let prompt = prepare::stored_scalar(&db["emotionPrompt2"], &budget).and_then(|value| value.stored_text(&budget))
-        .map_err(refused)?.filter(|text| text.len_units() != 0).as_ref().map_or_else(|| DEFAULT_PROMPT.to_owned(), saved_text);
+        .map_err(budget_error)?.filter(|text| text.len_units() != 0).as_ref().map_or_else(|| DEFAULT_PROMPT.to_owned(), saved_text);
     let names = prepare::names(snapshot, db, &budget)?;
-    let user_name = Text::from_str(&names.user_name, &budget).map_err(refused)?;
-    let character_name = Text::from_str(&names.character_name, &budget).map_err(refused)?;
+    let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_error)?;
+    let character_name = Text::from_str(&names.character_name, &budget).map_err(budget_error)?;
     Ok(Plan { aux, counter, cloud, prompt, user_name, character_name })
 }
 
 impl Plan {
     pub(super) fn set_character_name(&mut self, name: &Text, budget: &Budget) -> Result<(), PreparationError> {
-        self.character_name = name.copy(budget).map_err(|_| unsupported("requestBudget"))?;
+        self.character_name = name.copy(budget).map_err(budget_error)?;
         self.aux.set_template_names(&saved_text(name), &saved_text(&self.user_name));
         Ok(())
     }
 
-    #[cfg(test)]
     pub(super) fn aux_mut(&mut self) -> &mut AuxPlan { &mut self.aux }
 
     pub(super) fn page_calls(&self) -> bool { self.aux.needs_plugin_port() }
@@ -128,7 +126,7 @@ async fn token_bias(counter: &GenerationCounter, cloud: Option<&GoogleCloud>, na
                 continue;
             }
         }
-        let ids = counter.model_ids(&text, budget).map_err(|error| match error {
+        let ids = counter.model_ids_async(&text, budget).await.map_err(|error| match error {
             GenerationCountError::Stage(error) => error,
             GenerationCountError::Tokenizer(code) => StageError::Invalid(code.into()),
         })?;

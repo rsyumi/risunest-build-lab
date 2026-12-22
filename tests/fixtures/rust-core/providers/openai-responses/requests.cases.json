@@ -729,6 +729,69 @@
       }
     },
     {
+      "id": "message-tool-calls",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi",
+          "tool_call_id": "call_0"
+        },
+        {
+          "role": "assistant",
+          "content": "Let me look.",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"id\":7}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Go on."
+        }
+      ]
+    },
+    {
+      "id": "message-tool-calls-without-text",
+      "model": "gpt4o-response-api",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"id\":7}"
+              }
+            },
+            {
+              "id": "call_2",
+              "function": {
+                "name": "clock"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Go on."
+        }
+      ]
+    },
+    {
       "id": "tools",
       "model": "gpt4o-response-api",
       "tools": [
@@ -2054,7 +2117,7 @@
       "stream": true
     },
     {
-      "id": "additional-input-declines",
+      "id": "additional-input",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://proxy.example.test/v1/responses",
@@ -2074,11 +2137,10 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "additional-parameter-input"
+      ]
     },
     {
-      "id": "additional-input-nested-declines",
+      "id": "additional-input-item",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://proxy.example.test/v1/responses",
@@ -2098,8 +2160,34 @@
           "role": "user",
           "content": "Hello"
         }
-      ],
-      "declines": "additional-parameter-input"
+      ]
+    },
+    {
+      "id": "additional-input-member",
+      "model": "reverse_proxy",
+      "db": {
+        "forceReplaceUrl": "https://proxy.example.test/v1/responses",
+        "additionalParams": [
+          [
+            "input.0.role",
+            "developer"
+          ],
+          [
+            "input.1.id",
+            "item_1"
+          ]
+        ]
+      },
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hello"
+        }
+      ]
     },
     {
       "id": "additional-ignored-for-openai-model",

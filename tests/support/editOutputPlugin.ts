@@ -20,6 +20,9 @@ export async function installEditOutputReader(
     }
     installPluginPermissionStore(permissions)
     await v3.executePluginV3(plugin)
+    // The empty script has nothing left to register.
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')
+    window.dispatchEvent(new MessageEvent('message', { source: frame?.contentWindow, data: { type: 'SCRIPT_SETTLED' } }))
     const api = Reflect.get(v3.getV3PluginInstance(plugin.name)!.host, 'apiFactory') as import('../../src/ts/plugins/apiV3/v3.svelte').RisuaiAPIV3
     const handler = async (text: string) => {
         const page = await api.queryConversationMessages({ ...target, startIndex: 0, limit: 10 })

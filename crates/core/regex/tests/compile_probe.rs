@@ -63,8 +63,7 @@ fn counted_repeat_compile_cost() {
 
 fn alternation(count: usize) -> String { (0..count).map(|index| format!("w{index}")).collect::<Vec<_>>().join("|") }
 
-/// How compile time and the compiled size estimate grow with the pattern source. Alternations stop at 8000, past
-/// which the fork's recursion over the alternation chain can overflow a 2 MiB stack (see `alternation_stack_probe`).
+/// How compile time and the compiled size estimate grow with the pattern source.
 #[test]
 #[ignore]
 fn compile_scaling() {
@@ -72,8 +71,7 @@ fn compile_scaling() {
     for count in [1000usize, 2000, 4000, 8000, 16000, 32000, 64000] {
         let loops = "a?".repeat(count);
         let classes = (0..count).map(|index| { let low = (b'a' + (index % 25) as u8) as char; format!("[{low}-z]") }).collect::<String>();
-        let shapes = [("alternation", (count <= 8000).then(|| alternation(count))), ("loops", Some(loops)), ("classes", Some(classes))];
-        for (shape, source) in shapes.into_iter().filter_map(|(shape, source)| Some((shape, source?))) {
+        for (shape, source) in [("alternation", alternation(count)), ("loops", loops), ("classes", classes)] {
             let units: Vec<u16> = source.encode_utf16().collect();
             let before = CURRENT.load(Ordering::Relaxed);
             let start = Instant::now();
