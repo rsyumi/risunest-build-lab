@@ -228,7 +228,7 @@ add('cond-value-cbs', { triggers: guarded([cond('value', { var: '{{getvar::name}
 add('cond-var-missing-null', { triggers: guarded([varCond('missing', 'null', '')]) })
 
 // A trigger the native runner declines in display mode too.
-add('split-regex', { triggers: [D([src('v2SplitString', 'a1b', { delimiter: '\\d', delimiterType: 'regex', outputVar: 'p' })])] })
+add('decline-split-regex', { triggers: [D([src('v2SplitString', 'a1b', { delimiter: '\\d', delimiterType: 'regex', outputVar: 'p' })])], native: 'unsupported-trigger-split-regex' })
 
 // The live streaming row: a detached chat with the stored messages and the reply, or with the reply alone.
 const rowOnly = (effect, extra) => T('code', 'start', [{ type: 'triggercode', code: 'x' }, ...effect], extra)

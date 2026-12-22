@@ -2,7 +2,7 @@ import { PluginStorageObservation, type PluginStorageWriteCheck } from './plugin
 import type { PluginStorageValueCursor } from "../storage/persistentDataStore"
 import { reconcilePluginListUpdate } from './pluginListUpdate'
 import { getGenerationOutputPhase, type GenerationOutputWrite } from '../process/generationOutputPhase'
-import { alignRerollStart, rerollAfterPluginRanges, rerollProtectedIndexes } from '../responseVariants'
+import { rerollAfterPluginRanges, rerollProtectedIndexes } from '../responseVariants'
 import { planGenerationSetterRanges } from './generationSetterMessages'
 import { bindPluginAdmissionMessages, getPluginMessageBaseline, pluginMessageDigest, type PluginReadPositionProof } from './pluginReadBaselines'
 import { cloneConversationMetadata } from '../storage/activeConversationSession'
@@ -780,8 +780,7 @@ export function createPluginDatabaseAccess(
                         }
                     }
                     const protectedRows = new Set<number>([phase.messageIndex])
-                    const recovery = shell.rerollRecovery
-                    const reroll = whole && recovery ? alignRerollStart(chat.message, recovery) : recovery
+                    const reroll = shell.rerollRecovery
                     if (whole && reroll?.phase === 'generating') {
                         for (const index of rerollProtectedIndexes(chat.message, reroll, phase.messageIndex)) protectedRows.add(index)
                     }

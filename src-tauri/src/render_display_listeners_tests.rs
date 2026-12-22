@@ -332,6 +332,11 @@ fn a_rule_this_engine_declines_leaves_the_others_running() {
         let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
         let shown = Page::open(&case).show(1, &case["text"]).value;
         assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
+        assert_eq!(shown.get("regexTimedOut"), None);
+
+        let case = json!({"index":1, "text":format!("Hi. {}", "a".repeat(40)), "character":{"customscript":[rule("(a+)+b", "X"), rule("Hi", "Hey")]}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["regexTimedOut"]), (&json!(format!("Hey. {}", "a".repeat(40))), &json!(true)));
     });
 }
 
@@ -609,13 +614,13 @@ fn a_lease_the_page_holds_outlives_the_revision_and_the_display() {
     on_stack(|| {
         let rules = json!([{"comment":"", "in":"$", "out":"|{{user}}|{{lastmessage}}", "type":"editdisplay", "ableFlag":false}]);
         let page = Page::open(&json!({"index":1, "text":"Hi.", "character":{"customscript":rules}}));
-        let capture_from = |access: &StoreAccess, revision: i64, lease: Option<&str>| {
+        let capture = |revision: i64, lease: Option<&str>| {
             let mut request = page.request(1, &json!("Hi."));
             let mut history = json!({"edits":page.edits()});
             if let Some(lease) = lease { history["lease"] = json!(lease); }
             request.context = Some(serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
                 "revision":revision, "totalMessages":page.messages.len(), "index":1, "chatId":page.messages[1]["chatId"], "nativeHistory":history})).unwrap());
-            let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, access, budget)));
+            let start = wire(&page.sessions.start_with(request, |context, budget| page.sessions.load(context, &page.access, budget)));
             let Some(session) = start["session"].as_u64() else { return start };
             let mut run = page.run_scripts();
             run["live"] = json!(false);
@@ -624,9 +629,6 @@ fn a_lease_the_page_holds_outlives_the_revision_and_the_display() {
             page.sessions.cancel(session as u32);
             done["step"]["value"]["text"].clone()
         };
-        let capture = |revision, lease| capture_from(&page.access, revision, lease);
-        let busy: StoreAccess = Arc::new(|_| Err(StoreError::CommitBusy.into()));
-        assert_eq!(capture_from(&busy, page.revision, None), json!({"declined":"display-stale"}), "a commit that held the store asks again");
         let lease = page.store.lock().unwrap().acquire_revision(page.revision).unwrap().lease;
         let shown = capture(page.revision, Some(&lease));
         page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
@@ -664,7 +666,7 @@ fn a_result_past_the_memory_of_the_display_keeps_the_text_and_the_writes() {
         let shown = page.show(1, &json!("Hi."));
         assert_eq!(shown.value["text"], "Hi.");
         assert_eq!(shown.variables, [json!({"name":"mood", "value":"written"})]);
-        assert_eq!(shown.value["skipped"], json!(["regex"]));
+        assert_eq!((&shown.value["skipped"], &shown.value["regexTimedOut"]), (&json!(["regex"]), &json!(true)));
     });
 }
 

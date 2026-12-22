@@ -1,6 +1,5 @@
 //! Emotion and image views with a plugin present.
-//! A plugin also takes part in the IGP request and in a start trigger's model call of Continue, and a request trigger in
-//! all of them and in the model calls of triggers and Lua scripts.
+//! A plugin also takes part in the IGP request and in a start trigger's model call of Continue.
 use super::{buffered_oracle, buffered_oracle_database, setup_database, Harness as Records};
 use super::loopback::{serve, Reply, Server};
 use crate::native_generation::{
@@ -17,7 +16,7 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const REPLY: &str = "The tide is low.";
 
-pub(super) fn oracle() -> (Value, Value) {
+fn oracle() -> (Value, Value) {
     buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.cases.json"),
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.expected.json"),
@@ -25,7 +24,7 @@ pub(super) fn oracle() -> (Value, Value) {
 }
 
 // The recorded database with the custom model of the nested request on the owned server.
-pub(super) fn database(records: &[Value], result: &Value, server: &Server) -> Value {
+fn database(records: &[Value], result: &Value, server: &Server) -> Value {
     let mut database = buffered_oracle_database(&records[0]["result"], result, &server.origin);
     database["customModels"][0]["url"] = json!(format!("{}/v1/chat/completions", server.origin));
     database
@@ -38,10 +37,9 @@ fn choices(content: &Value) -> Reply {
 
 // What the page reports of the recorded plugin. It names the plugin models a trigger, a view and IGP can select.
 fn plugins(case: &Value) -> Value {
-    let loaded = u32::from(case["plugin"].is_string());
-    let mut plugins = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":loaded,"replacerAfterRequest":loaded,
+    let mut plugins = json!({"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":1,"replacerAfterRequest":1,
         "chatOutput":0,"bodyIntercepters":u32::from(case["plugin"] == "hooks")});
-    let provider = match case["plugin"].as_str().unwrap_or_default() {
+    let provider = match case["plugin"].as_str().unwrap() {
         "provider" | "stream" => json!({"name":"synthetic","registered":true,"model":{"id":"pluginmodel:::synthetic","flags":[6]}}),
         _ if case["preset"]["currentPluginProvider"] == "missing" => json!({"name":"missing","registered":false}),
         _ => return plugins,
@@ -50,19 +48,19 @@ fn plugins(case: &Value) -> Value {
     plugins
 }
 
-pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
+async fn bounded<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future).await.expect("the send did not progress")
 }
 
-pub(super) fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
+fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
     Some(serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":value.to_string()})).unwrap())
 }
 
 // A send driven through the commands of the page.
-pub(super) struct Page { app: crate::test_app::MockApp, pub(super) records: Records, pub(super) ticket: Ticket, consumer: String }
+struct Page { app: crate::test_app::MockApp, records: Records, ticket: Ticket, consumer: String }
 
 impl Page {
-    pub(super) async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
+    async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
         let records = setup_database(database);
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(records.store.open_native_job_store().unwrap()));
@@ -80,7 +78,7 @@ impl Page {
         Self { app, records, ticket, consumer: uuid::Uuid::new_v4().to_string() }
     }
 
-    pub(super) fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
+    fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
 
     async fn exchange(&self, view: bool, holding: Option<DecimalU64>, answer: Option<HostAnswerPart>) -> HostExchange {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
@@ -91,7 +89,7 @@ impl Page {
     }
 
     // The next call of a plugin, past the checkpoint at which the page shows the stored reply.
-    pub(super) async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
+    async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
         let mut next = self.exchange(view, None, None).await;
         loop {
             match next {
@@ -108,14 +106,14 @@ impl Page {
         }
     }
 
-    pub(super) async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
+    async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
         let ack = if view { commands::emotion_host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }
             else { commands::host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }.unwrap();
         assert!(matches!(ack, HostExchange::Idle | HostExchange::Closed), "{ack:?}");
     }
 
-    pub(super) async fn settled(&self) -> RouteStatus {
+    async fn settled(&self) -> RouteStatus {
         bounded(async {
             loop {
                 let status = commands::status(self.handle(), self.ticket.clone(), Some(1_000)).await.unwrap();
@@ -124,7 +122,7 @@ impl Page {
         }).await
     }
 
-    pub(super) fn view(&self) -> tokio::task::JoinHandle<Value> {
+    fn view(&self) -> tokio::task::JoinHandle<Value> {
         let (handle, ticket) = (self.handle(), self.ticket.clone());
         tokio::spawn(async move { json!(commands::emotion(handle, ticket, Some(Vec::new())).await.unwrap()) })
     }
@@ -181,7 +179,7 @@ async fn replay(page: &Page, view: bool, tape: &mut Iter<'_, Value>, nested: &st
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugins_and_request_triggers_take_part_in_nested_requests_like_the_typescript_send() {
+async fn plugins_take_part_in_the_requests_after_a_reply_like_the_typescript_send() {
     let (source, expected) = oracle();
     let records = expected["cases"].as_array().unwrap();
     let main = json!(REPLY);
@@ -200,7 +198,7 @@ async fn plugins_and_request_triggers_take_part_in_nested_requests_like_the_type
         let mut before = page.records.messages();
         if continuing { before.pop(); }
         let nested = if continuing { "preparing" } else { "followUp" };
-        let mut tape = result["pluginTape"].as_array().map(Vec::as_slice).unwrap_or_default().iter();
+        let mut tape = result["pluginTape"].as_array().unwrap().iter();
         let unknown = result["alerts"].get(0).cloned().unwrap_or(json!("Unknown plugin"));
         let sending = tokio::spawn(commands::execute(page.handle(), page.ticket.clone()));
         replay(&page, false, &mut tape, nested, &unknown).await;
@@ -209,18 +207,11 @@ async fn plugins_and_request_triggers_take_part_in_nested_requests_like_the_type
         // A failure of IGP keeps the stored reply and completes, where the TypeScript send throws after storing it.
         assert_eq!((&status.phase, status.output), (&Phase::Completed, RouteOutput::Committed), "{id}: {:?}", status.failure);
         let rows = page.records.messages();
-        match result["messages"].as_array() {
-            Some(expected) => {
-                assert_eq!(rows.iter().map(|row| &row["data"]).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>(), "{id}");
-                let character = page.records.store.read_character("character", None).unwrap().unwrap().value;
-                assert_eq!(character["desc"], result["description"], "{id}");
-            }
-            None => assert_eq!(&rows[..before.len()], before, "{id}"),
-        }
+        assert_eq!(&rows[..before.len()], before, "{id}");
         assert_eq!((rows.len(), &rows.last().unwrap()["data"]), (before.len() + 1, &result["stored"]), "{id}");
         if let Some(variables) = result.get("variables") { assert_eq!(&page.records.conversation()["scriptstate"], variables, "{id}"); }
 
-        if matches!(case["view"].as_str().unwrap(), "continue" | "igp" | "trigger") {
+        if continuing || case["view"] == "igp" {
             assert!(!status.emotion_pending, "{id}");
         } else {
             assert!(status.emotion_pending && !status.emotion_local_embedding, "{id}: missing view");

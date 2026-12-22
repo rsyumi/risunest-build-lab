@@ -1,16 +1,16 @@
 //! The summary requests of SupaMemory (`summarize`, `src/ts/process/memory/supaMemory.ts:185-283`), HypaV2 (`summary`,
-//! `hypav2.ts:38-143`) and HypaV3 (`summarize`, `hypav3.ts:1730-1826`), and the mapping of the host's replies to what
-//! each function returns or throws. DistilBART sends the batch directly to [`HostRequest::LocalSummary`], and a local
-//! model of HypaV3 receives the messages the auxiliary model would as [`HostRequest::LocalChat`].
+//! `hypav2.ts:38-143`) and HypaV3 (`summarize`, `hypav3.ts:1730-1790`), and the mapping of the host's replies to what
+//! each function returns or throws. DistilBART sends the batch directly to [`HostRequest::LocalSummary`].
+//! HypaV3's local models are declined when the service is built, before any request.
 //!
 //! The OpenAI completions request is [`HostRequest::Http`] as `globalFetch` sends it through the Tauri HTTP plugin
 //! (`src/ts/globalApi.svelte.ts:786-800`): an [`HostReply::Http`] reply is read as `response.json()` reads it, and
 //! [`HostReply::Failed`] carries `${error}` of what the fetch threw. A key whose `Authorization` value the plugin
-//! cannot send fails each summary as the fetch does, without a request. The auxiliary model is [`HostRequest::Llm`]; its
+//! cannot send is declined when the service is built. The auxiliary model is [`HostRequest::Llm`]; its
 //! [`HostReply::Failed`] carries the message of the error `requestChatData` threw. Only HypaV3 passes an abort signal,
 //! so only its summary is ever answered [`HostReply::Cancelled`] for a user abort.
 use crate::hypa_v2::{SummaryOutput, SummaryService};
-use crate::hypa_v3::{local_model_summary, sub_model_summary};
+use crate::hypa_v3::sub_model_summary;
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
 use risunest_ir::provider::{FailureCategory, FailureStage, HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
@@ -29,6 +29,7 @@ const UNMODELLED_JSON_ERROR: &str = "SyntaxError: the response is not valid JSON
 fn text(value: &str, budget: &Budget) -> Result<Text, StageError> { Ok(Text::from_str(value, budget)?) }
 fn units(value: &str) -> Vec<u16> { value.encode_utf16().collect() }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
+fn decline(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 fn concat(parts: &[&Text], budget: &Budget) -> Result<Text, StageError> {
     let mut result = text("", budget)?;
     for part in parts { result.append(part)?; }
@@ -43,15 +44,12 @@ enum Route {
     DistilBart,
     /// `requestChatData(..., 'memory')`.
     SubModel,
-    /// `chatCompletion(..., model)` of the page's WebLLM engine.
-    Local { model: Text },
-    /// `POST https://api.openai.com/v1/completions` with the `Authorization` value the plugin sends, or what the fetch
-    /// throws for it.
-    Completions { model: &'static str, authorization: Result<String, &'static str> },
+    /// `POST https://api.openai.com/v1/completions` with the `Authorization` value the plugin sends.
+    Completions { model: &'static str, authorization: String },
 }
 
 #[derive(Clone, Copy)]
-enum Pending { LocalSummary, LocalChat, Llm, Http }
+enum Pending { LocalSummary, Llm, Http }
 
 /// One mode's summary function over the settings captured when the policy starts. `P` is the `risuChatParser` pass
 /// `parseChatML` runs over each part of a ChatML prompt (`src/ts/parser/chatML.ts:55`), with no options.
@@ -65,7 +63,7 @@ pub struct Summary<P> {
 }
 
 /// `db.supaModelType` as both summary functions branch on it: `distilbart` runs the local summarizer, `subModel` the
-/// auxiliary model, and any other value an OpenAI completions model.
+/// auxiliary model, and any other value an OpenAI completions model, whose key must make a sendable header.
 fn route(model_type: &Text, key: Option<&Text>, budget: &Budget) -> Result<Route, StageError> {
     if model_type.equals_ascii(b"distilbart") { return Ok(Route::DistilBart); }
     if model_type.equals_ascii(b"subModel") { return Ok(Route::SubModel); }
@@ -78,8 +76,8 @@ fn route(model_type: &Text, key: Option<&Text>, budget: &Budget) -> Result<Route
 /// `'Bearer ' + db.supaMemoryKey` as the Tauri HTTP plugin sends it: `new Headers` converts the value to a ByteString
 /// (throwing above 0xFF, lone surrogates included), strips leading and trailing HTTP whitespace and throws for NUL,
 /// LF or CR, and the plugin's `HeaderValue::from_str` (`crates/tauri-plugin-http/src/commands.rs`) then rejects the
-/// other controls except tab.
-fn authorization(key: Option<&Text>, budget: &Budget) -> Result<Result<String, &'static str>, StageError> {
+/// other controls except tab. A value TS cannot send is declined, so TS keeps the request with its own error text.
+fn authorization(key: Option<&Text>, budget: &Budget) -> Result<String, StageError> {
     let mut value = units("Bearer ");
     match key { Some(key) => value.extend(key.units()), None => value.extend(units("undefined")) }
     budget.work(value.len())?;
@@ -87,13 +85,10 @@ fn authorization(key: Option<&Text>, budget: &Budget) -> Result<Result<String, &
     let start = value.iter().position(|unit| !space(unit)).unwrap_or(value.len());
     let end = value.iter().rposition(|unit| !space(unit)).map_or(start, |last| last + 1);
     let sent = &value[start..end];
-    if value.iter().any(|&unit| unit > 0xff) {
-        return Ok(Err("TypeError: Failed to construct 'Headers': String contains non ISO-8859-1 code point."));
+    if value.iter().any(|&unit| unit > 0xff) || sent.iter().any(|&unit| (unit < 0x20 && unit != 0x09) || unit == 0x7f) {
+        return Err(decline("supa-key-header"));
     }
-    if sent.iter().any(|&unit| (unit < 0x20 && unit != 0x09) || unit == 0x7f) {
-        return Ok(Err("TypeError: Failed to construct 'Headers': Invalid value"));
-    }
-    Ok(Ok(sent.iter().map(|&unit| char::from(unit as u8)).collect()))
+    Ok(sent.iter().map(|&unit| char::from(unit as u8)).collect())
 }
 
 fn supa_prompt(route: &Route, prompt: &Text, default: &str, budget: &Budget) -> Result<Text, StageError> {
@@ -119,16 +114,16 @@ impl<P: TextProcessor> Summary<P> {
     }
 
     /// HypaV3's `summarize(messages, false, signal)` with the preset's `summarizationModel` and `summarizationPrompt`;
-    /// a prompt that trims to nothing selects the default. Any model but `subModel` runs in the page.
+    /// a prompt that trims to nothing selects the default. Local models are declined.
     pub fn hypa_v3(model: &Text, prompt: &Text, processor: P, budget: &Budget) -> Result<Self, StageError> {
-        let route = if model.equals_ascii(b"subModel") { Route::SubModel } else { Route::Local { model: model.copy(budget)? } };
+        if !model.equals_ascii(b"subModel") { return Err(decline("hypa-v3-summarization-model")); }
         let prompt = if prompt.trim(budget)?.len_units() == 0 { text(HYPA_V3_PROMPT, budget)? } else { prompt.copy(budget)? };
-        Ok(Self { mode: Mode::HypaV3, route, prompt, processor, pending: None })
+        Ok(Self { mode: Mode::HypaV3, route: Route::SubModel, prompt, processor, pending: None })
     }
 
     /// Whether a batch can enter CBS through a summary ChatML prompt.
     pub fn may_process_chat_ml(&self, budget: &Budget) -> Result<bool, StageError> {
-        if !matches!(self.route, Route::SubModel | Route::Local { .. }) { return Ok(false); }
+        if !matches!(self.route, Route::SubModel) { return Ok(false); }
         let prompt = self.prompt.trim_start(budget)?;
         let start = text("<|im_start|>", budget)?;
         let stable = prompt.index_of(&text("{{slot}}", budget)?, budget)?
@@ -251,13 +246,6 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
         if self.pending.is_some() { return Err(invalid("summary-pending")); }
         let (request, pending) = match &self.route {
             Route::DistilBart => (HostRequest::LocalSummary { text: input }, Pending::LocalSummary),
-            Route::Local { model } => {
-                let model = model.copy(budget)?;
-                let mut messages = self.messages(&input, budget)?;
-                // WebLLM models take the system message first.
-                if let Some(system) = messages.iter().position(|message| message.role == Role::System) { messages[..=system].rotate_right(1); }
-                (HostRequest::LocalChat { model, messages }, Pending::LocalChat)
-            }
             Route::SubModel => {
                 let messages = self.messages(&input, budget)?;
                 let mut options = Value::Object(OwnedVec::new(budget)?);
@@ -266,11 +254,7 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
                 options.define(text("noMultiGen", budget)?, Value::Bool(true), budget)?;
                 (HostRequest::Llm(SubRequest { mode: text("memory", budget)?, messages, options, collect_plugin_stream: false }), Pending::Llm)
             }
-            Route::Completions { model, authorization: Ok(authorization) } =>
-                (HostRequest::Http(self.completions(model, authorization, &input, budget)?), Pending::Http),
-            Route::Completions { authorization: Err(error), .. } => {
-                return self.http_reply(HostReply::Failed { message: text(error, budget)? }, budget).map(Step::Done);
-            }
+            Route::Completions { model, authorization } => (HostRequest::Http(self.completions(model, authorization, &input, budget)?), Pending::Http),
         };
         budget.check()?;
         self.pending = Some(pending);
@@ -283,11 +267,6 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
             Pending::LocalSummary => match reply {
                 HostReply::Value(Value::Text(result)) => SummaryOutput::Success(result),
                 HostReply::Failed { message } => SummaryOutput::Failed(prefixed("SupaMemory: Summarizer: ", &message, budget)?),
-                reply => return thrown(reply),
-            },
-            Pending::LocalChat => match reply {
-                HostReply::Value(Value::Text(result)) => local_model_summary(&result, budget)?,
-                HostReply::Failed { message } => SummaryOutput::Failed(message),
                 reply => return thrown(reply),
             },
             Pending::Llm => self.chat_reply(reply, budget)?,
@@ -551,14 +530,12 @@ mod tests {
     }
 
     #[test]
-    fn authorization_is_the_value_the_plugin_sends_and_an_unsendable_key_fails_the_summary() {
+    fn authorization_is_the_value_the_plugin_sends_and_an_unsendable_key_declines() {
         let b = budget();
-        let summarize = |mut service: Summary<Echo>| match service.summarize(t("x", &b), &b).unwrap() {
-            Step::NeedsHost(HostRequest::Http(spec)) => Ok(spec.headers[1].1.clone()),
-            Step::Done(SummaryOutput::Failed(message)) => Err(message.as_unicode().unwrap().to_owned()),
-            _ => panic!(),
+        let sent = |key: &Text| match Summary::supa(&t("davinci", &b), &t("", &b), Some(key), Echo::default(), &b) {
+            Ok(mut service) => { let HostRequest::Http(spec) = request(&mut service, "x", &b) else { panic!() }; Ok(spec.headers[1].1.clone()) }
+            Err(error) => Err(error),
         };
-        let sent = |key: &Text| summarize(Summary::supa(&t("davinci", &b), &t("", &b), Some(key), Echo::default(), &b).unwrap());
         // `new Headers` strips HTTP whitespace from both ends; Latin-1 and an inner tab are sent as they are.
         for (key, value) in [("", "Bearer"), ("sk-1\n", "Bearer sk-1"), (" \t\r\n", "Bearer"), ("sk 1\t", "Bearer sk 1"), ("a\tb", "Bearer a\tb"), ("\u{e9}", "Bearer \u{e9}")] {
             assert_eq!(sent(&t(key, &b)).unwrap(), value, "{key:?}");
@@ -567,11 +544,9 @@ mod tests {
         let mut keys: Vec<Text> = ["sk\n1", "sk\r1", "sk\u{0}1", "sk\u{1}1", "sk\u{7f}1", "\u{d55c}", "\u{1f600}"].iter().map(|key| t(key, &b)).collect();
         keys.push(Text::from_units(&[0x73, 0xd800], &b).unwrap());
         for key in &keys {
-            let shown = if key.units().any(|unit| unit > 0xff) { "String contains non ISO-8859-1 code point." } else { "Invalid value" };
-            assert_eq!(sent(key).unwrap_err(), format!("SupaMemory: HTTP: \"TypeError: Failed to construct 'Headers': {shown}\""), "{:?}", key.units().collect::<Vec<_>>());
+            assert!(matches!(sent(key), Err(StageError::Unsupported(name)) if name == "supa-key-header"), "{:?}", key.units().collect::<Vec<_>>());
         }
-        let v2 = summarize(Summary::hypa_v2(&t("instruct35", &b), &t("", &b), Some(&t("\u{d55c}", &b)), Echo::default(), &b).unwrap());
-        assert!(v2.unwrap_err().starts_with("SupaMemory: HTTP: {\"ok\":false,"));
+        assert!(matches!(Summary::hypa_v2(&t("instruct35", &b), &t("", &b), Some(&t("\u{d55c}", &b)), Echo::default(), &b), Err(StageError::Unsupported(name)) if name == "supa-key-header"));
         // The auxiliary model does not send the key.
         assert!(Summary::supa(&t("subModel", &b), &t("", &b), Some(&t("sk\n1", &b)), Echo::default(), &b).is_ok());
     }
@@ -628,31 +603,9 @@ mod tests {
     }
 
     #[test]
-    fn a_local_model_gets_the_same_messages_with_the_system_one_first() {
+    fn declines_come_at_construction_and_one_request_is_pending_at_a_time() {
         let b = budget();
-        let local = |prompt: &str| Summary::hypa_v3(&t("Qwen3-1.7B-q4f16_1-MLC", &b), &t(prompt, &b), Echo::default(), &b).unwrap();
-        let sent = |service: &mut Summary<Echo>| {
-            let HostRequest::LocalChat { model, messages } = request(service, "user: a", &b) else { panic!("local chat") };
-            assert_eq!(model.as_unicode(), Some("Qwen3-1.7B-q4f16_1-MLC"));
-            messages.iter().map(|message| (message.role, message.content.as_unicode().unwrap().to_owned())).collect::<Vec<_>>()
-        };
-        let pair = |role, content: &str| (role, content.to_owned());
-        assert_eq!(sent(&mut local("P")), [pair(Role::System, "P"), pair(Role::User, "user: a")]);
-        let mut chat_ml = local("<|im_start|>user\n1<|im_end|><|im_start|>assistant\n2<|im_end|><|im_start|>system\n{{slot}}<|im_end|><|im_start|>system\n4");
-        assert!(chat_ml.may_process_chat_ml(&b).unwrap());
-        assert_eq!(sent(&mut chat_ml), [pair(Role::System, "cbs:user: a"), pair(Role::User, "cbs:1"), pair(Role::Assistant, "cbs:2"), pair(Role::System, "cbs:4")]);
-        let answered = |reply| chatted(&mut local("P"), reply, &b);
-        let value = |text: &str| HostReply::Value(Value::Text(t(text, &b)));
-        assert_eq!(answered(value(" <think>x\ny</think> S <Thoughts>k</Thoughts> ")).unwrap(), (true, "S <Thoughts>k</Thoughts>".to_owned()));
-        assert_eq!(answered(value(" \n")).unwrap(), (false, "Error: Empty summary returned".to_owned()));
-        assert_eq!(answered(value("<think>x</think>")).unwrap(), (false, "Error: Empty summary after removing think content".to_owned()));
-        assert_eq!(answered(HostReply::Failed { message: t("Error: no adapter", &b) }).unwrap(), (false, "Error: no adapter".to_owned()));
-        assert!(matches!(answered(HostReply::Cancelled), Err(StageError::Cancelled)));
-    }
-
-    #[test]
-    fn one_request_is_pending_at_a_time() {
-        let b = budget();
+        assert!(matches!(Summary::hypa_v3(&t("Qwen3-1.7B", &b), &t("", &b), Echo::default(), &b), Err(StageError::Unsupported(name)) if name == "hypa-v3-summarization-model"));
         let mut service = supa("subModel", "", None, &b);
         assert!(matches!(service.resume(llm(&["a"], OutputShape::Text, &b), &b), Err(StageError::Invalid(name)) if name == "summary-not-pending"));
         request(&mut service, "a", &b);

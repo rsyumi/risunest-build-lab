@@ -164,21 +164,13 @@ fn a_locale_time_asks_the_page_for_its_strings() {
 }
 
 #[test]
-fn a_pinned_revision_the_store_has_left_or_a_busy_store_is_stale() {
+fn a_pinned_revision_the_store_has_left_is_stale() {
     on_stack(|| {
         let (_directory, opened, store) = opened(&database());
         let mut pinned = target();
         pinned["revision"] = json!(opened.lock().unwrap().revision().unwrap() - 1);
         let failure = |target: Json, store: &StoreAccess| run(store, &request(target, json!([{"text": "{{user}}"}])), vec![]).unwrap_err();
         assert_eq!(failure(pinned, &store).code, "stale");
-        // The store is held from the first read on, or from the one of the messages on.
-        for free in [0, 1] {
-            let (open, reads) = (store.clone(), AtomicUsize::new(0));
-            let held: StoreAccess = Arc::new(move |read| {
-                if reads.fetch_add(1, Ordering::Relaxed) < free { open(read) } else { Err(DisplayReadError::Store(StoreError::CommitBusy)) }
-            });
-            assert_eq!(run(&held, &request(target(), json!([{"text": "{{lastmessage}}"}])), vec![]).unwrap_err().code, "stale");
-        }
         assert_eq!(failure(json!({"characterId": "absent"}), &store), TextFailure { code: "missing", name: Some("character".into()) });
     });
 }

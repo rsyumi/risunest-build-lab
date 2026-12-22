@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
-import { allowNativeGenerationNavigation, isNativeGenerationNavigationAllowed, navigationReopened, bindGenerationRegexOwner, getGenerationRegexScope, doingChat, generationCancellation, reserveGeneration, setGenerationBackground } from './generationState'
+import { allowNativeGenerationNavigation, isNativeGenerationNavigationAllowed, bindGenerationRegexOwner, getGenerationRegexScope, doingChat, generationCancellation, reserveGeneration, setGenerationBackground } from './generationState'
 
 it('scopes native navigation allowance to its reservation and release identity', () => {
     const first = reserveGeneration()!
@@ -24,18 +24,6 @@ it('scopes native navigation allowance to its reservation and release identity',
         release()
         expect(isNativeGenerationNavigationAllowed()).toBe(false)
     } finally { second.release() }
-})
-
-it('stops waiting for navigation when it stays closed or a newer switch began', async () => {
-    const reservation = reserveGeneration()!
-    try {
-        expect(await navigationReopened(() => true, 30)).toBe(false)
-        let current = true
-        const waiting = navigationReopened(() => current)
-        current = false
-        expect(await waiting).toBe(false)
-    } finally { reservation.release() }
-    expect(await navigationReopened(() => true)).toBe(true)
 })
 
 it('shares regex timeouts only with the owning generation and conversation', () => {

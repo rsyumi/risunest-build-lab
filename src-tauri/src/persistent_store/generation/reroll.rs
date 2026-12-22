@@ -63,7 +63,7 @@ impl PersistentStore {
         let index = usize::try_from(start).map_err(|_| invalid("reroll-anchor"))?;
         let lease = GenerationLease { token: lease.to_owned(), revision };
         // Read only through the paid reply. A later append is outside the replacement.
-        let rows = self.generation_projection_rows(target, &lease, index, count, usize::MAX)?
+        let rows = self.generation_projection_rows(target, &lease, index, count, count, usize::MAX)?
             .map_err(|_| invalid("history-gap"))?;
         let digest = segment_digest(recovery, &rows)?;
         Ok(Segment { start, rows, digest })

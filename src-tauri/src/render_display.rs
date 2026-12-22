@@ -11,7 +11,7 @@
 //! JSON string cannot carry into Rust.
 
 use crate::native_script::lua_thread::{display::{now, DisplayLua, ListenerRow}, Deadlines};
-use crate::persistent_store::{commands::with_store_for_read, PersistentStoreState, StoreError};
+use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
 use crate::render_display_cbs::history::{Conversations, CurrentHistory, History, StoreAccess, StoredConversation};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
@@ -450,8 +450,6 @@ fn read_error(error: DisplayReadError) -> StageError {
     match error {
         DisplayReadError::Stage(error) => error,
         DisplayReadError::Missing(name) => StageError::Unsupported(name.into()),
-        // The page asks again, as after any other change that met the read.
-        DisplayReadError::Store(StoreError::CommitBusy | StoreError::RevisionConflict { .. }) => StageError::Unsupported("display-stale".into()),
         DisplayReadError::Store(_) => StageError::Invalid("display-store".into()),
     }
 }
@@ -962,8 +960,8 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-pub(crate) fn store_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> StoreAccess {
-    Arc::new(move |read| with_store_for_read(&app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
+pub(crate) fn store_access(app: tauri::AppHandle) -> StoreAccess {
+    Arc::new(move |read| with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
 }
 
 #[tauri::command]
@@ -1000,7 +998,7 @@ pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_
     crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || match session {
         Some(id) if prepared.is_some() || complete == Some(true) => {
             sessions.session_styles_with(id, &payloads, return_css_error, |target, budget| {
-                with_store_for_read(&app.state::<PersistentStoreState>(), |store| {
+                with_store_mut(app.state::<PersistentStoreState>(), |store| {
                     Ok(target.read(store, prepared, searches.unwrap_or_default(), budget))
                 })?
             })
