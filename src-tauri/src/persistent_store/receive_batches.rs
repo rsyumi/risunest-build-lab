@@ -1768,8 +1768,7 @@ impl PersistentStore {
         let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
         let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if read_coordinator(&device)?.is_none() {
-            // A lost device store took its half of this history along. Rows still waiting keep their status in the library.
-            library.execute("DELETE FROM app_kv WHERE key>=?1 AND key<?2", [SETTING_PREFIX, &prefix_end(SETTING_PREFIX)?])?;
+            if namespace_exists(&library, Partition::Library)? { return Err(invalid("native-receive-coordinator-missing")); }
             write_coordinator(&device, &Coordinator::new())?;
         }
         library.commit()?;
@@ -2949,7 +2948,6 @@ impl PersistentStore {
             let mut status = if retired { "done" } else if partition == Partition::Library && parent == "held" { "held" } else { "done" };
             if status == "done" && (!retired || hard_delete) && partition == Partition::Library &&
                 row_generation_protected(&device, &library, &change, &request.generating)? { status = "deferred"; }
-            if status == "done" && !retired && partition == Partition::Library && lww::adoption_is_superseded(&library, &change)? { status = "held"; }
             if status == "done" && (!retired || hard_delete) {
                 let plan = lww::receive_projection(tx, &change, matches!(previous.as_str(), "held" | "deferred"))?;
                 if plan.project && partition == Partition::Library && change.key.components()[0] == "archive" {
