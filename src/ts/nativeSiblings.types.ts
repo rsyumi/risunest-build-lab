@@ -19,7 +19,6 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/scriptings.native'), typeof import('./process/scriptings')>>,
     Matching<Differing<typeof import('./process/triggers.native'), typeof import('./process/triggers')>>,
     Matching<Differing<typeof import('./process/interactionFallback.native'), typeof import('./process/interactionFallback')>>,
-    Matching<Differing<typeof import('./process/scripts.native'), typeof import('./process/scripts')>>,
     Matching<Differing<typeof import('./process/inputFallback.native'), typeof import('./process/inputFallback')>>,
     Matching<Differing<typeof import('./process/request/request.native'), typeof import('./process/request/request')>>,
     Matching<Differing<typeof import('./process/memory/hanuraiMemory.native'), typeof import('./process/memory/hanuraiMemory')>>,
@@ -28,7 +27,6 @@ export type NativeSiblings = [
     Matching<Differing<typeof import('./process/memory/supaMemory.native'), typeof import('./process/memory/supaMemory')>>,
     Matching<Differing<typeof import('./text/webEngine.native'), typeof import('./text/webEngine')>>,
     Matching<Differing<typeof import('./text/webParser.native'), typeof import('./text/webParser')>>,
-    Matching<Differing<typeof import('./parser/parser.svelte.native'), typeof import('./parser/parser.svelte')>>,
     Matching<Differing<typeof import('./parser/nativeDisplayRouting.native'), typeof import('./parser/nativeDisplayRouting')>>,
     Matching<Differing<typeof import('./gui/codearea/cbsMonaco.native'), typeof import('./gui/codearea/cbsMonaco')>>,
 ]

@@ -7,7 +7,6 @@ interface GenerationOwner {
     characterId?: string
     conversationId?: string
     nativeNavigationOwner?: symbol
-    nativeSend?: { characterId: string, conversationId: string }
 }
 let activeReservation: GenerationOwner | null = null
 const doingChatState = writable(false)
@@ -55,29 +54,6 @@ export function allowNativeGenerationNavigation(reservation: GenerationReservati
     token.nativeNavigationOwner = owner
     return () => {
         if (activeReservation === token && token.nativeNavigationOwner === owner) delete token.nativeNavigationOwner
-    }
-}
-
-/** The reserved generation runs in the app core, from its preparation to its last automatic Continue. */
-export function noteNativeSend({ characterId, conversationId }: { characterId: string, conversationId: string }): void {
-    if (activeReservation) activeReservation.nativeSend = { characterId, conversationId }
-}
-
-export const isNativeSendReserved = (characterId: string, conversationId: string) =>
-    activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
-
-/** Waits until the reservation of a native send into the conversation is released. */
-export async function nativeSendReleased(characterId: string, conversationId: string): Promise<void> {
-    while (isNativeSendReserved(characterId, conversationId)) {
-        await new Promise<void>(resolve => {
-            let subscribed = false
-            const stop = doingChat.subscribe(() => {
-                if (!subscribed) return
-                stop()
-                resolve()
-            })
-            subscribed = true
-        })
     }
 }
 

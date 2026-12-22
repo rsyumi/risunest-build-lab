@@ -41,12 +41,10 @@ pub(crate) struct ListenerRow {
     pub conversation_id: String,
     pub index: i64,
     pub message_id: String,
-    /// The send that streams the row, while no record holds it.
-    pub reply: Option<(String, u64)>,
 }
 
 /// The listeners that timed out: the displays asked for before the timeout skip them, and so do later ones of the same
-/// row with the same text. Each partial text of a streamed reply is another one, so there the whole reply counts as one text.
+/// row with the same text.
 #[derive(Default)]
 struct Timeouts {
     engines: VecDeque<(u64, f64)>,
@@ -239,7 +237,7 @@ pub(super) fn listener(host: &mut LuaHost, mut turn: Box<Turn>) -> ControlFlow<L
         triggers: &job.triggers[*at..=*at], source: &source, cancellation: &display.cancellation, budget: &job.budget };
     let engine = hash((&job.owner, &job.triggers[*at]));
     let row = match listeners.data(&batch.content) {
-        Value::Text(text) if display.row.reply.is_none() => hash((engine, &display.row, text.units().collect::<Vec<_>>())),
+        Value::Text(text) => hash((engine, &display.row, text.units().collect::<Vec<_>>())),
         _ => hash((engine, &display.row)),
     };
     let timeouts = || display.timeouts.lock().unwrap_or_else(PoisonError::into_inner);

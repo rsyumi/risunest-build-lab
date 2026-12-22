@@ -528,6 +528,14 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
         app.manage(PersistentStoreState::with_test_store(PersistentStore::open(store.repository_root()).unwrap()));
         app
     };
+    // At every step another connection's commit holds device admission for a moment.
+    let commit = || {
+        let admission = store.acquire_intent_admission().unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(admission);
+        });
+    };
     let app = open();
     let header = header(store);
     let source = match first {
@@ -539,6 +547,7 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     };
     let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
     let request = BeginRequest { candidate: candidate.clone(), source: source.clone(), native_baseline: None };
+    commit();
     run(native_receive_begin(app.handle().clone(), request)).unwrap();
     drop(app); // Begin committed, but its caller never got the reply.
 
@@ -554,7 +563,11 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     pds_release_revision(app.state(), lease.lease).unwrap();
     for _ in 0..100 {
         if state.phase == Phase::Sealed { break; }
+        let shown = crate::render_display_cbs::history::with_store(&crate::render_display::store_access(app.handle().clone()),
+            |store| Ok(store.revision()?));
+        assert!(shown.is_ok_and(|revision| revision == state.revision), "a message is displayed while the receive runs");
         let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![] };
+        commit();
         let AdvanceResult::Advanced { state: next, .. } = run(native_receive_advance(app.handle().clone(), advance)).unwrap()
             else { panic!("the recovered producer owns the next step") };
         state = next;
@@ -576,6 +589,7 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
     let projection = pds_read_native_receive_evidence(app.state(), lease.lease.clone()).unwrap();
     pds_release_revision(app.state(), lease.lease).unwrap();
     let delivery = DeliveryRequest { capability: candidate.clone(), roots: roots.clone(), projection };
+    commit();
     pds_native_receive_acknowledge_delivery(app.state(), delivery).unwrap();
     if let FirstApply::AnotherReceive = first {
         let mut stale = candidate.clone();
@@ -584,8 +598,12 @@ fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
         lww_commands::pds_lww_finish_receive(app.state(), header, candidate.clone()).unwrap();
     }
     let retire = RetireRequest { capability: candidate.clone(), roots };
+    commit();
     assert!(matches!(pds_native_receive_retire(app.state(), retire).unwrap(), RetireResult::Retired));
-    assert!((0..100).any(|_| pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()));
+    assert!((0..100).any(|_| {
+        commit();
+        pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()
+    }));
     assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
 }
 

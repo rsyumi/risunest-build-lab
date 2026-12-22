@@ -11,7 +11,7 @@
 //! JSON string cannot carry into Rust.
 
 use crate::native_script::lua_thread::{display::{now, DisplayLua, ListenerRow}, Deadlines};
-use crate::persistent_store::{commands::with_store_mut, PersistentStoreState, StoreError};
+use crate::persistent_store::{commands::with_store_for_read, PersistentStoreState, StoreError};
 use crate::render_display_cbs::history::{Conversations, CurrentHistory, StoreAccess};
 use crate::render_display_cbs::{DisplayHost, DisplayPrepared, DisplayReadError, DisplayRecords};
 use crate::render_display_context::{DisplayAssets, DisplayAssetSettings, DisplayContext, DisplayRow, StyleTarget};
@@ -318,7 +318,7 @@ impl RenderDisplayReply {
                 Some(text) => text.text(budget)?,
                 None => match scripts {
                     Scripts::Stored { row, .. } => row.delivery_text(budget)?,
-                    Scripts::Native { delivered: Some(text), .. } => Some(text.copy(budget)?),
+                    Scripts::Native { pass, delivered: true, .. } => pass.transient_text(budget)?,
                     _ => None,
                 }.ok_or_else(wrong_reply)?,
             }),
@@ -450,6 +450,8 @@ fn read_error(error: DisplayReadError) -> StageError {
     match error {
         DisplayReadError::Stage(error) => error,
         DisplayReadError::Missing(name) => StageError::Unsupported(name.into()),
+        // The page asks again, as after any other change that met the read.
+        DisplayReadError::Store(StoreError::CommitBusy) => StageError::Unsupported("display-stale".into()),
         DisplayReadError::Store(_) => StageError::Invalid("display-store".into()),
     }
 }
@@ -462,9 +464,7 @@ const STALE: RenderDisplayResponse = RenderDisplayResponse::Declined { declined:
 enum Scripts {
     Page,
     Stored { records: Box<DisplayRecords>, row: DisplayRow, input: Option<Text> },
-    /// `delivered` is the text of a live reply as the page got it. An answer without a text means that one, also after
-    /// the pass has edited the row.
-    Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: Option<Text> },
+    Native { pass: Box<DisplayPass>, awaiting_host: bool, delivered: bool },
 }
 
 /// What a row whose history Rust reads needs to run its own listeners.
@@ -472,8 +472,6 @@ struct NativeRow {
     shared: Arc<Shared>,
     row: ListenerRow,
     chat_id: Option<String>,
-    /// The row is a live reply that continues the last message.
-    replaces_tail: bool,
     started: f64,
 }
 
@@ -535,23 +533,13 @@ impl Entry {
                 if history.is_some() && !(live && self.native.is_some()) { return Err(wrong_reply()); }
                 let Scripts::Stored { mut records, row, input: Some(text) } = std::mem::replace(&mut self.scripts, Scripts::Page)
                     else { return Err(wrong_reply()) };
-                let delivered = row.delivery_text(budget)?;
+                let delivered = matches!(row, DisplayRow::Delivered(_));
+                // Stream previews run only detached display triggers, never live listeners.
+                if delivered && live { return Err(StageError::Unsupported("display-live".into())); }
                 if let (Some(current), Some(native), Some(open)) = (history, &self.native, &records.history) {
-                    let mut renewed = open.renew(&native.shared.conversations, &current).map_err(read_error)?;
-                    match row {
-                        DisplayRow::Stored(index) => if !renewed.is_message(index, native.chat_id.as_deref())? {
-                            return Err(StageError::Unsupported("display-stale".into()));
-                        },
-                        // The reply is the last message, and the conversation does not hold it yet.
-                        DisplayRow::Delivered(_) => {
-                            let tail = usize::try_from(native.row.index).map_err(|_| StageError::Unsupported("display-live".into()))?;
-                            let follows = renewed.len() == tail + usize::from(native.replaces_tail);
-                            if !follows || (native.replaces_tail && !renewed.is_message(tail, native.chat_id.as_deref())?) {
-                                return Err(StageError::Unsupported("display-live".into()));
-                            }
-                            if native.replaces_tail { renewed.pop(budget)?; }
-                        }
-                        _ => {}
+                    let renewed = open.renew(&native.shared.conversations, &current).map_err(read_error)?;
+                    if let DisplayRow::Stored(index) = row {
+                        if !renewed.is_message(index, native.chat_id.as_deref())? { return Err(StageError::Unsupported("display-stale".into())); }
                     }
                     let stored = renewed.stored().clone();
                     drop(records);
@@ -839,7 +827,7 @@ impl RenderDisplaySessions {
             .and_then(|request| DisplaySession::start(request, &budget));
         let style_target = request.context.as_deref().and_then(DisplayContext::style_target);
         let native = request.context.as_deref().and_then(|context| Some(NativeRow { shared: self.0.clone(), row: context.listener_row()?,
-            chat_id: context.chat_id().map(str::to_owned), replaces_tail: context.replaces_tail(), started: now() }));
+            chat_id: context.chat_id().map(str::to_owned), started: now() }));
         let asset_settings = request.context.as_deref().map(DisplayContext::asset_settings).unwrap_or_default();
         drop(request);
         let (session, step) = match started {
@@ -936,8 +924,8 @@ pub fn render_display_epoch(state: tauri::State<'_, RenderDisplaySessions>) -> u
     state.epoch()
 }
 
-pub(crate) fn store_access(app: tauri::AppHandle) -> StoreAccess {
-    Arc::new(move |read| with_store_mut(app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
+pub(crate) fn store_access<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> StoreAccess {
+    Arc::new(move |read| with_store_for_read(&app.state::<PersistentStoreState>(), |store| Ok(read(store)))?)
 }
 
 #[tauri::command]
@@ -974,7 +962,7 @@ pub async fn render_display_styles(app: tauri::AppHandle, state: tauri::State<'_
     crate::native_log::logged_without_detail("render_display_styles", on_render_thread(move || match session {
         Some(id) if prepared.is_some() || complete == Some(true) => {
             sessions.session_styles_with(id, &payloads, return_css_error, |target, budget| {
-                with_store_mut(app.state::<PersistentStoreState>(), |store| {
+                with_store_for_read(&app.state::<PersistentStoreState>(), |store| {
                     Ok(target.read(store, prepared, searches.unwrap_or_default(), budget))
                 })?
             })
