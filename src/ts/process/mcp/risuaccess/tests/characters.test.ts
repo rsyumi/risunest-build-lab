@@ -21,7 +21,7 @@ vi.mock(import('../utils'), () => ({
 }) as unknown as typeof import('../utils'))
 vi.mock(import('src/ts/storage/persistentDataRuntime.svelte'), async (importOriginal) => ({
   ...await importOriginal(),
-  mutatePersistentCharacterDetail: vi.fn(async (_id, _reason, mutate) => {
+  mutateCharacterDetailFields: vi.fn(async (_id, _reason, mutate) => {
     mutate({ character: state.character } as Parameters<typeof mutate>[0])
     return true
   }),
