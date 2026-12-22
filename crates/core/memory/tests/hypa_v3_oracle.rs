@@ -168,7 +168,21 @@ fn same_members(left: &J, right: &J) -> bool {
 /// Checks the adapter's request against the next recorded `requestChatData` call and answers it with what TS received:
 /// the returned result, the thrown error, or the cancellation of a request the case aborted.
 fn summary_reply(request: &HostRequest, tape: &Tape, b: &Budget) -> HostReply {
-    let HostRequest::Llm(sub) = request else { panic!("HypaV3 summarizes only through the auxiliary model") };
+    if let HostRequest::LocalChat { model, messages } = request {
+        let event = next(tape, "local-chat");
+        assert_eq!(model.as_unicode(), event["model"].as_str(), "{}: model", tape.context);
+        assert_eq!(event["config"], j!({"max_tokens": 8192, "temperature": 0, "extra_body": {"enable_thinking": false}}), "the page's options");
+        let messages = J::Array(messages.iter().map(|message| pack_message(message, b)).collect());
+        assert!(same_members(&messages, &event["messages"]), "{}: messages {messages} != {}", tape.context, event["messages"]);
+        if event.get("aborted").is_some() { return HostReply::Cancelled; }
+        let text = |value: &J| Text::from_str(value.as_str().unwrap(), b).unwrap();
+        // The page stringifies the error: `String(error)`.
+        return match event.get("failure") {
+            Some(failure) => HostReply::Failed { message: text(&j!(format!("{}: {}", failure["name"].as_str().unwrap(), failure["message"].as_str().unwrap()))) },
+            None => HostReply::Value(Ir::Text(text(&event["reply"]))),
+        };
+    }
+    let HostRequest::Llm(sub) = request else { panic!("not a summary request") };
     let event = next(tape, "summary");
     assert_eq!(sub.mode.as_unicode(), event["model"].as_str(), "mode");
     let messages = J::Array(sub.messages.iter().map(|message| pack_message(message, b)).collect());
@@ -291,7 +305,7 @@ fn complete(stage: &mut dyn MemoryStage, mut step: Result<Step<MemoryOutput>, St
             Step::NeedsHost(request) => stage.resume(match request {
                 HostRequest::PluginTokenizer { .. } => HostReply::Tokens(Vec::new()),
                 HostRequest::Embed(_) => HostReply::Embeddings(Vec::new()),
-                HostRequest::Llm(_) => summary_reply(&request, tape, b),
+                HostRequest::Llm(_) | HostRequest::LocalChat { .. } => summary_reply(&request, tape, b),
                 _ => panic!("unexpected replay host kind"),
             }, b),
         };
@@ -331,8 +345,8 @@ fn config(input: &Ir, b: &Budget) -> HypaV3Config {
     }
 }
 
-const STANDARD: &[&str] = &["tokenizeChat", "summary", "prepare", "query"];
-const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "cache-read", "cache-write", "local-embedding"];
+const STANDARD: &[&str] = &["tokenizeChat", "summary", "local-chat", "prepare", "query"];
+const EXPERIMENTAL: &[&str] = &["tokenizeChat", "summary", "local-chat", "cache-read", "cache-write", "local-embedding"];
 
 fn replay(case: &Ir, expected: &J, id: &str, yields: u8) {
     let b = budget();

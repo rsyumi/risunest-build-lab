@@ -2142,14 +2142,12 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
+    // The page's absence is only met when a summary is due.
     snapshot.root["supaModelType"] = json!("distilbart");
-    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
-    snapshot.preset["maxContext"] = json!(4000);
-    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
+    assert_eq!(admitted(&snapshot), Ok(()));
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     snapshot.history.character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[
         {"type":"triggerlua","code":"function onStart(id) setChat(id, 0, string.rep('synthetic ', 9999)) end"}]}]);
-    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
 
     // A local summary ignores remote memory model settings. Saved Hypa entries still need a ranking model.
     let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000).with_regex_excluded(false);
@@ -2171,7 +2169,7 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
     assert!(admission.local_distil_bart && admission.local_embedding.is_none());
     snapshot.host.as_mut().unwrap().local_distil_bart = false;
-    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
+    assert!(!crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
 }
 
 #[test]
@@ -2200,7 +2198,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             snapshot.root["supaModelType"] = json!("distilbart");
             assert!(!crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
             snapshot.root["hypaV3Presets"][0]["settings"]["summarizationModel"] = json!("Qwen3-1.7B-q4f32_1-MLC");
-            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-local-summary".into())));
+            assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
         }
         if mode == "HypaV2" {
             // The summary model and its hooks are checked whether or not the history reaches a summary.
@@ -2239,9 +2237,6 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
             assert_eq!(admission.local_distil_bart, mode == "HypaV2", "{mode}");
             snapshot.host.as_mut().unwrap().local_distil_bart = false;
-            if mode == "HypaV2" {
-                assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-local-summary".into())));
-            }
             snapshot.root["supaModelType"] = json!("subModel");
             assert_eq!(admitted(&snapshot), Ok(()), "{mode}");
             for model in ["MiniLMGPU", "nomic", "nomicGPU", "bgeSmallEn", "bgeSmallEnGPU", "bgem3", "bgem3GPU",

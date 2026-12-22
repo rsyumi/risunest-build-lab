@@ -267,8 +267,7 @@ pub enum ConversationRead {
 #[non_exhaustive]
 pub enum HostRequest {
     /// `payload` is the string or prompt array the listener receives, and `Value::Undefined` for a trigger effect, which
-    /// TS calls without data. A call the user started passes the texts its handler receives after the key (none for a
-    /// manual trigger), and the owner shows the error its handler throws.
+    /// TS calls without data.
     Lua { trigger: LuaTrigger, mode: LuaMode, payload: Value, view: LuaView },
     /// The payload is the input to this hook call site. A driver can yield once and let the host run the
     /// registered handlers in order.
@@ -279,6 +278,9 @@ pub enum HostRequest {
     /// DistilBART's `runSummarizer(text)`. The host returns the unmodified summary as `HostReply::Value(Value::Text(_))`
     /// or the stringified inference error as `HostReply::Failed`.
     LocalSummary { text: Text },
+    /// One summary by a chat model that runs in the page (`chatCompletion`, `src/ts/process/webllm.ts`). The host returns
+    /// the model's text as `HostReply::Value(Value::Text(_))` or the stringified error as `HostReply::Failed`.
+    LocalChat { model: Text, messages: Vec<PromptMessage> },
     Embed(EmbedRequest),
     Conversation(ConversationRead),
     /// A network call the stage built itself, sent as plain `fetch` sends it, such as the `countTokens` POST of
@@ -352,7 +354,7 @@ impl HostRequest {
             Self::PluginHook { .. } => HostKind::PluginHook,
             Self::PluginTokenizer { .. } => HostKind::PluginTokenizer,
             Self::Llm(_) => HostKind::Llm,
-            Self::LocalSummary { .. } => HostKind::LocalSummary,
+            Self::LocalSummary { .. } | Self::LocalChat { .. } => HostKind::LocalSummary,
             Self::Embed(_) => HostKind::Embed,
             Self::Conversation(_) => HostKind::Conversation,
             Self::Http(_) => HostKind::Http,

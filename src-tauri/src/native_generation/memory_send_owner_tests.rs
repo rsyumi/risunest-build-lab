@@ -2,8 +2,8 @@ use super::*;
 use crate::native_generation::{aux_request::tests::{plugin_capture, replay_plugins}, host_port::HostPort};
 use crate::native_generation::{cbs::HostCapture, memory_http::OPENAI_MEMORY_LOOPBACK, prepare::admit_ollama};
 
-const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
-const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
+pub(super) const CASES: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.cases.json");
+pub(super) const CAPTURE: &[u8] = include_bytes!("../../../tests/fixtures/rust-core/memory/send.expected.json");
 
 fn overlay(value: &Value, changes: &Value) -> Value {
     let mut merged = value.as_object().unwrap().clone();
@@ -13,7 +13,7 @@ fn overlay(value: &Value, changes: &Value) -> Value {
     Value::Object(merged)
 }
 
-fn database(base: &Value, entry: &Value, origin: &str) -> Value {
+pub(super) fn database(base: &Value, entry: &Value, origin: &str) -> Value {
     let mut root = overlay(&base["root"], &entry["root"]);
     let mut character = overlay(&base["character"], &entry["character"]);
     let mut conversation = overlay(&base["conversation"], &entry["conversation"]);
@@ -34,7 +34,7 @@ pub(in crate::native_generation) fn preview_case(id: &str, origin: &str) -> (Val
     (database(&cases["base"], entry, origin), entry["steps"].clone(), observation["result"]["trace"].clone())
 }
 
-fn memory(conversation: &Value) -> Value {
+pub(super) fn memory(conversation: &Value) -> Value {
     let mut marker = json!({});
     for field in ["supaMemoryData", "hypaV2Data", "hypaV3Data", "lastMemory"] {
         marker[field] = match conversation.get(field) {
@@ -45,7 +45,7 @@ fn memory(conversation: &Value) -> Value {
     marker
 }
 
-fn response(step: &Value) -> Reply {
+pub(super) fn response(step: &Value) -> Reply {
     let status = match step["status"].as_u64().unwrap_or(200) {
         200 => "200 OK",
         500 => "500 Internal Server Error",
@@ -109,7 +109,7 @@ fn verify_wire(server: &loopback::Server, entry: &Value, observation: &Value) {
     verify_requests(&requests, expected, steps, id);
 }
 
-fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[Value], id: &str) {
+pub(super) fn verify_requests(requests: &[loopback::Request], expected: &[Value], steps: &[Value], id: &str) {
     assert_eq!(requests.len(), expected.len(), "{id}");
     assert_eq!(requests.len(), steps.len(), "{id}");
     for ((request, expected), step) in requests.iter().zip(expected).zip(steps) {
@@ -438,7 +438,7 @@ fn hanurai_database(base: &Value, entry: &Value, origin: &str) -> Value {
     database
 }
 
-fn stored_conversation(store: &PersistentStore, id: &str) -> Value {
+pub(super) fn stored_conversation(store: &PersistentStore, id: &str) -> Value {
     store.read_conversation("character", id, None).unwrap().unwrap().value
 }
 
@@ -923,7 +923,7 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let observations = expected["cases"].as_array().unwrap();
     assert_eq!(entries.len(), 33);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 29);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 31);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
         if entry["id"] == "hypav3-experimental-local-ranked" {
@@ -1027,7 +1027,6 @@ async fn experimental_hypa_v3_refuses_unsupported_settings_before_reservation() 
         ("summarizationMaxConcurrent", json!(2), "memory"),
         ("summarizationRequestsPerMinute", json!(0), "memory"),
         ("similarMemoryRatio", json!(0.4), "memory-local-embedding"),
-        ("summarizationModel", json!("distilbart"), "memory-local-summary"),
     ] {
         let server = serve(Vec::new()).await;
         let mut root = database(&cases["base"], entry, &server.origin);
@@ -1486,7 +1485,7 @@ async fn memory_send_hypav2_uses_legacy_completions_then_remote_embeddings() {
 }
 
 // HypaV2 without documents queries the recent chats without summarizing. The summary policy is checked all the same,
-// so a local summarizer or an unsupported memory fallback refuses the send before reservation.
+// so an unsupported memory fallback refuses the send before reservation.
 #[tokio::test]
 async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_cache() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1496,9 +1495,6 @@ async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_c
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["preset"]["fallbackModels"] = cases["base"]["preset"]["fallbackModels"].clone();
     let refuse = serve(Vec::new()).await;
-    let mut local = entry.clone();
-    local["root"]["supaModelType"] = json!("distilbart");
-    verify_refusal(&refuse, setup_database(database(&cases["base"], &local, &refuse.origin)), "memory-local-summary", id);
     let mut fallback = entry.clone();
     fallback["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
     verify_refusal(&refuse, setup_database(database(&cases["base"], &fallback, &refuse.origin)), "memory-model", id);
@@ -1677,17 +1673,13 @@ async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
 #[tokio::test]
 async fn memory_send_crossing_the_summary_threshold_refuses_unused_unsupported_services() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
-    for (id, reason) in [("decline-memory-model-separate", "memory-model"),
-        ("decline-local-summary-distilbart", "memory-local-summary"), ("decline-local-summary-hypav3", "memory-local-summary")] {
-        let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
-        entry["preset"]["maxContext"] = json!(280);
-        if id == "decline-memory-model-separate" {
-            entry["preset"]["seperateModels"]["memory"] = json!("unsupported-summary");
-        }
-        let server = serve(Vec::new()).await;
-        let harness = setup_database(database(&cases["base"], &entry, &server.origin));
-        verify_refusal(&server, harness, reason, id);
-    }
+    let id = "decline-memory-model-separate";
+    let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
+    entry["preset"]["maxContext"] = json!(280);
+    entry["preset"]["seperateModels"]["memory"] = json!("unsupported-summary");
+    let server = serve(Vec::new()).await;
+    let harness = setup_database(database(&cases["base"], &entry, &server.origin));
+    verify_refusal(&server, harness, "memory-model", id);
 }
 
 #[tokio::test]

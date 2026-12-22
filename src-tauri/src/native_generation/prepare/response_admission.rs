@@ -7,17 +7,17 @@ pub(in crate::native_generation) fn has_output_listener(snapshot: &PreparationSn
     !evaluation.module_lua.as_slice().is_empty() || super::lua_admission::has_output_listener(&snapshot.history.character)
 }
 
-fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation)
+fn admit_module_output(snapshot: &PreparationSnapshot, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     super::lua_admission::screen_selected_modules(&snapshot.history, evaluation.module_lua.as_slice(),
-        snapshot.mode.is_ordinary())
+        snapshot.mode.is_ordinary(), needs_live_display(snapshot, streaming))
 }
 
 pub(super) fn admit_module_start(snapshot: &PreparationSnapshot, db: &Value, evaluation: &Evaluation, streaming: bool)
     -> Result<(), PreparationError> {
     if evaluation.module_start && !snapshot.mode.is_ordinary() { return Err(unsupported("modules")); }
     if super::igp::enabled(db) && super::request_triggers::active(snapshot, evaluation) { return Err(unsupported("triggers")); }
-    admit_module_output(snapshot, evaluation)?;
+    admit_module_output(snapshot, evaluation, streaming)?;
     super::lua_admission::screen_module_manual_targets(&snapshot.history, evaluation.module_lua.as_slice(),
         evaluation.module_manual_targets.as_slice())
 }
@@ -53,11 +53,11 @@ fn admit_response_for(snapshot: &PreparationSnapshot, issued: &PreparationSnapsh
             super::lua_admission::screen_history(&snapshot.history)?;
             super::lua_admission::require_thread(chara, false)?;
         }
-        plugin_participation(&db, snapshot.host.as_ref(), false)?;
+        plugin_participation(&db, snapshot.host.as_ref(), false, false)?;
         admit_view_screen(snapshot)?;
         admit_response_prompts(snapshot, Some(issued))?;
         let (budget, mut evaluation) = evaluation(snapshot)?;
-        admit_module_output(snapshot, &evaluation)?;
+        admit_module_output(snapshot, &evaluation, streaming)?;
         if !evaluation.module_lua.as_slice().is_empty() { super::lua_admission::require_thread(chara, true)?; }
         let (trigger_page, tokenize, _) = admit_output_scripts(snapshot, &db, &mut evaluation, &budget, scope)?;
         if tokenize { evaluation.output_tokens = Some(script_counter(snapshot, &budget)?); }

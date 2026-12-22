@@ -178,4 +178,4 @@ pub async fn text_markdown(request: Box<markdown::TextMarkdownRequest>) -> Resul
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

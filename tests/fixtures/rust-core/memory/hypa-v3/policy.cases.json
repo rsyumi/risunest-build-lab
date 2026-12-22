@@ -5832,6 +5832,469 @@
       }
     },
     {
+      "id": "local-model-strips-think-content",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": " <think>one\ntwo</think> First. <Thoughts>kept</Thoughts> "
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Second."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Third."
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 120,
+            "maxContextTokens": 60
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 7",
+            "memo": "c7"
+          },
+          {
+            "role": "user",
+            "content": "c message 8",
+            "memo": "c8"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 9",
+            "memo": "c9"
+          },
+          {
+            "role": "user",
+            "content": "c message 10",
+            "memo": "c10"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 11",
+            "memo": "c11"
+          }
+        ]
+      }
+    },
+    {
+      "id": "local-model-system-message-first",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC",
+          "summarizationPrompt": "<|im_start|>user\n[{{slot}}] tail<|im_end|>\n<|im_start|>assistant\nnoted<|im_end|>\n<|im_start|>system\nCondense.<|im_end|>\n<|im_start|>system\nBriefly.<|im_end|>"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Reordered summary."
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 60,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "local-model-failure-after-success-persists",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Kept summary."
+            }
+          },
+          {
+            "throw": "synthetic device loss"
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 120,
+            "maxContextTokens": 60
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 7",
+            "memo": "c7"
+          },
+          {
+            "role": "user",
+            "content": "c message 8",
+            "memo": "c8"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 9",
+            "memo": "c9"
+          },
+          {
+            "role": "user",
+            "content": "c message 10",
+            "memo": "c10"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 11",
+            "memo": "c11"
+          }
+        ]
+      }
+    },
+    {
+      "id": "local-model-only-think-content",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "<think>hidden</think>  "
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 60,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "local-model-empty-reply",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": " \n "
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 60,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          }
+        ]
+      }
+    },
+    {
+      "id": "local-model-abort-after-success-persists",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "maxChatsPerSummary": 3,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC"
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Kept before abort."
+            }
+          },
+          {
+            "abort": true
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 120,
+            "maxContextTokens": 60
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 7",
+            "memo": "c7"
+          },
+          {
+            "role": "user",
+            "content": "c message 8",
+            "memo": "c8"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 9",
+            "memo": "c9"
+          },
+          {
+            "role": "user",
+            "content": "c message 10",
+            "memo": "c10"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 11",
+            "memo": "c11"
+          }
+        ]
+      }
+    },
+    {
       "id": "experimental-empty-at-budget",
       "input": {
         "settings": {
@@ -6114,6 +6577,71 @@
           },
           {
             "abort": true
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 55,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-local-model-ignores-limits",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1,
+          "summarizationModel": "Qwen3-1.7B-q4f32_1-MLC",
+          "summarizationRequestsPerMinute": 0,
+          "summarizationMaxConcurrent": 4
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "First."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Second."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Third."
+            }
           }
         ],
         "invocations": [

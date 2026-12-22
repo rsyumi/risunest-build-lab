@@ -1,1 +1,171 @@
 //! Memory modes, local embeddings and local summaries.
+use super::memory_send::{database, memory, response, stored_conversation, verify_requests, CAPTURE, CASES};
+use super::*;
+use crate::native_generation::{host_port::{HostExchange, HostPort}, owner::HypaProgress};
+use std::time::Duration;
+
+const LOCAL_CHAT_MODEL: &str = "Qwen3-1.7B-q4f32_1-MLC";
+
+/// The recorded case, its steps' answers and what TypeScript sent and stored.
+fn recorded(id: &str) -> (Value, Value, Value) {
+    let (cases, expected) = buffered_oracle(CASES, CAPTURE);
+    let index = cases["cases"].as_array().unwrap().iter().position(|entry| entry["id"] == id).unwrap();
+    assert_eq!(expected["cases"][index]["id"], id);
+    (cases["base"].clone(), cases["cases"][index].clone(), expected["cases"][index]["result"].clone())
+}
+
+/// What the page does with one summary request.
+#[derive(Debug, Clone, Copy)]
+enum Chat { Reply(&'static str), Fail(&'static str), Stop, Lost }
+
+struct LocalChats {
+    harness: Harness,
+    ticket: Ticket,
+    before: Value,
+    prepared: ReadyPreparation,
+    progress: Vec<Option<HypaProgress>>,
+}
+
+/// Prepares a recorded HypaV3 send whose summaries come from a chat model of the page.
+async fn local_chats(entry: &Value, base: &Value, trace: &Value, server: &loopback::Server, chats: &[Chat]) -> LocalChats {
+    let id = entry["id"].as_str().unwrap();
+    let mut root = database(base, entry, &server.origin);
+    let settings = &mut root["hypaV3Presets"][0]["settings"];
+    settings["summarizationModel"] = json!(LOCAL_CHAT_MODEL);
+    // The limits of the auxiliary model do not apply.
+    settings["summarizationMaxConcurrent"] = json!(3);
+    settings["summarizationRequestsPerMinute"] = json!(1);
+    let mut harness = setup_database(root);
+    let mut host = output_host(false);
+    host.local_distil_bart = true;
+    harness.intent.host = Some(host);
+    let (sender, mut updates) = mpsc_unbounded();
+    harness.host = harness.host.with_hypa_progress(Arc::new(move |event| { let _ = sender.send(event); }));
+    let before = harness.conversation();
+    harness.intent.target.expected_revision = harness.store.revision().unwrap();
+    let (ticket, _, inference, ..) = service::reserve_ollama_with_route(&mut harness.store, &harness.intent, None).unwrap();
+    assert!(inference.local_summary && inference.local_embedding.is_none(), "{id}");
+    let port = Arc::<HostPort>::default();
+    let consumer = uuid::Uuid::new_v4();
+    let task = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(),
+        Arc::default(), Some(port.clone()), None));
+    for (index, chat) in chats.iter().enumerate() {
+        let offered = port.exchange(consumer, true, None, None, Duration::from_secs(20)).await.unwrap();
+        let HostExchange::Call { id: call, .. } = offered else { panic!("{id}: missing summary {index}: {offered:?}") };
+        let recorded: Value = serde_json::from_str(trace[index]["body"].as_str().unwrap()).unwrap();
+        let [user, system] = recorded["messages"].as_array().unwrap().as_slice() else { panic!("{id}: summary messages") };
+        assert_eq!(serde_json::to_value(&offered).unwrap()["call"],
+            json!({"kind":"localSummary","model":LOCAL_CHAT_MODEL,"messages":[system, user]}), "{id}: summary {index}");
+        assert_eq!(harness.conversation(), before, "{id}: pending summary {index}");
+        let answer = match chat {
+            Chat::Reply(text) => json!({"ok":true,"value":text}),
+            Chat::Fail(message) => json!({"ok":false,"message":message}),
+            Chat::Stop => {
+                service::cancel_generation(&mut harness.store, &ticket).unwrap();
+                let released = port.exchange(consumer, true, Some(call), None, Duration::from_secs(20)).await.unwrap();
+                assert!(matches!(released, HostExchange::Cancelled { id } if id == call), "{id}: Stop releases the model");
+                break;
+            }
+            Chat::Lost => { port.close(); break; }
+        };
+        let part = serde_json::from_value(json!({"id":call,"index":0,"last":true,"text":answer.to_string()})).unwrap();
+        port.exchange(consumer, true, Some(call), Some(part), Duration::ZERO).await.unwrap();
+    }
+    let prepared = prepared(task).await.unwrap();
+    let mut progress = Vec::new();
+    while let Ok(update) = updates.try_recv() { progress.push(update); }
+    LocalChats { harness, ticket, before, prepared, progress }
+}
+
+fn mpsc_unbounded<T>() -> (tokio::sync::mpsc::UnboundedSender<T>, tokio::sync::mpsc::UnboundedReceiver<T>) {
+    tokio::sync::mpsc::unbounded_channel()
+}
+
+impl LocalChats {
+    fn assert_failed(&self, message: &str) {
+        let ReadyPreparation::Failed { error: PreparationError::Memory(shown), status } = &self.prepared
+            else { panic!("the summary failure was not shown: {:?}", self.prepared) };
+        assert_eq!(shown, message);
+        assert_eq!(status.phase, Phase::Failed);
+        assert_eq!(self.harness.evidence(&self.ticket).dispatch, DispatchState::None);
+    }
+
+    /// The stored conversation holds exactly the summaries made before the run ended.
+    fn assert_stored(&self, summaries: Option<&Value>) {
+        let mut expected = self.before.clone();
+        if let Some(summaries) = summaries { expected["hypaV3Data"] = json!({ "summaries": summaries }); }
+        let reopened = PersistentStore::open(self.harness.directory.path()).unwrap();
+        assert_eq!(stored_conversation(&reopened, "conversation"), expected);
+    }
+}
+
+#[tokio::test]
+async fn hypa_v3_summaries_of_a_page_model_store_and_send_what_typescript_does() {
+    use HypaProgress::Summary;
+    for (id, progress) in [("hypav3-summary-success", vec![]), ("hypav3-experimental-summary-success", vec![Some(Summary(0)), None])] {
+        let (base, entry, result) = recorded(id);
+        let server = serve(vec![response(&entry["steps"][1])]).await;
+        let run = local_chats(&entry, &base, &result["trace"], &server, &[Chat::Reply("<think>Two turns.</think> Synthetic summary A.\n")]).await;
+        assert_eq!(run.progress, progress, "{id}");
+        let ReadyPreparation::Ready(ready) = run.prepared else { panic!("{id}: {:?}", run.prepared) };
+        let execution = finish(run.harness.execute(ready)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{id}");
+        verify_requests(&server.requests(), &result["trace"].as_array().unwrap()[1..], &entry["steps"].as_array().unwrap()[1..], id);
+        assert_eq!(memory(&run.harness.conversation()), result["afterReloadStored"], "{id}");
+    }
+}
+
+#[tokio::test]
+async fn hypa_v3_keeps_the_page_summaries_made_before_a_failure_stop_or_lost_page() {
+    for id in ["hypav3-partial-summary-retained", "hypav3-experimental-partial-summary"] {
+        let (base, entry, result) = recorded(id);
+        let kept = &result["afterReloadStored"]["hypaV3Data"]["value"]["summaries"];
+        for (last, error) in [
+            (Chat::Fail("Error: Synthetic device loss."), Some("[HypaV3] Summarization failed: Error: Synthetic device loss.")),
+            (Chat::Lost, Some("[HypaV3] Summarization failed: Error: Local summary host is unavailable.")),
+            (Chat::Stop, None),
+        ] {
+            let server = serve(Vec::new()).await;
+            let run = local_chats(&entry, &base, &result["trace"], &server, &[Chat::Reply("Synthetic summary A."), last]).await;
+            match error {
+                Some(message) => run.assert_failed(message),
+                None => {
+                    assert!(matches!(&run.prepared, ReadyPreparation::Existing(status) if status.phase == Phase::Cancelled), "{id}: {:?}", run.prepared);
+                    assert_eq!(run.harness.evidence(&run.ticket).cancel_decision, Some(CancelReason::User));
+                }
+            }
+            run.assert_stored(Some(kept));
+            if id.contains("experimental") { assert_eq!(run.progress.last(), Some(&None), "{id} {last:?}: the queue display closes"); }
+            assert!(server.requests().is_empty(), "{id} {last:?}");
+        }
+    }
+}
+
+// The page's absence shows as the summary's error, for HypaV3's chat models and for DistilBART.
+#[tokio::test]
+async fn a_summary_without_its_page_fails_the_send_and_a_short_history_needs_no_page() {
+    for (id, mode, message) in [
+        ("hypav3-summary-success", "hypav3", "[HypaV3] Summarization failed: Error: Local summary host is unavailable."),
+        ("supa-summary-success", "supa", "SupaMemory: Summarizer: Error: Local summary host is unavailable."),
+    ] {
+        let (base, entry, _) = recorded(id);
+        for due in [true, false] {
+            let server = serve(if due { Vec::new() } else { vec![response(&entry["steps"][1])] }).await;
+            let mut root = database(&base, &entry, &server.origin);
+            if mode == "hypav3" { root["hypaV3Presets"][0]["settings"]["summarizationModel"] = json!(LOCAL_CHAT_MODEL); }
+            else { root["supaModelType"] = json!("distilbart"); }
+            if !due { root["botPresets"][0]["maxContext"] = base["preset"]["maxContext"].clone(); }
+            let mut harness = setup_database(root);
+            let before = harness.conversation();
+            let ticket = harness.reserve();
+            match harness.prepare(&ticket).await.unwrap() {
+                ReadyPreparation::Failed { error, status } if due => {
+                    assert_eq!((error, status.phase), (PreparationError::Memory(message.into()), Phase::Failed), "{id}");
+                    assert_eq!(harness.conversation(), before, "{id}");
+                }
+                ReadyPreparation::Ready(ready) if !due => assert_eq!(phase(&finish(harness.execute(ready)).await), Phase::Completed, "{id}"),
+                other => panic!("{id} due {due}: {other:?}"),
+            }
+        }
+    }
+}

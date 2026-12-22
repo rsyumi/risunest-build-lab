@@ -3,6 +3,7 @@ use super::{
     host_port::{EmbeddingPhase, HostAnswer, HostCall, HostPort},
     inputs::{effective_settings, PreparationError, PreparationSnapshot},
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
+    memory_retrieval::local_chat,
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
     owner::{HypaProgress, HypaProgressSink, OwnerHost},
@@ -238,7 +239,7 @@ pub(super) struct Resources {
     host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
-    /// The preparing document serves both MiniLM and DistilBART here, independently of plugin calls.
+    /// The preparing document serves its local models here, independently of plugin calls.
     embedding_port: Option<Arc<HostPort>>,
     plugin_port: Option<Arc<HostPort>>,
     prompt_only: bool,
@@ -461,13 +462,6 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     }
 }
 
-/// The model request of a script the user started. The send's Stop does not reach it.
-pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
-    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost) -> Result<HostReply, OwnerError> {
-    let port = port.filter(|_| config.plan.needs_plugin_port());
-    aux_call(request, config, None, transport, operation, None, None, port, Some(host), None).await
-}
-
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
 
 pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
@@ -516,10 +510,10 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
     -> Result<HostReply, OwnerError> {
     // A reached Supa or V2 batch finishes on Stop. Only hard cancellation interrupts this call.
     let budget = operation.budget();
-    let answer = match port {
-        Some(port) => port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await,
-        None => HostAnswer::Lost,
+    let Some(port) = port else {
+        return Ok(HostReply::Failed { message: Text::from_str("Error: Local summary host is unavailable.", budget)? });
     };
+    let answer = port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await;
     operation.check()?;
     let message = match answer {
         HostAnswer::Value(Value::Text(text)) => return Ok(HostReply::Value(Value::Text(text))),
@@ -751,8 +745,18 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
+                    HostRequest::LocalChat { model, messages } if core.waiting_on_hypa_v3_summary() && context.is_some() => {
+                        let stop = resources.stop.as_ref();
+                        if let Some(queued) = core.queued_hypa_v3().filter(|_| !stop.is_some_and(Cancellation::is_cancelled)) {
+                            hypa_queue.show(resources.host.as_ref(), HypaProgress::Summary(queued));
+                        }
+                        match local_chat(model, messages, resources.embedding_port.as_deref(), &resources.operation, stop).await {
+                            Ok(reply) => work = Work::Resume { core, reply },
+                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                        }
+                    }
                     HostRequest::LocalSummary { text } if core.waiting_on_summary() && !core.waiting_on_hypa_v3_summary()
-                        && context.as_ref().and_then(|(snapshot, _)| snapshot.host.as_ref()).is_some_and(|host| host.local_distil_bart) => {
+                        && context.is_some() => {
                         match local_summary(text, resources.embedding_port.as_deref(), &resources.operation, resources.page_lost.as_deref()).await {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),

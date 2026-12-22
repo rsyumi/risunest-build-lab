@@ -29,6 +29,8 @@ vi.mock('@tauri-apps/plugin-fs', async () => (await import('../storage/tauriFs.t
 const boundary = vi.hoisted(() => ({ native: false, mobile: false, invoke: vi.fn() }))
 const transformer = vi.hoisted(() => ({ pipeline: vi.fn(), env: {} }))
 vi.mock('@huggingface/transformers', () => transformer)
+const webllm = vi.hoisted(() => ({ CreateMLCEngine: vi.fn() }))
+vi.mock('@mlc-ai/web-llm', () => webllm)
 const cachesDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'caches')
 function stubEmbeddingCache() {
     Object.defineProperty(globalThis, 'caches', { configurable: true, value: { open: async () => ({}) } })
@@ -3618,7 +3620,7 @@ describe('ordinary native Send', () => {
             imageView: true,
             pageCalls: true,
             plugins: {
-                settled: true, editProcess: 0, editOutput: 0, replacerBeforeRequest: 0,
+                settled: true, editProcess: 0, editOutput: 0, editDisplay: 0, replacerBeforeRequest: 0,
                 replacerAfterRequest: 0, chatOutput: 0, bodyIntercepters: 0,
             },
         })
@@ -6480,17 +6482,25 @@ describe('ordinary native Send', () => {
         expect(provider).not.toHaveBeenCalled()
     })
 
-    it('rejects an unadvertised local summary during Continue preview without replay', async () => {
+    it('serves both kinds of local summaries during a Continue preview', async () => {
         const h = await fixture({ messageCount: 2 })
-        const send = await import('./index.svelte')
-        const previous = send.previewFormated
-        previewPort(h, { kind: 'localSummary', text: 'Synthetic history', finishOnStop: true }, () => ({ prompt: [] }))
-        await expect(h.sendChat({ preview: true, continue: true })).rejects.toThrow('Unexpected native preview call')
-        expect(h.previewRequests[0].host.localDistilBart).not.toBe(true)
-        expect(h.previewPorts.some(port => port.answer)).toBe(false)
-        expect(h.previewPorts.at(-1)?.close).toBe(true)
-        expect(send.previewFormated).toBe(previous)
-        expect(transformer.pipeline).not.toHaveBeenCalled()
+        const unload = vi.fn(async () => {})
+        webllm.CreateMLCEngine.mockReset().mockResolvedValue({
+            chat: { completions: { create: async () => ({ choices: [{ message: { content: 'Synthetic chat summary' } }] }) } },
+            interruptGenerate() {}, unload,
+        })
+        transformer.pipeline.mockResolvedValue(Object.assign(async () => [{ summary_text: 'Synthetic summary' }], { dispose: async () => {} }))
+        stubEmbeddingCache()
+        const answers: unknown[] = []
+        previewPort(h, { kind: 'localSummary', text: 'Synthetic history', finishOnStop: true }, answer => {
+            answers.push(JSON.parse(answer.text))
+            return answer.id === '1' ? { kind: 'localSummary', model: 'synthetic-chat', messages: [{ role: 'user', content: 'Synthetic history' }] }
+                : { prompt: [] }
+        })
+        await expect(h.sendChat({ preview: true, continue: true })).resolves.toBe(true)
+        expect(h.previewRequests[0].host.localDistilBart).toBe(true)
+        expect(answers).toEqual([{ ok: true, value: 'Synthetic summary' }, { ok: true, value: 'Synthetic chat summary' }])
+        await vi.waitFor(() => expect(unload).toHaveBeenCalledOnce())
     })
 
     it.each([

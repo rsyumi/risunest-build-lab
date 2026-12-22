@@ -1,7 +1,7 @@
 //! The summary requests of SupaMemory (`summarize`, `src/ts/process/memory/supaMemory.ts:185-283`), HypaV2 (`summary`,
-//! `hypav2.ts:38-143`) and HypaV3 (`summarize`, `hypav3.ts:1730-1790`), and the mapping of the host's replies to what
-//! each function returns or throws. DistilBART sends the batch directly to [`HostRequest::LocalSummary`].
-//! HypaV3's local models are declined when the service is built, before any request.
+//! `hypav2.ts:38-143`) and HypaV3 (`summarize`, `hypav3.ts:1730-1826`), and the mapping of the host's replies to what
+//! each function returns or throws. DistilBART sends the batch directly to [`HostRequest::LocalSummary`], and a local
+//! model of HypaV3 receives the messages the auxiliary model would as [`HostRequest::LocalChat`].
 //!
 //! The OpenAI completions request is [`HostRequest::Http`] as `globalFetch` sends it through the Tauri HTTP plugin
 //! (`src/ts/globalApi.svelte.ts:786-800`): an [`HostReply::Http`] reply is read as `response.json()` reads it, and
@@ -10,7 +10,7 @@
 //! [`HostReply::Failed`] carries the message of the error `requestChatData` threw. Only HypaV3 passes an abort signal,
 //! so only its summary is ever answered [`HostReply::Cancelled`] for a user abort.
 use crate::hypa_v2::{SummaryOutput, SummaryService};
-use crate::hypa_v3::sub_model_summary;
+use crate::hypa_v3::{local_model_summary, sub_model_summary};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
 use risunest_ir::provider::{FailureCategory, FailureStage, HttpMethod, HttpRequestSpec, OutputShape, ProviderOutput, ResponseKind};
@@ -44,12 +44,14 @@ enum Route {
     DistilBart,
     /// `requestChatData(..., 'memory')`.
     SubModel,
+    /// `chatCompletion(..., model)` of the page's WebLLM engine.
+    Local { model: Text },
     /// `POST https://api.openai.com/v1/completions` with the `Authorization` value the plugin sends.
     Completions { model: &'static str, authorization: String },
 }
 
 #[derive(Clone, Copy)]
-enum Pending { LocalSummary, Llm, Http }
+enum Pending { LocalSummary, LocalChat, Llm, Http }
 
 /// One mode's summary function over the settings captured when the policy starts. `P` is the `risuChatParser` pass
 /// `parseChatML` runs over each part of a ChatML prompt (`src/ts/parser/chatML.ts:55`), with no options.
@@ -114,16 +116,16 @@ impl<P: TextProcessor> Summary<P> {
     }
 
     /// HypaV3's `summarize(messages, false, signal)` with the preset's `summarizationModel` and `summarizationPrompt`;
-    /// a prompt that trims to nothing selects the default. Local models are declined.
+    /// a prompt that trims to nothing selects the default. Any model but `subModel` runs in the page.
     pub fn hypa_v3(model: &Text, prompt: &Text, processor: P, budget: &Budget) -> Result<Self, StageError> {
-        if !model.equals_ascii(b"subModel") { return Err(decline("hypa-v3-summarization-model")); }
+        let route = if model.equals_ascii(b"subModel") { Route::SubModel } else { Route::Local { model: model.copy(budget)? } };
         let prompt = if prompt.trim(budget)?.len_units() == 0 { text(HYPA_V3_PROMPT, budget)? } else { prompt.copy(budget)? };
-        Ok(Self { mode: Mode::HypaV3, route: Route::SubModel, prompt, processor, pending: None })
+        Ok(Self { mode: Mode::HypaV3, route, prompt, processor, pending: None })
     }
 
     /// Whether a batch can enter CBS through a summary ChatML prompt.
     pub fn may_process_chat_ml(&self, budget: &Budget) -> Result<bool, StageError> {
-        if !matches!(self.route, Route::SubModel) { return Ok(false); }
+        if !matches!(self.route, Route::SubModel | Route::Local { .. }) { return Ok(false); }
         let prompt = self.prompt.trim_start(budget)?;
         let start = text("<|im_start|>", budget)?;
         let stable = prompt.index_of(&text("{{slot}}", budget)?, budget)?
@@ -246,6 +248,13 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
         if self.pending.is_some() { return Err(invalid("summary-pending")); }
         let (request, pending) = match &self.route {
             Route::DistilBart => (HostRequest::LocalSummary { text: input }, Pending::LocalSummary),
+            Route::Local { model } => {
+                let model = model.copy(budget)?;
+                let mut messages = self.messages(&input, budget)?;
+                // WebLLM models take the system message first.
+                if let Some(system) = messages.iter().position(|message| message.role == Role::System) { messages[..=system].rotate_right(1); }
+                (HostRequest::LocalChat { model, messages }, Pending::LocalChat)
+            }
             Route::SubModel => {
                 let messages = self.messages(&input, budget)?;
                 let mut options = Value::Object(OwnedVec::new(budget)?);
@@ -267,6 +276,11 @@ impl<P: TextProcessor + Send> SummaryService for Summary<P> {
             Pending::LocalSummary => match reply {
                 HostReply::Value(Value::Text(result)) => SummaryOutput::Success(result),
                 HostReply::Failed { message } => SummaryOutput::Failed(prefixed("SupaMemory: Summarizer: ", &message, budget)?),
+                reply => return thrown(reply),
+            },
+            Pending::LocalChat => match reply {
+                HostReply::Value(Value::Text(result)) => local_model_summary(&result, budget)?,
+                HostReply::Failed { message } => SummaryOutput::Failed(message),
                 reply => return thrown(reply),
             },
             Pending::Llm => self.chat_reply(reply, budget)?,
@@ -603,9 +617,31 @@ mod tests {
     }
 
     #[test]
-    fn declines_come_at_construction_and_one_request_is_pending_at_a_time() {
+    fn a_local_model_gets_the_same_messages_with_the_system_one_first() {
         let b = budget();
-        assert!(matches!(Summary::hypa_v3(&t("Qwen3-1.7B", &b), &t("", &b), Echo::default(), &b), Err(StageError::Unsupported(name)) if name == "hypa-v3-summarization-model"));
+        let local = |prompt: &str| Summary::hypa_v3(&t("Qwen3-1.7B-q4f16_1-MLC", &b), &t(prompt, &b), Echo::default(), &b).unwrap();
+        let sent = |service: &mut Summary<Echo>| {
+            let HostRequest::LocalChat { model, messages } = request(service, "user: a", &b) else { panic!("local chat") };
+            assert_eq!(model.as_unicode(), Some("Qwen3-1.7B-q4f16_1-MLC"));
+            messages.iter().map(|message| (message.role, message.content.as_unicode().unwrap().to_owned())).collect::<Vec<_>>()
+        };
+        let pair = |role, content: &str| (role, content.to_owned());
+        assert_eq!(sent(&mut local("P")), [pair(Role::System, "P"), pair(Role::User, "user: a")]);
+        let mut chat_ml = local("<|im_start|>user\n1<|im_end|><|im_start|>assistant\n2<|im_end|><|im_start|>system\n{{slot}}<|im_end|><|im_start|>system\n4");
+        assert!(chat_ml.may_process_chat_ml(&b).unwrap());
+        assert_eq!(sent(&mut chat_ml), [pair(Role::System, "cbs:user: a"), pair(Role::User, "cbs:1"), pair(Role::Assistant, "cbs:2"), pair(Role::System, "cbs:4")]);
+        let answered = |reply| chatted(&mut local("P"), reply, &b);
+        let value = |text: &str| HostReply::Value(Value::Text(t(text, &b)));
+        assert_eq!(answered(value(" <think>x\ny</think> S <Thoughts>k</Thoughts> ")).unwrap(), (true, "S <Thoughts>k</Thoughts>".to_owned()));
+        assert_eq!(answered(value(" \n")).unwrap(), (false, "Error: Empty summary returned".to_owned()));
+        assert_eq!(answered(value("<think>x</think>")).unwrap(), (false, "Error: Empty summary after removing think content".to_owned()));
+        assert_eq!(answered(HostReply::Failed { message: t("Error: no adapter", &b) }).unwrap(), (false, "Error: no adapter".to_owned()));
+        assert!(matches!(answered(HostReply::Cancelled), Err(StageError::Cancelled)));
+    }
+
+    #[test]
+    fn one_request_is_pending_at_a_time() {
+        let b = budget();
         let mut service = supa("subModel", "", None, &b);
         assert!(matches!(service.resume(llm(&["a"], OutputShape::Text, &b), &b), Err(StageError::Invalid(name)) if name == "summary-not-pending"));
         request(&mut service, "a", &b);

@@ -227,12 +227,7 @@ function makeAdoptingViewportSource(owner: character, rows: Message[]) {
         },
         characterId: owner.chaId, conversationId: owner.chats[0].id!, revision, totalMessages: rows.length, rowBudget: 64,
     })
-    return {
-        source,
-        adopt: () => source.installProjection(++revision, rows.length, true),
-        /** A commit that changes no message, such as one of the chat variables. */
-        save: () => source.installProjection(++revision, rows.length, false),
-    }
+    return { source, adopt: () => source.installProjection(++revision, rows.length, true) }
 }
 
 /** Starts a native live reply whose whole text has arrived. The returned function ends it as the runtime does. */
@@ -353,7 +348,7 @@ function boundedProjection(
 // The production resolver over resident rows, recording each row's latest projection.
 function residentRowParserResolver(
     messages: readonly Message[],
-    source: ConversationViewportSource,
+    source: ReturnType<typeof makePersistentViewportSource>,
     currentCharacter: character,
     onPrepare: () => void = () => {},
 ) {
@@ -387,7 +382,7 @@ function residentRowParserResolver(
         projections.set(input.row.absoluteIndex, projection)
         return projection
     })
-    return { resolve, projections, resolveTransientTail: resolver.resolveTransientTail! }
+    return { resolve, projections }
 }
 
 function probeElements(target: HTMLElement): HTMLElement[] {
@@ -565,41 +560,6 @@ describe('Chats imperative mount lifecycle', () => {
             release()
             windowedSource.dispose()
             sessionSource.dispose()
-        }
-    })
-
-    test.each(['new', 'continued'] as const)('displays a text of a %s reply once while the chat is saved under it', async (kind) => {
-        const rows = [makeMessage(1), makeMessage(2)]
-        const owner = makeCharacter([...rows])
-        const { source, save } = makeAdoptingViewportSource(owner, rows)
-        const reply = kind === 'continued' ? { ...rows[1], data: 'message-2 synthetic tail' } : makeMessage(4, { data: 'synthetic reply' })
-        let saving = false
-        const { resolve, resolveTransientTail } = residentRowParserResolver(rows, source, owner, () => {
-            if (saving) save()
-            saving = false
-        })
-        const displays: string[] = []
-        const resolver: LiveChatParserProjectionResolver = {
-            resolve,
-            resolveTransientTail(input) {
-                saving = !displays.length
-                displays.push(input.message.data)
-                return resolveTransientTail(input)
-            },
-        }
-        const release = startWholeReply(owner, reply, kind === 'continued')
-        try {
-            mounted = mount(ChatsHarness, { target, props: { initialCharacter: owner, initialViewportSource: source, parserProjectionResolver: resolver } })
-            await vi.waitFor(() => expect(probeElements(target).map((row) => row.dataset.message)).toContain(reply.data))
-            save()
-            await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
-            await domSettled()
-            expect(displays).toEqual([reply.data])
-        } finally {
-            if (mounted) await unmount(mounted)
-            mounted = undefined
-            release()
-            source.dispose()
         }
     })
 

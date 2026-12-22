@@ -29,8 +29,6 @@ mod emotion;
 
 #[path = "plugin_provider_tests.rs"]
 mod plugin_provider;
-#[path = "live_display_tests.rs"]
-mod live_display;
 
 mod loopback {
     use std::{sync::{Arc, Mutex}, time::Duration};
@@ -367,7 +365,6 @@ fn effect_keys() -> Vec<String> {
     vec![r#"["root","statics"]"#.into(), r#"["character","character","lastInteraction"]"#.into(),
         r#"["conversation","character","conversation","scriptstate"]"#.into(),
         r#"["conversation","character","conversation","note"]"#.into(),
-        r#"["conversation","character","conversation","authorNotePreset"]"#.into(),
         r#"["conversation","character","conversation","lastMemory"]"#.into()]
 }
 
@@ -2332,24 +2329,34 @@ async fn the_reservation_host_carries_the_plugin_report() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn display_listeners_leave_an_ordinary_send_native() {
+async fn only_live_display_callbacks_decline_an_ordinary_stream() {
     let body = reply(json!("Synthetic stream reply.")) + "\n";
-    for (streaming, deferred, code) in [
-        (true, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, false, "editDisplayFuncs[1] = function(id, value) return value end"),
-        (true, false, "listenEdit('editInput', function(id, value) return value end)"),
-        (false, false, "listenEdit('editDisplay', function(id, value) return value end)"),
-        (true, true, "listenEdit('editDisplay', function(id, value) return value end)"),
+    for (streaming, deferred, recovered, plugin, lua, refusal) in [
+        (true, false, false, 1, None, Some("plugins.editDisplay")),
+        (true, false, false, 0, Some("listenEdit('editDisplay', function(id, value) return value end)"), Some("lua-display")),
+        (true, false, false, 0, Some("editDisplayFuncs[1] = function(id, value) return value end"), Some("lua-display")),
+        (true, false, false, 0, Some("listenEdit('editInput', function(id, value) return value end)"), None),
+        (false, false, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, false, true, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
+        (true, true, false, 1, Some("listenEdit('editDisplay', function(id, value) return value end)"), None),
     ] {
         let server = serve("200 OK", &body, true).await;
-        let character = json!({"triggerscript":[
+        let character = lua.map_or_else(|| json!({}), |code| json!({"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
-        ]});
+        ]}));
         let harness = setup_character(&server.origin, json!({"useStreaming":streaming,"streamingDeferDisplayProcessing":deferred}), None, character);
+        let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"displayRecovery":recovered,
+            "plugins":{"settled":true,"editProcess":0,"editOutput":0,"editDisplay":plugin,"replacerBeforeRequest":0,
+                "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
         let revision = harness.revision();
-        let reserved = harness.reservation_with_host(page_host(false)).await;
+        let reserved = harness.reservation_with_host(host).await;
         assert_eq!(harness.revision(), revision);
         assert_eq!(server.requests(), 0);
+        if let Some(unsupported) = refusal {
+            assert_eq!(reserved, Reservation::Unsupported { unsupported: unsupported.into() });
+            assert!(harness.active().await.is_empty());
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reserved else { panic!("expected reservation: {reserved:?}"); };
         if !deferred {
             commands::cancel(harness.handle(), ticket, CancelReason::User).await.unwrap();
@@ -2382,7 +2389,7 @@ async fn display_listeners_leave_an_ordinary_send_native() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn selected_module_display_leaves_the_stored_reply() {
+async fn selected_module_display_runs_only_on_stored_rows() {
     use crate::render_display_regex::tests::{on_stack, stored_module_display};
     use Delivery::*;
     #[derive(Clone, Copy, Debug)]
@@ -2406,8 +2413,15 @@ async fn selected_module_display_leaves_the_stored_reply() {
         let harness = setup(&server.origin, root, continuing.then(|| capture["messages"].clone()));
         let mut request = harness.reserve_request();
         request["host"] = page_host(false);
+        request["host"]["displayRecovery"] = json!(recovery);
         if continuing { request["intent"] = json!({"kind":"continue"}); }
         let reservation = harness.reserve_request_value(request).await.unwrap();
+        if matches!(delivery, Live) {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "lua-display".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{delivery:?}: {reservation:?}"); };
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
@@ -5600,8 +5614,7 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use risunest_ir::{stage::Effect, Budget, Limits, Text, Value as Ir};
     // A variable receipt names the variables and session metadata units it may have written.
     let variable_keys = [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
-        r#"["conversation","character","conversation","lastMemory"]"#];
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#];
     for written in [false, true] {
         for (disposition, memory) in [("issued", Some("Synthetic proof memory.")), ("issued", None),
             ("failed", None), ("cancelled", Some("Synthetic proof memory."))] {

@@ -322,6 +322,22 @@ add('summary-abort-after-success-persists', {
     summaries: [success('Kept before abort.'), { abort: true }],
 })
 
+// Any other summarization model runs in the page through WebLLM and answers with its text.
+const localModel = 'Qwen3-1.7B-q4f32_1-MLC'
+const localBatches = { chats: conversation(12), settings: { ...noSimilar, maxChatsPerSummary: 3, summarizationModel: localModel },
+    invocations: [{ currentTokens: 120, maxContextTokens: 60 }] }
+add('local-model-strips-think-content', {
+    ...localBatches, summaries: [success(' <think>one\ntwo</think> First. <Thoughts>kept</Thoughts> '), success('Second.'), success('Third.')],
+})
+add('local-model-system-message-first', {
+    ...oneBatch, settings: { ...localBatches.settings, summarizationPrompt: '<|im_start|>user\n[{{slot}}] tail<|im_end|>\n<|im_start|>assistant\nnoted<|im_end|>\n<|im_start|>system\nCondense.<|im_end|>\n<|im_start|>system\nBriefly.<|im_end|>' },
+    summaries: [success('Reordered summary.')],
+})
+add('local-model-failure-after-success-persists', { ...localBatches, summaries: [success('Kept summary.'), { throw: 'synthetic device loss' }] })
+add('local-model-only-think-content', { ...oneBatch, settings: localBatches.settings, summaries: [success('<think>hidden</think>  ')] })
+add('local-model-empty-reply', { ...oneBatch, settings: localBatches.settings, summaries: [success(' \n ')] })
+add('local-model-abort-after-success-persists', { ...localBatches, summaries: [success('Kept before abort.'), { abort: true }] })
+
 // The experimental implementation plans the entire reduction before starting the serial queue.
 const experimental = { ...noSimilar, useExperimentalImpl: true, maxChatsPerSummary: 1, queryChatCount: 1 }
 add('experimental-empty-at-budget', {
@@ -353,6 +369,11 @@ add('experimental-failure-cancels-queue', {
 })
 add('experimental-abort-cancels-queue', {
     ...threeQueued, summaries: [success('Kept.'), { abort: true }],
+})
+// A local model ignores the limits of the auxiliary model, even invalid ones.
+add('experimental-local-model-ignores-limits', {
+    ...threeQueued, settings: { ...experimental, summarizationModel: localModel, summarizationRequestsPerMinute: 0, summarizationMaxConcurrent: 4 },
+    summaries: [success('First.'), success('Second.'), success('Third.')],
 })
 
 const ranked = { useExperimentalImpl: true, recentMemoryRatio: 0, similarMemoryRatio: 1, queryChatCount: 2, memoryTokensRatio: 0.1 }

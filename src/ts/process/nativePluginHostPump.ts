@@ -4,6 +4,7 @@ import {
     isUnknownNativeGenerationTicket, NATIVE_GENERATION_STATUS_WAIT_CAP_MS, retryNativeGenerationRead,
     type NativeGenerationDecimal, type NativeHostCall,
 } from '../storage/nativeGeneration'
+import { releaseLocalChat } from './nativeLocalChat'
 import { documentConsumer, failureAnswer, encodeAnswer, waitWhileLive, type Exchange, type HostSend } from './nativePluginHostWire'
 import {
     type NativeInferencePreparation, runDialog, runImage, previewProviderAnswer, serveProvider, isMediaRead,
@@ -182,7 +183,8 @@ async function pumpHost(send: HostSend, controller: AbortController, preparation
             options.preview?.assertCurrent()
             const media = isMediaRead(reply.call)
             const hook = options.preview && previewHook(options.preview, reply.call) ? options.preview : undefined
-            const inferenceHost = options.preview?.localMiniLM && reply.call.kind === 'embed' ? options.preview : preparation
+            const inferenceHost = (options.preview?.localMiniLM && reply.call.kind === 'embed')
+                || (options.preview?.localSummary && reply.call.kind === 'localSummary') ? options.preview : preparation
             if (options.preview && !media && !hook && !inferenceHost) throw new Error('Unexpected native preview call')
             if (!preparation && !options.preview && reply.call.kind === 'provider' && !reply.call.preparing && !options.bufferedProviders) {
                 // An idle end acknowledgement can precede a slow preview. Observe until the next foreground call.
@@ -320,6 +322,7 @@ export function startPump(
         stop()
         signal?.removeEventListener('abort', stop)
         pumps.delete(key)
+        void releaseLocalChat(preparation ?? options?.preview)
     })
     const host = { stop, finished }
     pumps.set(key, host)

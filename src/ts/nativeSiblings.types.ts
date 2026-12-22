@@ -3,24 +3,30 @@
 
 type Arguments<T> = T extends (...args: infer A) => unknown ? A : never
 
+type Class<Parameters extends unknown[], Instance> = new (...args: Parameters) => Instance
+
 type Differing<Sibling, Module> = {
     [K in keyof Sibling]: K extends keyof Module
-        ? [Sibling[K], Arguments<Sibling[K]>, Arguments<Module[K]>] extends [Module[K], Arguments<Module[K]>, Arguments<Sibling[K]>]
-            ? never : K
+        ? [Sibling[K], Module[K]] extends [Class<infer A, infer I>, Class<infer B, infer J>]
+            // Private members make two classes differ. No list names a public member the sibling lacks, so it fails here.
+            ? [A, B, Differing<I, J> | Exclude<keyof J, keyof I>] extends [B, A, never] ? never : K
+            : [Sibling[K], Arguments<Sibling[K]>, Arguments<Module[K]>] extends [Module[K], Arguments<Module[K]>, Arguments<Sibling[K]>]
+                ? never : K
         : K
 }[keyof Sibling]
 
 type Matching<Difference extends never> = Difference
 
 export type NativeSiblings = [
+    Matching<Differing<typeof import('./plugins/risunestLuaSyntaxCheck.native'), typeof import('./plugins/risunestLuaSyntaxCheck')>>,
     Matching<Differing<typeof import('./tokenizer.native'), typeof import('./tokenizer')>>,
     Matching<Differing<typeof import('./process/index.svelte.native'), typeof import('./process/index.svelte')>>,
     Matching<Differing<typeof import('./process/lorebook.svelte.native'), typeof import('./process/lorebook.svelte')>>,
     Matching<Differing<typeof import('./process/scriptings.native'), typeof import('./process/scriptings')>>,
     Matching<Differing<typeof import('./process/triggers.native'), typeof import('./process/triggers')>>,
-    Matching<Differing<typeof import('./process/interactionFallback.native'), typeof import('./process/interactionFallback')>>,
     Matching<Differing<typeof import('./process/request/request.native'), typeof import('./process/request/request')>>,
     Matching<Differing<typeof import('./process/memory/hanuraiMemory.native'), typeof import('./process/memory/hanuraiMemory')>>,
+    Matching<Differing<typeof import('./process/memory/hypamemory.native'), typeof import('./process/memory/hypamemory')>>,
     Matching<Differing<typeof import('./process/memory/hypav2.native'), typeof import('./process/memory/hypav2')>>,
     Matching<Differing<typeof import('./process/memory/hypav3.native'), typeof import('./process/memory/hypav3')>>,
     Matching<Differing<typeof import('./process/memory/supaMemory.native'), typeof import('./process/memory/supaMemory')>>,
