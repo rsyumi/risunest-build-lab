@@ -1164,12 +1164,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, false, false, None, true),
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
-        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
+        (vec![remote.as_str()], 4, false, false, None, true),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
-        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
+        (vec!["internal:fs"], 4, false, true, None, false),
         (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
@@ -3306,6 +3306,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
     for (settings, host, reason) in [
         (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
         (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
         let harness = setup_character(&server.origin, settings, None, card.clone());
@@ -3314,9 +3315,6 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert!(harness.active().await.is_empty());
         assert_eq!(harness.revision(), revision);
     }
-    // Only the main request runs an editRequest listener.
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));

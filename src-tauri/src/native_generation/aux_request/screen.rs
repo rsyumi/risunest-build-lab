@@ -10,9 +10,7 @@ pub(super) fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot,
             return Err(unsupported("useStreaming"));
         },
         Profile::OpenAiCompatible => {
-            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
-                super::tool_entries::admit_model_tools(db)?;
-            } else if id != "reverse_proxy" && truth(&db["cipherChat"]) {
+            if id != "reverse_proxy" && truth(&db["cipherChat"]) && !profile::uses_responses(id, &snapshot.preset, &snapshot.root) {
                 return Err(unsupported("cipherChat"));
             }
         }
@@ -35,7 +33,12 @@ fn screen_triggers(triggers: &[Value], standalone: bool) -> Result<bool, Prepara
             if !standalone || lua { return Err(unsupported("triggers")); }
             edits |= !effects.is_empty();
         }
-        if lua && effects.len() > 1 { return Err(unsupported("triggers")); }
+        if lua {
+            if effects.len() > 1 { return Err(unsupported("triggers")); }
+            if super::lua_admission::has_request_listener(effects[0]["code"].as_str().unwrap_or_default()) {
+                return Err(unsupported("lua-edit-request"));
+            }
+        }
     }
     Ok(edits)
 }
@@ -46,10 +49,6 @@ pub(in crate::native_generation) fn screen_request(snapshot: &PreparationSnapsho
 
 pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
-    // A page request states its tools itself and is never offered those of the conversation's MCP modules.
-    if !standalone && snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
-        return Err(unsupported("tools"));
-    }
     let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
     let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
     let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_refusal)?;
@@ -58,9 +57,6 @@ pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget
     let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_refusal)?;
     let sources = ModuleSources { root: &source, character_modules: Some(&character), chat_modules: Some(&chat), bound_persona: bound.as_ref() };
     for module in select_conversation_modules(&sources, budget).map_err(budget_refusal)? {
-        if let Some(mcp) = module.get(b"mcp", budget).map_err(budget_refusal)?.filter(|_| !standalone) {
-            if mcp.get(b"url", budget).map_err(budget_refusal)?.is_some_and(Ir::truthy) { return Err(unsupported("tools")); }
-        }
         if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
             edits |= screen_triggers(array(&triggers), standalone)?;
         }

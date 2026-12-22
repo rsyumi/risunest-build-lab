@@ -104,7 +104,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
             Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
+            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(&mut session.offered)),
             _ => {}
         }
     }
@@ -113,7 +113,7 @@ impl CompatibleProvider {
         session.offered = match self {
             Self::OpenAiCompatible(config) => config.take_offered(),
             Self::Gemini(config) => config.take_offered(),
-            Self::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
+            Self::Anthropic(config) if config.offers_tools() => config.take_offered(),
             _ => return,
         };
     }
@@ -399,7 +399,6 @@ impl ReadyOllama {
         if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
-        self.response.redraw = host.redraw.clone();
         self.response.user_agent = host.user_agent.clone();
     }
 

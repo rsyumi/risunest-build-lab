@@ -230,7 +230,7 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
         "direct-allowed", "direct-legacy-provider", "direct-media", "stream-subtitle", "stream-turned-off", "stream-script", "script-images",
         "selected-mcp-module", "risu-access-chat", "risu-access-chat-follow-up-fails", "risu-access-claude", "risu-access-gemini",
-        "risu-access-not-offered",
+        "risu-access-not-offered", "tools-declared-chat", "tools-declared-direct", "tools-undeclared-claude", "tools-responses-search",
     ] {
         assert!(cases.iter().any(|case| case["id"] == required), "{required}");
     }
@@ -300,6 +300,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
             match &mut target.attempt {
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if cloud =>
                     config.set_cloud_test_origin(&server.origin),
+                super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if id.starts_with("tools-") =>
+                    config.set_direct_test_url(format!("{}{}", server.origin, sent[0]["path"].as_str().unwrap())),
                 super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) if case["direct"] == true => {
                     let [request] = sent.as_slice() else { panic!("{id}: expected one direct OpenAI request") };
                     // The transport checks both the original URL and the loopback path against the selected format.
@@ -632,7 +634,6 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         "id":"xcustom:::chat","internalId":"synthetic","name":"Synthetic","format":0,"tokenizer":11,"flags":[],
         "url":"https://custom.invalid/v1/chat/completions","key":"synthetic","params":"n=3\nn=5"}]});
     let cases = [
-        ("explicit tools", json!({}), json!({"hasTools":true}), json!({}), json!({}), "tools"),
         ("stream", json!({"useStreaming":true}), json!({"useStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("forced stream", json!({}), json!({"forceStreaming":true}), json!({}), json!({}), "useStreaming"),
         ("accepted stream", json!({}), json!({"forceStreaming":true,"acceptStream":true}), json!({}), json!({}), ""),
@@ -707,10 +708,10 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct skips outer hooks", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({"mcpIds":["plugin:aux"],"replacerBeforeRequest":1,"replacerAfterRequest":1}), json!({"triggerscript":[request,lua]}), ""),
         ("card trigger", json!({}), json!({}), json!({}), json!({"triggerscript":[request]}), "triggers"),
-        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), ""),
+        ("card Lua", json!({}), json!({}), json!({}), json!({"triggerscript":[lua]}), "lua-edit-request"),
         ("module MCP", json!({"modules":[{"id":"m","mcp":{"url":"internal:dice"}}],"enabledModules":["m"]}),
             json!({}), json!({}), json!({}), ""),
-        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), ""),
+        ("module Lua", json!({"modules":[{"id":"m","trigger":[lua]}]}), json!({}), json!({}), json!({"modules":["m"]}), "lua-edit-request"),
         ("module trigger", json!({"modules":[{"id":"m","trigger":[request]}],"moduleIntergration":"m"}),
             json!({}), json!({}), json!({}), "triggers"),
         ("inactive module", json!({"modules":[{"id":"m","trigger":[request,lua]}]}), json!({}), json!({}), json!({}), ""),

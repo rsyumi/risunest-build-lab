@@ -64,10 +64,14 @@ impl FollowUps for Unclaimed {
     fn claim(&mut self) -> tools::Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
 }
 
-/// One listing serves every target, as `requestChatData` passes the same `tools` to each of them.
-pub(super) async fn risu_access(port: Option<Arc<HostPort>>, context: &TransportContext) -> Result<ToolSession, Failure> {
-    let entries = vec![Entry { key: RISU_ACCESS.into(), kind: Kind::Internal(Internal::RisuAi) }];
-    let selection = ToolSelection { selected: vec![RISU_ACCESS.into()], call_only: Vec::new(), entries };
+/// One listing serves every target, as `requestChatData` passes the same `tools` to each of them. A request without Risu
+/// Access offers no tools. A model can still call one, which an additional parameter can declare, and gets the answer to
+/// an unknown name.
+async fn tool_session(risu_access: bool, port: Option<Arc<HostPort>>, context: &TransportContext) -> Result<ToolSession, Failure> {
+    let selection = if risu_access {
+        let entries = vec![Entry { key: RISU_ACCESS.into(), kind: Kind::Internal(Internal::RisuAi) }];
+        ToolSelection { selected: vec![RISU_ACCESS.into()], call_only: Vec::new(), entries }
+    } else { ToolSelection::default() };
     let send_tools = owner::SendTools { registry: Default::default(), rng: Box::new(risunest_ir::rng::OsEntropy), alerts: None };
     let (mut tools, offered) = Box::pin(owner::list_tools(send_tools, selection, port, None, context)).await?;
     tools.begin_calls(&context.cancel);
@@ -82,7 +86,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
-    if schema.is_none() && plan.defers_schema() {
+    if schema.is_none() && plan.targets.iter().any(|target| target.deferred_schema) {
         return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
     }
     let port = context.plugin_port.as_deref();
@@ -91,19 +95,16 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
-    let mut session = match plan.risu_access {
-        true => match risu_access(context.plugin_port.clone(), &transport).await {
-            Ok(session) => Some(session),
-            Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
-        },
-        false => None,
+    let mut session = match tool_session(plan.risu_access, context.plugin_port.clone(), &transport).await {
+        Ok(session) => session,
+        Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
     };
     let edit_request = plan.before_request || edits.is_some();
     let count = plan.targets.len();
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
-                if let Some(session) = &mut session { provider.offer_tools(session); }
+                provider.offer_tools(&mut session);
                 if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
                 provider.attempts()
             }
@@ -184,7 +185,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                         sdk_message: Some(Text::from_str(BLOCKED_PLUGIN_MESSAGE, budget)?), body_failure: None }))
                 }
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
-                Attempt::Compatible(provider) => match send(provider, prompt, session.as_mut(), &context, &plan.http_error_prefix, &transport,
+                Attempt::Compatible(provider) => match send(provider, prompt, Some(&mut session), &context, &plan.http_error_prefix, &transport,
                     &mut attempts, &mut flags, plan.direct, request.collect_plugin_stream, plan.progress.as_ref(),
                     schema.as_deref_mut().filter(|_| target.deferred_schema)).await? {
                     Dispatch::Retry => continue,
@@ -255,8 +256,8 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
                 _ => false,
             };
             // A tool can have changed the library. Its request never moves on to another model.
-            if advance && index + 1 < count && !session.as_ref().is_some_and(ToolSession::tools_ran) {
-                if let (Attempt::Compatible(provider), Some(session)) = (&mut target.attempt, &mut session) { provider.return_tools(session); }
+            if advance && index + 1 < count && !session.tools_ran() {
+                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
                     return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });

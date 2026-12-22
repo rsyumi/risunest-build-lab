@@ -247,7 +247,7 @@ impl Request {
             Ok(prepared) => prepared,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let schema = prepared.plan.defers_schema();
+        let schema = prepared.plan.targets.iter().any(|target| target.deferred_schema);
         // Only a selected request rule or a provider that reads CBS needs the conversation at this revision.
         if edits || schema {
             if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }

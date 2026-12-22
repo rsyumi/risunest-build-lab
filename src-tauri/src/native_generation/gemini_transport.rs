@@ -158,6 +158,7 @@ impl GeminiConfig {
         spec
     }
 
+    // An auxiliary request has no session to answer the calls of a function an additional parameter declares.
     // Previews and auxiliary validation do not mint or expose a bearer token.
     pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let placeholder = self.is_vertex().then(|| Text::from_str("[redacted]", budget)).transpose()?;

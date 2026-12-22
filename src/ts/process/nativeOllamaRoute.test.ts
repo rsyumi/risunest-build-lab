@@ -244,7 +244,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
-    let observedRedraws: number | undefined
     const publish = () => { for (const resolve of wake.splice(0)) resolve() }
     const continuing = () => reserveRequests.at(-1)?.intent?.kind === 'continue'
     const currentContinueBase = async (totalMessages?: number) => {
@@ -445,7 +444,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             }
             case 'native_generation_status':
                 observedToolAlerts = args.after?.toolAlerts
-                observedRedraws = args.after?.redraw
                 if (args.after && status.phase === 'running') await new Promise<void>(resolve => {
                     wake.push(resolve)
                     nextPoll.resolve()
@@ -504,8 +502,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         status: () => status, refreshStatus: publish,
         mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
-        observedRedraws: () => observedRedraws,
-        setRedraws(redraw: NativeGenerationStatus['redraw']) { status = { ...status, redraw } },
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
         },
@@ -5015,39 +5011,6 @@ describe('ordinary native Send', () => {
         } finally {
             unsubscribe()
             alerts.set({ type: 'none', msg: '' })
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    it('draws what the scripts of a send asked for once, after their writes are adopted', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { ReloadChatPointer, ScriptDisplayRebuildPointer } = h.current.stores
-        const rows = () => ({ ...get(ReloadChatPointer) }) as Record<string, number>
-        const [all, before] = [get(ScriptDisplayRebuildPointer), rows()]
-        const drawn = (index: string) => (rows()[index] ?? 0) - (before[index] ?? 0)
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            h.setRedraws({ count: 3, rows: ['7', 900] })
-            h.refreshStatus()
-            await h.pending()
-            expect([drawn('7'), drawn('900')]).toEqual([1, 1])
-            expect(h.observedRedraws()).toBe(3)
-            const adopted: unknown[] = []
-            const unsubscribe = ReloadChatPointer.subscribe(() => {
-                const shown = h.runtime.getActiveConversationViewportSource()!.snapshot()
-                if (drawn('901')) adopted.push(shown.rowAt(shown.totalMessages - 1)?.message.data)
-            })
-            // The row the page drew before comes again, behind a new one.
-            h.setRedraws({ count: 5, rows: ['7', 901, 900] })
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-            unsubscribe()
-            expect([drawn('7'), drawn('900'), drawn('901')]).toEqual([1, 2, 1])
-            expect(adopted[0]).toBe('Synthetic native reply')
-            expect(get(ScriptDisplayRebuildPointer)).toBe(all)
-        } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
         }
