@@ -2681,36 +2681,30 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original.","chatId":"original"}], "responseCount": 1, "outputs": {} });
     let mut generating = recovery.clone();
     generating["phase"] = json!("generating");
-    let mut malformed = generating.clone();
-    malformed["responseCount"] = json!(0);
-    let continuing = SendMode::Continue { used_continue_tokens: 0 };
-    // A Send or Continue leaves a prepared or malformed record alone. A Send pins a generating one, streamed or buffered.
-    for (patch, mode, attempt, streaming) in [
-        (json!({ "conversation": { "rerollRecovery": recovery } }), SendMode::Ordinary, None, false),
-        (json!({ "conversation": { "rerollRecovery": malformed } }), SendMode::Ordinary, None, false),
-        (json!({ "conversation": { "rerollRecovery": recovery } }), continuing, None, false),
-        (json!({ "conversation": { "rerollRecovery": malformed } }), continuing, None, false),
-        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": recovery } }), SendMode::Ordinary, None, true),
-        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }),
-            SendMode::Ordinary, Some("synthetic-reroll"), true),
+    // A Send leaves a prepared record alone and pins a generating one, streamed or buffered.
+    for (patch, attempt, streaming) in [
+        (json!({ "conversation": { "rerollRecovery": recovery } }), None, false),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": recovery } }), None, true),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
         (json!({ "root": { "useStreaming": true }, "preset": { "aiModel": "gpt-5-mini" },
-            "conversation": { "rerollRecovery": generating } }), SendMode::Ordinary, Some("synthetic-reroll"), true),
+            "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
     ] {
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
-        intent.mode = mode;
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let preparation = store.generation_record(&ticket).unwrap().preparation.unwrap();
         assert_eq!((preparation.reroll_attempt.as_deref(), preparation.streaming), (attempt, streaming), "{patch}");
-        assert_eq!(preparation.untracked_reroll.is_some(), attempt.is_none(), "{patch}");
     }
-    // Continue would replace the first output, which recovery needs to put the original back.
-    let mut edited = generating.clone();
-    edited["firstOutput"] = json!({ "id": "synthetic-partial", "offset": 0 });
-    edited["outputs"] = json!({ "synthetic-partial": {"role":"char","data":"Partial.","chatId":"synthetic-partial"} });
+    let mut malformed = generating.clone();
+    malformed["responseCount"] = json!(0);
+    let mut unknown = recovery.clone();
+    unknown["phase"] = json!("synthetic-unknown");
     for (patch, mode, refusal) in [
-        (json!({ "conversation": { "rerollRecovery": edited }, "messages": [
-            {"role":"user","data":"Question.","chatId":"synthetic-user"}, {"role":"char","data":"Edited.","chatId":"synthetic-partial"}
-        ] }), continuing, PreparationError::Invalid("continue-reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": malformed } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": unknown } }),
+            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": recovery } }),
+            SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Unsupported("sendMode.reroll".into())),
         (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
             SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
     ] {
@@ -2744,53 +2738,11 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         DispatchClaim::Refused(Status { phase: Phase::Stale, .. })));
 }
 
-#[test]
-fn an_untracked_reroll_record_must_stay_as_admitted_until_dispatch() {
-    let record = |phase: &str| json!({ "attemptId": "synthetic-reroll", "phase": phase, "startIndex": 1, "anchorId": "synthetic-user",
-        "original": [{"role":"char","data":"Original.","chatId":"original"}], "responseCount": 1, "outputs": {} });
-    // An older build ignores the pin and drops it when it writes the journal again.
-    let forget = |store: &PersistentStore| {
-        let mut body: Value = serde_json::from_str(&journal_body(store).unwrap()).unwrap();
-        let records = body["journal"]["records"].as_object_mut().unwrap();
-        for record in records.values_mut() {
-            let preparation = record["preparation"].as_object_mut().unwrap();
-            assert!(preparation.remove("untracked_reroll").is_some());
-            preparation.insert("synthetic_newer_field".into(), json!(true));
-        }
-        write_body(store, &body.to_string());
-    };
-    for (phase, change, issued) in [
-        ("prepared", None, true), ("synthetic-unknown", None, true),
-        ("prepared", Some(record("generating")), false), ("synthetic-unknown", Some(record("synthetic-other")), false),
-        ("prepared", Some(Value::Null), false),
-    ] {
-        let (_directory, mut store, mut intent) = super::preparation_tests::stored(
-            &super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": record(phase) } })));
-        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
-        let (owner, lifecycle) = ready_owned(&mut store, &intent);
-        let older = change.as_ref().is_some_and(Value::is_null);
-        if older { forget(&store); } else if let Some(value) = change {
-            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![lww::UnitMutation::Set {
-                key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value,
-            }]), ..Default::default() }).unwrap();
-        }
-        let before = effects_conversation(&store);
-        let claim = store.generation_claim_dispatch(&owner, &lifecycle).unwrap();
-        assert_eq!(matches!(claim, DispatchClaim::Issued { .. }), issued, "{phase}: {claim:?}");
-        if !issued { assert!(matches!(claim, DispatchClaim::Refused(Status { phase: Phase::Stale, .. })), "{phase}: {claim:?}"); }
-        assert_eq!(effects_conversation(&store), before, "{phase}");
-    }
-}
-
 // TypeScript tracks a reroll output only while its record is generating.
 #[test]
-fn a_send_over_a_prepared_or_malformed_reroll_record_commits_without_tracking_the_reply() {
+fn a_send_over_a_prepared_reroll_record_commits_without_tracking_the_reply() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "prepared", "startIndex": 1,
         "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
-    for recovery in [recovery, json!({ "phase": "generating" }), json!([]), json!("synthetic")] { untracked_send_commits(recovery); }
-}
-
-fn untracked_send_commits(recovery: Value) {
     let database = super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": recovery } }));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, _) = issued(&mut store, &intent);
@@ -3101,9 +3053,8 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         intent.target.expected_revision = store.revision().unwrap();
         let prior_journal = journal_body(&store);
         intent.mode = SendMode::Continue { used_continue_tokens };
-        // The attempt waits for its automatic Continue, so a Continue without that parent cannot take it.
         assert!(matches!(store.generation_reserve_ollama(&intent, None),
-            Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:target-active"));
+            Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if name == "sendMode.reroll"));
         intent.mode = SendMode::Continue { used_continue_tokens: used_continue_tokens + 1 };
         assert!(matches!(store.generation_reserve_ollama(&intent, Some(&parent)),
             Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
@@ -5828,7 +5779,8 @@ fn send_effect_unit_keys_are_the_exact_root_character_and_conversation_units() {
     let names = |effect| keys.for_effect(effect).into_iter().map(|key| key.as_str().to_owned()).collect::<Vec<_>>();
     assert_eq!(names(SendEffect::Interaction), [r#"["root","statics"]"#, r#"["character","character","lastInteraction"]"#]);
     assert_eq!(names(SendEffect::Variables), [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#]);
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
+        r#"["conversation","character","conversation","lastMemory"]"#]);
     assert_eq!(names(SendEffect::Memory), [r#"["conversation","character","conversation","lastMemory"]"#]);
 }
 
@@ -8269,12 +8221,19 @@ fn variables_store_any_name_and_scalar_value_in_effect_order() {
 }
 
 // The trigger's chat variables and author note are one effect: one revision and receipt. A value changed since the
-// preparation read it stays, and the other one is still written.
+// preparation read it stays, and the other one is still written. A chat linked to a note preset keeps the link only with
+// a note the trigger did not write.
 #[test]
 fn the_author_note_commits_with_the_variables_in_one_revision() {
-    for case in ["both", "note-only", "unchanged", "edited-note", "edited-variable"] {
+    let link = json!({"id":"preset","fingerprint":crate::persistent_store::author_note::fingerprint("Synthetic author note.")});
+    for (case, linked) in ["both", "note-only", "unchanged", "edited-note", "edited-variable"].into_iter().flat_map(|case| [(case, false), (case, true)]) {
         let (_directory, mut store, mut intent) = effects_fixture(json!({}));
         variable_map(&mut store, json!({"$mood":"calm","keep":1}));
+        if linked {
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![UnitMutation::Set {
+                key: UnitKey::new(&["conversation", "character", "conversation", "authorNotePreset"]).unwrap(), value: link.clone(),
+            }]), ..Default::default() }).unwrap();
+        }
         intent.target.expected_revision = store.revision().unwrap();
         let (mood, note) = if case == "unchanged" { ("calm", "Synthetic author note.") } else { ("bright", "Trigger note.") };
         let (owner, plan) = trigger_plan(&mut store, &intent, &|budget| {
@@ -8298,12 +8257,13 @@ fn the_author_note_commits_with_the_variables_in_one_revision() {
             assert_eq!((status.phase, store.revision().unwrap(), receipt_count(&store)), (Phase::Running, revision + 1, receipts + 1), "{case}");
             let after = effects_conversation(&store);
             assert_eq!((&after["scriptstate"], &after["note"]), (&json!({"$mood":mood,"keep":1}), &json!(note)), "{case}");
+            assert_eq!(after.get("authorNotePreset"), (linked && case == "edited-note").then_some(&link), "{case}");
             continue;
         }
-        let written = i64::from(case != "unchanged");
+        let written = i64::from(case != "unchanged" || linked);
         assert_eq!((status.phase.clone(), store.revision().unwrap(), receipt_count(&store)), (Phase::Running, revision + written, receipts + written), "{case}");
         let conversation = effects_conversation(&store);
-        assert_eq!(conversation["note"], note);
+        assert_eq!((&conversation["note"], conversation.get("authorNotePreset")), (&json!(note), None), "{case}");
         assert_eq!(conversation["scriptstate"], json!({"$mood": if case == "both" { "bright" } else { "calm" }, "keep":1}));
         let effects = store.generation_record(&owner.ticket).unwrap().preparation.unwrap().effects;
         assert!(matches!(&effects.variables, EffectState::Settled { receipt } if receipt.is_some() == (written == 1)));

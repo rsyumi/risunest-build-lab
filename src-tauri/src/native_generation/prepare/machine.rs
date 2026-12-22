@@ -366,6 +366,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
     -> Result<MachineCore, RawMachineCompletion> {
     let mut trace = MachineTrace::default();
     let request_triggers = super::request_triggers::active(snapshot, &evaluation);
+    let has_module_lua = !evaluation.lua().is_empty();
     let Evaluation { input, modules, module_lua, .. } = evaluation;
     let build = || -> Result<(PromptMachine, bool, Option<LuaSeed>), StageError> {
         let counter = profile::snapshot_counter(snapshot, budget).map_err(provider_error)?;
@@ -390,7 +391,7 @@ pub(super) fn build_machine(snapshot: &PreparationSnapshot, db: &Value, scripts:
         trace.text = Some(text.clone());
         trace.schema = RequestSchema::capture(&settings, &text, budget)?;
         drop(settings);
-        let lua_seed = if !module_lua.as_slice().is_empty() || super::lua_admission::has_lua(&snapshot.history.character) {
+        let lua_seed = if has_module_lua || super::lua_admission::has_lua(&snapshot.history.character) {
             Some(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), snapshot.host.as_ref(), budget)?)
         } else { None };
         // The trigger evaluates CBS against its own variables, drawing from the same `Math.random()`.

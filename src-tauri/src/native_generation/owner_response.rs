@@ -589,7 +589,7 @@ impl Response {
         let draws = self.draws();
         // Only a multiline reply can add variants.
         let multiline = matches!(reply, Reply::Multiline(_));
-        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
+        let has_module_lua = !evaluation.lua().is_empty();
         let has_module_triggers = has_module_lua || evaluation.module_output;
         let has_output_trigger = has_module_triggers || super::triggers::has_card_output(&snapshot.history.character);
         let module_triggers = if has_module_triggers {
@@ -618,7 +618,7 @@ impl Response {
             }
             scripts.enable_lua_output();
         }
-        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character)))
+        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::output_runs_lua(&snapshot.history.character)))
             .then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,

@@ -11,7 +11,7 @@ use risunest_ir::stage::{
 };
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::{machine::PromptInput, response::OutputTriggers};
-use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, Root}, settings::Settings};
+use risunest_records::{modules::SelectedModules, preset::Preset, root::{copy, is_text, Root}, settings::Settings};
 use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, Dependencies, SimilaritySearch, TriggerRun};
@@ -54,19 +54,26 @@ fn read_personas(triggers: &mut TriggerInput, input: &PromptInput, conversation:
     triggers.read_personas(&input.root, conversation, &prompt, budget)
 }
 
-pub(super) fn has_card_request(character: &serde_json::Value) -> bool {
-    super::inputs::array(&character["triggerscript"]).iter().any(|trigger| {
-        trigger["type"] == "request" && super::inputs::array(&trigger["effect"]).first()
-            .is_some_and(|first| first["type"] != "triggerlua")
-    })
+/// Whether `canRunTrigger` lets this effect lead a trigger in every mode. `triggercode` itself runs nothing.
+pub(super) fn is_script(effect: &serde_json::Value) -> bool {
+    matches!(effect["type"].as_str(), Some("triggerlua" | "triggercode"))
 }
 
+/// `canRunTrigger`: a trigger led by a script runs in every mode, any other only in its own.
+pub(super) fn runs_in(trigger: &serde_json::Value, mode: &str) -> bool {
+    super::inputs::array(&trigger["effect"]).first().is_some_and(|first| is_script(first) || trigger["type"] == mode)
+}
+
+/// Whether a card trigger runs an effect other than a script in `mode`.
+pub(super) fn runs_card_effects(character: &serde_json::Value, mode: &str) -> bool {
+    super::inputs::array(&character["triggerscript"]).iter().filter(|trigger| runs_in(trigger, mode))
+        .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| !is_script(effect))
+}
+
+pub(super) fn has_card_request(character: &serde_json::Value) -> bool { runs_card_effects(character, "request") }
+
 pub(super) fn has_card_output(character: &serde_json::Value) -> bool {
-    super::lua_admission::has_output_trigger(character)
-        || super::inputs::array(&character["triggerscript"]).iter().any(|trigger| {
-            trigger["type"] == "output" && super::inputs::array(&trigger["effect"]).first()
-                .is_some_and(|first| first["type"] != "triggerlua")
-        })
+    super::lua_admission::has_output_trigger(character) || runs_card_effects(character, "output")
 }
 
 fn output_character(character: &Value, lua: bool, budget: &Budget) -> Result<Value, StageError> {
@@ -75,10 +82,11 @@ fn output_character(character: &Value, lua: bool, budget: &Budget) -> Result<Val
     if let Some(triggers) = character.get(b"triggerscript", budget)?.and_then(Value::array) {
         for trigger in triggers {
             let Some(first) = trigger.get(b"effect", budget)?.and_then(Value::array).and_then(|effects| effects.first()) else { continue };
-            let selected = if risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") {
+            let first = first.get(b"type", budget)?;
+            let selected = if is_text(first, "triggerlua") {
                 lua
             } else {
-                risunest_records::root::is_text(trigger.get(b"type", budget)?, "output")
+                is_text(first, "triggercode") || is_text(trigger.get(b"type", budget)?, "output")
             };
             if selected {
                 output.push(copy(trigger, budget)?)?;
@@ -161,7 +169,7 @@ fn output_input(input: &PromptInput, card: &Value, conversation: &Value, modules
 impl OutputTriggers for BufferedOutput {
     fn admit(&mut self, _: &Value, conversation: &Value, module_triggers: &[Value], budget: &Budget) -> Result<(), StageError> {
         let modules = self.trigger_modules();
-        if modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("modules"))); }
+        if modules.is_none() && !module_triggers.is_empty() { return Err(StageError::Invalid(Cow::Borrowed("module-triggers"))); }
         let trigger = output_input(&self.input, &self.input.character, conversation, modules, budget)?;
         runner::admit_buffered_output_with_records(&trigger, &output(), &mut JsPatternEngine::default(), self.lua_seed.is_some(),
             self.host.as_ref().is_some_and(|host| host.page_calls), budget).map(|_| ()).map_err(route_error)

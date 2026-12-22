@@ -403,6 +403,31 @@
           ]}
         ]
       }
+    },
+    {
+      "id": "output-trigger-any-mode",
+      "oracleScope": "owner-output",
+      "route": "success",
+      "content": "Any mode reply.",
+      "output": "Any mode reply. seed>code>after lead>module code>module after>code>lead>after lead>before>beside>module code>module lead>module after>module before>module beside",
+      "earlyOutput": "Any mode reply.",
+      "conversation": {"scriptstate":{"$mood":"bright","$order":"seed","preserve":"value"}},
+      "root": {
+        "enabledModules": ["any-mode-module"],
+        "modules": [{"id":"any-mode-module","name":"Any mode","description":"","trigger":[
+          {"comment":"","type":"display","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"},{"type":"setvar","var":"order","value":"{{getvar::order}}>module code","operator":"="}]},
+          {"comment":"","type":"input","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module lead\") end\n"},{"type":"setvar","var":"order","value":"{{getvar::order}}>module after","operator":"="}]},
+          {"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>module before","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">module beside\") end\n"},{"type":"v2GetLastMessage","outputVar":"reply","indent":0},{"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"{{getvar::reply}} {{getvar::order}}","valueType":"value","indent":0}]}
+        ]}]
+      },
+      "character": {
+        "triggerscript": [
+          {"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggercode","code":"synthetic"},{"type":"setvar","var":"order","value":"{{getvar::order}}>code","operator":"="}]},
+          {"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">lead\") end\n"},{"type":"setvar","var":"order","value":"{{getvar::order}}>after lead","operator":"="}]},
+          {"comment":"","type":"output","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>before","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">beside\") end\n"}]},
+          {"comment":"","type":"manual","conditions":[],"effect":[{"type":"setvar","var":"order","value":"{{getvar::order}}>unselected","operator":"="},{"type":"triggerlua","code":"function onOutput(id) setChatVar(id, \"order\", getChatVar(id, \"order\") .. \">unselected script\") end\n"}]}
+        ]
+      }
     }
   ]
 }

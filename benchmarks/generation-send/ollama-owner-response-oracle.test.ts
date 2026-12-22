@@ -193,7 +193,7 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
     'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
     'output-lua-module-listener-selected', 'output-lua-module-trigger-selected', 'output-lua-module-deselected',
-    'output-records-failure-prefix', 'output-records-order',
+    'output-records-failure-prefix', 'output-records-order', 'output-trigger-any-mode',
     'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
