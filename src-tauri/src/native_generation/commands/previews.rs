@@ -105,8 +105,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     });
     let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
         target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-    let body = kind == super::preview::PreviewKind::Body;
-    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent, body), intent.target))).await?;
+    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent), intent.target))).await?;
     ensure_live()?;
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,
@@ -115,7 +114,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     if let Err(error) = super::preview::admit(&snapshot, kind, session.is_some()) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let emotions = Arc::new(Mutex::new(Vec::new()));
-    let host = host.with_inlays(app.clone()).with_process_emotions({
+    let host = host.with_inlays(app.clone()).with_lua_request(app.clone()).with_process_emotions({
         let emotions = emotions.clone();
         Arc::new(move |names| { *emotions.lock().unwrap_or_else(PoisonError::into_inner) = names; })
     });

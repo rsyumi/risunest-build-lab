@@ -8,7 +8,7 @@ pub mod project;
 #[cfg(test)]
 mod replay;
 
-use crate::common::built::{finish, BuiltRequest};
+use crate::common::built::{finish, url_text, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{read, stringify, truthy, Failed};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
@@ -48,6 +48,8 @@ pub struct NovelAiInputs<'a> {
     pub ai_model: &'a Text,
     /// `arg.key`: the reverse proxy or custom model key, when there is one.
     pub key: Option<&'a Text>,
+    /// `arg.customURL` of a custom model that keeps to its own key.
+    pub custom_url: Option<&'a Text>,
     /// `arg.maxTokens ?? db.maxResponse`.
     pub max_tokens: f64,
     /// `arg.temperature ?? db.temperature / 100`.
@@ -184,8 +186,11 @@ pub fn build_request(call: &ProviderCall, inputs: &NovelAiInputs<'_>, budget: &B
     let key = inputs.key.unwrap_or(&settings.token);
     js::set_str(&mut headers, "Authorization", J::Str(js::concat(&js::text("Bearer ", budget)?, key, budget)?), budget)?;
     params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
-    let url = if kayra { "https://text.novelai.net/ai/generate" } else { "https://api.novelai.net/ai/generate" };
-    finish(url.to_owned(), body, &headers, false, budget)
+    let url = match inputs.custom_url.filter(|url| url.len_units() != 0) {
+        Some(url) => url_text(url),
+        None => if kayra { "https://text.novelai.net/ai/generate" } else { "https://api.novelai.net/ai/generate" }.to_owned(),
+    };
+    finish(url, body, &headers, false, budget)
 }
 
 #[derive(Debug)]

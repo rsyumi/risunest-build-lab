@@ -268,7 +268,7 @@ fn expected(case: &Json) -> Option<Outcome> {
 struct Counts {
     equal: usize,
     refused: usize,
-    exceptions: usize,
+    native: usize,
     case_table_differences: usize,
     mismatch: usize,
 }
@@ -299,7 +299,9 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
         let id = String::from_utf16_lossy(text(field(case, "id").unwrap()));
         let refusal = field(case, "refusal").map(|r| String::from_utf16(text(r)).unwrap());
         let hostless = field(case, "hostlessRefusal").map(|r| String::from_utf16(text(r)).unwrap());
-        let wanted = expected(case);
+        let native = field(case, "native").map(|output| Outcome::Text { output: text(output).clone(), draws: 0, state: invocation.seed });
+        let accepted = native.is_some();
+        let wanted = native.or_else(|| expected(case));
         let case_table = field(case, "expand").is_some();
         for &lane in lanes {
             let actual = run(&invocation, case, lane);
@@ -315,8 +317,6 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
             let ok = match (refusal, &wanted, &actual) {
                 (Some(reason), _, Outcome::Refused(got)) => got == reason,
                 (Some(_), _, _) => false,
-                // The product threw, so the engine must hand the text back.
-                (None, None, Outcome::Refused(_)) => true,
                 (None, Some(wanted), actual) => wanted == actual ||
                     (matches!(field(case, "powerRounding"), Some(Json::Bool(true))) && adjacent_power(wanted, actual)),
                 (None, None, _) => false,
@@ -334,8 +334,8 @@ fn replay(bytes: &[u8], lanes: &[Lane]) -> Counts {
                     }
                 }
                 (true, Some(_), _) => counts.refused += 1,
-                (true, None, None) => counts.exceptions += 1,
-                (true, None, Some(_)) => counts.equal += 1,
+                (true, None, _) if accepted => counts.native += 1,
+                (true, None, _) => counts.equal += 1,
             }
         }
     }
@@ -356,7 +356,7 @@ fn oracle_families() {
     let counts = replay(FAMILIES, &[Lane::Raw, Lane::Folded]);
     println!("families {counts:?}");
     assert_eq!(counts.mismatch, 0);
-    assert!(counts.equal > 8000 && counts.refused > 100 && counts.exceptions > 0, "{counts:?}");
+    assert!(counts.equal > 8000 && counts.refused > 100 && counts.native > 0, "{counts:?}");
 }
 
 #[test]
@@ -366,7 +366,7 @@ fn processor_replays_the_oracle_fixtures() {
     println!("processor grammar {grammar:?}\nprocessor families {families:?}");
     assert_eq!((grammar.mismatch, families.mismatch), (0, 0));
     assert!(grammar.equal > 1100 && grammar.refused > 0, "{grammar:?}");
-    assert!(families.equal > 4200 && families.refused > 50 && families.exceptions > 0, "{families:?}");
+    assert!(families.equal > 4200 && families.refused > 50 && families.native > 0, "{families:?}");
 }
 
 #[test]
@@ -586,7 +586,6 @@ fn host_database(file: &Json, case: &Json, budget: &risunest_ir::Budget) -> (Dat
         modules,
         module_lorebooks: values(field(capture, "moduleLorebooks"), budget).unwrap_or_default(),
         model_info: Some(value(field(capture, "modelInfo").unwrap(), budget)),
-        metadata_scope: Default::default(),
         language: optional_text(field(capture, "language")),
         platform: Platform {
             tauri: matches!(field(environment, "tauri"), Some(Json::Bool(true))),
@@ -630,7 +629,8 @@ impl TextVariables for ScopeValues<'_> {
 }
 
 // Every host case through the adapter: each step's output and setChatVar calls and the tape values drawn match the
-// oracle, a step with `refusal` declines with that reason, and every step the product threw on carries one.
+// oracle, a step with `refusal` declines with that reason, and every step the product threw on carries one or its
+// `native` text.
 #[test]
 fn oracle_host() {
     let file = document(HOST);
@@ -735,6 +735,8 @@ fn oracle_host() {
             }
             expected.push(match (field(step, "refusal"), field(result, "error")) {
                 (Some(refusal), _) => HostStep::Refused(String::from_utf16(text(refusal)).unwrap()),
+                (None, Some(_)) if field(step, "native").is_some() =>
+                    HostStep::Output { output: text(field(step, "native").unwrap()).clone(), effects: Vec::new() },
                 (None, Some(error)) => panic!("{id}: the product threw {} on a step without a refusal", shown(text(error))),
                 (None, None) => HostStep::Output {
                     output: text(field(result, "output").unwrap()).clone(),
@@ -763,7 +765,7 @@ fn oracle_host() {
         failures.len()
     );
     assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
-    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 8 && draws > 10, "{cases} {effects} {errors} {refusals} {draws}");
+    assert!(cases > 140 && effects > 20 && errors >= 1 && refusals >= 7 && draws > 10, "{cases} {effects} {errors} {refusals} {draws}");
 }
 
 // Every probe of the captured zones: the instant local_to_utc gives a local time is the one V8's Date constructor gave.
