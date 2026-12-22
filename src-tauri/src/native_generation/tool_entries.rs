@@ -3,6 +3,7 @@
 //! without a native executor refuses the send under its own name, so TypeScript lists and runs it.
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
+use super::profile::{Profile, SendTarget};
 use risunest_ir::json::parse_json_text;
 use risunest_ir::stage::StageError;
 use risunest_ir::{Budget, Text, Value};
@@ -35,8 +36,8 @@ pub(super) struct Entry {
     pub(super) kind: Kind,
 }
 
-/// The call-only entries `initializeMCPs` adds to every selection that lacks them.
-const CALL_ONLY: [&str; 1] = ["internal:risuai"];
+/// Call-only unless a module explicitly selects it.
+pub(super) const RISU_ACCESS: &str = "internal:risuai";
 
 /// What `initializeMCPs` works from: every selected `mcp.url` with the call-only entries it adds, which the MCP owner
 /// orders, and the entries it keeps.
@@ -48,8 +49,16 @@ pub(super) struct ToolSelection {
 }
 
 impl ToolSelection {
+    pub(super) fn has_page(&self) -> bool {
+        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Plugin | Kind::Internal(Internal::Fs | Internal::AiAccess | Internal::RisuAi)))
+    }
+
+    pub(super) fn has_graphmem(&self) -> bool {
+        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Internal(Internal::GraphMem)))
+    }
+
     pub(super) fn needs_mcp_page(&self) -> bool {
-        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. } | Kind::StdioCommand))
+        self.entries.iter().any(|entry| matches!(entry.kind, Kind::Remote { .. } | Kind::StdioCommand | Kind::Internal(Internal::GoogleSearch)))
     }
 }
 
@@ -66,11 +75,9 @@ pub(super) fn selection(modules: &SelectedModules, registered: Option<&[String]>
         if !selected.contains(&key) { selected.push(key); }
     }
     let mut call_only = Vec::new();
-    for entry in CALL_ONLY {
-        if !selected.iter().any(|key| key == entry) {
-            selected.push(entry.to_owned());
-            call_only.push(entry.to_owned());
-        }
+    if !selected.iter().any(|key| key == RISU_ACCESS) {
+        selected.push(RISU_ACCESS.to_owned());
+        call_only.push(RISU_ACCESS.to_owned());
     }
     Ok(ToolSelection { selected, call_only, entries: entries(modules, registered, budget)? })
 }
@@ -104,7 +111,7 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
     if starts_with(url, "internal:") {
         let internal = match key {
             "internal:fs" => Internal::Fs,
-            "internal:risuai" => Internal::RisuAi,
+            RISU_ACCESS => Internal::RisuAi,
             "internal:aiaccess" => Internal::AiAccess,
             "internal:googlesearch" => Internal::GoogleSearch,
             "internal:graphmem" => Internal::GraphMem,
@@ -145,7 +152,7 @@ fn classify(url: &Text, key: &str, registered: Option<&[String]>, budget: &Budge
 
 /// Refuses a send whose selection holds an entry of a kind without a native executor, under the kind's name; returns
 /// the selection the send's tool owner starts from.
-pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, tool_loop: bool, budget: &Budget)
+pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, targets: &[SendTarget<'_>], preview: bool, budget: &Budget)
     -> Result<ToolSelection, PreparationError> {
     let registered = snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).map(|report| report.mcp_ids.as_slice());
     let mut selection = selection(modules, registered, budget).map_err(|error| match error {
@@ -153,28 +160,51 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, modules: &SelectedModules, t
         StageError::Cancelled => PreparationError::Invalid("cancelled".into()),
         _ => PreparationError::Invalid("tool-entries".into()),
     })?;
-    // Bedrock never offers tools. Keep the selection so the registry retains its sessions and order.
-    if snapshot.is_bedrock_claude() {
+    // Bedrock sends still list selected clients before dispatch. Its previews need no tool data.
+    let bedrock_only = snapshot.is_bedrock_claude();
+    let page = snapshot.host.as_ref().is_some_and(|host| host.page_calls);
+    if preview && bedrock_only {
         selection.entries.clear();
     } else {
-        admit_entries(&selection.entries, cfg!(mobile))?;
-        if !selection.entries.is_empty() && !tool_loop { return Err(unsupported("tools.loop")); }
+        admit_entries(&selection.entries, cfg!(mobile), page, registered.is_some(),
+            super::memory::graphmem_supported(&snapshot.root, page))?;
+    }
+    if !bedrock_only {
+        // Bedrock skips the offer. Every target that can receive the selected tools must support their loop.
+        let can_offer = |target: &SendTarget<'_>| match target.profile.transport(&snapshot.root) {
+            Profile::OpenAiCompatible | Profile::Gemini => true,
+            Profile::Anthropic => !target.streaming,
+            _ => false,
+        };
+        if !selection.entries.is_empty() && (preview || !targets.iter().filter(|target| !target.blocked_plugin).all(can_offer)) {
+            return Err(unsupported("tools.loop"));
+        }
+        // Claude can request an unadvertised name even when no module selected a client.
+        if !preview && page && !selection.call_only.is_empty() && (!selection.entries.is_empty()
+            || targets.iter().any(|target| !target.streaming && !target.is_bedrock_claude()
+                && target.profile.transport(&snapshot.root) == Profile::Anthropic)) {
+            selection.entries.push(Entry { key: RISU_ACCESS.to_owned(), kind: Kind::Internal(Internal::RisuAi) });
+        }
     }
     Ok(selection)
 }
 
-fn admit_entries(entries: &[Entry], mobile: bool) -> Result<(), PreparationError> {
+fn admit_entries(entries: &[Entry], mobile: bool, page: bool, reported: bool, graphmem_supported: bool)
+    -> Result<(), PreparationError> {
     for entry in entries {
         let refusal = match entry.kind {
             Kind::Remote { .. } | Kind::Internal(Internal::Dice) => None,
             // `mcpDesktopOnly` fails the TypeScript send on Android and iOS, which keeps this refusal there.
             Kind::StdioCommand | Kind::StdioInvalid if mobile => Some(unsupported("tools.stdio")),
             Kind::StdioCommand | Kind::StdioInvalid => None,
+            Kind::Plugin if page && reported => None,
+            Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) if page => None,
             Kind::Plugin => Some(unsupported("tools.plugin")),
             Kind::Internal(Internal::Fs) => Some(unsupported("tools.fs")),
             Kind::Internal(Internal::RisuAi) => Some(unsupported("tools.risuai")),
             Kind::Internal(Internal::AiAccess) => Some(unsupported("tools.aiaccess")),
-            Kind::Internal(Internal::GoogleSearch) => Some(unsupported("tools.googlesearch")),
+            Kind::Internal(Internal::GoogleSearch) => None,
+            Kind::Internal(Internal::GraphMem) if graphmem_supported => None,
             Kind::Internal(Internal::GraphMem) => Some(unsupported("tools.graphmem")),
             Kind::UnknownInternal => Some(unsupported("tools.internal")),
         };
@@ -224,7 +254,7 @@ mod tests {
     fn refusal(urls: &[serde_json::Value], registered: Option<&[String]>, mobile: bool) -> Option<String> {
         let budget = budget();
         let entries = entries(&selection(modules(urls), &budget), registered, &budget).unwrap();
-        admit_entries(&entries, mobile).err().map(|error| match error {
+        admit_entries(&entries, mobile, true, registered.is_some(), true).err().map(|error| match error {
             PreparationError::Unsupported(name) => name,
             error => panic!("{error:?}"),
         })
@@ -265,15 +295,15 @@ mod tests {
             ("stdio:5", None, Some("tools.stdio")),
             ("stdio:null", None, Some("tools.stdio")),
             ("stdio:not json", None, Some("tools.stdio")),
-            ("internal:fs", Some("tools.fs"), Some("tools.fs")),
-            ("internal:risuai", Some("tools.risuai"), Some("tools.risuai")),
-            ("internal:aiaccess", Some("tools.aiaccess"), Some("tools.aiaccess")),
-            ("internal:googlesearch", Some("tools.googlesearch"), Some("tools.googlesearch")),
-            ("internal:graphmem", Some("tools.graphmem"), Some("tools.graphmem")),
+            ("internal:fs", None, None),
+            ("internal:risuai", None, None),
+            ("internal:aiaccess", None, None),
+            ("internal:googlesearch", None, None),
+            ("internal:graphmem", None, None),
             ("internal:dice", None, None),
             ("internal:Dice", Some("tools.internal"), Some("tools.internal")),
             ("internal:", Some("tools.internal"), Some("tools.internal")),
-            ("plugin:registered", Some("tools.plugin"), Some("tools.plugin")),
+            ("plugin:registered", None, None),
             ("plugin:other", None, None),
         ];
         for (url, desktop, mobile) in cases {
@@ -302,7 +332,7 @@ mod tests {
             Entry { key: "https://mcp.example.invalid".into(), kind: Kind::Remote { url: "https://mcp.example.invalid".into() } },
             Entry { key: urls[5].into(), kind: Kind::Remote { url: "https://stdio.example.invalid".into() } },
         ]);
-        assert_eq!(admit_entries(&found, false), Ok(()));
+        assert_eq!(admit_entries(&found, false, true, true, true), Ok(()));
         assert_eq!(refusal(&[json!("plugin:other"), json!("ftp://skipped"), json!("")], Some(&[]), false), None);
         // `v.mcp?.url` of an `mcp` that is no object is undefined.
         let text_mcp = selection(json!([{"id": "s", "mcp": "internal:dice"}]), &budget);

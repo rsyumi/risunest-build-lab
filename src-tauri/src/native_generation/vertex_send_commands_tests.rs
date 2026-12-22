@@ -3,7 +3,7 @@ use super::{finish, gemini_send::{replay_reply, widened_harness}, journal, loopb
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 
-fn synthetic_key() -> &'static str {
+pub(super) fn synthetic_key() -> &'static str {
     static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
         let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/providers/google/requests.cases.json")).unwrap();
@@ -17,20 +17,32 @@ const STORED_EXPIRY: i64 = 4_102_444_800_000;
 const MINTED: &str = "synthetic-vertex-minted";
 
 // A send on a different account replaces the process-wide token cache.
-static VERTEX_SENDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static VERTEX_SENDS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn account(name: &str) -> String { format!("{name}@synthetic.iam.gserviceaccount.com") }
 
-fn harness_for(name: &str, key: &str, retries: u32) -> Harness {
+fn vertex_root(name: &str, key: &str, retries: u32) -> Value {
     let email = if name.is_empty() { String::new() } else { account(name) };
-    widened_harness(json!({"aiModel":"gemini-2.5-flash-vertex"}), json!({
+    json!({
         "google":{"projectId":"synthetic-project","accessToken":"synthetic-studio-key"},
         "vertexRegion":"us-central1","vertexClientEmail":email,"vertexPrivateKey":key,
         "vertexAccessToken":STORED,"vertexAccessTokenExpires":STORED_EXPIRY,"requestRetrys":retries,
-    }))
+    })
 }
 
-fn minted(token: &str) -> Reply {
+fn harness_for(name: &str, key: &str, retries: u32) -> Harness {
+    widened_harness(json!({"aiModel":"gemini-2.5-flash-vertex"}), vertex_root(name, key, retries))
+}
+
+fn bind_image_writer(harness: &mut Harness) -> crate::test_app::MockApp {
+    use tauri::Manager;
+    let app = crate::test_app::mock_app();
+    app.manage(crate::native_media::ipc::NativeMediaIpcState::default());
+    harness.host = harness.host.clone().with_inlay_writer(app.handle().clone());
+    app
+}
+
+pub(super) fn minted(token: &str) -> Reply {
     Reply::Respond { status: "200 OK", body: json!({"access_token":token}).to_string().into_bytes() }
 }
 
@@ -71,6 +83,45 @@ fn assert_private(harness: &Harness, execution: &OwnerExecution, requests: &[loo
             assert!(!visible.contains(jwt.as_ref()), "OAuth assertion escaped the transport");
         }
     }
+}
+
+#[tokio::test]
+async fn vertex_tool_rounds_keep_the_bearer_out_of_follow_up_bodies_and_records() {
+    let _guard = VERTEX_SENDS.lock().await;
+    let call = |id: &str| Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":[
+        {"text":format!("Rolling {MINTED}")},
+        {"functionCall":{"id":id,"name":"rollDice","args":{"notation":"1d1","echo":MINTED}}}
+    ]}}]}).to_string().replace("synthetic-", r"\u0073ynthetic-").into_bytes() };
+    let done = Reply::Respond { status: "200 OK", body: json!({"candidates":[{"content":{"parts":[
+        {"text":format!("Done {MINTED}")}
+    ]}}]}).to_string().into_bytes() };
+    let server = loopback::serve(vec![minted(MINTED), call("first"), call("second"), done]).await;
+    let mut root = vertex_root("tools", synthetic_key(), 0);
+    root["modules"] = json!([{"id":"tool","mcp":{"url":"internal:dice"}}]);
+    root["enabledModules"] = json!(["tool"]);
+    root["rememberToolUsage"] = json!(true);
+    let mut harness = widened_harness(json!({"aiModel":"gemini-2.5-flash-vertex"}), root);
+    let mut ready = harness.ready().await;
+    ready.set_vertex_test_origin(&server.origin, NOW);
+    ready.attach_tools(crate::native_mcp::tests::standard().as_ref().clone());
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert_mint(&requests[0], &account("tools"), NOW);
+    for request in &requests[1..] {
+        assert_bearer(request, MINTED);
+        assert_eq!(request.header("host"), Some("us-central1-aiplatform.googleapis.com"));
+        assert_eq!(request.path, requests[1].path);
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(!body.to_string().contains(MINTED), "bearer in Gemini tool request");
+    }
+    let chat = harness.conversation();
+    for id in ["first", "second"] {
+        assert_eq!(chat["toolCalls"][id]["call"]["arg"], json!({"notation":"1d1","echo":"[redacted]"}));
+    }
+    assert!(harness.messages().last().unwrap()["data"].as_str().unwrap().ends_with("Done [redacted]"));
+    assert_private(&harness, &execution, &requests);
 }
 
 #[tokio::test]
@@ -222,6 +273,96 @@ async fn vertex_retries_and_redacts() {
 }
 
 #[tokio::test]
+async fn vertex_image_send_mints_once_and_saves_the_gallery_alias() {
+    vertex_image_round(false).await;
+}
+
+#[tokio::test]
+async fn vertex_image_tool_failure_keeps_the_published_inlay_without_retry() {
+    vertex_image_round(true).await;
+}
+
+async fn vertex_image_round(with_tool: bool) {
+    let _guard = VERTEX_SENDS.lock().await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png.get_ref());
+    let image = json!({"inlineData":{"mimeType":"image/png","data":encoded}});
+    let name = if with_tool { "image-tools" } else { "image" };
+    let mut root = vertex_root(name, synthetic_key(), 1);
+    let mut parts = vec![image];
+    if with_tool {
+        root["modules"] = json!([{"id":"dice","mcp":{"url":"internal:dice"}}]);
+        root["enabledModules"] = json!(["dice"]);
+        root["rememberToolUsage"] = json!(true);
+        root["simplifiedToolUse"] = json!(false);
+        parts.push(json!({"functionCall":{"id":"image_roll","name":"rollDice","args":{"notation":"1d1"}}}));
+    }
+    let reply = json!({"candidates":[{"content":{"parts":parts}}]});
+    let mut replies = vec![minted(MINTED), Reply::Respond {
+        status: "200 OK", body: serde_json::to_vec(&reply).unwrap(),
+    }];
+    if with_tool {
+        replies.push(Reply::Respond { status: "503 Service Unavailable", body: b"Busy".to_vec() });
+    }
+    let server = loopback::serve(replies).await;
+    root["useStreaming"] = json!(true);
+    root["risunestInlayFormat"] = json!("original");
+    let model = "gemini-2.5-flash-image-vertex";
+    let mut harness = widened_harness(json!({"aiModel":model}), root);
+    let _app = bind_image_writer(&mut harness);
+    let mut ready = harness.ready().await;
+    ready.set_vertex_test_origin(&server.origin, NOW);
+    if with_tool { ready.attach_tools(crate::native_mcp::tests::standard().as_ref().clone()); }
+    let execution = finish(harness.execute(ready)).await;
+    let requests = server.requests();
+    assert_private(&harness, &execution, &requests);
+    assert_eq!(phase(&execution), Phase::Completed);
+    assert_eq!(requests.len(), if with_tool { 3 } else { 2 }, "unexpected exchange or image retry");
+    assert_mint(&requests[0], &account(name), NOW);
+    let sent = &requests[1];
+    assert_bearer(sent, MINTED);
+    assert_eq!(sent.header("host"), Some("us-central1-aiplatform.googleapis.com"));
+    assert!(sent.path == "/v1/projects/synthetic-project/locations/us-central1/publishers/google/models/gemini-2.5-flash-image:generateContent");
+    let body: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["generation_config"]["responseModalities"], json!(["TEXT","IMAGE"]));
+    if with_tool {
+        assert!(body["tools"]["functionDeclarations"].as_array().unwrap().iter().any(|tool| tool["name"] == "rollDice"));
+        let follow = &requests[2];
+        assert_bearer(follow, MINTED);
+        assert_eq!(follow.header("host"), sent.header("host"));
+        assert_eq!(follow.path, sent.path);
+        let body: Value = serde_json::from_slice(&follow.body).unwrap();
+        assert!(!body.to_string().contains(MINTED));
+        let contents = body["contents"].as_array().unwrap();
+        assert!(contents[contents.len() - 2]["parts"].as_array().unwrap().ends_with(&parts));
+        let rolled = "Rolled 1d1: 1 (Details: 1d1: [1] = 1)";
+        assert_eq!(contents.last().unwrap()["parts"][0]["functionResponse"]["response"]["data"], rolled);
+        assert_eq!(harness.conversation()["toolCalls"]["image_roll"]["response"][0]["text"], rolled);
+        assert_eq!(execution.tool_alerts, ["Failed to fetch model response after tool execution"]);
+    } else {
+        assert!(body.get("tools").is_none());
+    }
+
+    let mut reopened = harness.store.open_native_job_store().unwrap();
+    let saved = reopened.read_root(None).unwrap().value;
+    assert!(saved["vertexAccessToken"] == STORED && saved["vertexAccessTokenExpires"] == STORED_EXPIRY);
+    let page = reopened.gallery_page(&serde_json::from_value(json!({"type":"image"})).unwrap()).unwrap();
+    assert_eq!(page.total, 1);
+    let alias = &page.items[0].alias;
+    assert_eq!(alias.metadata["charId"], "character");
+    assert_eq!(alias.metadata["chatId"], "conversation");
+    let cas = crate::asset_repository::PayloadCas::new(reopened.repository_root()).unwrap();
+    assert_eq!(cas.read_object(alias.object_hash.as_ref().unwrap()).unwrap().unwrap(), png.into_inner());
+    let messages = harness.messages();
+    let row = messages.last().unwrap();
+    assert_eq!(row["generationInfo"]["model"], model);
+    let marker = format!("{{{{inlayeddata::{}}}}}", alias.key);
+    let expected = if with_tool { format!("{marker}\n\n<tool_call>image_roll\u{f100}rollDice</tool_call>") } else { marker };
+    assert_eq!(row["data"], expected);
+}
+
+#[tokio::test]
 #[ignore = "requires a fresh Vertex TypeScript Send capture"]
 async fn vertex_send_matches_typescript() {
     let _guard = VERTEX_SENDS.lock().await;
@@ -230,7 +371,7 @@ async fn vertex_send_matches_typescript() {
     assert_eq!(oracle["schema"], 1);
     let cases = oracle["cases"].as_array().unwrap();
     assert_eq!(cases.iter().map(|case| case["id"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["regional-mint", "reuse", "expired", "stored", "missing", "mint-error", "exhausted", "exhausted-retries"]);
+        ["regional-mint", "reuse", "expired", "stored", "missing", "mint-error", "exhausted", "exhausted-retries", "image-preset"]);
 
     // Keep the same origin across the two sends sharing a process token. Captures omit all credential material.
     let replacement = "synthetic-vertex-minted-replacement";
@@ -259,6 +400,7 @@ async fn vertex_send_matches_typescript() {
         root["botPresets"] = json!([db["preset"]]);
         root["characters"] = json!([db["character"]]);
         let mut harness = setup_database(root);
+        let _app = (id == "image-preset").then(|| bind_image_writer(&mut harness));
         let before = harness.store.read_root(None).unwrap().value;
         let start = server.requests().len();
         let mut ready = harness.ready().await;

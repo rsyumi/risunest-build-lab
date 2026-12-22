@@ -48,7 +48,9 @@ vi.mock(import('../../src/ts/process/request/request'), () => {
 
 import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, getEffectivePresetId, presetMirrorMap, type Database } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors, personaMirrorMap } from '../../src/ts/storage/effectiveIdentityState'
-import { selectedCharID } from '../../src/ts/stores.svelte'
+import { get } from 'svelte/store'
+import { CurrentTriggerIdStore, selectedCharID } from '../../src/ts/stores.svelte'
+import { authorNotePresetLinkPatch } from '../../src/ts/authorNotePresets'
 import { characterFormatUpdate } from '../../src/ts/characters'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { getPersistentDataRuntime, mutateCharacterDetailFields } from '../../src/ts/storage/persistentDataRuntime.svelte'
@@ -590,8 +592,42 @@ it('captures prompt preparation from real sendChat for the Rust prompt machine',
         }
         expect([...rerecordOllama], 'Re-recorded Ollama cases the file does not hold').toEqual([])
     }
-    expect(settleOracle(ollamaSet, compactOllama, { generator: import.meta.url, tsSources, write: writeOllamaOnly })).toMatch(/written|matched/)
+    expect(settleOracle(ollamaSet, compactOllama, { generator: import.meta.url,
+        tsSources: [...tsSources, 'src/ts/process/command.ts', 'src/ts/process/selectedChatVariables.ts'],
+        write: writeOllamaOnly })).toMatch(/written|matched/)
     expect(language.errors.toomuchtoken.length).toBeGreaterThan(0)
+
+    // A plugin can set the legacy field after activation has already migrated older cards.
+    const preset = { id: 'linked', name: 'Linked', text: 'Linked {{trigger_id}} / {{triggerid}}.' }
+    const link = authorNotePresetLinkPatch(preset, 'Earlier note.')
+    await activate(prepared(databaseFor(sendBase, {
+        id: 'late-instruction', root: { authorNotePresets: [preset] }, conversation: link,
+    })), 'late-instruction')
+    const { runtime } = await reload('late-instruction-reload')
+    await mutateCharacterDetailFields('character', 'late-instruction-edit', ({ character }) => {
+        character.postHistoryInstructions = 'Late instruction.'
+    })
+    await runtime.flushPendingDataLocally('late-instruction-edit')
+    expect((await nativeView()).character.postHistoryInstructions).toBe('Late instruction.')
+    const prompt: OpenAIChat[] = []
+    pluginV2.providerOptions.set('synthetic-provider', {})
+    pluginV2.providers.set('synthetic-provider', async arg => {
+        prompt.push(...arg.prompt_chat as OpenAIChat[])
+        return { success: true, content: 'Synthetic response.' }
+    })
+    const previousId = get(CurrentTriggerIdStore)
+    try {
+        CurrentTriggerIdStore.set('clicked-button')
+        await expect(sendChat({ historyLimit: false })).resolves.toBe(true)
+    } finally {
+        CurrentTriggerIdStore.set(previousId)
+    }
+    expect(prompt.at(-1)).toMatchObject({ role: 'system', content: 'Linked clicked-button / clicked-button.' })
+    await runtime.flushPendingDataLocally('late-instruction-after')
+    expect(await nativeView()).toMatchObject({
+        character: { postHistoryInstructions: 'Late instruction.' },
+        root: { authorNotePresets: [preset] }, conversation: link,
+    })
 }, 600000)
 
 it('sends selected module images and the active note for imported non-group history', async () => {

@@ -3,7 +3,7 @@ use super::{
     cbs::HostCapture,
     host_port::{HostAnswerPart, HostExchange, HostPort},
     inputs::{HistoryWindowRequest, LocalEmbedding, OllamaIntent, PreparationError},
-    live_output::StreamUpdate,
+    live_output::{StreamEmotions, StreamUpdate},
     operation::{
         DispatchState, FollowUp, GenerationLease, NormalizationEvidence, NormalizationMapping, NormalizationReceipt, NormalizationWitness,
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
@@ -16,8 +16,8 @@ use crate::native_log::logged;
 use crate::native_script::input_host;
 use crate::native_script::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::{
-    commands::{hypa::native_cache::NativeCache, with_store_if_ready},
-    generation::{CancelReason, Execution, FailureDescriptor, OutputReceipt, TerminalDecision},
+    commands::{copy_document, hypa::native_cache::NativeCache, with_store_if_ready},
+    generation::{CancelReason, Execution, FailureDescriptor, GenerationRequestPatch, OutputReceipt, RerollAction, RerollDisposition, TerminalDecision},
     PersistentStore, PersistentStoreState, StoreError, StoreResult,
 };
 use risunest_sync_wire::{stamp::DecimalU64, unit::UnitKey};
@@ -56,6 +56,8 @@ fn ticket_gone(error: &StoreError) -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ReserveRequest {
+    #[serde(default)]
+    document: Option<String>,
     character_id: String,
     conversation_id: String,
     expected_revision: i64,
@@ -70,6 +72,23 @@ pub(crate) struct ReserveRequest {
     history_window: Option<HistoryWindowRequest>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FinishRerollRequest {
+    pub(crate) ticket: Ticket,
+    pub(crate) document: String,
+    pub(crate) action: RerollAction,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum FinishRerollResult {
+    Pending,
+    Released,
+    Projected { revision: i64, character_id: String, conversation_id: String, affected_unit_keys: Vec<String> },
+    Retained { revision: i64, character_id: String, conversation_id: String, affected_unit_keys: Vec<String> },
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum Reservation {
@@ -77,6 +96,8 @@ pub(crate) enum Reservation {
         ticket: Ticket,
         #[serde(rename = "localEmbedding", skip_serializing_if = "std::ops::Not::not")]
         local_embedding: bool,
+        #[serde(rename = "localSummary", skip_serializing_if = "std::ops::Not::not")]
+        local_summary: bool,
         #[serde(rename = "finishLocalEmbeddingOnStop", skip_serializing_if = "std::ops::Not::not")]
         finish_local_embedding_on_stop: bool,
         /// The record unit keys the send can write, which the page guards beside the target.
@@ -132,13 +153,21 @@ pub(crate) struct RouteStatus {
     pub(crate) checkpoint: DecimalU64,
     pub(crate) committed_revision: Option<i64>,
     pub(crate) pending_commit: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) reroll_pending: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) reroll_detached: bool,
     pub(crate) preparation_ready: bool,
     pub(crate) preparation_error: Option<PreparationError>,
     pub(crate) stopped: bool,
     pub(crate) dispatch: RouteDispatch,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) output_record_keys: Vec<String>,
     pub(crate) output: RouteOutput,
     pub(crate) cancel_decision: Option<CancelReason>,
     pub(crate) failure: Option<RouteFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error_info: Option<owner::ErrorInfo>,
     pub(crate) diagnostics_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lua_request_notice: Option<RequestListenerNotice>,
@@ -149,13 +178,28 @@ pub(crate) struct RouteStatus {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) regex_timeout_notice: bool,
     pub(crate) streaming: bool,
+    /// Only the active list carries the latest accepted buffered retry rules to a new renderer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ban_characterset: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) defer_streaming_display: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) message_time: Option<u64>,
-    /// The `@@emo` names of the committed reply, in order, for the WebView to record after adoption.
+    /// Names from editprocess belong to preparation, even when no reply commits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) process_emotions: Vec<String>,
+    /// Accepted stream passes survive Stop or failure, even without a committed reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stream_emotions: Option<StreamEmotions>,
+    /// The `@@emo` names of the committed buffered reply, in order, for the WebView to record after adoption.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) emotions: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) emotion_pending: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) emotion_local_embedding: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) image_view: bool,
     /// The cumulative `alertError` texts, in round order, so a missed status never loses an alert.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_alerts: Vec<String>,
@@ -311,6 +355,8 @@ pub(crate) struct Proof {
     pub(crate) revision: i64,
     pub(crate) at: &'static str,
     pub(crate) affected_unit_keys: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) output_record_keys: Vec<String>,
     pub(crate) output_message_id: Option<String>,
     pub(crate) receipts: ProofReceipts,
     pub(crate) id_deltas: Option<Vec<IdDelta>>,
@@ -324,7 +370,12 @@ pub(crate) struct Proof {
 struct TargetIds { character_id: String, conversation_id: String, library_identity: String }
 
 #[derive(Debug, Clone)]
-struct LiveDiagnostic { failure: FailureDescriptor, sdk_message: Option<String>, prefix: Option<&'static str> }
+struct LiveDiagnostic {
+    failure: FailureDescriptor,
+    sdk_message: Option<String>,
+    prefix: Option<&'static str>,
+    error_info: Option<owner::ErrorInfo>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run { Reserved, Running, Finished }
@@ -338,13 +389,29 @@ struct ListenerNotices {
 }
 
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
-    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, emotions: Vec<String>,
-    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher> }
+    renderer_reset: Arc<AtomicBool>, emotion_view: Option<EmotionView>,
+    host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, process_emotions: Vec<String>, emotions: Vec<String>,
+    stream_emotions: Option<StreamEmotions>, unresolved_stream_emotions: Option<StreamEmotions>, tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher>,
+    active_bans: Option<Vec<String>> }
 
 struct BanPublisher {
     updates: Option<watch::Sender<Option<Arc<aux_request::BannedScripts>>>>,
     receiver: aux_request::BanUpdates,
     renderer_reset: Arc<AtomicBool>,
+}
+
+struct EmotionView {
+    pending: Option<Box<super::emotion::Pending>>,
+    port: Option<Arc<HostPort>>,
+    active: Option<super::ollama_decode::Cancellation>,
+    embedding: bool,
+}
+
+impl Drop for EmotionView {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.active { cancel.cancel(); }
+        if let Some(port) = &self.port { port.close(); }
+    }
 }
 
 #[derive(Clone)]
@@ -366,6 +433,7 @@ impl PreparationPort {
 impl Operation {
     fn close_host_ports(&mut self) {
         self.ban_updates = None;
+        self.active_bans = None;
         if let Some(port) = &self.host_port { port.close(); }
         if let Some(preparation) = &self.preparation_host_port { preparation.port.close(); }
     }
@@ -379,7 +447,11 @@ impl Drop for Operation {
 struct Registry { operations: Vec<Operation>, order: u64 }
 
 pub(super) fn shutdown_host_ports() {
-    for operation in &mut registry().operations { operation.close_host_ports(); }
+    for operation in &mut registry().operations {
+        operation.renderer_reset.store(true, Ordering::Release);
+        operation.emotion_view = None;
+        operation.close_host_ports();
+    }
 }
 
 fn registry() -> MutexGuard<'static, Registry> {
@@ -403,8 +475,10 @@ impl Registry {
         self.order += 1;
         let index = self.operations.len();
         self.operations.push(Operation { scope: scope.to_owned(), ticket: ticket.clone(), target, run, diagnostic: None, diagnostic_ready: false, claim_id: 0,
-            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), emotions: Vec::new(),
-            tool_alerts: Vec::new(), speech: Arc::default(), ban_updates: None });
+            // A recovered ticket has no initiating document for post-commit calls.
+            renderer_reset: Arc::new(AtomicBool::new(true)), emotion_view: None,
+            order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), process_emotions: Vec::new(), emotions: Vec::new(),
+            stream_emotions: None, unresolved_stream_emotions: None, tool_alerts: Vec::new(), speech: Arc::default(), ban_updates: None, active_bans: None });
         Ok(&mut self.operations[index])
     }
 }
@@ -560,20 +634,25 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
     }
 }
 
-fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Arc<Vec<RouteSpeech>>)> {
+fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool, evidence: &OwnerStatus)
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<StreamEmotions>, Vec<String>, Arc<Vec<RouteSpeech>>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
     match registry.find(scope, ticket) {
         Some(operation) => {
             operation.target = Some(target.clone());
+            // A cancelled stream can have committed a closing preview with the same text as the terminal offer.
+            let frozen = if evidence.status.phase == Phase::Completed && matches!(evidence.output, OutputState::Committed(_)) {
+                operation.unresolved_stream_emotions.as_ref().or(operation.stream_emotions.as_ref())
+            } else { operation.stream_emotions.as_ref() };
             Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
-                operation.emotions.clone(), operation.tool_alerts.clone(), operation.speech.clone()))
+                operation.process_emotions.clone(), operation.emotions.clone(), frozen.cloned(),
+                operation.tool_alerts.clone(), operation.speech.clone()))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), Arc::default()))
+            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), None, Vec::new(), Arc::default()))
         }
     }
 }
@@ -614,6 +693,7 @@ fn preparation_live_diagnostic(error: Option<PreparationError>) -> Option<LiveDi
         failure: FailureDescriptor { category: category.into(), detail, stage: Some("preparation".into()), http_status: None },
         sdk_message: Some(message),
         prefix: None,
+        error_info: None,
     })
 }
 
@@ -655,8 +735,14 @@ fn route_failure(status: &Status, descriptor: Option<&FailureDescriptor>, live: 
     }
 }
 
+// The delivery mode survives stream teardown. A streamed Continue keeps the original row even in the terminal proof.
+fn streamed_tail_id(status: &Status) -> Option<&str> {
+    status.continued_message_id.as_deref().filter(|_| status.streaming)
+}
+
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
-    lua_notices: ListenerNotices, emotions: Vec<String>, tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>) -> RouteStatus {
+    lua_notices: ListenerNotices, process_emotions: Vec<String>, emotions: Vec<String>, stream_emotions: Option<StreamEmotions>,
+    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     let speech = if matches!(&output, OutputState::Committed(_)) { Arc::unwrap_or_clone(speech) } else { Vec::new() };
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
@@ -667,28 +753,40 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
     });
     let live = live.filter(|live| live.failure.category != "memory"
         || (status.phase == Phase::Failed && status.preparation_error == Some(PreparationError::MemoryFailed)));
+    let error_info = live.filter(|live| status.phase == Phase::Failed && failure.as_ref() == Some(&live.failure))
+        .and_then(|live| live.error_info.clone());
     let failure = route_failure(&status, failure.as_ref(), live);
+    let process_emotions = if status.preparation_ready || status.phase.terminal() { process_emotions } else { Vec::new() };
     let emotions = if status.phase.terminal() && matches!(&output, OutputState::Committed(_)) { emotions } else { Vec::new() };
     // Zero choices still commit the output trigger's effects against the existing conversation.
     let resend_chat = status.phase == Phase::Completed && matches!(&output, OutputState::Committed(_) | OutputState::EmptyChoices)
         && matches!(terminal, Some(TerminalDecision::Normal { resend_chat: true, .. }));
+    let message_id = streamed_tail_id(&status).map(str::to_owned).unwrap_or(status.message_id);
     RouteStatus {
         ticket: status.ticket, character_id: target.character_id, conversation_id: target.conversation_id, phase: status.phase,
-        message_id: status.message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
+        message_id, continued_message_id: status.continued_message_id, checkpoint: status.checkpoint,
         follow_up: status.follow_up.filter(|_| matches!(&output, OutputState::Committed(_))),
         resend_chat,
         committed_revision: status.committed_revision,
         pending_commit: status.pending_commit, preparation_ready: status.preparation_ready, preparation_error: status.preparation_error,
+        reroll_pending: false, reroll_detached: false,
         stopped: status.stopped,
         dispatch: match dispatch { DispatchState::None => RouteDispatch::None, DispatchState::Issued => RouteDispatch::Issued, DispatchState::Uncertain => RouteDispatch::Uncertain },
+        output_record_keys: Vec::new(),
         output: match output { OutputState::None => RouteOutput::None, OutputState::EmptyChoices => RouteOutput::EmptyChoices,
             OutputState::Committed(_) => RouteOutput::Committed, OutputState::Unavailable => RouteOutput::Unavailable },
-        cancel_decision, failure, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
+        cancel_decision, failure, error_info, diagnostics_available: live.is_some(), lua_request_notice: lua_notices.request,
         lua_output_notice: lua_notices.output, lua_output_trigger_notice: lua_notices.output_trigger, streaming,
         regex_timeout_notice: lua_notices.regex_timeout,
         defer_streaming_display: streaming && status.defer_streaming_display,
+        ban_characterset: Vec::new(),
         message_time: streaming.then_some(status.message_time),
+        process_emotions,
+        stream_emotions,
         emotions,
+        emotion_pending: false,
+        emotion_local_embedding: false,
+        image_view: false,
         tool_alerts,
         speech,
     }
@@ -697,13 +795,32 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
 fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResult<(RouteStatus, bool)> {
     let scope = owner::scope(store)?;
     // A batch publishes its stream after recording its message time. Read that time after observing publication.
-    let published = owner::stream_output(&scope, ticket).is_some();
+    let published = owner::stream_output(&scope, ticket);
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, lua_notices, publishing, emotions, tool_alerts, speech) = known(store, &scope, ticket, remember)?;
+    let (target, live, lua_notices, publishing, process_emotions, emotions, frozen, tool_alerts, speech) = known(store, &scope, ticket, remember, &evidence)?;
     let pending = publishing && evidence.status.phase.terminal();
-    let streaming = published && !evidence.status.phase.terminal() && store.library_identity()? == target.library_identity;
-    Ok((route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, emotions, tool_alerts, speech), pending))
+    let current = (published.is_some() || frozen.is_some()) && store.library_identity()? == target.library_identity;
+    let streaming = current && published.is_some() && !evidence.status.phase.terminal();
+    let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
+    let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
+        stream_emotions, tool_alerts, speech);
+    if status.phase.terminal() && !pending && !status.pending_commit {
+        status.reroll_pending = store.generation_reroll_pending(ticket)?;
+        if let Some(operation) = registry().find(&scope, ticket) {
+            if status.phase != Phase::Completed || status.resend_chat || operation.renderer_reset.load(Ordering::Acquire) {
+                operation.emotion_view = None;
+            }
+            if let Some(work) = operation.emotion_view.as_ref().and_then(|view| view.pending.as_ref()) {
+                if status.output == RouteOutput::Committed || !work.image() && status.output == RouteOutput::EmptyChoices {
+                    status.emotion_pending = true;
+                    status.emotion_local_embedding = work.local_embedding();
+                    status.image_view = work.image();
+                }
+            }
+        }
+    }
+    Ok((status, pending))
 }
 
 // Settles a deferred or abandoned owner first, so a waiting record progresses without HTTP; an unresolved offer stays pending.
@@ -723,11 +840,12 @@ async fn read_published<R: Runtime>(app: &AppHandle<R>, ticket: &Ticket) -> Stor
 async fn wait_for_publication<R: Runtime>(
     app: &AppHandle<R>,
     ticket: &Ticket,
-    load: fn(&mut PersistentStore, &Ticket) -> StoreResult<(RouteStatus, bool)>,
+    load: impl Fn(&mut PersistentStore, &Ticket) -> StoreResult<(RouteStatus, bool)> + Clone + Send + 'static,
 ) -> StoreResult<RouteStatus> {
     let mut updates = changes().subscribe();
     loop {
         let requested = ticket.clone();
+        let load = load.clone();
         let (status, publishing) = blocking(app, move |store| load(store, &requested)).await?;
         if !publishing { return Ok(status); }
         #[cfg(test)]
@@ -775,42 +893,57 @@ pub(crate) async fn reserve<R: Runtime>(app: AppHandle<R>, request: ReserveReque
     };
     let parent_ticket = request.intent.as_ref().and_then(|intent| intent.parent_ticket.clone());
     let renderer_reset = Arc::new(AtomicBool::new(false));
-    // Preparation settings, page calls and local model callbacks belong to the reserving document.
+    let request_hooks = request.host.as_ref().is_some_and(|host| host.has_before_request() || host.has_after_request(false));
+    // Preparation settings, page calls and the post-commit view belong to the reserving document.
     app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&renderer_reset)?;
+    let renderer = app.clone();
     blocking(&app, move |store| {
+        let document = copy_document(&renderer.state::<PersistentStoreState>())?.filter(|id| !id.is_empty());
+        if request.document.is_some() && request.document != document { return Err(invalid("renderer-document")); }
         let ReserveRequest { character_id, conversation_id, expected_revision, library_identity, binding_authority, effective_preset_id, host, history_window, .. } = request;
         let target = TargetIds { character_id: character_id.clone(), conversation_id: conversation_id.clone(), library_identity: library_identity.clone() };
         let intent = OllamaIntent { effective_preset_id, mode, host, history_window, target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-        let (ticket, streaming, local_embedding, page_calls, remote_mcp, preparation_only_bans, ban_characterset) =
+        let (ticket, streaming, inference, page_calls, remote_mcp, preparation_only_bans, ban_characterset) =
             match service::reserve_ollama_with_route(store, &intent, parent_ticket.as_ref()) {
                 Ok(reservation) => reservation,
                 Err(error) => return reservation_error(error),
             };
+        if let Some(document) = document { store.generation_bind_reroll(&ticket, &document)?; }
         let scope = owner::scope(store)?;
         let mut registry = registry();
         let operation = registry.insert(&scope, &ticket, Some(target), Run::Reserved)?;
+        operation.renderer_reset = renderer_reset.clone();
         // Keep the receiver even if the reserving page leaves before the owner subscribes.
         let (updates, receiver) = watch::channel(None);
         operation.ban_updates = Some(BanPublisher { updates: Some(updates), receiver, renderer_reset: renderer_reset.clone() });
+        operation.active_bans = (!preparation_only_bans).then(|| ban_characterset.clone());
+        let service::ReservedInference { local_embedding, local_summary } = inference;
         // A script can add an inlay to a message after reservation.
-        let page_calls = page_calls || intent.host.as_ref().is_some_and(|host| host.page_calls);
-        if page_calls {
-            operation.host_port = Some(Arc::new(HostPort::for_page(renderer_reset.clone())));
-        } else if intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
-            operation.host_port = Some(Arc::default());
+        let serves_page = intent.host.as_ref().is_some_and(|host| host.page_calls);
+        let page_calls = page_calls || serves_page;
+        if page_calls || intent.host.as_ref().is_some_and(|host| host.needs_exchange(streaming)) {
+            let port = if page_calls || request_hooks { HostPort::for_page(renderer_reset.clone()) } else { HostPort::default() };
+            operation.host_port = Some(Arc::new(if serves_page { port.with_mcp() } else { port }));
         }
-        if local_embedding.is_some() {
+        if local_embedding.is_some() || local_summary {
             operation.preparation_host_port = Some(PreparationPort { port: Arc::new(HostPort::for_page(renderer_reset.clone())), renderer_reset });
         }
         let record_keys = store.generation_record_units(&ticket)?;
-        Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(),
+        Ok(Reservation::Ticket { ticket, local_embedding: local_embedding.is_some(), local_summary,
             finish_local_embedding_on_stop: local_embedding == Some(LocalEmbedding::FinishOnStop), page_calls, remote_mcp,
             preparation_only_bans, ban_characterset, record_keys })
     }).await
 }
 
+#[cfg(test)]
 pub(crate) async fn execute<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> StoreResult<RouteStatus> {
+    execute_with_progress(app, ticket, None).await
+}
+
+async fn execute_with_progress<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
+    progress: Option<owner::HypaProgressSink>) -> StoreResult<RouteStatus> {
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
+    let host = if let Some(sink) = progress { host.with_hypa_progress(sink) } else { host };
     let claimed = ticket.clone();
     let claim = blocking(&app, move |store| {
         let scope = owner::scope(store)?;
@@ -844,26 +977,144 @@ pub(crate) async fn execute<R: Runtime>(app: AppHandle<R>, ticket: Ticket) -> St
     read_published(&app, &ticket).await
 }
 
+#[cfg(test)]
 pub(crate) async fn cancel<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason) -> StoreResult<RouteStatus> {
+    cancel_with_policy(app, ticket, reason, false).await
+}
+
+pub(super) async fn cancel_with_policy<R: Runtime>(app: AppHandle<R>, ticket: Ticket, reason: CancelReason, before_reply: bool)
+    -> StoreResult<RouteStatus> {
     let requested = ticket.clone();
     #[cfg(all(test, target_os = "windows"))]
     let observation = crate::ollama_ui_verification::controller::capture(&app, &ticket);
-    blocking(&app, move |store| {
+    let renderer = app.clone();
+    let signalled = blocking(&app, move |store| {
+        let mut request = || if before_reply && reason == CancelReason::User {
+            service::cancel_before_reply(store, &requested)
+        } else {
+            service::cancel_generation_for(store, &requested, reason).map(Some)
+        };
         #[cfg(all(test, target_os = "windows"))]
-        let status = crate::ollama_ui_verification::adapters::cancel_scope(observation,
-            || service::cancel_generation_for(store, &requested, reason))?;
+        let status = crate::ollama_ui_verification::adapters::cancel_scope(observation, &mut request)?;
         #[cfg(not(all(test, target_os = "windows")))]
-        let status = service::cancel_generation_for(store, &requested, reason)?;
-        if status.phase.terminal() {
-            let scope = owner::scope(store)?;
-            if let Some(operation) = registry().find(&scope, &requested).filter(|op| op.run == Run::Reserved) {
-                operation.close_host_ports();
+        let status = request()?;
+        let Some(status) = status else { return Ok(false) };
+        // Stop can reach the store just after Normal, before the page has seen the terminal reply.
+        if reason == CancelReason::User && status.phase.terminal() && store.generation_reroll_pending(&requested)? {
+            if let Some(document) = copy_document(&renderer.state::<PersistentStoreState>())?.filter(|id| !id.is_empty()) {
+                if !store.generation_reroll_detached(&requested, &document)? {
+                    store.generation_finish_reroll(&requested, RerollAction::Release, &document)?;
+                }
             }
         }
-        Ok(())
+        if status.phase.terminal() || reason != CancelReason::User {
+            let scope = owner::scope(store)?;
+            if let Some(operation) = registry().find(&scope, &requested) {
+                if status.phase.terminal() && operation.run == Run::Reserved { operation.close_host_ports(); }
+                let finish = reason == CancelReason::User && operation.emotion_view.as_ref()
+                    .is_some_and(|view| view.embedding && view.active.is_some());
+                if !finish {
+                    operation.renderer_reset.store(true, Ordering::Release);
+                    operation.emotion_view = None;
+                }
+            }
+        }
+        Ok(true)
     }).await?;
+    if !signalled {
+        return wait_for_publication(&app, &ticket, |store, ticket| report(store, ticket, false)).await;
+    }
     changed();
     read_published(&app, &ticket).await
+}
+
+// The primary can update the target. Pin its metadata only after verifying the committed reply.
+fn image_settings(snapshot: &super::inputs::PreparationSnapshot) -> StoreResult<(String, String)> {
+    let target = (&snapshot.history.character, &snapshot.history.conversation);
+    Ok((super::image_view::settings(snapshot)?, risunest_sync_wire::hash(&serde_json::to_vec(&target)?)))
+}
+
+fn image_check<R: Runtime>(app: AppHandle<R>, ticket: Ticket, settings: (String, String), reset: Arc<AtomicBool>) -> super::emotion::CheckImage {
+    Arc::new(move || {
+        let (app, ticket, settings, reset) = (app.clone(), ticket.clone(), settings.clone(), reset.clone());
+        Box::pin(async move {
+            let current = blocking(&app, move |store| {
+                let Some((snapshot, _)) = store.generation_image_chat(&ticket, false)? else { return Ok(false) };
+                Ok(image_settings(&snapshot)? == settings)
+            }).await;
+            matches!(current, Ok(true)) && !reset.load(Ordering::Acquire)
+        })
+    })
+}
+
+struct EmotionClaim { scope: String, ticket: Ticket, id: u64 }
+
+impl Drop for EmotionClaim {
+    fn drop(&mut self) {
+        update_operation(&self.scope, &self.ticket, self.id, |operation| {
+            operation.emotion_view = None;
+            false
+        });
+    }
+}
+
+// Claim before doing any work. A lost IPC reply, a later status read or another execute on this
+// ticket cannot repeat an auxiliary effect. The primary journal is already settled.
+pub(super) async fn emotion<R: Runtime>(app: AppHandle<R>, ticket: Ticket, recent_emotions: Option<Vec<String>>)
+    -> StoreResult<super::emotion::Outcome> {
+    use super::emotion::Outcome;
+    let claimed = blocking(&app, move |store| {
+        let scope = owner::scope(store)?;
+        let library = store.library_identity()?;
+        let completed = match store.generation_status(&ticket) {
+            Ok(status) => status.phase == Phase::Completed && !status.pending_commit,
+            Err(error) if ticket_gone(&error) => false,
+            Err(error) => return Err(error),
+        };
+        let mut registry = registry();
+        let Some(operation) = registry.find(&scope, &ticket).filter(|op| op.diagnostic_ready) else { return Ok(None) };
+        let Some(view) = operation.emotion_view.as_mut().filter(|view| view.pending.is_some()) else { return Ok(None) };
+        let Some(recent) = recent_emotions.filter(|_| completed && !operation.renderer_reset.load(Ordering::Acquire)
+            && operation.target.as_ref().is_some_and(|target| target.library_identity == library)) else {
+            operation.emotion_view = None;
+            return Ok(None);
+        };
+        let Ok(work) = super::preparation_owner::admit(Arc::new(())) else {
+            operation.emotion_view = None;
+            return Err(invalid("emotion-admission"));
+        };
+        let mut pending = view.pending.take().expect("unclaimed emotion");
+        view.active = Some(work.cancel().clone());
+        let claim = EmotionClaim { scope, ticket, id: operation.claim_id };
+        let reset = operation.renderer_reset.clone();
+        let port = view.port.clone();
+        drop(registry);
+        let settings = if pending.image() {
+            let Some((mut snapshot, chat)) = store.generation_image_chat(&claim.ticket, true)? else { return Ok(None) };
+            let (settings, target) = image_settings(&snapshot)?;
+            if !pending.set_image_chat(&mut snapshot, chat, &settings) { return Ok(None); }
+            Some((settings, target))
+        } else { None };
+        Ok(Some((claim, pending, work, reset, port, recent, settings)))
+    }).await?;
+    let Some((claim, mut pending, work, reset, port, recent, settings)) = claimed else { return Ok(Outcome::cancelled()) };
+    if reset.load(Ordering::Acquire) || work.cancel().is_cancelled() { return Ok(Outcome::cancelled()); }
+    let check = settings.map(|settings| image_check(app.clone(), claim.ticket.clone(), settings, reset.clone()));
+    if let Some(check) = &check { pending.set_image_check(check.clone()); }
+    let mut running = Box::pin(pending.run(&recent, &work, NativeCache::for_app(app.clone()), port.as_deref()));
+    let result = loop {
+        tokio::select! {
+            result = &mut running => break result,
+            _ = tokio::time::sleep(MAINTENANCE_POLL) => {
+                if reset.load(Ordering::Acquire) { work.cancel().cancel(); }
+            }
+        }
+    };
+    if reset.load(Ordering::Acquire) || work.cancel().is_cancelled() { return Ok(Outcome::cancelled()); }
+    if let Some(check) = check {
+        if !check().await || work.cancel().is_cancelled() { return Ok(Outcome::cancelled()); }
+    }
+    Ok(Outcome::finish(result))
 }
 
 pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
@@ -871,9 +1122,32 @@ pub(crate) async fn host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket,
     exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Plugin).await
 }
 
+pub(crate) async fn request_patch<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String,
+    holding: DecimalU64, patch: GenerationRequestPatch) -> StoreResult<i64> {
+    let consumer = host_consumer(&consumer)?;
+    blocking(&app, move |store| {
+        let scope = owner::scope(store)?;
+        let port = registry().find(&scope, &ticket).filter(|operation| operation.run == Run::Running)
+            .and_then(|operation| operation.host_port.clone()).ok_or_else(|| invalid("request-patch-call"))?;
+        let execution = store.generation_execution(&ticket)?.ok_or_else(|| invalid("stale-lifecycle"))?;
+        let owner = owner::request_patch_owner(&scope, &ticket, &execution.lifecycle_id)?;
+        if port.authorizes_request_patch(consumer, holding.0) {
+            return store.generation_request_patch(&owner, patch);
+        }
+        let variables = port.script_variables(consumer, holding.0).ok_or_else(|| invalid("request-patch-call"))?;
+        let mut variables = variables.lock();
+        store.generation_script_patch(&owner, patch, &mut variables)
+    }).await
+}
+
 pub(crate) async fn preparation_host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
     exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Preparation).await
+}
+
+pub(super) async fn emotion_host_exchange<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
+    holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
+    exchange_port(app, ticket, consumer, serve, holding, answer, wait_ms, ExchangeLane::Emotion).await
 }
 
 pub(crate) async fn release_preparation_host<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String) -> StoreResult<HostExchange> {
@@ -896,7 +1170,7 @@ async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
         let library = store.library_identity()?;
         let status = store.generation_status(&ticket)?;
         if status.phase.terminal() || status.preparation_ready { return Ok(HostExchange::Closed); }
-        let compiled = bans.map(|names| aux_request::BannedScripts::from_names(&names))
+        let compiled = bans.map(|names| aux_request::BannedScripts::from_names(&names).map(|patterns| (names, patterns)))
             .transpose().map_err(|_| invalid("banCharacterset"))?;
         #[cfg(test)]
         super::commands_tests::ban_edit_pause(&ticket);
@@ -910,8 +1184,9 @@ async fn exchange_bans<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
             slot.updates = None;
             return Ok(HostExchange::Closed);
         }
-        if let Some(compiled) = compiled {
+        if let Some((names, compiled)) = compiled {
             if slot.renderer_reset.load(Ordering::Acquire) { return Ok(HostExchange::Closed); }
+            if let Some(active) = &mut operation.active_bans { *active = names; }
             updates.send_replace(Some(Arc::new(compiled)));
             return Ok(HostExchange::Idle);
         }
@@ -929,7 +1204,7 @@ fn host_consumer(consumer: &str) -> StoreResult<uuid::Uuid> {
 }
 
 #[derive(Clone, Copy)]
-enum ExchangeLane { Plugin, Preparation, ReleasePreparation }
+enum ExchangeLane { Plugin, Preparation, ReleasePreparation, Emotion }
 
 async fn exchange_port<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, lane: ExchangeLane) -> StoreResult<HostExchange> {
@@ -939,6 +1214,8 @@ async fn exchange_port<R: Runtime>(app: AppHandle<R>, ticket: Ticket, consumer: 
         let entry = registry().find(&scope, &ticket).map(|operation| {
             let port = match lane {
                 ExchangeLane::Plugin => operation.host_port.as_ref(),
+                ExchangeLane::Emotion => operation.emotion_view.as_ref()
+                    .filter(|_| !operation.renderer_reset.load(Ordering::Acquire)).and_then(|view| view.port.as_ref()),
                 ExchangeLane::Preparation | ExchangeLane::ReleasePreparation =>
                     operation.preparation_host_port.as_ref().filter(|slot| slot.renderer_live()).map(|slot| &slot.port),
             };
@@ -970,7 +1247,36 @@ pub(crate) async fn status<R: Runtime>(app: AppHandle<R>, ticket: Ticket, wait_m
     status_after(app, ticket, wait_ms, None).await
 }
 
-pub(crate) async fn stream<R: Runtime>(app: AppHandle<R>, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>) -> StoreResult<StreamUpdate> {
+pub(crate) struct DeliveredReply {
+    pub(crate) replace_tail: bool,
+    pub(crate) text: Arc<str>,
+    pub(crate) time: u64,
+}
+
+pub(crate) fn delivered_reply(store: &PersistentStore, ticket: &Ticket, sequence: DecimalU64,
+    character_id: &str, conversation_id: &str, chat_id: &str) -> StoreResult<Option<DeliveredReply>> {
+    let scope = owner::scope(store)?;
+    let Some(live) = owner::stream_output(&scope, ticket) else { return Ok(None) };
+    let registered = registry().find(&scope, ticket).and_then(|operation| operation.target.clone());
+    let target = match registered {
+        Some(target) => target,
+        None => {
+            let Target { character_id, conversation_id, library_identity, .. } = store.generation_target(ticket)?;
+            TargetIds { character_id, conversation_id, library_identity }
+        }
+    };
+    if target.character_id != character_id || target.conversation_id != conversation_id
+        || target.library_identity != store.library_identity()? { return Ok(None); }
+    let status = store.generation_status(ticket)?;
+    let tail = streamed_tail_id(&status);
+    if status.phase != Phase::Running || status.defer_streaming_display || tail.unwrap_or(&status.message_id) != chat_id { return Ok(None); }
+    Ok(owner::delivered_text(&scope, ticket, &live, sequence.0).map(|text| DeliveredReply {
+        text, time: status.message_time, replace_tail: tail.is_some(),
+    }))
+}
+
+pub(crate) async fn stream<R: Runtime>(app: AppHandle<R>, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>,
+    seen_emotions: Option<u64>) -> StoreResult<StreamUpdate> {
     let selected = blocking_renderer(&app, move |store| {
         let scope = owner::scope(store)?;
         let Some(live) = owner::stream_output(&scope, &ticket) else {
@@ -987,7 +1293,7 @@ pub(crate) async fn stream<R: Runtime>(app: AppHandle<R>, ticket: Ticket, have: 
     }).await?;
     let Some((live, scope, library)) = selected else { return Ok(StreamUpdate::closed()) };
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
-    let update = live.read(have.map(|value| value.0), wait).await;
+    let update = live.read(have.map(|value| value.0), wait, seen_emotions).await;
     // The store can be replaced after the lookup. Recheck its identity before releasing the reply.
     if !blocking_renderer(&app, move |store| Ok(owner::scope(store)? == scope && store.library_identity()? == library)).await? {
         return Ok(StreamUpdate::closed());
@@ -1029,17 +1335,42 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
         let running = record.phase == Phase::Running;
         // The renderer installs its guard before status can turn a foreign checkpoint into a library write.
         // A lost active-list response can then be retried without losing a newly committed row.
-        let result = if running {
-            wait_for_publication(&app, &record.ticket, |store, ticket| report(store, ticket, false)).await
-        } else {
-            read_published(&app, &record.ticket).await
-        };
+        let renderer = app.clone();
+        let result = wait_for_publication(&app, &record.ticket, move |store, ticket| {
+            let (mut status, publishing) = if running || store.generation_reroll_pending(ticket)? {
+                report(store, ticket, false)?
+            } else { read(store, ticket)? };
+            if status.reroll_pending {
+                if store.generation_target(ticket)?.binding_authority != store.lww_binding_authority()? {
+                    return Err(invalid("stale-reroll"));
+                }
+                let document = copy_document(&renderer.state::<PersistentStoreState>())?
+                    .filter(|id| !id.is_empty()).ok_or_else(|| invalid("store-unavailable"))?;
+                status.reroll_detached = store.generation_reroll_detached(ticket, &document)?;
+            }
+            if !publishing {
+                // Preparation can outlive its renderer. Hold its record fields until dispatch too.
+                status.output_record_keys = if status.phase == Phase::Running && status.dispatch == RouteDispatch::None {
+                    store.generation_record_units(ticket)?
+                } else {
+                    store.generation_output_record_units(ticket)?
+                };
+            }
+            Ok((status, publishing))
+        }).await;
         match result {
             // A send that settled during the listing may have committed only effects, including a tool call.
-            Ok(status) if status.phase == Phase::Running || status.pending_commit
-                || (running && status.committed_revision.is_some()) => statuses.push(status),
+            Ok(mut status) if status.phase == Phase::Running || status.pending_commit || status.reroll_pending
+                || (running && status.committed_revision.is_some()) => {
+                if status.phase == Phase::Running && !status.streaming && status.cancel_decision.is_none() && status.output == RouteOutput::None {
+                    if let Some(operation) = registry().find(&scope, &status.ticket) {
+                        status.ban_characterset = operation.active_bans.clone().unwrap_or_default();
+                    }
+                }
+                statuses.push(status);
+            }
             Ok(_) => {}
-            Err(error) if ticket_gone(&error) => {}
+            Err(error) if ticket_gone(&error) || is_code(&error, "stale-reroll") => {}
             Err(error) => return Err(error),
         }
     }
@@ -1047,6 +1378,41 @@ pub(crate) async fn active<R: Runtime>(app: AppHandle<R>) -> StoreResult<Vec<Rou
         statuses.clear();
     }
     Ok(statuses)
+}
+
+pub(crate) async fn finish_reroll<R: Runtime>(app: AppHandle<R>, request: FinishRerollRequest) -> StoreResult<FinishRerollResult> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch()?;
+    let result = tokio::task::spawn_blocking(move || {
+        let FinishRerollRequest { ticket, document, action } = request;
+        let state = app.state::<PersistentStoreState>();
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        let mut store = state.open_admitted_native_job_store(&permit)?;
+        let target = store.generation_target(&ticket)?;
+        if target.library_identity != store.library_identity()? || target.binding_authority != store.lww_binding_authority()? {
+            return Err(invalid("stale-target"));
+        }
+        if document.is_empty() || copy_document(&state)?.as_deref() != Some(document.as_str()) {
+            return Err(invalid("renderer-document"));
+        }
+        let (revision, retained) = match store.generation_finish_reroll(&ticket, action, &document)? {
+            RerollDisposition::Pending => return Ok(FinishRerollResult::Pending),
+            RerollDisposition::Released => return Ok(FinishRerollResult::Released),
+            RerollDisposition::Issued { .. } => return Err(StoreError::CommitBusy),
+            RerollDisposition::Projected(receipt) => (receipt.revision, false),
+            RerollDisposition::Retained(receipt) => (receipt.revision, true),
+        };
+        let Target { character_id, conversation_id, .. } = target;
+        let key = |parts: &[&str]| UnitKey::new(parts).map(|key| key.as_str().to_owned()).map_err(|_| invalid("unit-key"));
+        let recovery = key(&["conversation", &character_id, &conversation_id, "rerollRecovery"])?;
+        if retained {
+            Ok(FinishRerollResult::Retained { revision, character_id, conversation_id, affected_unit_keys: vec![recovery] })
+        } else {
+            let messages = key(&["messages", &character_id, &conversation_id])?;
+            Ok(FinishRerollResult::Projected { revision, character_id, conversation_id, affected_unit_keys: vec![messages, recovery] })
+        }
+    }).await.unwrap_or_else(|_| Err(invalid("worker-stopped")));
+    changed();
+    result
 }
 
 // Leases belong to the renderer's own store, so the witness and the projection read that store, not a job store.
@@ -1084,11 +1450,14 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
     let (status, normalization_evidence, output, effects, revision) = loop {
         let read_ticket = ticket.clone();
         let ((status, publishing), normalization, output, effects, revision) = blocking(&app, move |store| {
-            let status = read(store, &read_ticket)?;
+            let (mut status, publishing) = read(store, &read_ticket)?;
+            if !status.phase.terminal() && status.dispatch == RouteDispatch::Issued {
+                status.output_record_keys = store.generation_output_record_units(&read_ticket)?;
+            }
             let normalization = service::resolve_normalization(store, &read_ticket)?.evidence;
             let output = service::owner_status(store, &read_ticket)?.output;
             let effects = store.generation_effects_evidence(&read_ticket)?;
-            Ok((status, normalization, output, effects, store.revision()?))
+            Ok(((status, publishing), normalization, output, effects, store.revision()?))
         }).await?;
         if !publishing {
             break (status, normalization, output, effects.ok_or_else(|| invalid("proof-unavailable"))?, revision);
@@ -1140,7 +1509,7 @@ pub(crate) async fn proof<R: Runtime>(app: AppHandle<R>, ticket: Ticket, normali
         }
     }
     Ok(Proof {
-        ticket, revision, at, affected_unit_keys,
+        ticket, revision, at, affected_unit_keys, output_record_keys: status.output_record_keys,
         output_message_id: output_receipt.as_ref().map(|_| status.message_id.clone()),
         failed_with_output: status.phase == Phase::Failed && output_receipt.is_some(),
         receipts: ProofReceipts {
@@ -1324,6 +1693,13 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             true
         }))
     });
+    let host = host.with_process_emotions({
+        let (scope, ticket) = (scope.clone(), ticket.clone());
+        Arc::new(move |names| update_operation(&scope, &ticket, claim_id, |operation| {
+            if operation.run == Run::Running { operation.process_emotions = names; }
+            false // The preparation or terminal status already wakes readers.
+        }))
+    });
     let speech = {
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |text: String, streamed: bool| update_operation(&scope, &ticket, claim_id, |operation| {
@@ -1332,7 +1708,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             false
         }))
     };
-    let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone());
+    let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone()).with_lua_request(app.clone());
     let (embedding, plugins, mut renderer) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| {
             host.ban_updates = operation.ban_updates.as_ref().map(|slot| (slot.receiver.clone(), slot.renderer_reset.clone()));
@@ -1340,6 +1716,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
                 operation.ban_updates.as_ref().map(|slot| slot.renderer_reset.clone()))
         }).unwrap_or_default();
     let live_port = embedding.as_ref().filter(|slot| slot.renderer_live()).map(|slot| slot.port.clone());
+    let preparation_started = std::time::Instant::now();
     let mut preparing = tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), host, access.clone(), detached, live_port, plugins.clone()));
     let mut updates = handoff.subscribe();
     let mut stop = Stop::default();
@@ -1364,6 +1741,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
             }
         }
     };
+    let stage1 = u64::try_from(preparation_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if !matches!(&joined, Ok(Ok(ReadyPreparation::Ready(ready))) if ready.keeps_embedding_port()) {
         if let Some(slot) = embedding { slot.port.close(); }
     }
@@ -1395,7 +1773,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
                     _ = tokio::time::sleep(MAINTENANCE_POLL) => {}
                 }
             };
-            if accepted { return supervise_ready(app, ticket, ready, access, maintenance, stop.lifecycle, claim).await; }
+            if accepted { return supervise_ready(app, ticket, ready, access, maintenance, stop.lifecycle, claim, stage1).await; }
             // An abandoned offer never dispatches; recovery settles the dropped lifecycle as a cancellation.
             stop.observe(&maintenance, &handoff, &scope, &ticket);
             drop(ready);
@@ -1439,7 +1817,7 @@ async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, host: OwnerHos
 pub(super) struct OpenAiTestUrl(pub String);
 
 async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut ready: ReadyOllama, access: Arc<dyn OwnerStore>,
-    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim) {
+    maintenance: Arc<AtomicBool>, lifecycle: bool, claim: RunClaim, stage1: u64) {
     let scope = claim.scope.clone();
     let plugins = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .and_then(|operation| operation.host_port.clone());
@@ -1488,14 +1866,35 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     };
     drop(maintenance);
     let pending = execution.as_ref().is_none_or(|execution| execution.result.is_err());
+    // A deferred commit can still settle on this document. Only report() exposes completed work.
+    let emotion_view = execution.as_mut().and_then(|execution| match &execution.result {
+        Ok(status) if status.phase.terminal() && status.phase != Phase::Completed && !status.pending_commit => None,
+        _ => execution.emotion_view.take(),
+    });
     let emotions = execution.as_mut().filter(|execution| execution.output.is_some())
         .map(|execution| std::mem::take(&mut execution.emotions)).unwrap_or_default();
+    let stream_emotions = execution.as_mut().and_then(|execution| execution.stream_emotions.take());
+    let unresolved_stream_emotions = execution.as_mut().and_then(|execution| execution.unresolved_stream_emotions.take());
     // The phase decides the outcome; the diagnostic only explains a failure and carries the live SDK text.
-    let diagnostic = execution.and_then(|execution| execution.diagnostic).map(|diagnostic| LiveDiagnostic {
-        failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)), prefix: diagnostic.prefix });
+    let diagnostic = execution.and_then(|execution| {
+        let diagnostic = execution.diagnostic?;
+        Some(LiveDiagnostic {
+            failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)),
+            prefix: diagnostic.prefix, error_info: execution.error_info.map(|info| owner::ErrorInfo { stage1, ..info }),
+        })
+    });
     // Readers wait for publication, so the names are in place before any terminal status shows.
-    if !emotions.is_empty() {
-        update_operation(&claim.scope, &claim.ticket, claim.id, |operation| { operation.emotions = emotions; false });
+    if emotion_view.is_some() || !emotions.is_empty() || stream_emotions.is_some() || unresolved_stream_emotions.is_some() {
+        update_operation(&claim.scope, &claim.ticket, claim.id, |operation| {
+            if let Some(pending) = emotion_view.filter(|_| !operation.renderer_reset.load(Ordering::Acquire)) {
+                let port = pending.local_embedding().then(|| Arc::new(HostPort::for_page(operation.renderer_reset.clone())));
+                operation.emotion_view = Some(EmotionView { port, embedding: pending.embedding(), pending: Some(pending), active: None });
+            }
+            operation.emotions = emotions;
+            operation.stream_emotions = stream_emotions;
+            operation.unresolved_stream_emotions = unresolved_stream_emotions;
+            false
+        });
     }
     publish(&claim, diagnostic.clone()).await;
     if pending || lifecycle {
@@ -1837,14 +2236,27 @@ pub(crate) async fn native_generation_reserve_ollama(app: AppHandle, request: Re
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_execute(app: AppHandle, ticket: Ticket) -> Result<RouteStatus, StoreError> {
+pub(crate) async fn native_generation_execute(app: AppHandle, ticket: Ticket, webview: tauri::Webview,
+    hypa_progress: Option<tauri::ipc::JavaScriptChannelId>) -> Result<RouteStatus, StoreError> {
     crate::native_tokenizer::initialize_generation_models(&app);
-    logged("native_generation_execute", Box::pin(execute(app, ticket)).await)
+    let progress = hypa_progress.map(|id| {
+        let channel: tauri::ipc::Channel<Option<owner::HypaProgress>> = id.channel_on(webview);
+        Arc::new(move |queued| { let _ = channel.send(queued); }) as owner::HypaProgressSink
+    });
+    logged("native_generation_execute", Box::pin(execute_with_progress(app, ticket, progress)).await)
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason) -> Result<RouteStatus, StoreError> {
-    logged("native_generation_cancel", Box::pin(cancel(app, ticket, reason)).await)
+pub(crate) async fn native_generation_emotion(webview: tauri::Webview, ticket: Ticket, recent_emotions: Option<Vec<String>>)
+    -> Result<super::emotion::Outcome, StoreError> {
+    if webview.label() != "main" { return Err(invalid("emotion-access-denied")); }
+    logged("native_generation_emotion", Box::pin(emotion(webview.app_handle().clone(), ticket, recent_emotions)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_cancel(app: AppHandle, ticket: Ticket, reason: CancelReason, before_reply: Option<bool>)
+    -> Result<RouteStatus, StoreError> {
+    logged("native_generation_cancel", Box::pin(cancel_with_policy(app, ticket, reason, before_reply.unwrap_or(false))).await)
 }
 
 #[tauri::command]
@@ -1853,20 +2265,27 @@ pub(crate) async fn native_generation_status(app: AppHandle, ticket: Ticket, wai
 }
 
 #[tauri::command]
-pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>) -> Result<StreamUpdate, StoreError> {
+pub(crate) async fn native_generation_stream(webview: tauri::Webview, ticket: Ticket, have: Option<DecimalU64>, wait_ms: Option<u64>,
+    seen_emotions: Option<u64>) -> Result<StreamUpdate, StoreError> {
     if webview.label() != "main" { return Err(invalid("stream-access-denied")); }
-    logged("native_generation_stream", Box::pin(stream(webview.app_handle().clone(), ticket, have, wait_ms)).await)
+    logged("native_generation_stream", Box::pin(stream(webview.app_handle().clone(), ticket, have, wait_ms, seen_emotions)).await)
 }
 
 #[tauri::command]
 pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, ticket: Ticket, consumer: String, serve: bool,
     holding: Option<DecimalU64>, answer: Option<HostAnswerPart>, wait_ms: Option<u64>, preparation: Option<bool>,
-    release_preparation: Option<bool>, ban_characterset: Option<Vec<String>>, release_ban_updates: Option<bool>) -> Result<HostExchange, StoreError> {
+    release_preparation: Option<bool>, ban_characterset: Option<Vec<String>>, release_ban_updates: Option<bool>,
+    emotion: Option<bool>) -> Result<HostExchange, StoreError> {
     let app = webview.app_handle().clone();
     let preparation = preparation.unwrap_or(false);
     let release = release_preparation.unwrap_or(false);
     if preparation && webview.label() != "main" { return Err(invalid("preparation-host-access-denied")); }
-    let exchange = if ban_characterset.is_some() || release_ban_updates == Some(true) {
+    let exchange = if emotion.unwrap_or(false) {
+        if webview.label() != "main" || release || preparation || ban_characterset.is_some() || release_ban_updates == Some(true) {
+            return Err(invalid("emotion-host-access-denied"));
+        }
+        Box::pin(emotion_host_exchange(app, ticket, consumer, serve, holding, answer, wait_ms)).await
+    } else if ban_characterset.is_some() || release_ban_updates == Some(true) {
         if !preparation || release || serve || holding.is_some() || answer.is_some() || wait_ms.unwrap_or(0) != 0
             || (ban_characterset.is_some() && release_ban_updates == Some(true)) { return Err(invalid("preparation-ban-update")); }
         if let Some(bans) = ban_characterset {
@@ -1886,8 +2305,21 @@ pub(crate) async fn native_generation_host_exchange(webview: tauri::Webview, tic
 }
 
 #[tauri::command]
+pub(crate) async fn native_generation_request_patch(webview: tauri::Webview, ticket: Ticket, consumer: String,
+    holding: DecimalU64, patch: GenerationRequestPatch) -> Result<i64, StoreError> {
+    if webview.label() != "main" { return Err(invalid("request-patch-access-denied")); }
+    logged("native_generation_request_patch", Box::pin(request_patch(webview.app_handle().clone(), ticket, consumer, holding, patch)).await)
+}
+
+#[tauri::command]
 pub(crate) async fn native_generation_active(app: AppHandle) -> Result<Vec<RouteStatus>, StoreError> {
     logged("native_generation_active", Box::pin(active(app)).await)
+}
+
+#[tauri::command]
+pub(crate) async fn native_generation_finish_reroll(webview: tauri::Webview, request: FinishRerollRequest) -> Result<FinishRerollResult, StoreError> {
+    if webview.label() != "main" { return Err(invalid("reroll-access-denied")); }
+    logged("native_generation_finish_reroll", Box::pin(finish_reroll(webview.app_handle().clone(), request)).await)
 }
 
 #[tauri::command]
@@ -1924,25 +2356,45 @@ pub(crate) struct PreviewRequest {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum Preview {
-    Prompt { prompt: Box<serde_json::value::RawValue> },
-    Body { body: String },
-    Stopped { stopped: bool },
-    Failure { failure: RouteFailure },
+    Prompt {
+        prompt: Box<serde_json::value::RawValue>,
+        #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
+        process_emotions: Vec<String>,
+    },
+    Body {
+        body: String,
+        #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
+        process_emotions: Vec<String>,
+    },
+    BodyHandled {
+        #[serde(rename = "bodyHandled")]
+        body_handled: bool,
+    },
+    Stopped {
+        stopped: bool,
+        #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
+        process_emotions: Vec<String>,
+    },
+    Failure {
+        failure: RouteFailure,
+        #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
+        process_emotions: Vec<String>,
+    },
     Unsupported { unsupported: String },
 }
 
 // The failure an owned run reports for the same request diagnostic.
 fn preview_failure(diagnostic: owner::Diagnostic) -> RouteFailure {
     let live = LiveDiagnostic { failure: diagnostic.failure, sdk_message: diagnostic.message.map(|units| String::from_utf16_lossy(&units)),
-        prefix: diagnostic.prefix };
+        prefix: diagnostic.prefix, error_info: None };
     let status = Status { ticket: Ticket { epoch: String::new(), sequence: 0u64.into() }, phase: Phase::Failed, message_id: String::new(),
-        continued_message_id: None, follow_up: None, checkpoint: 0u64.into(), committed_revision: None, pending_commit: false,
+        continued_message_id: None, streaming: false, follow_up: None, checkpoint: 0u64.into(), committed_revision: None, pending_commit: false,
         preparation_ready: false, preparation_error: None, stopped: false, defer_streaming_display: false, message_time: 0 };
     route_failure(&status, Some(&live.failure), Some(&live)).unwrap_or_else(|| simple("failed"))
 }
 
 /// Prepares the send a reservation of the same inputs would make and returns its prompt or request body. It takes no
-/// ticket and writes nothing; a static refusal answers `unsupported`, so the WebView previews instead.
+/// ticket and commits no send effects. A static refusal answers `unsupported`, so the WebView previews instead.
 pub(crate) async fn preview<R: Runtime>(app: AppHandle<R>, request: PreviewRequest) -> StoreResult<Preview> {
     preview_limited(app, request, owner::MAX_REQUEST_BYTES).await
 }
@@ -1964,24 +2416,54 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
     let session = request.operation.as_deref().map(begin_preview).transpose()?;
     let maintenance = Arc::new(AtomicBool::new(false));
     app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&maintenance)?;
-    // Only media reads and the captured preview hooks may use the port.
+    let port = session.as_ref().map(|guard| guard.port());
+    let ensure_live = || {
+        if maintenance.load(Ordering::Acquire) || port.as_ref().is_some_and(|port| port.is_closed()) {
+            return Err(invalid("preview-cancelled"));
+        }
+        Ok(())
+    };
+    // The preview port serves media reads, captured hooks and local embeddings.
     let capture = capture.map(|mut capture| {
         capture.page_calls = false;
-        capture.local_mini_lm = false;
+        capture.local_mini_lm &= session.is_some();
+        capture.local_distil_bart = false;
+        capture.emotion_mini_lm = false;
+        capture.image_view = false;
         capture.finish_local_embedding_on_stop = false;
         capture
     });
     let intent = OllamaIntent { effective_preset_id, mode, host: capture, history_window: None,
         target: Target { character_id, conversation_id, expected_revision, library_identity, binding_authority } };
-    let snapshot = match blocking(&app, move |store| Ok(store.generation_preview_snapshot(&intent))).await? {
+    let body = kind == super::preview::PreviewKind::Body;
+    let (snapshot, target) = blocking(&app, move |store| Ok((store.generation_preview_snapshot(&intent, body), intent.target))).await?;
+    ensure_live()?;
+    let snapshot = match snapshot {
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error),
     };
     if let Err(error) = super::preview::admit(&snapshot, kind, session.is_some()) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
-    let port = session.as_ref().map(|guard| guard.port());
-    let host = host.with_inlays(app.clone());
-    let prepared = super::preview::prepare(snapshot, kind, &host, port);
+    let emotions = Arc::new(Mutex::new(Vec::new()));
+    let host = host.with_inlays(app.clone()).with_process_emotions({
+        let emotions = emotions.clone();
+        Arc::new(move |names| { *emotions.lock().unwrap_or_else(PoisonError::into_inner) = names; })
+    });
+    // Preview hooks can save directly through the renderer without a generation ticket.
+    let read_variables = |revision: i64| {
+        let target = target.clone();
+        blocking_renderer(&app, move |store| {
+            if store.library_identity()? != target.library_identity || store.lww_binding_authority()? != target.binding_authority {
+                return Err(invalid("stale-target"));
+            }
+            if store.revision()? == revision { return Ok(None); }
+            let mut metadata = store.read_conversation_metadata(&target.character_id, &target.conversation_id, None)?
+                .ok_or_else(|| invalid("missing-conversation"))?;
+            Ok(Some((metadata.revision, metadata.value.conversation["scriptstate"].take())))
+        })
+    };
+    let prepared = super::preview::prepare(snapshot, kind, &host, port.clone(), NativeCache::for_app(app.clone()),
+        max_bytes, &emotions, read_variables);
     tokio::pin!(prepared);
     let outcome = loop {
         tokio::select! {
@@ -1997,34 +2479,37 @@ pub(super) async fn preview_limited<R: Runtime>(app: AppHandle<R>, request: Prev
             }
         }
     };
+    ensure_live()?;
+    let process_emotions = std::mem::take(&mut *emotions.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(match outcome {
         Outcome::Prompt(prompt) => {
             over(prompt.len())?;
-            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))? }
+            Preview::Prompt { prompt: serde_json::value::RawValue::from_string(prompt).map_err(|_| invalid("preview-prompt"))?, process_emotions }
         }
-        Outcome::Body(body) => { over(body.len())?; Preview::Body { body } }
-        Outcome::Stopped => Preview::Stopped { stopped: true },
-        Outcome::Preparation(error) => Preview::Failure { failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
-        Outcome::Request(diagnostic) => Preview::Failure { failure: preview_failure(diagnostic) },
+        Outcome::Body(body) => { over(body.len())?; Preview::Body { body, process_emotions } }
+        Outcome::BodyHandled => Preview::BodyHandled { body_handled: true },
+        Outcome::Limit => return Err(invalid("preview-limit")),
+        Outcome::Stopped => Preview::Stopped { stopped: true, process_emotions },
+        Outcome::Preparation(error) => Preview::Failure { process_emotions, failure: preparation_failure(&error, preparation_live_diagnostic(Some(error.clone())).as_ref()) },
+        Outcome::Request(diagnostic) => Preview::Failure { process_emotions, failure: preview_failure(diagnostic) },
     })
 }
 
 pub(super) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_request::Request) -> StoreResult<aux_request::Response> {
     let registration = aux_request::Registration::start(&request.request_id, request.needs_host())?;
-    if registration.plugin_port.is_some() {
-        app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
-    }
+    // The answer belongs to the page that asked. Without it, nothing else would stop a retry that has no limit.
+    app.state::<PersistentStoreState>().cancel_on_renderer_maintenance(&registration.cancel.flag())?;
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let host = owner_host().get().cloned().ok_or_else(|| invalid("host-uninitialized"))?;
     let prepared = blocking(&app, move |store| request.capture(store, host.user_agent())).await?;
     if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
     let request = match prepared { Ok(request) => request, Err(refusal) => return Ok(refusal) };
     let mut executing = Box::pin(request.execute(&registration.cancel, registration.plugin_port.clone()));
-    // A renderer reset sets the cancellation flag without waking the plugin's pending answer.
+    // A renderer reset sets the cancellation flag without waking a pending reply, retry wait or plugin answer.
     loop {
         tokio::select! {
             reply = &mut executing => return Ok(reply),
-            _ = tokio::time::sleep(MAINTENANCE_POLL), if registration.plugin_port.is_some() => {
+            _ = tokio::time::sleep(MAINTENANCE_POLL) => {
                 if registration.cancel.is_cancelled() { return Ok(aux_request::Response::aborted()); }
             }
         }
@@ -2033,7 +2518,7 @@ pub(super) async fn auxiliary<R: Runtime>(app: AppHandle<R>, request: aux_reques
 
 pub(super) async fn auxiliary_host_exchange(request_id: String, consumer: String, serve: bool, holding: Option<DecimalU64>,
     answer: Option<HostAnswerPart>, wait_ms: Option<u64>) -> StoreResult<HostExchange> {
-    let consumer = uuid::Uuid::parse_str(&consumer).ok().filter(|_| consumer.len() == 36).ok_or_else(|| invalid("host-consumer"))?;
+    let consumer = host_consumer(&consumer)?;
     let wait = Duration::from_millis(wait_ms.unwrap_or(0).min(MAX_STATUS_WAIT_MS));
     let Some(port) = aux_request::Registration::port(&request_id) else {
         // IPC can deliver the first poll before the request. Only an initial poll can precede registration.

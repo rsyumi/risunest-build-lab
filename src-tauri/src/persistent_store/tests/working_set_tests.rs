@@ -1103,6 +1103,10 @@ fn conversation_metadata_windows_mark_only_marker_free_text_bodies_parser_inert(
     let bodies = [
         Some(json!("plain text with { single } braces and <b>tags</b>")),
         Some(json!("opens {{ only")),
+        Some(json!("legacy {# only")),
+        Some(json!("Hello <UsEr>!")),
+        Some(json!("Hello <ChAr>!")),
+        Some(json!("Hello <BoT>!")),
         Some(json!("closes }} only")),
         Some(json!("<Thoughts>hidden")),
         Some(json!("hidden</Thoughts>")),
@@ -1164,7 +1168,7 @@ fn conversation_metadata_windows_mark_only_marker_free_text_bodies_parser_inert(
         .collect();
     assert_eq!(
         inert,
-        [true, false, false, false, false, false, false, false, false]
+        (0..bodies.len()).map(|index| index == 0).collect::<Vec<_>>()
     );
 }
 

@@ -41,26 +41,55 @@ impl HistoryWindowMemos {
             Some(data) => data.get(b"summaries", budget)?.and_then(Value::array).unwrap_or(&[]),
             None => &[],
         };
-        let extend_to = self.boundary(summaries, preserve_orphaned, budget)?;
+        let extend_to = self.boundary(summaries, preserve_orphaned, Some(self.floor), budget)?;
         Ok(HistoryWindowPlan { effective_memos: self.memos, extend_to })
     }
 
-    fn boundary(&self, summaries: &[Value], preserve_orphaned: bool, budget: &Budget) -> Result<Option<usize>, StageError> {
-        let floor = Some(self.floor);
-        if summaries.is_empty() { return Ok(floor); }
+    /// First absolute body row and its preceding summary memo. Only enabled rows count toward
+    /// the query tail. Unlike a requested window, this route needs a real surviving boundary.
+    /// The caller excludes `allBefore` so the prompt always includes the greeting.
+    pub fn summary_boundary(&self, data: &Value, preserve_orphaned: bool, minimum_tail: f64, budget: &Budget)
+        -> Result<Option<(usize, &str)>, StageError>
+    {
+        let summaries = data.get(b"summaries", budget)?.and_then(Value::array).unwrap_or(&[]);
+        let Some(last) = self.boundary(summaries, preserve_orphaned, None, budget)? else { return Ok(None) };
+        let Ok(position) = self.indices.binary_search(&last) else { return Ok(None) };
+        if ((self.memos.len() - position - 1) as f64) < minimum_tail { return Ok(None); }
+        Ok(last.checked_add(1).map(|start| (start, self.memos[position].as_str())))
+    }
 
+    fn boundary(&self, summaries: &[Value], preserve_orphaned: bool, fallback: Option<usize>, budget: &Budget)
+        -> Result<Option<usize>, StageError>
+    {
+        if summaries.is_empty() { return Ok(fallback); }
         let mut positions = KeyIndex::new();
         for (memo, &index) in self.memos.iter().zip(&self.indices) {
             positions.first(Key::from_str(memo, budget)?, index, budget)?;
         }
-        let mut boundary = floor;
-        for summary in summaries {
-            let Some(memos) = summary.get(b"chatMemos", budget)?.and_then(Value::array) else { return Ok(floor) };
+        let mut boundary = fallback;
+        for (index, summary) in summaries.iter().enumerate() {
+            let Some(memos) = summary.get(b"chatMemos", budget)?.and_then(Value::array) else { return Ok(fallback) };
+            // The greeting's undefined memo serializes as null. It survives cleanup in the
+            // prompt prelude, but only a stored message can locate the start of the tail.
+            let memos = match memos {
+                [Value::Null, rest @ ..] if fallback.is_none() && index == 0 => rest,
+                _ => memos,
+            };
+            if fallback.is_none() && (memos.is_empty() || !matches!(summary.get(b"text", budget)?, Some(Value::Text(_)))) {
+                return Ok(None);
+            }
             let mut survives = true;
-            let mut last = floor;
+            let mut last = fallback;
+            let mut seen = KeyIndex::new();
             for memo in memos {
-                let Value::Text(text) = memo else { return Ok(floor) };
-                last = positions.get(&Key::text(text, budget)?, budget)?;
+                let Value::Text(text) = memo else { return Ok(fallback) };
+                let key = Key::text(text, budget)?;
+                last = positions.get(&key, budget)?;
+                // The memory stage deduplicates each set and can also match prelude memos during cleanup.
+                if fallback.is_none() && (text.len_units() == 0 || seen.first(key, 0, budget)?.is_some()
+                    || text.equals_ascii(b"NewChat") || text.equals_ascii(b"NewChatExample")) {
+                    return Ok(None);
+                }
                 survives &= last.is_some();
             }
             if preserve_orphaned || survives { boundary = last; }

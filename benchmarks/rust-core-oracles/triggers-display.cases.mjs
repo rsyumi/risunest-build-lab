@@ -1,6 +1,6 @@
 // Writes tests/fixtures/rust-core/triggers/display.cases.json, the synthetic inputs of triggers-display.oracle.test.ts:
-// the display trigger `runTrigger(char, 'display', { displayMode: true, displayData, ... })` that `processScriptFull`
-// runs for `editdisplay`, over the selected chat (`live`) or the detached chat of the live streaming row (`transient`).
+// display and request triggers run with displayMode over the selected chat (`live`, `request`) or the detached chat
+// of the live streaming row (`transient`).
 // Usage: node benchmarks/rust-core-oracles/triggers-display.cases.mjs, then regenerate the expected file with the oracle.
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -281,7 +281,58 @@ add('ops-calculate-temp-and-local', {
     tempVars: { t: '2' }, triggers: [D([local('l', '3'), out('v2Calculate', { expression: '$t * 10 + $l', expressionType: 'value', outputVar: 'r' }), setD('r', 'var')])],
 })
 
+// A request run receives all formatted rows as JSON and keeps its temporary variables across card and module triggers.
+const R = (effect, extra) => T('', 'request', effect, extra)
+const getContent = (index, outputVar, indexType = 'value') => out('v2GetRequestState', { index, indexType, outputVar })
+const setContent = (index, value, valueType = 'value', indexType = 'value') => e('v2SetRequestState', { index, indexType, value, valueType })
+const getRole = (index, outputVar) => out('v2GetRequestStateRole', { index, indexType: 'value', outputVar })
+const setRole = (index, value, valueType = 'value') => e('v2SetRequestStateRole', { index, indexType: 'value', value, valueType })
+const request = (id, triggers, extra = {}) => add(id, {
+    variant: 'request',
+    display: JSON.stringify([
+        { role: 'system', content: 'guide', memo: 'instructions' },
+        { role: 'user', content: 'ask', multimodals: [{ type: 'image', data: 'inline' }], plugin: { tags: [true, 0, null] } },
+        { role: 'assistant', content: 'reply', thoughts: ['draft'] },
+    ]),
+    triggers, ...extra,
+})
+
+request('request-card-then-module', [R([
+    set('at', '0x1'), getContent('at', 'part_{{getvar::hp}}', 'var'),
+    concat('part_10', 'var', '!', 'value', 'part'), setContent('at', 'part', 'var', 'var'),
+    out('v2GetRequestStateLength', { outputVar: 'count' }),
+])], {
+    historyStart: 10,
+    root: { enabledModules: ['rewrite'], modules: [module('rewrite', [R([
+        getContent('1', 'changed'), concat('changed', 'var', 'count', 'var', 'joined'), setContent('2', 'joined', 'var'),
+    ], { conditions: [cond('chatindex', { operator: '=', value: '14' })] })])] },
+})
+request('request-stored-default-and-cbs', [R([
+    getContent('1', 'hp'), getRole('0', 'dflt'), getContent('2', 'fresh'), local('name', 'local'),
+    setContent('0', 'hp', 'var'), setContent('1', 'dflt', 'var'),
+    setContent('2', '{{getvar::name}}/{{getvar::fresh}}/{{getvar::hp}}'),
+])])
+request('request-role-round-trip', [R([
+    getRole('-0', 'prior'), setRole('0', 'user'), setRole('1', 'assistant'), setRole('2', 'prior', 'var'),
+    getRole('2', 'changed'), setContent('0', 'changed', 'var'),
+])])
+request('request-missing-reads-and-invalid-roles', [R([
+    getContent('3', 'past'), getRole('0.5', 'fraction'), setContent('0', 'past', 'var'), setContent('1', 'fraction', 'var'),
+    setRole('0', 'User'), setRole('1', 'assistant '), setRole('2', 'function'), setRole('3', 'invalid'),
+])])
+request('request-skips-display-and-hosts', [D([setD('other mode')]), R([
+    getD('leak'), setD('not JSON'), e('v2ShowAlert', { value: 'ignored', valueType: 'value' }),
+    e('v2ModifyChat', { index: '0', indexType: 'value', value: 'ignored', valueType: 'value' }),
+    setContent('2', 'leak', 'var'),
+])])
+request('request-skips-unreached-write', [R([
+    iff('hp', '=', '0'), { ...setContent('3', 'unreached'), indent: 1 }, end(1), setContent('1', 'after'),
+])])
+request('request-bad-content-write', [R([setRole('0', 'user'), setContent('-1', 'bad')])])
+request('request-bad-role-write', [R([setContent('1', 'before'), setRole('3', 'assistant')])])
+request('request-early-return', [R([setContent('0', 'before'), e('v2MakeArrayVar', { var: '[x]' })])])
+
 const file = { schema: 1, base, cases }
 const path = fileURLToPath(new URL('../../tests/fixtures/rust-core/triggers/display.cases.json', import.meta.url))
 writeFileSync(path, `${JSON.stringify(file, null, 1)}\n`)
-console.log(`${cases.length} display cases`)
+console.log(`${cases.length} display and request cases`)

@@ -75,6 +75,58 @@ fn tool_loops_match_the_typescript_loops() {
     assert_loops(&failures);
 }
 
+#[test]
+fn paced_stream_shows_data_events_and_the_tool_prefix_without_replaying_eof() {
+    use crate::common::tool_loop_kit::{with_follow_up, Event};
+
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "stream-empty-follow-up");
+    let shown = |input: &Jv| {
+        let mut live = machine(&fixture, input, result, &|_| {}, &b);
+        live.pace_stream();
+        drive(&mut live, input, &b).trace.into_iter().filter_map(|event| match event {
+            Event::Show(text) => Some(text),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let prefix = "Look. \n\n<tool_call>call_1\u{f100}synthetic_lookup</tool_call>\n\n";
+    assert_eq!(shown(entry), ["Look. ", "Look. ", "Look. ", prefix]);
+
+    // The unterminated final event is a fresh update even when it repeats the previous text.
+    let reply = parse(br#"{"chunks":[{"utf8":"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Answer\"}\n\ndata: [DONE]"}]}"#, &b);
+    let answer = format!("{prefix}\n\nAnswer");
+    assert_eq!(shown(&with_follow_up(entry, reply)), ["Look. ", "Look. ", "Look. ", prefix, &answer, &answer]);
+}
+
+#[test]
+fn truncated_follow_up_retries_the_completed_round_and_reports_the_last_failure() {
+    use crate::common::tool_loop::{Outcome, Reply};
+    use risunest_ir::provider::BodyFailure;
+
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "follow-up-retried");
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    let first = json_text(entry.need("replies").list()[0].need("json"));
+    assert!(matches!(machine.start(), Ok(Step::Send)));
+    assert!(matches!(machine.resume(Reply::Response { status: 200, body: first.as_bytes() }, &b), Ok(Step::CallTool(_))));
+    let answer = ToolResponsePart::Text(t("Fact one.", &b));
+    assert!(matches!(machine.resume(Reply::Tool(Ok(vec![answer])), &b), Ok(Step::Remember(_))));
+    assert!(matches!(machine.resume(Reply::Remembered(Ok(t("call_1", &b))), &b), Ok(Step::Send)));
+    let continuation = machine.spec().body.clone();
+    let truncated = |status| Reply::Response { status, body: b"{\"output\":[" };
+    assert!(matches!(machine.resume(truncated(200), &b), Ok(Step::Send)), "retry the truncated response");
+    assert_eq!(machine.spec().body, continuation);
+    let Ok(Step::Done(Outcome::Fail { text, failure: Some(failure), .. })) = machine.resume(truncated(502), &b)
+        else { panic!("return the last failure without alerting or repeating the tool") };
+    assert_eq!(failure.http_status, Some(502));
+    assert_eq!(failure.body_failure, Some(BodyFailure::Json));
+    assert_eq!(s(&text), format!("{HTTP_ERROR}\"SyntaxError: the response is not valid JSON\""));
+}
+
 /// A body whose `input` is not a list declines the round before its first tool runs.
 #[test]
 fn a_round_the_machine_does_not_run_declines_before_any_tool() {

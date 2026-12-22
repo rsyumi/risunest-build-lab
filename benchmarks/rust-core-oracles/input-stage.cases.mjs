@@ -175,11 +175,22 @@ ${listener("setChatVar(id, 'b', getChatVar(id, 'a') .. ':edit') error('edit boom
         lua(listener("return text .. ':after'")),
     ] } },
     { id: 'lua-module', text: 'Hello', character: { triggerscript: [
-        lua(`function onInput(id) setChatVar(id, 'order', 'card') end\n${listener("return text .. ':card'")}`),
-    ] }, root: { enabledModules: ['module-lua'], modules: [{ ...module('module-lua', []), trigger: [
-        lua(`function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end
-${listener("return text .. ':module:' .. getChatVar(id, 'order')")}`),
-    ] }] } },
+        lua(`function onInput(id) setChatVar(id, 'order', 'card') end
+${listener("return text .. ':card:' .. getPersonaDescription(id)")}`),
+    ] }, root: {
+        personas: [{ ...base.root.personas[0], personaPrompt: 'Visiting {{char}}.' }],
+        enabledModules: ['module-lua', 'module-lore'],
+        modules: [
+            { ...module('module-lua', []), trigger: [
+                lua(`function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end
+${listener(`local topic = getLoreBooks(id, 'topic')[1]
+    return text .. ':module:' .. getChatVar(id, 'order') .. ':' .. cbs('{{getvar::order}}') .. ':' .. topic.content`)}`),
+            ] },
+            { ...module('module-lore', []), lorebook: [
+                { comment: 'topic', key: 'unused', content: 'Order {{getvar::order}}.', insertorder: 10, alwaysActive: false },
+            ] },
+        ],
+    } },
     { id: 'lua-plugin-window', text: 'Hello', messages: history, window: { multiplier: 1 }, preset: { maxContext: 100 },
         plugins: [handler('first', { append: ':plugin' })],
         character: { triggerscript: [

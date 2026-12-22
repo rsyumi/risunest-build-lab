@@ -23,7 +23,12 @@ const EXPECTED: [&[u8]; 2] = [
     include_bytes!("../../../../../tests/fixtures/rust-core/providers/ooba/responses.expected.json"),
 ];
 
-struct Built { request: Result<BuiltRequest, BuildError>, legacy: bool, messages: Vec<PromptMessage> }
+struct Built {
+    request: Result<BuiltRequest, BuildError>,
+    socket: Option<legacy::StreamRequest>,
+    legacy: bool,
+    messages: Vec<PromptMessage>,
+}
 
 fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
     let common = common(fixture, entry, result.need("model"), b);
@@ -32,7 +37,8 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
     let ooba = to_value(db.need("ooba"), b);
     let user_prefix = db.need("ooba").get("formating").and_then(|formating| formating.get("userPrefix")).map(|value| value.text(b));
     let settings = OobaSettings {
-        blocking_url: db.text("textgenWebUIBlockingURL", b), ooba, user_prefix, username: db.text("username", b),
+        blocking_url: db.text("textgenWebUIBlockingURL", b), stream_url: db.text("textgenWebUIStreamURL", b),
+        ooba, user_prefix, username: db.text("username", b),
         // The cases hold no CBS, so `risuChatParser` leaves each unescaped entry as it is.
         local_stop_strings: db.get("localStopStrings").map(|items| items.list().iter().map(|item| unescape_stop_string(&item.text(b), b).unwrap()).collect()),
         top_p: db.num("top_p"), presence_penalty: db.num("PresensePenalty"), frequency_penalty: db.num("frequencyPenalty"),
@@ -50,7 +56,30 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
         model: common.descriptor, messages, sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(), schema: None, stream, mode: common.mode,
     };
     let request = if legacy { legacy::build_request(&call, &inputs, b) } else { completions::build_request(&call, &inputs, b) };
-    Built { request, legacy, messages: call.messages }
+    let socket = (legacy && stream).then(|| legacy::build_stream_request(&inputs, b).unwrap());
+    Built { request, socket, legacy, messages: call.messages }
+}
+
+fn assert_stream(id: &str, socket: &legacy::StreamRequest, entry: &Jv, outcome: &Jv, b: &Budget) {
+    assert_eq!(outcome.need("type").string(), "streaming", "{id}");
+    let frames = outcome.need("frames").list();
+    assert_eq!(frames.len(), 1, "{id}");
+    assert_eq!(socket.url, frames[0].need("url").string(), "{id}: socket URL");
+    assert_eq!(socket.body, frames[0].need("body").string(), "{id}: frame");
+    let mut text = Vec::<u16>::new();
+    let mut snapshots = Vec::new();
+    let mut ended = false;
+    for event in entry.need("events").list() {
+        let message = risunest_ir::json::stringify(&to_value(event, b), b).unwrap().unwrap();
+        match legacy::read_stream_event(&s(&message), b).unwrap() {
+            legacy::StreamEvent::Text(delta) => { text.extend(delta.units()); snapshots.push(text.clone()); }
+            legacy::StreamEvent::Ignore => {}
+            legacy::StreamEvent::End => { ended = true; break; }
+        }
+    }
+    assert!(ended, "{id}: stream end");
+    let expected: Vec<Vec<u16>> = outcome.need("snapshots").list().iter().map(|item| item.text(b).units().collect()).collect();
+    assert_eq!(snapshots, expected, "{id}: snapshots");
 }
 
 /// Reads a reply the way the family of the case does.
@@ -91,6 +120,12 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
             Ok(request) => request,
         };
         assert_eq!(s(&request.preview(&b).unwrap()), result.need("preview").need("result").string(), "{id}: preview");
+        if let Some(socket) = built.socket {
+            assert!(requests.is_empty(), "{id}: unexpected HTTP request");
+            assert_stream(&id, &socket, entry, outcome, &b);
+            sent += 1;
+            continue;
+        }
         if let Some(error) = request.fetch_error {
             // `fetch` throws before any request, so `globalFetch` fails.
             assert!(requests.is_empty(), "{id}");
@@ -129,10 +164,17 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
 fn request_bytes_match_the_typescript_requests() {
     let b = budget();
     let fixture = parse(CASES[0], &b);
-    assert_eq!(ids_of(fixture.need("cases").list(), "declines"), [
-        "legacy-stream-declines",
-    ]);
-    assert_eq!(replay(0, false), (57, 1, 1, 0, 3));
+    assert!(ids_of(fixture.need("cases").list(), "declines").is_empty());
+    assert_eq!(ids_of(fixture.need("cases").list(), "events"), ["legacy-stream", "legacy-stream-no-api"]);
+    assert_eq!(replay(0, false), (59, 1, 0, 0, 3));
+}
+
+#[test]
+fn malformed_stream_events_fail() {
+    let b = budget();
+    for message in ["{", "{}", r#"{"event":"text_stream"}"#, r#"{"event":"text_stream","text":42}"#] {
+        assert!(legacy::read_stream_event(message, &b).is_err(), "accepted {message}");
+    }
 }
 
 #[test]

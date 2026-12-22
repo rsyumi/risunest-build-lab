@@ -52,10 +52,11 @@ type OracleCase = { id: string; responseContent?: string; expectedOutput?: strin
 // `status` is the provider failure's HTTP status (500 when absent); `network-failure` is a fetch that rejects; `stop` is a
 // start trigger that stops the send before any request; `trigger-error` is a start trigger that throws, which rejects the
 // send before any request.
-type EffectCase = OracleCase & { outcome: 'success' | 'context-failure' | 'provider-failure' | 'network-failure' | 'abort' | 'abort-before-request' | 'invalid-host' | 'stop' | 'trigger-error'; status?: number }
+type EffectCase = OracleCase & { outcome: 'success' | 'context-failure' | 'provider-failure' | 'network-failure' | 'abort' | 'abort-before-request' | 'invalid-host' | 'stop' | 'trigger-error'; status?: number; observeRecords?: boolean }
 type LoreObservation = { assignments: { name: string; value: string }[]; requestScriptstate: RecordValue | null; storedScriptstate: RecordValue }
 // `jsonUnsafe` lists the values the JSON output cannot hold (undefined, NaN, infinities, -0) by path, as `jsValue` writes them.
 type TriggerObservation = { requestScriptstate: RecordValue | null; storedScriptstate: unknown; storedNote: unknown; storedMessages: unknown[];
+    storedRecords?: { character: RecordValue; personaPrompt: string; localLore: unknown }
     jsonUnsafe?: { at: string; value: string }[] }
 
 type Fixtures = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[]; cases: OracleCase[]; effectMessages: unknown[]; effects: EffectCase[] }
@@ -169,7 +170,20 @@ it('captures native preparation expectations from real sendChat and the built-in
     const results: { id: string; database: unknown; body: string; prepared: unknown; output: unknown; effects: { assignedMessageIds: { index: number; id: string }[] }; loreObservation?: LoreObservation; triggerObservation?: TriggerObservation }[] = []
     const store = getPersistentDataStore()
     await store.open()
-    for (const entry of fixtures.cases) {
+    // Keep the shared fixture and its ordered cases intact for the other Send oracles.
+    const historyIdsCase: OracleCase = {
+        id: 'history-empty-duplicate',
+        expectedIdAssignments: [1],
+        messages: [
+            { role: 'user', data: 'Earlier.', chatId: '' },
+            { role: 'char', data: 'Reset.', disabled: 'allBefore' },
+            { role: 'char', data: 'Disabled.', chatId: '', disabled: true },
+            { role: 'user', data: 'First.', chatId: 'shared' },
+            { role: 'char', data: 'Second.', chatId: 'shared', saying: 'character' },
+            { role: 'user', data: 'Last.', chatId: '' },
+        ],
+    }
+    async function capture(entry: OracleCase) {
         const database = normalizeDatabaseDefaults(databaseFor(entry))
         characterFormatUpdate(database.characters[0])
         deriveEffectivePresetMirrors(database)
@@ -192,8 +206,12 @@ it('captures native preparation expectations from real sendChat and the built-in
         const character = (await store.readCharacter('character'))!.value
         const conversation = (await store.readConversation('character', 'conversation'))!.value
         const nativeDatabase = { ...root, botPresets: [preset], characters: [{ ...character, chats: [conversation] }] }
-        const expectedIdAssignments = entry.expectedIdAssignments ?? []
-        expect(conversation.message.flatMap((message, index) => message.chatId == null ? [index] : []), entry.id).toEqual(expectedIdAssignments)
+        const nullishIndices = conversation.message.flatMap((message, index) => message.chatId == null ? [index] : [])
+        expect(nullishIndices, entry.id).toEqual(entry.expectedIdAssignments ?? [])
+        const expectedIdAssignments = entry === historyIdsCase ? [1, 5] : nullishIndices
+        if (entry === historyIdsCase) {
+            expect(conversation.message.map(row => row.chatId), entry.id).toEqual(['', undefined, '', 'shared', 'shared', ''])
+        }
         let request: { model: string; messages: { role: string; content: string }[]; stream: boolean } | undefined
         let body = ''
         const loreObservation = entry.observeLore ? { assignments: [] as { name: string; value: string }[],
@@ -239,6 +257,18 @@ it('captures native preparation expectations from real sendChat and the built-in
         expect(request).not.toHaveProperty('max_tokens')
         const saved = (await store.readConversation('character', 'conversation'))!.value
         expect(saved.message.at(-1)?.data, entry.id).toBe(entry.expectedOutput ?? 'Synthetic response.')
+        if (entry.id === 'cbs-history-position') {
+            const [first, skipped, answer, last] = saved.message
+            expect(skipped.data).toBe('Skipped.')
+            const greeting = { role: 'char', data: 'Welcome Synthetic user.' }
+            const rows = (...messages: unknown[]) => JSON.stringify(messages.map(row => JSON.stringify(row)))
+            const main = request!.messages.find(message => message.content.startsWith('Position '))
+            expect(main?.content).toContain([
+                'All ' + rows(greeting, first, skipped, answer, last),
+                'Users ' + rows(first, skipped, last),
+                'Characters ' + rows(answer),
+            ].join('\n'))
+        }
         // A trigger that edits messages leaves another history; such a case carries no nullish IDs to assign.
         if (entry.triggerEditsMessages) expect(expectedIdAssignments, entry.id).toEqual([])
         else expect(saved.message).toHaveLength(conversation.message.length + 1)
@@ -246,11 +276,11 @@ it('captures native preparation expectations from real sendChat and the built-in
         for (const [index, original] of entry.triggerEditsMessages ? [] : [...conversation.message.entries()]) {
             const actual = saved.message[index]
             if (expectedIdAssignments.includes(index)) {
-                // The complete TS send normalizes nullish IDs before prompt selection,
-                // including disabled rows and rows preceding the reset marker.
-                expect(original.chatId).toBeUndefined()
-                expect(actual.chatId).toEqual(expect.any(String))
-                expect(actual.chatId!.length).toBeGreaterThan(0)
+                // Nullish IDs are filled before selection. Empty strings are filled on reached prompt rows.
+                expect(original.chatId, entry.id).toBe(nullishIndices.includes(index) ? undefined : '')
+                expect(actual.chatId, entry.id).toEqual(expect.any(String))
+                expect(actual.chatId!.length, entry.id).toBeGreaterThan(0)
+                expect(conversation.message.some(row => row.chatId === actual.chatId), entry.id).toBe(false)
                 expect(actual).toEqual({ ...original, chatId: actual.chatId })
                 assignedMessageIds.push({ index, id: actual.chatId! })
             } else expect(actual).toEqual(original)
@@ -258,13 +288,16 @@ it('captures native preparation expectations from real sendChat and the built-in
         expect(new Set(assignedMessageIds.map(message => message.id)).size).toBe(assignedMessageIds.length)
         if (assignedMessageIds.length) {
             await runtime.flushPendingDataLocally('synthetic-ollama-oracle-repeat-flush')
+            if (entry === historyIdsCase) await reload('synthetic-ollama-history-ids-reload')
             const persisted = (await store.readConversation('character', 'conversation'))!.value
+            if (entry === historyIdsCase) expect(persisted.message, entry.id).toEqual(saved.message)
             expect(assignedMessageIds.map(({ index }) => persisted.message[index].chatId)).toEqual(assignedMessageIds.map(message => message.id))
         }
         const info = saved.message.at(-1)!.generationInfo!
         const active = getDatabase()
         const bound = saved.bindedPersona ? active.personas.find(persona => persona.id === saved.bindedPersona) : undefined
-        results.push({ id: entry.id, database: nativeDatabase, body, effects: { assignedMessageIds },
+        return { id: entry.id, database: nativeDatabase, body, effects: { assignedMessageIds },
+            ...(entry === historyIdsCase ? { nullishIndices } : {}),
             ...(loreObservation ? { loreObservation: { ...loreObservation, storedScriptstate: saved.scriptstate ?? {} } } : {}),
             // The output row, recorded under `output`, is the last stored message.
             ...(entry.observeTriggers ? { triggerObservation: triggerObservation(triggerRequestScriptstate, saved, saved.message.slice(0, -1)) } : {}),
@@ -274,8 +307,10 @@ it('captures native preparation expectations from real sendChat and the built-in
             lastMemory: saved.lastMemory ?? null,
             characterName: active.characters[0].name,
             userName: bound?.name ?? active.username ?? 'User',
-        } })
+        } }
     }
+    for (const entry of fixtures.cases) results.push(await capture(entry))
+    const historyIds = await capture(historyIdsCase)
     expect(results.map(result => result.id)).toEqual(fixtures.cases.map(entry => entry.id))
     const declarativeStart = results.find(result => result.id === 'trigger-decline-module-trigger')!
     const declarativeDeselected = results.find(result => result.id === 'trigger-module-deselected')!
@@ -288,7 +323,7 @@ it('captures native preparation expectations from real sendChat and the built-in
         [declarativeStart, { ...baseVariables, $moduleRan: 'yes' }],
         [declarativeDeselected, baseVariables],
         [moduleStart, { ...baseVariables, $moduleLua: 'character>first:nil>second' }],
-        [moduleRequest, { ...baseVariables, $requestModule: 'selected' }],
+        [moduleRequest, { ...baseVariables, $briefCount: '3', $requestModule: 'selected' }],
         [deselectedRequest, baseVariables],
     ] as const) {
         expect(result.triggerObservation!.requestScriptstate, result.id).toEqual(variables)
@@ -300,7 +335,7 @@ it('captures native preparation expectations from real sendChat and the built-in
     expect(JSON.parse(moduleRequest.body)).toEqual({
         ...requestWithoutModule,
         messages: [...requestWithoutModule.messages.slice(0, -1), {
-            ...authorNote, content: authorNote.content + ' [selected module request]',
+            ...authorNote, content: authorNote.content + ' [selected module request] 3: selected scene / as Synthetic character / for Synthetic user / Synthetic persona.',
         }],
     })
     const effects: { id: string; outcome: string; database: unknown; assignedIndices: number[]; storedMessages: unknown[]; sendEffects: unknown; requests: number; body: string | null; error: string | null; loreObservation?: LoreObservation; triggerObservation?: TriggerObservation }[] = []
@@ -383,6 +418,7 @@ it('captures native preparation expectations from real sendChat and the built-in
         expect(requests, entry.id).toBe(Number(!['context-failure', 'abort-before-request', 'invalid-host', 'stop', 'trigger-error'].includes(entry.outcome)))
         await runtime.flushPendingDataLocally('synthetic-ollama-effects-after')
         const sendEnded = Date.now()
+        if (entry.observeRecords) await reload('synthetic-ollama-effects-records')
         const saved = (await store.readConversation('character', 'conversation'))!.value
         const rootAfter = (await store.readRoot()).value
         const characterAfter = (await store.readCharacter('character'))!.value
@@ -402,10 +438,20 @@ it('captures native preparation expectations from real sendChat and the built-in
         for (const [index, row] of original.message.entries()) {
             expect(saved.message[index], entry.id).toEqual(indices.includes(index) ? { ...row, chatId: saved.message[index].chatId } : row)
         }
+        const observation = entry.observeTriggers ? triggerObservation(triggerRequestScriptstate, saved, saved.message) : undefined
+        if (entry.observeRecords) {
+            const { desc, globalLore, replaceGlobalNote, name, firstMessage, backgroundHTML } = characterAfter
+            const selected = rootAfter.selectedPersona
+            const persona = typeof selected === 'number' ? rootAfter.personas[selected] : rootAfter.personas.find(row => row.id === selected)
+            observation!.storedRecords = {
+                character: { desc, globalLore, replaceGlobalNote, name, firstMessage, backgroundHTML },
+                personaPrompt: persona!.personaPrompt, localLore: saved.localLore,
+            }
+        }
         effects.push({ id: entry.id, outcome: entry.outcome, database: nativeDatabase, assignedIndices: indices,
             storedMessages: saved.message.slice(0, original.message.length), sendEffects, requests, body, error,
             ...(loreObservation ? { loreObservation: { ...loreObservation, storedScriptstate: saved.scriptstate ?? {} } } : {}),
-            ...(entry.observeTriggers ? { triggerObservation: triggerObservation(triggerRequestScriptstate, saved, saved.message) } : {}) })
+            ...(observation ? { triggerObservation: observation } : {}) })
         // A throwing start trigger throws again on the retry.
         if (entry.outcome === 'invalid-host' || entry.outcome === 'trigger-error') continue
         // A later complete send reuses the published identities even after a failed/aborted send; a stopping trigger
@@ -420,9 +466,18 @@ it('captures native preparation expectations from real sendChat and the built-in
         expect(retried.message.slice(0, original.message.length), entry.id).toEqual(saved.message.slice(0, original.message.length))
     }
     expect(effects.map(result => result.id)).toEqual(fixtures.effects.map(entry => entry.id))
+    const records = (id: string) => effects.find(row => row.id === id)!.triggerObservation!.storedRecords
+    expect(records('trigger-record-writes'), 'trigger-record-writes').toMatchObject({
+        character: { desc: 'Trigger description.', replaceGlobalNote: 'Trigger note.', globalLore: [{ alwaysActive: true }] },
+        personaPrompt: 'Trigger persona.',
+    })
+    expect(records('lua-record-writes'), 'lua-record-writes').toMatchObject({
+        character: { name: 'Lua character', desc: 'Lua description.', firstMessage: 'Lua greeting.', backgroundHTML: '<div>Lua background</div>' },
+        localLore: [{ comment: 'Local entry', content: 'Lua lore.', alwaysActive: true }],
+    })
     const variableValues = await captureVariableValues()
     const output = process.env.RISUNEST_OLLAMA_PREPARATION_ORACLE
-    if (output) writeFileSync(output, JSON.stringify({ schema: 1, fixtureSha256: createHash('sha256').update(fixtureSource).digest('hex'), cases: results, effects, variableValues }, null, 2) + '\n')
+    if (output) writeFileSync(output, JSON.stringify({ schema: 1, fixtureSha256: createHash('sha256').update(fixtureSource).digest('hex'), cases: results, effects, variableValues, historyIds }, null, 2) + '\n')
 }, 120000)
 
 // The session store's contract for each value a chat variable write can hand it: what the active session keeps, stores and

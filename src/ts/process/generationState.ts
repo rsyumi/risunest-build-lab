@@ -40,6 +40,7 @@ export interface GenerationBackground {
 }
 
 export interface GenerationReservation {
+    readonly origin?: 'plugin-v3'
     readonly regexScope?: RegexTimeoutScope
     readonly background?: GenerationBackground
     isCurrent(): boolean
@@ -146,7 +147,7 @@ export function joinGenerationSignal(caller: AbortSignal | undefined, background
     }
 }
 
-export function reserveGeneration(cancel?: () => void): GenerationReservation | null {
+export function reserveGeneration(cancel?: () => void, origin?: GenerationReservation['origin']): GenerationReservation | null {
     if (activeReservation || get(doingChat) || isLibraryFileOperationReserved()) return null
     const token: GenerationOwner = { regexScope: createRegexTimeoutScope() }
     activeReservation = token
@@ -163,6 +164,7 @@ export function reserveGeneration(cancel?: () => void): GenerationReservation | 
     } : null)
     doingChat.set(true)
     const reservation: GenerationReservation = {
+        origin,
         background,
         regexScope: token.regexScope,
         isCurrent: () => !released && activeReservation === token,

@@ -14,8 +14,11 @@ import {
     nativeGenerationCancel,
     nativeGenerationExecute,
     nativeGenerationFailureMessage,
+    nativeGenerationFinishReroll,
     nativeGenerationHostInit,
     nativeGenerationProof,
+    nativeGenerationRequestPatch,
+    NativeGenerationPatchAmbiguousError,
     nativeGenerationReserveOllama,
     nativeGenerationStatus,
     nativeGenerationStream,
@@ -24,6 +27,8 @@ import {
     type NativeGenerationReserveRequest,
 } from './nativeGeneration'
 
+import { rendererDocument } from './rendererDocument'
+import { RevisionConflictError } from './persistentDataStore'
 import { NativeGenerationUnknownTicketError } from './nativeGenerationPort'
 import { changeLanguage, language } from '../../lang'
 
@@ -42,6 +47,53 @@ describe('native generation facade', () => {
     beforeEach(() => {
         mocks.invoke.mockReset()
         mocks.isTauri = true
+    })
+
+    describe('request patch acknowledgement', () => {
+        const scope = {
+            ticket, consumer: '6a7c64a6-e3ac-4d88-b9ee-0456ba19234b', holding: '9007199254740993',
+            characterId: 'c', conversationId: 'v', assertCurrent: () => {},
+        }
+        const conflict = { code: 'revision-conflict', expected: 7, actual: 8 }
+        const input = () => ({
+            expectedRevision: 7,
+            unitMutations: [{ key: '["conversation","c","v","scriptstate"]', type: 'set' as const, value: { $bridge: false } }],
+        })
+
+        it('recovers a lost reply with the identical request even if the caller edits its working copy', async () => {
+            const commit = input()
+            let delivered = ''
+            mocks.invoke.mockImplementationOnce(async (_command, args) => {
+                delivered = JSON.stringify(args)
+                commit.unitMutations[0].value.$bridge = true
+                throw new Error('reply lost')
+            }).mockImplementationOnce(async (_command, args) => {
+                if (JSON.stringify(args) !== delivered) throw conflict
+                return 8
+            })
+
+            await expect(nativeGenerationRequestPatch(scope, commit)).resolves.toEqual({ revision: 8 })
+            expect(JSON.parse(delivered).patch).toMatchObject({ requestId: expect.any(String), ...input() })
+        })
+
+        it('allows replanning only on an unambiguous conflict', async () => {
+            mocks.invoke.mockRejectedValueOnce(JSON.stringify(conflict))
+            await expect(nativeGenerationRequestPatch(scope, input())).rejects.toEqual(new RevisionConflictError(7, 8))
+
+            mocks.invoke.mockRejectedValueOnce({ code: 'commit-busy' }).mockRejectedValueOnce(conflict)
+            await expect(nativeGenerationRequestPatch(scope, input())).rejects.toBeInstanceOf(NativeGenerationPatchAmbiguousError)
+        })
+
+        it('keeps a lost acknowledgement ambiguous when the callback closes before retry', async () => {
+            let current = true
+            mocks.invoke.mockImplementationOnce(async () => {
+                current = false
+                throw new Error('reply lost')
+            }).mockResolvedValueOnce(8)
+            await expect(nativeGenerationRequestPatch({
+                ...scope, assertCurrent: () => { if (!current) throw new Error('closed') },
+            }, input())).rejects.toBeInstanceOf(NativeGenerationPatchAmbiguousError)
+        })
     })
 
     it('hands decimal-string epochs, sequences and checkpoints back exactly as the command returned them', async () => {
@@ -77,7 +129,7 @@ describe('native generation facade', () => {
 
         expect(mocks.invoke.mock.calls).toEqual([
             ['native_generation_host_init', { userAgent: 'agent' }],
-            ['native_generation_reserve_ollama', { request }],
+            ['native_generation_reserve_ollama', { request: { ...request, document: rendererDocument() } }],
             ['native_generation_cancel', { ticket, reason: 'user' }],
             ['native_generation_active'],
             ['native_generation_proof', { ticket, normalization: null }],
@@ -101,6 +153,7 @@ describe('native generation facade', () => {
             characterId: 'c', conversationId: 'v', expectedRevision: 1,
             libraryIdentity: 'lib', bindingAuthority: '1', effectivePresetId: 'p', intent: { kind: 'ordinary' },
         })).rejects.toThrow('requires Tauri')
+        await expect(nativeGenerationFinishReroll({ ticket, action: 'recover' })).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationStatus(ticket, 10)).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationStream(ticket, undefined, 0)).rejects.toThrow('requires Tauri')
         await expect(nativeGenerationHostInit('agent')).rejects.toThrow('requires Tauri')
@@ -126,22 +179,46 @@ describe('native generation facade', () => {
 
             expect(await port.active()).toEqual([status])
             expect(await port.proof(ticket)).toBe(proof)
+            await port.cancel(ticket, 'user', true)
+            expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason: 'user', beforeReply: true })
             for (const reason of ['user', 'edit', 'plugin', 'authority', 'lifecycle'] as const) {
                 expect(await port.cancel(ticket, reason)).toMatchObject({ ticket, cancelDecision: reason })
+                expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_cancel', { ticket, reason })
             }
+        })
+
+        it('recovers a detached candidate through the open renderer without replacing the output revision', async () => {
+            const status = routeStatus({
+                phase: 'completed', output: 'committed', rerollPending: true, rerollDetached: true,
+            })
+            const projection = {
+                kind: 'projected', revision: 9, characterId: 'c', conversationId: 'v',
+                affectedUnitKeys: ['["conversation","c","v","rerollRecovery"]'],
+            }
+            mocks.invoke.mockResolvedValueOnce([status]).mockResolvedValueOnce(projection)
+            const port = createNativeGenerationPort()
+            const [active] = await port.active()
+            expect(active).toMatchObject({ rerollPending: true, rerollDetached: true, pendingCommit: false })
+            expect(await port.finishReroll!({ ticket: active.ticket, action: 'recover' })).toEqual(projection)
+            expect(mocks.invoke).toHaveBeenLastCalledWith('native_generation_finish_reroll', {
+                request: { ticket, action: 'recover', document: rendererDocument() },
+            })
+            expect(active.committedRevision).toBe(7)
         })
 
         it('reads stream updates with an optional decimal cursor and a bounded wait', async () => {
             const reset = { sequence: '9007199254740993', keep: 0, append: '🦊', closed: false } satisfies NativeGenerationStreamUpdate
             const delta = { sequence: '9007199254740994', keep: 2, append: '!', closed: false } satisfies NativeGenerationStreamUpdate
-            mocks.invoke.mockResolvedValueOnce(reset).mockResolvedValueOnce(delta)
+            mocks.invoke.mockResolvedValueOnce(reset).mockResolvedValueOnce(delta).mockResolvedValueOnce(delta)
             const port = createNativeGenerationPort()
 
             expect(await port.stream(ticket, undefined, -5)).toEqual(reset)
-            expect(await port.stream(ticket, reset.sequence, 60_000)).toEqual(delta)
+            expect(await port.stream(ticket, reset.sequence, 60_000, 0)).toEqual(delta)
+            expect(await port.stream(ticket, delta.sequence, 10, 3)).toEqual(delta)
             expect(mocks.invoke.mock.calls).toEqual([
                 ['native_generation_stream', { ticket, waitMs: 0 }],
-                ['native_generation_stream', { ticket, have: reset.sequence, waitMs: 25_000 }],
+                ['native_generation_stream', { ticket, have: reset.sequence, waitMs: 25_000, seenEmotions: 0 }],
+                ['native_generation_stream', { ticket, have: delta.sequence, waitMs: 10, seenEmotions: 3 }],
             ])
         })
 
@@ -174,7 +251,8 @@ describe('native generation facade', () => {
         it('long polls an unchanged running ticket after checking its current status', async () => {
             const running = routeStatus({ streaming: true })
             const completed = routeStatus({ phase: 'completed', output: 'committed' })
-            mocks.invoke.mockResolvedValueOnce([running]).mockResolvedValueOnce(running).mockResolvedValueOnce(completed)
+            const live = routeStatus({ streaming: true, streamEmotions: { count: 1, names: ['happy'] } })
+            mocks.invoke.mockResolvedValueOnce([running]).mockResolvedValueOnce(live).mockResolvedValueOnce(completed)
             const port = createNativeGenerationPort()
             await port.active()
 

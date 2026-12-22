@@ -840,6 +840,11 @@
     }
 
     function displaya(message:string){
+        const liveDisplayText = liveReplyMessage ? parserProjection?.parsedSource : undefined
+        if (liveDisplayText !== undefined) {
+            msgDisplay = liveDisplayText
+            return
+        }
         const prepared = captureContext?.preparedDisplayText?.[idx]
         if (prepared?.source === message) {
             msgDisplay = prepared.text
@@ -1148,15 +1153,13 @@
             <button class="text-sm p-1 text-textcolor2 border-darkborderc float-end mr-2 my-1
                     hover:ring-darkbutton hover:ring-3 rounded-md hover:text-textcolor transition-all flex justify-center items-center" 
                     onclick={() => {
-                        const currentMessage = captureContext
-                            ? captureMessage
-                            : viewportRow
-                                ? viewportRow.message
-                                : idx >= 0
-                                    ? DBState.db.characters[$selectedCharID]
-                                        ?.chats[DBState.db.characters[$selectedCharID].chatPage]
-                                        ?.message[idx]
-                                    : undefined
+                        const currentMessage = presentedMessage || captureContext
+                            ? presentedMessage
+                            : idx >= 0
+                                ? DBState.db.characters[$selectedCharID]
+                                    ?.chats[DBState.db.characters[$selectedCharID].chatPage]
+                                    ?.message[idx]
+                                : undefined
                         const currentGenerationInfo = currentMessage?.generationInfo
                             ?? messageGenerationInfo
                         if (!currentMessage || !currentGenerationInfo) return

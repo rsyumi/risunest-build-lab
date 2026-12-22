@@ -1,15 +1,18 @@
 import type { OutputPluginDispatch } from "../request/request";
 import { approveLocalMCP } from './stdioApproval';
 import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
-import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
+import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
 import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
 import { MCPClient, type JsonRPC, type MCPTool, type RPCToolCallContent } from "./mcplib";
-import { DBState } from "src/ts/stores.svelte";
+import { DBState, selectedCharID } from "src/ts/stores.svelte";
+import { joinAbortSignals } from "src/ts/abortSignals";
+import type { RisuAccessTarget } from "./risuaccess/handler";
 import { getModuleMcps } from "../modules";
 import { alertError, alertInput, alertNormal } from "src/ts/alert";
 import { language } from 'src/lang';
 import { v4 } from "uuid";
-import type { MCPClientLike } from "./internalmcp";
+import { MCPClientLike } from "./internalmcp";
+import type { NativeHostCall } from "src/ts/storage/nativeGeneration";
 import { isTauriDesktop } from "src/ts/platform"
 import { sleep } from "src/ts/util";
 import { registeredCustomPluginMCPs } from "./pluginmcp";
@@ -27,6 +30,127 @@ const callOnlyMCPUrls = [
 ]
 
 let nativeSelection: { entries: string[], callOnly: string[] } | undefined
+let openingFileMCP: Promise<MCPClientLike> | undefined;
+
+// The active page selection owns the directory grant, including a picker still awaiting a decision.
+export function releaseUnselectedFileMCP(selected?: string[]) {
+    if (!(openingFileMCP || MCPs['internal:fs']) || (selected ?? getModuleMcps()).includes('internal:fs')) return;
+    openingFileMCP = undefined;
+    MCPs['internal:fs']?.destroy();
+    delete MCPs['internal:fs'];
+}
+
+function fileMCP(signal?: AbortSignal): Promise<MCPClientLike> {
+    const current = MCPs['internal:fs'];
+    if (current instanceof MCPClientLike) return Promise.resolve(current);
+    if (openingFileMCP) return openingFileMCP;
+
+    const opening: Promise<MCPClientLike> = import('./filesystemclient').then(async ({ FileSystemClient }) => {
+        const assertCurrent = () => {
+            signal?.throwIfAborted();
+            if (openingFileMCP !== opening) throw new Error('File MCP is no longer selected');
+        };
+        assertCurrent();
+        const client = new FileSystemClient();
+        await client.checkHandshake();
+        assertCurrent();
+        MCPs['internal:fs'] = client;
+        return client;
+    }).finally(() => {
+        if (openingFileMCP === opening) openingFileMCP = undefined;
+    });
+    openingFileMCP = opening;
+    return opening;
+}
+
+async function openPageMCP(entry: string, signal?: AbortSignal, target?: RisuAccessTarget): Promise<MCPClientLike | undefined> {
+    if (entry === 'internal:fs') return fileMCP(signal);
+    let client: MCPClientLike | undefined;
+    if (entry.startsWith('plugin:')) client = registeredCustomPluginMCPs.get(entry);
+    else if (entry === 'internal:risuai') client = new (await import('./risuaccess')).RisuAccessClient(target);
+    else if (entry === 'internal:aiaccess') client = new (await import('./aiaccess')).AIAccessClient();
+    else throw new Error('Unsupported page MCP entry');
+    signal?.throwIfAborted();
+    await client?.checkHandshake();
+    return client;
+}
+
+// runLLM resolves its tools and triggers from the live selection, including on later rounds.
+async function callSelectedAI(client: MCPClientLike, call: Extract<NativeHostCall, { kind: 'mcp', action: 'call' }>,
+    target: RisuAccessTarget, signal: AbortSignal) {
+    const changed = new AbortController();
+    const checkSelection = () => {
+        if (getCurrentCharacter()?.chaId !== target.characterId || getCurrentChat()?.id !== target.conversationId) {
+            changed.abort(new Error('AI Access conversation changed'));
+        }
+    };
+    checkSelection();
+    changed.signal.throwIfAborted();
+    const scope = joinAbortSignals([signal, changed.signal]);
+    const unsubscribe = subscribeActiveConversationViewportSource(checkSelection);
+    const unselect = selectedCharID.subscribe(checkSelection);
+    try {
+        const beforePlugin = async () => {
+            checkSelection();
+            scope.signal.throwIfAborted();
+        };
+        const result = await client.callTool(call.name, call.arguments, { signal: scope.signal, beforePlugin });
+        checkSelection();
+        scope.signal.throwIfAborted();
+        return result;
+    } finally {
+        unselect();
+        unsubscribe();
+        scope.dispose();
+    }
+}
+
+// A generation pins the registration across the initial offer and the owner's later re-list before each call.
+export function createNativeMCPDispatch(signal: AbortSignal, origin?: RisuAccessTarget) {
+    const target = origin && { characterId: origin.characterId, conversationId: origin.conversationId };
+    const slots = new Map<string, { client: MCPClientLike | undefined; listed: boolean }>();
+    return async (call: Extract<NativeHostCall, { kind: 'mcp' }>) => {
+        signal.throwIfAborted();
+        const { entry, action } = call;
+        let slot = slots.get(entry);
+        if (!slot && action === 'initialize') {
+            const client = await openPageMCP(entry, signal, target);
+            signal.throwIfAborted();
+            slot = { client, listed: false };
+            slots.set(entry, slot);
+        }
+        if (!slot) throw new Error('Page MCP is not initialized');
+        const client = slot.client;
+        const assertCurrent = () => {
+            signal.throwIfAborted();
+            if (client && entry.startsWith('plugin:') && registeredCustomPluginMCPs.get(entry) !== client) {
+                throw new Error('Plugin MCP is no longer registered');
+            }
+            if (entry === 'internal:fs' && MCPs[entry] !== client) throw new Error('File MCP is no longer selected');
+        };
+        assertCurrent();
+        if (action === 'initialize') return !!client;
+        if (!client) throw new Error('Plugin MCP is no longer registered');
+        try {
+            if (action === 'list') {
+                slot.listed = false;
+                const tools = await client.getToolList();
+                slot.listed = true;
+                return tools;
+            }
+            if (action !== 'call' || !slot.listed) throw new Error('Page MCP tools have not been listed');
+            slot.listed = false;
+            if (entry === 'internal:aiaccess' && target) {
+                return await callSelectedAI(client, call, target, signal);
+            }
+            const dispatch = entry === 'internal:aiaccess' || entry === 'internal:risuai' || entry === 'internal:fs'
+                ? { signal, beforePlugin: async () => signal.throwIfAborted() } : undefined;
+            return await client.callTool(call.name, call.arguments, dispatch);
+        } finally {
+            assertCurrent();
+        }
+    };
+}
 
 export async function initializeMCPs(additionalMCPs?:string[]) {
     if(isTauriDesktop && !nativeMcpRoute()) await releaseNativeStdio();
@@ -46,6 +170,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
             callOnlyMCPUrlsThatIsNotInDefault.push(mcp);
         }
     }
+    releaseUnselectedFileMCP(mcpUrls);
     // Concurrent listings of the same selection can share clients. A different selection supersedes a slow listing.
     const sameEntries = (a: string[], b: string[]) => a.length === b.length && a.every((entry, index) => entry === b[index]);
     if(!nativeMcpRoute()) nativeSelection = undefined;
@@ -79,23 +204,15 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
 
             if(mcp.startsWith('internal:')) {
                 switch(mcp) {
-                    case 'internal:fs':{
-                        const { FileSystemClient } = await import('./filesystemclient');
+                    case 'internal:fs':
+                        await fileMCP();
+                        continue;
+                    case 'internal:risuai':
+                    case 'internal:aiaccess': {
+                        const client = await openPageMCP(mcp);
                         assertCurrentSelection();
-                        MCPs[mcp] = new FileSystemClient();
-                        break;
-                    }
-                    case 'internal:risuai':{
-                        const { RisuAccessClient } = await import('./risuaccess');
-                        assertCurrentSelection();
-                        MCPs[mcp] = new RisuAccessClient();
-                        break;
-                    }
-                    case 'internal:aiaccess':{
-                        const { AIAccessClient } = await import('./aiaccess');
-                        assertCurrentSelection();
-                        MCPs[mcp] = new AIAccessClient();
-                        break;
+                        MCPs[mcp] = client;
+                        continue;
                     }
                     case 'internal:googlesearch': {
                         const { GoogleSearchClient } = await import('./googlesearchclient');

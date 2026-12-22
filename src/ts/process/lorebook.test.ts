@@ -84,6 +84,7 @@ vi.mock('../characters', async (importOriginal) => ({
 
 import { DBState, selectedCharID } from '../stores.svelte'
 import type { Chat } from '../storage/database.svelte'
+import { createConversationSummaryStubFromChat } from '../storage/conversationResidency'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import {
     beginPinnedConversationHistoryOperation,
@@ -422,6 +423,33 @@ describe('lorebook editor import', () => {
             expect(native.invoke).toHaveBeenCalledWith('asset_cas_job_release', { sessionId: jobId, outcome: 'aborted' })
             if (mobile) expect(native.discard).toHaveBeenCalledOnce()
         }
+    })
+
+    test('leaves both chats untouched when the local import target becomes a summary during selection', async () => {
+        native.platform = 'desktop'
+        const character = DBState.db.characters[0]
+        const original = character.chats[0]
+        original.localLore = [book('Saved')]
+        character.chats[1].localLore = [book('Selected')]
+        native.open.mockImplementationOnce(async () => {
+            character.chatPage = 1
+            character.chats[0] = createConversationSummaryStubFromChat(character.chaId, original, 0)
+            return '/chosen/synthetic.lorebook'
+        })
+        prepareJob(entries)
+        let draft: Chat[] = []
+        vi.mocked(editSelectedChatList).mockImplementationOnce(async (_id, _reason, edit) => {
+            // Windowed edits spread the chats, dropping the non-enumerable summary marker.
+            draft = character.chats.map(chat => ({ ...chat }))
+            return edit({ ...character, chats: draft }) !== false
+        })
+
+        await importLoreBook('local')
+
+        expect(draft.map(chat => chat.localLore)).toEqual([[], [book('Selected')]])
+        expect(character.chats.map(chat => chat.localLore)).toEqual([[], [book('Selected')]])
+        expect(original.localLore).toEqual([book('Saved')])
+        expect(alertError).not.toHaveBeenCalled()
     })
 
     test.each(['desktop', 'android'] as const)('reuses the selected %s path after a native budget refusal', async platform => {

@@ -4,6 +4,7 @@ use crate::items::{closing, Template};
 use crate::machine::{js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::{Multimodal, MultimodalData, MultimodalKind, PromptMessage, Role};
 use risunest_ir::chat_ml::take_thoughts;
+use risunest_ir::rng::{uuid_v4, OsEntropy};
 use risunest_ir::stage::{CbsConditions, Effect, HostReply, HostRequest, InlayAnswer, InlayMedia, InlayRead,
     MessageEdit, ScriptMode, ScriptRequest, StageError, TextContext};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -49,14 +50,6 @@ pub(crate) fn select(rows: &[Message<'_>], budget: &Budget) -> Result<Selection,
             Disabled::Yes => {}
             Disabled::AllBefore => { selection.start = index + 1; selection.reset_by_all_before = true; break; }
             Disabled::No => selection.message_count += 1,
-        }
-    }
-    // Missing IDs on stored objects need a store write, as do falsy IDs when a row enters the prompt.
-    for (index, row) in rows.iter().enumerate() {
-        if row.fields().value().object().is_none() { continue; }
-        let id = row.id(budget)?;
-        if id.is_none() || (index >= selection.start && row.disabled(budget)? == Disabled::No && id.is_some_and(|id| !id.truthy())) {
-            return Err(unsupported("messageIdNormalization"));
         }
     }
     Ok(selection)
@@ -262,6 +255,25 @@ pub(crate) struct ScriptHistory<'a> {
     pub(crate) character: Character<'a>,
     pub(crate) adopted: Option<&'a Value>,
     pub(crate) history_start: Option<usize>,
+    pub(crate) effects_start: usize,
+}
+
+impl ScriptHistory<'_> {
+    pub(crate) fn repeat_back(self, chat_index: i64, effects: &[Effect], budget: &Budget) -> Result<HostReply, StageError> {
+        let offset = self.history_start.unwrap_or_default();
+        let (row, reply) = crate::response::repeat_back_source(self.conversation.value(), self.character.value(), self.adopted,
+            chat_index - offset as i64, budget)?;
+        // The adopted rows already contain the start trigger's writes. Overlay only later injections.
+        if let Some(row) = row {
+            for effect in effects[self.effects_start..].iter().rev() {
+                budget.work(1)?;
+                if let Effect::Message(MessageEdit::SetData { index, data: Value::Text(text) }) = effect {
+                    if *index == (offset + row) as f64 { return Ok(HostReply::Value(Value::Text(text.copy(budget)?))); }
+                }
+            }
+        }
+        Ok(reply)
+    }
 }
 
 /// The prompt history loop: each selected message through CBS, `editprocess`, the name template, thoughts and asset
@@ -276,22 +288,35 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
     let send_name = template.using && prompt_settings.truthy("sendName", &budget)?;
     let assets = character.array("additionalAssets", &budget)?.unwrap_or_default();
     let mut tokens = 0.0;
+    let offset = history_start.unwrap_or_default();
+    let message_count = offset.checked_add(rows.len()).ok_or_else(|| crate::machine::invalid("history-start"))?;
     let mut relative = 0usize;
     for (local_index, row) in rows.iter().enumerate().skip(selection.start) {
         if row.disabled(&budget)? != Disabled::No { continue; }
         let index = relative;
         relative += 1;
         let budget = ctx.budget();
+        let absolute = offset + local_index;
+        // Start can replace the history. Assign only the row reached, before CBS reads it, at its stored position.
+        let memo = row.id(&budget)?;
+        let entry_memo = if row.fields().value().object().is_some() && (memo.is_none() || is_text(memo, "")) {
+            let chat_id = uuid_v4(&mut OsEntropy, &budget)?;
+            ctx.record(Effect::Message(MessageEdit::SetId { index: absolute as f64, chat_id: chat_id.copy(&budget)? }))?;
+            Some(chat_id)
+        } else {
+            memo.unwrap_or(&Value::Undefined).stored_text(&budget)?
+        };
         let role = row.role(&budget)?;
         let is_character = role.equals_ascii(b"char");
         let mut entry_role = if role.equals_ascii(b"user") { Role::User } else { Role::Assistant };
         let data = js::stored_units(row.data(&budget)?, &budget)?;
         let parsed = ctx.parse(&data, TextContext { role: Some(role.copy(&budget)?), ..TextContext::default() })?;
-        let script_index = match history_start {
-            Some(start) => start.checked_add(local_index).and_then(|value| i64::try_from(value).ok())
-                .ok_or_else(|| crate::machine::invalid("history-start"))?,
-            None => index as i64,
-        };
+        // Full chats expose a filtered ordinal to scripts, but inject edits the stored row.
+        let script_index = i64::try_from(if history_start.is_some() { absolute } else { index })
+            .map_err(|_| crate::machine::invalid("history-start"))?;
+        if !ctx.stages.scripts.set_prompt_message(message_count, absolute) {
+            return Err(crate::machine::invalid("prompt-scripts-busy"));
+        }
         let request = ScriptRequest { mode: ScriptMode::EditProcess, input: js::text(&parsed, &budget)?, chat_index: script_index,
             conditions: CbsConditions { first_message: None, chat_role: Some(role) } };
         let processed = ctx.script(request, Some(history)).await?;
@@ -314,8 +339,7 @@ pub(crate) async fn messages<'a>(ctx: &mut Ctx, prompt: &mut Prompt, chats: &mut
         content = resolve_assets(ctx, content, character, assets, modules, &mut media).await?;
         let budget = ctx.budget();
         let mut entry = message(entry_role, &content, &budget)?;
-        let memo = row.id(&budget)?;
-        entry.memo = memo.unwrap_or(&Value::Undefined).stored_text(&budget)?;
+        entry.memo = entry_memo;
         entry.attr = Some(Vec::new());
         if !media.is_empty() { entry.multimodals = Some(media); }
         entry.thoughts = Some(thoughts);

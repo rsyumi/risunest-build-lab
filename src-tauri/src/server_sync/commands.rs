@@ -1,6 +1,7 @@
 use super::progress::{within, LANES};
 use super::{Result, SyncError};
-use crate::persistent_store::{commands::with_store_mut, PersistentStore};
+use crate::persistent_store::{commands::{with_store_mut, ReceiveRenderer}, PersistentStore};
+use crate::persistent_store::receive_batches::{AdvanceRequest, AdvanceResult, BeginRequest, BeginResult, Capability};
 use std::collections::BTreeSet;
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
 use tauri::{AppHandle, Manager};
@@ -15,6 +16,7 @@ pub(crate) struct ServerSyncCommandState {
     notification_epoch: AtomicU64,
     notification_start: Mutex<Option<Arc<AtomicBool>>>,
     transports: Mutex<TransportJobs>,
+    receive_epoch: AtomicU64,
     stage: Mutex<Option<Arc<AtomicBool>>>,
     asset_operation: Arc<Mutex<Option<AssetOperationSlot>>>,
 }
@@ -93,7 +95,28 @@ impl ServerSyncCommandState {
     pub(crate) fn begin_cleanup(&self) -> Result<()> { self.cleanup_closed.store(true, Ordering::Release);if let Some(job)=self.notification.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?.as_ref(){job.abort();}self.cancel() }
     pub(crate) fn cleanup_drained(&self) -> Result<bool> { let jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;let asset=self.asset_operation.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;Ok(!self.running.load(Ordering::Acquire)&&!self.notification_active.load(Ordering::Acquire)&&jobs.send.is_none()&&jobs.receive.is_none()&&jobs.hydrate.is_none()&&asset.is_none()) }
     pub(crate) fn finish_cleanup(&self) -> Result<()> { if !self.cleanup_drained()? { return Err(SyncError::new("server-sync-busy",409)); } self.cleanup_closed.store(false,Ordering::Release); Ok(()) }
-    pub(crate) fn cancel(&self) -> Result<()> { self.cancelled.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?.store(true,Ordering::Release);let jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;for flag in [&jobs.send,&jobs.receive,&jobs.hydrate].into_iter().flatten(){flag.store(true,Ordering::Release);}let mut slot=self.asset_operation.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;if let Some(operation)=slot.as_ref(){operation.cancelled.store(true,Ordering::Release);if !operation.started{*slot=None;}}Ok(()) }
+    pub(crate) fn cancel(&self) -> Result<()> {
+        self.cancelled.lock().map_err(|_| SyncError::new("server-sync-state-unavailable",503))?.store(true,Ordering::Release);
+        let jobs = self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;
+        self.receive_epoch.fetch_add(1, Ordering::AcqRel);
+        for flag in [&jobs.send,&jobs.receive,&jobs.hydrate].into_iter().flatten() { flag.store(true,Ordering::Release); }
+        let mut slot = self.asset_operation.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;
+        if let Some(operation) = slot.as_ref() {
+            operation.cancelled.store(true,Ordering::Release);
+            if !operation.started { *slot = None; }
+        }
+        Ok(())
+    }
+    pub(crate) fn receive_epoch(&self) -> u64 {
+        self.receive_epoch.load(Ordering::Acquire)
+    }
+    fn claim_receive(&self, admission: &Arc<crate::native_file_jobs::admission::Admission>, epoch: u64)
+        -> Result<(TransportJob<'_>, Arc<AtomicBool>)> {
+        let job = self.claim_transport(admission, "receive")?;
+        // A cancel can arrive while the dispatched command is still waiting for a store.
+        if epoch != self.receive_epoch() { return Err(SyncError::new("cancelled", 409)); }
+        Ok(job)
+    }
     fn claim_transport(&self, admission: &Arc<crate::native_file_jobs::admission::Admission>, lane: &'static str)->Result<(TransportJob<'_>,Arc<AtomicBool>)> {
         let mut jobs=self.transports.lock().map_err(|_|SyncError::new("server-sync-state-unavailable",503))?;
         if self.cleanup_closed.load(Ordering::Acquire)||self.running.load(Ordering::Acquire){return Err(SyncError::new("server-sync-busy",409));}
@@ -380,47 +403,138 @@ pub(crate) async fn server_sync_status(app:AppHandle)->Result<LwwStatus> {
 }
 #[tauri::command]
 pub(crate) async fn server_sync_configure(app:AppHandle,config:super::client::ServerConfig)->Result<()> {
-    logged_blocking("configure",move|| {let _permit=claim_library(&app)?;let store=job_store(&app)?;super::binding::configure(&store,config)}).await
+    receive_command(app, "configure", move |app, store, renderer| {
+        let _permit = claim_library(app)?;
+        super::binding::configure_with_cancellation(store, config, Some(super::binding::maintenance_flag(renderer)?))
+    }).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_lww_push(app:AppHandle,request:crate::persistent_store::lww::Header,generating:Vec<crate::persistent_store::lww::MessageLocator>)->Result<Option<risunest_sync_wire::lww::PushReceipt>> {
     logged_blocking("push",move|| within(&LANES.send,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"send")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.push(store,&request,&generating))})).await
 }
+fn receive_job<R: tauri::Runtime, T>(app: &AppHandle<R>, epoch: u64, run: impl FnOnce(Arc<AtomicBool>) -> Result<T>) -> Result<T> {
+    within(&LANES.receive, || {
+        let state = app.state::<ServerSyncCommandState>();
+        let (_job, cancelled) = state.claim_receive(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission, epoch)?;
+        app.state::<crate::persistent_store::commands::PersistentStoreState>().cancel_on_renderer_maintenance(&cancelled)?;
+        run(cancelled)
+    })
+}
+async fn receive_command<T: Send + 'static>(app: AppHandle, stage: &'static str,
+    run: impl FnOnce(&AppHandle, &mut PersistentStore, ReceiveRenderer<'_>) -> Result<T> + Send + 'static) -> Result<T> {
+    let epoch = app.state::<crate::persistent_store::commands::PersistentStoreState>().renderer_dispatch_epoch()?;
+    logged_blocking(stage, move || {
+        // A resumed producer already owns intent recovery. Open its own connection without
+        // trying to replay unrelated intents under the renderer's store mutex.
+        let state = app.state::<crate::persistent_store::commands::PersistentStoreState>();
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        let mut store = state.open_admitted_receive_job_store(&permit)?;
+        run(&app, &mut store, ReceiveRenderer { state: &state, permit: &permit })
+    }).await
+}
+async fn receive_client_command<T: Send + 'static>(app: AppHandle, stage: &'static str,
+    run: impl FnOnce(&mut super::lww_client::LwwClient, &mut PersistentStore) -> Result<T> + Send + 'static) -> Result<T> {
+    let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
+    receive_command(app, stage, move |app, store, _|
+        receive_job(app, epoch, |cancelled| with_lww_client(store, Some(cancelled), run))).await
+}
+pub(crate) fn begin_stored_receive<R: tauri::Runtime>(app: &AppHandle<R>, store: &mut PersistentStore,
+    request: &BeginRequest, epoch: u64) -> Result<BeginResult> {
+    receive_job(app, epoch, |cancelled| {
+        let log = super::lww_client::OperationLog::open(store.repository_root())?;
+        check_receive(&cancelled)?;
+        Ok(store.begin_stored_native_receive(&log.0, request)?)
+    })
+}
+pub(crate) fn advance_stored_receive<R: tauri::Runtime>(app: &AppHandle<R>, store: &mut PersistentStore,
+    request: &AdvanceRequest, epoch: u64, renderer: ReceiveRenderer<'_>) -> Result<AdvanceResult> {
+    receive_job(app, epoch, |cancelled| {
+        let log = super::lww_client::OperationLog::open(store.repository_root())?;
+        log.advance_stored_receive(store, request, Some(renderer), || check_receive(&cancelled), |store, page|
+            with_lww_client(store, Some(cancelled.clone()), |core, store| core.renew_remote_custody(store, page)))
+    })
+}
+fn check_receive(cancelled: &AtomicBool) -> Result<()> {
+    if cancelled.load(Ordering::Acquire) { return Err(SyncError::new("cancelled", 409)); }
+    Ok(())
+}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_pull(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<super::lww_client::ReceiveDescriptor> {
-    logged_blocking("pull",move|| within(&LANES.receive,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"receive")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|{core.client.retry_transient=!startup.unwrap_or(false);core.receive_descriptor(store,&request)})})).await
+    let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
+    receive_command(app, "pull", move |app, store, _| receive_job(app, epoch, |cancelled| {
+        let result = with_lww_client(store, Some(cancelled.clone()), |core, store| {
+            core.client.retry_transient = !startup.unwrap_or(false);
+            core.receive_descriptor(store, &request)
+        });
+        match result {
+            Err(error) if error.code == "device-credential-unavailable" => {
+                check_receive(&cancelled)?;
+                let log = super::lww_client::OperationLog::open(store.repository_root())?;
+                let page = log.recover_pending_page(store, &request, None)?.ok_or(error)?;
+                check_receive(&cancelled)?;
+                Ok(page.descriptor())
+            }
+            result => result,
+        }
+    })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_apply_receive(app:AppHandle,request:crate::persistent_store::receive_evidence::RecordedApplyReceive)->Result<crate::persistent_store::lww::ApplyResult> {
-    logged_blocking("apply-receive",move|| within(&LANES.receive,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"receive")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.apply_stored_receive_with_baseline(store,&request.apply,request.native_baseline.as_ref()))})).await
+pub(crate) async fn server_sync_lww_stage_receive(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
+    let epoch = app.state::<ServerSyncCommandState>().receive_epoch();
+    receive_command(app, "stage-receive", move |app, store, _| receive_job(app, epoch, |cancelled| {
+        let log = super::lww_client::OperationLog::open(store.repository_root())?;
+        log.stage_stored_receive(store, &request, || check_receive(&cancelled), |store, page|
+            with_lww_client(store, Some(cancelled.clone()), |core, store| core.ensure_custody(store, page)))
+    })).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_ack(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<()> {
-    logged_blocking("ack",move|| within(&LANES.receive,|| {let state=app.state::<ServerSyncCommandState>();let (_job,cancelled)=state.claim_transport(&app.state::<crate::native_file_jobs::NativeFileJobState>().admission,"receive")?;let mut store=job_store(&app)?;with_lww_client(&mut store,Some(cancelled),|core,store|core.finish_receive(store,&request))})).await
+pub(crate) async fn server_sync_lww_ack(app:AppHandle,request:crate::persistent_store::lww::Header,capability:Capability)->Result<()> {
+    receive_client_command(app, "ack", move |core,store| core.finish_registered_receive(store, &request, &capability)).await
 }
 #[tauri::command]
 pub(crate) async fn server_sync_cancel(app:AppHandle,operation_id:Option<String>)->Result<()> {recorded("cancel",match operation_id {Some(id)=>app.state::<ServerSyncCommandState>().cancel_asset_operation(&id),None=>app.state::<ServerSyncCommandState>().cancel()})}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_fence(app:AppHandle,new_device:bool)->Result<()> {
-    logged_blocking("fence",move|| {let state=app.state::<ServerSyncCommandState>();if !state.cleanup_drained()?{return Err(SyncError::new("server-sync-busy",409));}let mut store=job_store(&app)?;super::binding::fence_stored(&mut store,new_device)}).await
+    receive_command(app, "fence", move |app, store, renderer| {
+        if !app.state::<ServerSyncCommandState>().cleanup_drained()? { return Err(SyncError::new("server-sync-busy",409)); }
+        super::binding::fence_stored_with_cancellation(store, new_device, Some(super::binding::maintenance_flag(renderer)?))
+    }).await
 }
 
 #[tauri::command]
 pub(crate) async fn server_sync_lww_activate(app:AppHandle,request:crate::persistent_store::lww::Header,startup:Option<bool>)->Result<()> {
-    logged_blocking("activate",move|| within(&LANES.binding,|| {let mut store=job_store(&app)?;if startup.unwrap_or(false) {super::binding::activate_for_startup(&mut store,&request)} else {super::binding::activate(&mut store,&request,None)}})).await
+    receive_command(app,"activate",move|_,store,renderer| within(&LANES.binding,||
+        super::binding::activate_with_retry(store,&request,None,!startup.unwrap_or(false),Some(renderer)))).await
 }
 #[tauri::command]
-pub(crate) async fn server_sync_lww_pending_binding(app:AppHandle)->Result<Option<super::binding::PendingBinding>> {logged_blocking("pending-binding",move||{super::binding::pending_binding(&job_store(&app)?)}).await}
+pub(crate) async fn server_sync_lww_pending_binding(app:AppHandle)->Result<Option<super::binding::PendingBinding>> {
+    receive_command(app, "pending-binding", |_, store, renderer|
+        super::binding::pending_binding_with_cancellation(store, Some(super::binding::maintenance_flag(renderer)?))).await
+}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_inspect(app:AppHandle,request:crate::persistent_store::lww::Header,new_device:bool)->Result<super::binding::Inspection> {logged_blocking("inspect",move||within(&LANES.binding,|| {super::binding::inspect(&job_store(&app)?,&request,new_device)})).await}
+pub(crate) async fn server_sync_lww_inspect(app:AppHandle,request:crate::persistent_store::lww::Header,new_device:bool)->Result<super::binding::Inspection> {
+    receive_command(app, "inspect", move |_, store, renderer| within(&LANES.binding, ||
+        super::binding::inspect_with_cancellation(store, &request, new_device, Some(super::binding::maintenance_flag(renderer)?)))).await
+}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<super::binding::StagedTarget> {logged_blocking("stage-target",move||within(&LANES.binding,|| {let _permit=claim_library(&app)?;let state=app.state::<ServerSyncCommandState>();let (_stage,cancelled)=state.claim_stage()?;super::binding::stage(&mut job_store(&app)?,&request,&inspection_id,Some(cancelled))})).await}
+pub(crate) async fn server_sync_lww_stage_target(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<super::binding::StagedTarget> {
+    receive_command(app, "stage-target", move |app, store, renderer| within(&LANES.binding, || {
+        let _permit = claim_library(app)?;
+        let state = app.state::<ServerSyncCommandState>();
+        let (_stage, cancelled) = state.claim_stage()?;
+        renderer.state.cancel_on_renderer_maintenance(&cancelled)?;
+        super::binding::stage(store,&request,&inspection_id,Some(cancelled))
+    })).await
+}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_prepare_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,staging_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-new-device",move||within(&LANES.binding,|| {let _permit=claim_library(&app)?;super::binding::prepare_new_device(&mut job_store(&app)?,&request,&staging_id)})).await}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_prepare_fresh_writer(app:AppHandle,request:crate::persistent_store::lww::Header,inspection_id:String)->Result<crate::persistent_store::lww::NewDevicePreparation> {logged_blocking("prepare-fresh-writer",move||within(&LANES.binding,|| {let _permit=claim_library(&app)?;super::binding::prepare_fresh_writer(&mut job_store(&app)?,&request,&inspection_id)})).await}
 #[tauri::command]
-pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,authorization_id:String,writer_id:String)->Result<()> {logged_blocking("activate-new-device",move||within(&LANES.binding,|| {super::binding::activate(&mut job_store(&app)?,&request,Some((&authorization_id,&writer_id)))})).await}
+pub(crate) async fn server_sync_lww_activate_new_device(app:AppHandle,request:crate::persistent_store::lww::Header,authorization_id:String,writer_id:String)->Result<()> {
+    receive_command(app,"activate-new-device",move|_,store,renderer| within(&LANES.binding,||
+        super::binding::activate_with_retry(store,&request,Some((&authorization_id,&writer_id)),true,Some(renderer)))).await
+}
 #[tauri::command]
 pub(crate) async fn server_sync_lww_retry(app:AppHandle,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {logged_blocking("retry",move||retry_unpublished(&app,request)).await}
 fn retry_unpublished<R: tauri::Runtime>(app:&AppHandle<R>,request:crate::persistent_store::lww::Header)->Result<crate::persistent_store::lww::ApplyResult> {
@@ -620,10 +734,13 @@ mod tests {
     #[test]
     fn cleanup_cancels_every_lane_and_refuses_reconnection_until_all_native_jobs_end() {
         let state=ServerSyncCommandState::default();let admission=Arc::new(crate::native_file_jobs::admission::Admission::default());
+        let queued = state.receive_epoch();
         let (send,a)=state.claim_transport(&admission,"send").unwrap();let (receive,b)=state.claim_transport(&admission,"receive").unwrap();let (hydrate,c)=state.claim_transport(&admission,"hydrate").unwrap();
         state.notification_active.store(true,Ordering::Release);let notification=NotificationJob(state.notification_active.clone());state.begin_cleanup().unwrap();
         assert!(a.load(Ordering::Acquire)&&b.load(Ordering::Acquire)&&c.load(Ordering::Acquire));assert!(!state.cleanup_drained().unwrap());assert!(state.claim_transport(&admission,"send").is_err());
         drop(send);drop(receive);drop(hydrate);assert!(!state.cleanup_drained().unwrap());drop(notification);assert!(state.cleanup_drained().unwrap());state.finish_cleanup().unwrap();assert!(state.claim_transport(&admission,"send").is_ok());
+        assert_eq!(state.claim_receive(&admission, queued).err().unwrap().code, "cancelled");
+        assert!(state.claim_receive(&admission, state.receive_epoch()).is_ok());
     }
     #[test]
     fn a_reload_stops_the_first_binding_stage_and_still_releases_its_state_pin() {

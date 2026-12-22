@@ -45,13 +45,19 @@ export async function requestNativeAux(
     if (!isTauri || !getNativeOllamaGeneration()) return
     const direct = caller === 'plugin'
     if (arg.escape || arg.biasString?.length || arg.pluginDispatch || arg.previewBody || arg.continue
-        || arg.imageResponse || arg.useEmotion || arg.rememberToolUsage || arg.extractJson != null
+        || arg.imageResponse || arg.useEmotion || arg.rememberToolUsage
         || arg.PresensePenalty != null || arg.frequencyPenalty != null || (!direct && arg.staticModel)) return
     if (direct && (!['model', 'submodel', 'memory', 'emotion', 'translate', 'otherAx'].includes(mode)
         || !Array.isArray(arg.formated) || !arg.formated.every(directMessage))) return
     const selected = direct ? selectRequestModel(mode, arg.staticModel) : undefined
     if (direct && (typeof selected !== 'string' || !selected || isolatedSurrogate.test(selected))) return
-    if (arg.formated.some(message => message.multimodals?.length || isolatedSurrogate.test(message.content)
+    const image = !direct && mode === 'translate' && arg.formated.length === 1 && arg.formated[0].role === 'user'
+        ? arg.formated[0].multimodals : undefined
+    const imageSchema = image?.length === 1 && image[0].type === 'image' && image[0].base64.startsWith('data:image/png;base64,')
+        && arg.extractJson === '' ? arg.schema : undefined
+    if (arg.extractJson != null && !imageSchema) return
+    if (imageSchema && isolatedSurrogate.test(imageSchema)) return
+    if (arg.formated.some(message => (!imageSchema && message.multimodals?.length) || isolatedSurrogate.test(message.content)
         || isolatedSurrogate.test(message.name ?? '') || isolatedSurrogate.test(message.memo ?? '')
         || message.attr?.some(value => isolatedSurrogate.test(value))
         || message.thoughts?.some(value => isolatedSurrogate.test(value)))) return
@@ -109,6 +115,7 @@ export async function requestNativeAux(
                     expectedGenTime: db.genTime ?? 1, expectedNOverrides,
                 }),
                 hasTools: !direct && !!(arg.tools?.length || Object.keys(MCPs).length || getModuleMcps().length),
+                ...(imageSchema && { schema: imageSchema }),
                 hasSchema: !!arg.schema, hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
             host: { ...captureNativeHost(undefined, direct ? undefined : mode), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },

@@ -8,6 +8,7 @@ pub(crate) mod author_note;
 mod asset_alias_orphans;
 pub(crate) mod gallery;
 pub(crate) mod generation;
+mod reroll;
 pub(crate) mod script_access;
 pub(crate) mod asset_object_catalog;
 pub(crate) mod asset_residency;

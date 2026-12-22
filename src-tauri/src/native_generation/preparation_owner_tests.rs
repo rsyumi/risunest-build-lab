@@ -173,7 +173,7 @@ async fn pending<T>(future: std::pin::Pin<&mut impl Future<Output = T>>) {
 async fn hard_stop_joins_running_step_and_held_output_before_releasing_owner() {
     for after in [false, true] {
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None, Default::default()), &operation).ok().unwrap();
         let (handle, started, release) = gated(task, after);
         started.await.unwrap();
         operation.cancel().cancel_as(CancelOrigin::Owner);
@@ -199,7 +199,7 @@ async fn hard_stop_joins_running_step_and_held_output_before_releasing_owner() {
 async fn abandoning_running_step_signals_hard_but_retains_actual_work_until_cleanup() {
     for after in [false, true] {
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None, Default::default()), &operation).ok().unwrap();
         let (handle, started, release) = gated(task, after);
         started.await.unwrap();
         let mut settled = Box::pin(settle_step(handle, &operation));
@@ -227,7 +227,7 @@ fn queued_step_cancellation_releases_only_the_aborted_job_and_never_starts_it() 
         let blocker = tokio::task::spawn_blocking(move || { started.send(()).unwrap(); wait.recv_timeout(Duration::from_secs(10)).unwrap(); });
         ready.await.unwrap();
         let (operation, slots, weak) = operation_fixture();
-        let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
+        let task = StepTask::new(Work::Build(snapshot(&json!({})), None, Default::default()), &operation).ok().unwrap();
         let ran = Arc::new(AtomicBool::new(false));
         let worker_ran = ran.clone();
         let handle = tokio::task::spawn_blocking(move || {
@@ -638,9 +638,9 @@ async fn a_runaway_drawing_loop_ends_at_the_preparation_work_limit() {
 async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_output_drop() {
     let (operation, slots, weak) = operation_fixture();
     let snapshot = snapshot(&json!({}));
-    let prepare::OwnedStart { names, progress, .. } = prepare::start_owned(&snapshot, &operation, None).unwrap();
+    let prepare::OwnedStart { names, progress, .. } = prepare::start_owned(&snapshot, &operation, None, Default::default()).unwrap();
     let CoreYield::Done(raw) = progress else { panic!("NoMemory preparation must finish without host requests") };
-    let task = StepTask::new(Work::Finalize { raw, snapshot, names }, &operation).ok().unwrap();
+    let task = StepTask::new(Work::Finalize { raw, snapshot, names, prepared_inlays: Vec::new() }, &operation).ok().unwrap();
     let (handle, started, release) = gated(task, true);
     started.await.unwrap();
     operation.cancel().cancel_as(CancelOrigin::Owner);
@@ -661,7 +661,7 @@ async fn hard_stop_after_blocking_terminal_conversion_retains_real_prefix_until_
 #[tokio::test]
 async fn panicked_real_step_is_a_join_failure_without_invented_terminal_result() {
     let (operation, slots, weak) = operation_fixture();
-    let task = StepTask::new(Work::Build(snapshot(&json!({})), None), &operation).ok().unwrap();
+    let task = StepTask::new(Work::Build(snapshot(&json!({})), None, Default::default()), &operation).ok().unwrap();
     let handle = tokio::task::spawn_blocking(move || {
         let _output = task.run();
         panic!("synthetic owner task panic after actual preparation");

@@ -67,6 +67,11 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
         let mut database = expected.get("database").unwrap_or(baseline).clone();
         database["ollamaURL"] = json!(server.origin);
         let mut harness = sampled(setup_database(database), handlers);
+        let process_emotions = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed = process_emotions.clone();
+        harness.host = harness.host.clone().with_process_emotions(Arc::new(move |names| {
+            observed.lock().unwrap().extend(names);
+        }));
         let before = harness.messages();
         let ticket = harness.reserve();
         let port = Arc::<HostPort>::default();
@@ -82,6 +87,11 @@ async fn editprocess_owner_matches_the_typescript_ollama_oracle() {
             answer(&port, consumer, call, &chain_answer(entry)).await;
         }
         let result = prepared(preparing).await.unwrap();
+        if definition["markScript"] == true {
+            assert_eq!(json!(*process_emotions.lock().unwrap()), expected["processEmotions"], "{id}");
+        } else {
+            assert!(process_emotions.lock().unwrap().is_empty(), "{id}");
+        }
         // Each call site crosses the port once, whatever the number of handlers in its chain.
         assert!(matches!(port.exchange(consumer, true, None, None, Duration::ZERO).await.unwrap(), HostExchange::Idle), "{id}");
         let Some(end) = ends else {

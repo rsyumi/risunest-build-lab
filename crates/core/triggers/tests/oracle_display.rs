@@ -1,8 +1,8 @@
-//! Replays `tests/fixtures/rust-core/triggers/display.*.json`, recorded from the real display trigger
-//! (`runTrigger(char, 'display', { displayMode: true, displayData, ... })`) by
+//! Replays `tests/fixtures/rust-core/triggers/display.*.json`, recorded from real display and request triggers by
 //! `benchmarks/rust-core-oracles/triggers-display.oracle.test.ts`.
 //!
-//! A `live` case runs over the selected chat. A `transient` case is the live streaming row: the input is detached with
+//! A `live` or `request` case runs over the selected chat. Request cases compare the complete formatted JSON.
+//! A `transient` case is the live streaming row: the input is detached with
 //! `TriggerInput::detach_display` and the CBS processor reads the projected messages. The processor's database holds
 //! no `scriptstate`, so every chat variable the CBS reads comes through the run's scope. The run must make no host
 //! request and emit no effect, so the stored chat stays as it was. The caller shows `display`, or keeps its own data
@@ -106,6 +106,7 @@ fn replays_the_typescript_display_trigger_oracle() {
     let mut mismatches = Vec::new();
     let (mut compared, mut transient_cases, mut returned_early, mut failures, mut with_temp, mut not_text) = (0, 0, 0, 0, 0, 0);
     let mut declined = Vec::new();
+    let mut request_cases = 0;
     for (case, recorded) in cases.iter().zip(&expected.cases) {
         let budget = budget();
         let id = text_field(case, "id", &budget).unwrap();
@@ -120,20 +121,21 @@ fn replays_the_typescript_display_trigger_oracle() {
         input.history_start = match field(case, "historyStart", &budget) { Some(Value::Number(start)) => *start as usize, _ => 0 };
         let previous = text_field(case, "previousTriggerId", &budget);
         input.previous_trigger_id = previous.as_deref().map(|id| Text::from_str(id, &budget).unwrap());
-        let processor_root = match text_field(case, "variant", &budget).as_deref() {
-            Some("live") => processor_database(&root, None, &budget),
+        let (mode, processor_root) = match text_field(case, "variant", &budget).as_deref() {
+            Some("live") => (TriggerMode::Display, processor_database(&root, None, &budget)),
+            Some("request") => (TriggerMode::Request, processor_database(&root, None, &budget)),
             Some("transient") => {
                 transient_cases += 1;
                 let reply = copy(field(case, "reply", &budget).unwrap(), &budget);
                 let full_history = matches!(field(case, "fullHistory", &budget), Some(Value::Bool(true)));
                 input.detach_display(reply, full_history, &budget).unwrap();
-                processor_database(&root, Some(&input.messages), &budget)
+                (TriggerMode::Display, processor_database(&root, Some(&input.messages), &budget))
             }
             other => panic!("{id}: variant {other:?}"),
         };
         let display = text_field(case, "display", &budget);
         let request = TriggerRequest {
-            mode: TriggerMode::Display, display: display.as_deref().map(|text| Text::from_str(text, &budget).unwrap()), manual_name: None,
+            mode, display: display.as_deref().map(|text| Text::from_str(text, &budget).unwrap()), manual_name: None,
             display_mode: true, temp_vars: field(case, "tempVars", &budget).map(|value| copy(value, &budget)), trigger_id: None,
             cbs_variables: TriggerCbsVariables::Conversation,
         };
@@ -176,7 +178,10 @@ fn replays_the_typescript_display_trigger_oracle() {
                     ("result", Shown::Text(text)) => Some(text),
                     ("result", Shown::NotText) => { not_text += 1; None }
                     ("result", Shown::Nothing) | ("null", _) => None,
-                    ("undefined", _) => { returned_early += 1; None }
+                    ("undefined", _) => {
+                        if mode == TriggerMode::Display { returned_early += 1; }
+                        None
+                    }
                     (returned, _) => { differ("returned", format!("ts {returned}")); continue }
                 };
                 if carried != wanted { differ("display", format!("ts {} showing {}, rust {carried:?}", result.returned, result.shown)); }
@@ -193,17 +198,18 @@ fn replays_the_typescript_display_trigger_oracle() {
                 if !(matches!(error, StageError::Invalid(_)) && thrown.name == "TypeError") {
                     differ("error", format!("ts {}: {} rust {error:?}", thrown.name, thrown.message));
                 }
-                failures += 1;
+                if mode == TriggerMode::Display { failures += 1; }
             }
             (Ok(_), Some(thrown)) => { differ("error", format!("ts threw {}: {}, rust finished", thrown.name, thrown.message)); continue }
             (Err(error), None) => { differ("error", format!("rust failed with {error:?}")); continue }
         }
-        compared += 1;
+        if mode == TriggerMode::Request { request_cases += 1; } else { compared += 1; }
     }
-    println!("display trigger oracle: {compared} compared ({transient_cases} transient, {returned_early} returned early, {failures} errors, \
-        {with_temp} with tempVars, {not_text} not text), declined {declined:?}; {} mismatches", mismatches.len());
+    println!("trigger oracle: {compared} display ({transient_cases} transient, {returned_early} returned early, {failures} errors, \
+        {with_temp} with tempVars, {not_text} not text), {request_cases} request, declined {declined:?}; {} mismatches", mismatches.len());
     assert!(mismatches.is_empty(), "{} mismatches against Node {} (Unicode {}):\n{}", mismatches.len(), expected.node, expected.unicode,
         mismatches.join("\n"));
+    assert!(request_cases > 0, "no request trigger cases compared");
     assert!(compared >= 60 && transient_cases >= 8, "{compared} compared, {transient_cases} transient");
     assert!(returned_early >= 3 && failures >= 2 && with_temp >= 5 && not_text >= 3,
         "{returned_early} early returns, {failures} errors, {with_temp} with tempVars, {not_text} not text");

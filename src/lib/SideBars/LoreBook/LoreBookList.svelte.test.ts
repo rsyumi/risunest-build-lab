@@ -211,6 +211,26 @@ describe('lorebook editing', () => {
         expect(document.body.textContent).toContain('Keep')
     })
 
+    it('removes only orphaned links in the selected chat when deleting a character folder', async () => {
+        const owner = DBState.db.characters[0]
+        owner.globalLore = [
+            book('Folder', { mode: 'folder', key: 'folder', id: 'group' }),
+            book('Member', { folder: 'folder', id: 'member' }),
+            book('Duplicate', { folder: 'folder', id: 'shared' }),
+            book('Survivor', { id: 'shared' }),
+            book('Other', { id: 'other' }),
+        ]
+        const chat = owner.chats[0]
+        owner.chats.push({ ...chat, get localLore(): loreBook[] { throw new Error('Read inactive chat lore') } })
+        const link = (id: string) => book(id, { mode: 'child', alwaysActive: true, id })
+        chat.localLore = [link('group'), book('Ordinary', { id: 'member' }), link('member'), link('shared'), link('other')]
+        instance = mount(LoreBookList, { target: document.body })
+        await tick()
+        await remove('Folder')
+        expect(owner.globalLore.map(item => item.comment)).toEqual(['Survivor', 'Other'])
+        expect(chat.localLore.map(item => item.comment)).toEqual(['Ordinary', 'shared', 'other'])
+    })
+
     it('keeps a folder and its children while acknowledgement is pending and after cancellation', async () => {
         const lore = [book('Folder', { mode: 'folder', key: 'folder' }), book('Child', { folder: 'folder' }), book('Keep')]
         DBState.db.characters[0].globalLore = lore
@@ -230,14 +250,19 @@ describe('lorebook editing', () => {
 
     it.each(['character', 'chat', 'module'])('restores %s dragging after deleting a closed entry and opening then closing another', async (scope) => {
         const owner = DBState.db.characters[0]
-        owner.globalLore = [book('Delete'), book('Keep')]
-        owner.chats[0].localLore = [book('Delete'), book('Keep')]
+        const entries = () => [book('Delete', { id: 'imported' }), book('Keep')]
+        DBState.db.modules = [{ id: 'module', name: 'Module', description: '', lorebook: entries() }]
+        owner.globalLore = entries()
+        owner.chats[0].localLore = entries()
+        if (scope !== 'chat') owner.chats[0].localLore.push(book('Link', { mode: 'child', id: 'imported' }))
         instance = mount(LoreBookList, { target: document.body, props: {
             submenu: scope === 'chat' ? 1 : 0,
-            externalLoreBooks: scope === 'module' ? owner.globalLore : undefined,
+            externalLoreBooks: scope === 'module' ? DBState.db.modules[0].lorebook : undefined,
         } })
         await tick()
         await remove('Delete')
+        const remaining = scope === 'chat' ? ['Keep'] : scope === 'character' ? ['Delete', 'Keep'] : ['Delete', 'Keep', 'Link']
+        expect(owner.chats[0].localLore.map(item => item.comment)).toEqual(remaining)
         row('Keep').querySelector<HTMLButtonElement>('button')!.click()
         await tick()
         expect(mocks.instances.at(-1)!.destroy).toHaveBeenCalled()

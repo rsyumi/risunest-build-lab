@@ -15,7 +15,7 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import { HardDriveUploadIcon, PlusIcon, TrashIcon } from "@lucide/svelte";
     import { selectSingleFile } from "src/ts/util";
-    import { doingChat, previewFormated, sendChat } from "src/ts/process/index.svelte";
+    import { doingChat, sendChat, type OpenAIChat } from "src/ts/process/index.svelte";
     import { showChatPreview } from "src/ts/process/chatPreview";
     import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
     import { setSelectedChatVariable } from "src/ts/process/selectedChatVariables";
@@ -37,12 +37,9 @@
     let instructType = $state('chatml')
     let instructCustom = $state('')
 
-    const preview = () => {
-        if ($doingChat) return
-        return showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
-    }
+    const preview = () => showChatPreview(previewJoin === 'prompt' ? undefined : formatPrompt)
 
-    const formatPrompt = () => {
+    function formatPrompt(formated: OpenAIChat[]) {
         let md = ''
         const styledRole = {
             "function": "📐 Function",
@@ -50,8 +47,6 @@
             "system": "⚙️ System",
             "assistant": "✨ Assistant",
         }
-
-        let formated = safeStructuredClone(previewFormated)
 
         if(previewJoin === 'yes'){
             let newFormated = []

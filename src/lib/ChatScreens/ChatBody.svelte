@@ -410,7 +410,7 @@
             job.nativeStyles?.cancel()
             job.nativeStyles = undefined
             job.nativeMarkup = false
-            return ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
+            const parsed = ParseMarkdown(value, renderCharacter, mode, chatID, getCbsCondition(), {
                 onNativeMarkup: styles => {
                     job.nativeMarkup = true
                     job.nativeStyles = styles
@@ -441,6 +441,12 @@
                     : parserProjection?.projectedChatID,
                 variableReads: job.reads,
                 displayRequestOrder: job.displayRequestOrder,
+            })
+            if (!parserProjection?.liveDelivery) return parsed
+            return parsed.catch(error => {
+                // A superseded delivery must not retry or replace the visible row with a fallback.
+                if (error instanceof DOMException && error.name === 'AbortError') job.controller.abort(error)
+                throw error
             })
         }
         let showTranslation = untrack(() => translated)

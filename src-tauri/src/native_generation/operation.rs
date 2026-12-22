@@ -52,6 +52,8 @@ pub(crate) struct Status {
     #[serde(skip)]
     pub continued_message_id: Option<String>,
     #[serde(skip)]
+    pub streaming: bool,
+    #[serde(skip)]
     pub follow_up: Option<FollowUp>,
     pub checkpoint: DecimalU64,
     pub committed_revision: Option<i64>,
@@ -102,6 +104,15 @@ impl StoredHistory {
     pub(crate) fn offset(&self) -> usize { self.window.map_or(0, |window| window.start) }
 
     pub(crate) fn total(&self) -> usize { self.offset() + self.messages.len() }
+}
+
+pub(crate) fn first_prompt_row(messages: &[Value]) -> usize {
+    messages.iter().rposition(|row| row["disabled"] == "allBefore").map_or(0, |index| index + 1)
+}
+
+// Full history fills empty strings only as the prompt reaches each row. A window fills the entire suffix up front.
+pub(crate) fn history_id_vacant(row: &Value, include_empty: bool) -> bool {
+    row.is_object() && (row["chatId"].is_null() || include_empty && row["chatId"] == "")
 }
 
 #[derive(Debug)]

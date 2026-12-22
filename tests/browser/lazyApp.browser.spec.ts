@@ -1,7 +1,50 @@
 import { test, expect } from './fixture'
 import { languageKorean as language } from '../../src/lang/ko'
 
-declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
+declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { showConflict(id: string): void; requests: import('../../src/ts/storage/persistentDataRuntime').PersistentReceiveConflictRequest[]; open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
+
+test('App requires fresh confirmation before discarding a replacement conflict', async ({ page }) => {
+    const copy = language.risuNest.receiveConflict
+    await page.goto('/lazyApp.html')
+    await page.evaluate(() => window.lazyApp.open('settings'))
+    const display = page.getByRole('button', { name: language.display, exact: true })
+    await expect(display).toBeVisible()
+    await page.evaluate(() => window.lazyApp.showConflict('first'))
+    const dialog = page.getByRole('dialog', { name: copy.title, exact: true })
+    const discard = dialog.getByRole('button', { name: copy.discard, exact: true })
+    await expect(dialog).toBeFocused()
+    await expect(dialog.getByRole('button')).toHaveText([language.retry, copy.discard])
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm, { exact: true })).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: language.cancel, exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog.getByText(copy.discardConfirm)).toHaveCount(0)
+    await expect(dialog).toBeFocused()
+    await page.evaluate(() => new Promise<void>(resolve => {
+        window.addEventListener('popstate', () => resolve(), { once: true })
+        history.back()
+    }))
+    await expect(dialog).toBeFocused()
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm)).toBeVisible()
+    await page.evaluate(() => window.lazyApp.showConflict('second'))
+    await expect(dialog.getByText(copy.discardConfirm)).toHaveCount(0)
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm)).toBeVisible()
+    expect(await page.evaluate(() => window.lazyApp.requests)).toEqual([])
+    await discard.press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveText(copy.failed)
+    await expect(dialog).not.toContainText('Synthetic private failure')
+    await expect(discard).toBeEnabled()
+    expect(await page.evaluate(() => window.lazyApp.requests)).toEqual([{ id: 'second', action: 'discard-covered-edits' }])
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: language.retry, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(display).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(display).toHaveCount(0)
+})
 
 const hosts = ['settings', 'custom', 'grid', 'presets', 'personas', 'mobile'] as const
 for (const back of ['header', 'Escape', 'history'] as const) {

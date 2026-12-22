@@ -509,11 +509,6 @@ describe('sendChat prompt history characterization', () => {
         setDatabaseLite(makeDatabase())
         const selectedCharacter = DBState.db.characters[0] as character
         const liveChat = selectedCharacter.chats[0]
-        liveChat.message = [
-            { role: 'user', data: 'WRITE:first', chatId: 'first' },
-            { role: 'char', data: 'seen={{previouschatlog::0}}', chatId: 'second' },
-            { role: 'user', data: 'seen={{previouschatlog::1}}', chatId: 'third' },
-        ]
         liveChat.fmIndex = -1
         selectedCharacter.customscript = [{
             comment: 'Prepare stored content',
@@ -529,30 +524,67 @@ describe('sendChat prompt history characterization', () => {
             type: 'editprocess',
             flag: 'g',
             ableFlag: true,
+        }, {
+            comment: 'Read the previous injected row in a later replacement',
+            in: 'READ',
+            out: 'prior={{previoususerchat}}',
+            type: 'editprocess',
+            flag: 'g',
+            ableFlag: true,
         }]
-        const session = new ActiveConversationSession({
-            characterId: selectedCharacter.chaId,
-            conversationId: liveChat.id!,
-            conversation: liveChat,
-            storeRevision: 46,
-        })
-        testState.activeSession = session
         mockTriggerClone()
+        const preview = async (messages: Message[]) => {
+            testState.activeSession = null
+            resetScriptCache()
+            liveChat.message = messages
+            const session = new ActiveConversationSession({
+                characterId: selectedCharacter.chaId,
+                conversationId: liveChat.id!,
+                conversation: liveChat,
+                storeRevision: 46,
+            })
+            testState.activeSession = session
+            await expect(sendChat({ preview: true })).resolves.toBe(true)
+            return session
+        }
 
-        await expect(sendChat({ preview: true })).resolves.toBe(true)
+        const session = await preview([
+            { role: 'user', data: 'WRITE:first', chatId: 'first' },
+            { role: 'char', data: 'seen={{previouschatlog::0}}', chatId: 'second' },
+            { role: 'user', data: 'seen={{previouschatlog::1}}', chatId: 'third' },
+            { role: 'char', data: 'READ', chatId: 'fourth' },
+        ])
 
-        expect(previewFormated.slice(-3).map((message) => message.content)).toEqual([
+        expect(previewFormated.slice(-4).map((message) => message.content)).toEqual([
             'first',
             'seen=first',
             'seen=seen=first',
+            'prior=seen=seen=STORED:first',
         ])
         expect(liveChat.message.map((message) => message.data)).toEqual([
             'STORED:first',
             'seen=STORED:first',
             'seen=seen=STORED:first',
+            'READ',
         ])
         expect(session.version).toBe(3)
         expect(session.activePinReasons).toEqual([])
+
+        const filtered = await preview([
+            { role: 'user', data: 'WRITE:hidden', chatId: 'hidden' },
+            { role: 'char', data: 'WRITE:reset', chatId: 'reset', disabled: 'allBefore' },
+            { role: 'user', data: 'WRITE:disabled', chatId: 'disabled', disabled: true },
+            { role: 'user', data: 'WRITE:first', chatId: 'first' },
+            { role: 'char', data: 'READ', chatId: 'second' },
+            { role: 'user', data: 'WRITE:tail', chatId: 'tail' },
+        ])
+        expect(liveChat.message.map((message) => message.data)).toEqual([
+            'WRITE:hidden', 'WRITE:reset', 'WRITE:disabled', 'STORED:first', 'READ', 'STORED:tail',
+        ])
+        expect(previewFormated.map((message) => message.content)).toEqual([
+            'first', 'prior=WRITE:hidden', 'tail',
+        ])
+        expect(filtered.activePinReasons).toEqual([])
     })
 
     it('adopts a later prompt message ID without treating it as an unversioned baseline edit', async () => {

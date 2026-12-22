@@ -219,6 +219,24 @@ async fn streamed_anthropic_uses_status_and_decodes_split_thinking_without_leaki
 }
 
 #[tokio::test]
+async fn streamed_anthropic_distinguishes_silence_from_an_empty_delta() {
+    let empty = event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":""}}));
+    for (parts, updated) in [(Vec::new(), false), (vec![empty], true)] {
+        let server = serve(|_, _| vec![respond("200 OK", &[], parts, End::Finish)]).await;
+        let (outcome, _, _, sink) = run_streamed(&server, json!({})).await;
+        assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+        let terminal = sink.0.last().unwrap();
+        assert!(terminal.terminal);
+        assert_eq!(terminal.terminal_repeat, updated);
+        if updated {
+            assert!(matches!(&terminal.value, Value::Text(text) if text.as_unicode() == Some("")));
+        } else {
+            assert!(matches!(&terminal.value, Value::Undefined));
+        }
+    }
+}
+
+#[tokio::test]
 async fn streamed_anthropic_retry_requires_the_entire_rejected_response() {
     let server = serve(|_, _| vec![reply("529 Overloaded", format!("Synthetic overloaded {KEY}"))]).await;
     let (outcome, overload, allow_retry, sink) = run_streamed(&server, json!({"antiServerOverloads":true})).await;

@@ -4,6 +4,7 @@ use super::{
     phase, service, setup_database, wait_for_live_text, wait_for_partial, OwnerLimits, PersistentStore, Phase,
     ReadyPreparation, Reply, Ticket,
 };
+use crate::persistent_store::generation::{RerollAction, RerollDisposition};
 use futures::FutureExt;
 use serde_json::{json, Value};
 use std::{panic::AssertUnwindSafe, process::Command, sync::Arc, time::Duration};
@@ -51,6 +52,47 @@ fn assert_tracked(conversation: &Value, recovery: &Value, row: &Value, shape: &V
     assert_eq!(&json!({ "startIndex": stored["startIndex"], "firstOutputOffset": 0, "outputCount": 1 }), shape, "{id}");
 }
 
+fn assert_rollback_available(store: &mut PersistentStore, ticket: &Ticket, id: &str) {
+    let revision = store.revision().unwrap();
+    let outcome = store.generation_finish_reroll(ticket, RerollAction::Recover, "2-reopened").unwrap();
+    assert!(matches!(outcome, RerollDisposition::Released), "{id}");
+    assert_eq!(store.revision().unwrap(), revision, "{id}: recovery must leave the wrapper's rollback intact");
+}
+
+fn assert_candidate(store: &mut PersistentStore, ticket: &Ticket, history: &[Value], row: &Value, case: &Value) {
+    let id = &case["id"];
+    let outcome = store.generation_finish_reroll(ticket, RerollAction::Commit, "1-live").unwrap();
+    let RerollDisposition::Projected(receipt) = outcome else { panic!("{id}: expected a committed candidate"); };
+    let reopened = store.open_native_job_store().unwrap();
+    assert_eq!(reopened.revision().unwrap(), receipt.revision, "{id}");
+    let conversation = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    assert!(conversation.get("rerollRecovery").is_none(), "{id}");
+    let rows = conversation["message"].as_array().unwrap();
+    assert_eq!(rows.len(), history.len() + 1, "{id}");
+    assert_eq!(&rows[..history.len()], history, "{id}");
+    let visible = rows.last().unwrap();
+
+    // The two runs mint their own candidate IDs and generation metadata. Both snapshots must
+    // retain their own reply, with only the visible carrier's ID replaced by the old group ID.
+    let expected = &case["candidate"];
+    let mut variants = expected["responseVariants"].clone();
+    assert_eq!(variants["selectedId"], variants["candidates"][2]["id"], "{id}");
+    let snapshot = &variants["candidates"][2]["messages"][0];
+    for field in ["data", "role", "saying"] {
+        assert_eq!(snapshot[field], row[field], "{id}: {field}");
+        assert_eq!(expected[field], snapshot[field], "{id}: visible {field}");
+    }
+    let selected = visible["responseVariants"]["selectedId"].as_str().unwrap();
+    assert!(!selected.is_empty() && variants["candidates"].as_array().unwrap()[..2].iter().all(|choice| choice["id"] != selected), "{id}");
+    variants["selectedId"] = json!(selected);
+    variants["candidates"][2]["id"] = json!(selected);
+    variants["candidates"][2]["messages"][0] = row.clone();
+    let mut carrier = row.clone();
+    carrier["chatId"] = expected["chatId"].clone();
+    carrier["responseVariants"] = variants;
+    assert_eq!(visible, &carrier, "{id}");
+}
+
 #[tokio::test]
 #[ignore = "requires the fresh direct Reroll TypeScript capture"]
 async fn live_direct_reroll_matches_fresh_typescript_oracle() {
@@ -60,6 +102,7 @@ async fn live_direct_reroll_matches_fresh_typescript_oracle() {
         let mut store = PersistentStore::open(std::path::Path::new(&root)).unwrap();
         let status = service::resolve_owner(&mut store, &ticket).unwrap();
         assert_eq!((status.phase, status.checkpoint.0), (Phase::Interrupted, 1));
+        assert_rollback_available(&mut store, &ticket, "restart");
         return;
     }
     let path = std::env::var_os("RISUNEST_DIRECT_REROLL_ORACLE")
@@ -123,6 +166,7 @@ async fn replay_case(case: &Value) {
     harness.intent.effective_preset_id = case["effectivePresetId"].as_str().unwrap().into();
     let ticket = service::reserve_ollama(&mut harness.store, &harness.intent)
         .unwrap_or_else(|error| panic!("{id}: admission failed: {error:?}"));
+    if mode != "prepared" { harness.store.generation_bind_reroll(&ticket, "1-live").unwrap(); }
     let mut ready = match harness.prepare(&ticket).await {
         Ok(ReadyPreparation::Ready(ready)) => ready,
         other => panic!("{id}: preparation did not become ready: {other:?}"),
@@ -205,6 +249,7 @@ async fn replay_case(case: &Value) {
     let rows = conversation["message"].as_array().unwrap();
     assert_eq!(&rows[..history.len()], history.as_slice(), "{id}");
     if mode == "stop" && !streamed {
+        assert_rollback_available(&mut reopened, &ticket, id);
         assert!(execution.output.is_none(), "{id}");
         assert_eq!(rows, history, "{id}");
         assert_eq!(&conversation["rerollRecovery"], recovery, "{id}");
@@ -224,4 +269,10 @@ async fn replay_case(case: &Value) {
     } else {
         assert_tracked(&conversation, recovery, row, shape, id);
     }
+    if mode == "replace" {
+        assert_candidate(&mut reopened, &ticket, history, row, case);
+    } else {
+        assert_rollback_available(&mut reopened, &ticket, id);
+    }
+    assert_eq!(server.requests().len(), 1, "{id}");
 }

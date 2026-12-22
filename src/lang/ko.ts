@@ -2111,6 +2111,10 @@ export const languageKorean = {
             syncUnfinished: '동기화를 마치지 못해 플러그인을 불러오지 않았습니다.',
             requestRefused: '플러그인을 불러온 뒤 다시 시도해주세요.',
         },
+        imageTranslation: {
+            selectImage: '이미지를 먼저 선택하세요.',
+            selectArea: '번역할 영역을 선택하세요.',
+        },
         syncStatus: {
             menuLabel: '동기화',
             saving: '저장 중',
@@ -3467,6 +3471,7 @@ export const languageKorean = {
         downloadThenConnect: "다운로드 후 연결",
         downloadFailedNotConnected: "파일을 다운로드하지 못해 연결하지 않았습니다. 다시 시도하거나 다운로드하지 않고 연결하세요.",
         previousStorageUnavailable: "이전에 연결한 서버나 외부 저장소에만 있는 파일을 가져오지 못해 동기화하지 못했습니다. 연결할 수 있을 때 다시 시도하세요.",
+        disconnectServerFirst: "설정의 개인 동기화 서버에서 연결 해제를 선택한 뒤 다시 연결하세요.",
         registrationRevoked: "서버에서 이 기기의 등록이 해제되어 동기화할 수 없습니다. 서버에서 이 기기를 새로 등록한 뒤 새 등록 코드를 입력하세요.",
         registrationUsed: "이미 사용한 등록 코드로는 연결할 수 없습니다. 동기화 서버의 기기 등록에서 새 등록 코드를 만들어 입력하세요.",
         registrationUsedOnboarding: "이미 사용한 등록 코드로는 연결할 수 없습니다. 동기화 서버의 기기 등록에서 새 등록 코드를 만들어 입력해주세요.",

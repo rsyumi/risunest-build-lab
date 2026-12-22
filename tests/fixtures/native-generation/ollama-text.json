@@ -72,7 +72,18 @@
     {"id":"cbs-stored-shapes","decline":"cbs","preset":{"mainPrompt":"Shapes {{getvar::obj}}|{{getvar::list}}|{{getvar::flag}}."},"character":{"alternateGreetings":[null]},"conversation":{"scriptstate":{"preserve":"value","$obj":{"a":1},"$list":["x",2,null],"$flag":false}}},
     {"id":"cbs-bound-persona-non-string","decline":"cbs","preset":{"mainPrompt":"Main for {{user}}: {{persona}}"},"conversation":{"bindedPersona":5}},
     {"id":"cbs-variable-writes","decline":"cbs","preset":{"mainPrompt":"Writes {{setvar::mood::{{user}}}}|{{addvar::count::2}}|{{setdefaultvar::fresh::new}}|{{getvar::mood}}."},"character":{"desc":"{{setvar::seen::1}}Described."},"conversation":{"note":"Note {{addvar::count::1}}.","scriptstate":{"preserve":"value","$mood":"calm"}}},
-    {"id":"cbs-history-position","decline":"cbs","preset":{"mainPrompt":"Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}."}},
+    {
+      "id":"cbs-history-position","decline":"cbs",
+      "preset":{"mainPrompt":"Position {{chatindex}}|{{chat_index}}|{{isfirstmsg}}|{{firstmsgindex}}|{{role}}|[{{previoususerchat}}]|[{{lastusermessage}}]|{{previouscharchat}}|{{lastcharmessage}}.\nAll {{history}}\nUsers {{userhistory}}\nCharacters {{charhistory}}"},
+      "character":{"alternateGreetings":["Welcome {{user}}."]},
+      "conversation":{"fmIndex":0},
+      "messages":[
+        {"role":"user","data":" First question. ","chatId":"message-a","futureMessage":{"preserve":true}},
+        {"role":"user","data":"Skipped.","chatId":"skipped","disabled":true},
+        {"role":"char","data":"<Thoughts>Previous hidden thought.</Thoughts> First answer. ","chatId":"message-b"},
+        {"role":"user","data":" Second question. ","chatId":"message-c"}
+      ]
+    },
     {"id":"cbs-template-role","decline":"cbs","preset":{"promptTemplate":[{"type":"plain","type2":"main","text":"Main as {{role}} at {{chatindex}} first {{isfirstmsg}}.","role":"system"},{"type":"plain","type2":"normal","text":"Bot card says {{role}}.","role":"bot"},{"type":"chat","rangeStart":0,"rangeEnd":"end"},{"type":"plain","type2":"normal","text":"User card says {{role}} after {{previouscharchat}}.","role":"user"}]}},
     {"id":"cbs-greeting-fallback","decline":"cbs","preset":{"mainPrompt":"Fallback {{previouscharchat}}|[{{previoususerchat}}]|{{firstmsgindex}}."},"conversation":{"fmIndex":0},"messages":[{"role":"user","data":"Only question.","chatId":"only-user"}]},
     {"id":"cbs-first-message-fallback","decline":"cbs","preset":{"mainPrompt":"Fallback {{lastcharmessage}}|{{firstmsgindex}}."},"messages":[{"role":"user","data":"Only question.","chatId":"only-user"}]},
@@ -164,10 +175,17 @@
       "now": 1767312245678,
       "timeZone": "UTC",
       "observeLore": true,
+      "messages": [
+        {"role":"user","data":" First question. ","chatId":"message-a","saying":"char-z","futureMessage":{"preserve":true}},
+        {"role":"char","data":"<Thoughts>Previous hidden thought.</Thoughts> First answer. ","chatId":"message-b","saying":"char-z"},
+        {"role":"user","data":" Second question. ","chatId":"message-c"}
+      ],
       "root": {
         "loreBookToken": 200
       },
       "preset": {
+        "promptSettings": {"sendName": true},
+        "namedMessageRole": "assistant",
         "promptTemplate": [
           {
             "type": "plain",
@@ -2278,8 +2296,15 @@
             "effect": [
               {
                 "type": "command",
-                "value": "/setvar key=commandRan yes"
-              },
+                "value": "/setvar key=commandRan yes | /trigger mark"
+              }
+            ]
+          },
+          {
+            "comment": "mark",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
               {
                 "type": "v2SetVar",
                 "operator": "=",
@@ -2406,6 +2431,15 @@
                 "var": "requestTemp",
                 "valueType": "value",
                 "value": "yes",
+                "indent": 0
+              },
+              {
+                "type": "v2SplitString",
+                "source": "one,two",
+                "sourceType": "value",
+                "delimiter": "/,/",
+                "delimiterType": "regex",
+                "outputVar": "parts",
                 "indent": 0
               },
               {
@@ -2803,7 +2837,6 @@
     },
     {
       "id": "lua-low-level-on",
-      "decline": "lua-host:loadLoreBooksMain",
       "observeTriggers": true,
       "character": {
         "lowLevelAccess": true,
@@ -2949,15 +2982,24 @@
     },
     {
       "id": "lua-module-edit-request",
+      "conversation": {"localLore":[
+        {"comment":"brief","key":"snowfall","secondkey":"","insertorder":100,"mode":"normal","selective":false,"alwaysActive":false,"content":"{{getvar::requestModule}} scene"}
+      ]},
+      "character": {"globalLore":[
+        {"comment":"brief","key":"snowfall","secondkey":"","insertorder":100,"mode":"normal","selective":false,"alwaysActive":false,"content":"as {{char}}"}
+      ]},
       "observeTriggers": true,
       "root": {
         "modules": [
+          {"id": "lua-module-brief", "name": "Voice notes", "description": "", "lorebook": [
+            {"comment":"brief","key":"snowfall","secondkey":"","insertorder":100,"mode":"normal","selective":false,"alwaysActive":false,"content":"for {{user}}"}
+          ]},
           {"id": "lua-module-listener", "name": "Lua request module", "description": "", "lowLevelAccess": true,
             "trigger": [{"comment": "", "type": "start", "conditions": [], "effect": [
-              {"type": "triggerlua", "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"}
+              {"type": "triggerlua", "code": "function onStart(id)\n  setChatVar(id, \"briefCount\", cbs(\"{{arraylength::{{lorebook}}}}\"))\nend\nlistenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  local brief = getLoreBooks(id, \"brief\")\n  value[#value].content = value[#value].content .. \" [selected module request] \" .. cbs(\"{{getvar::briefCount}}\") .. \": \" .. brief[1].content .. \" / \" .. brief[2].content .. \" / \" .. brief[3].content .. \" / \" .. getPersonaDescription(id)\n  return value\nend)\n"}
             ]}]}
         ],
-        "enabledModules": ["lua-module-listener"]
+        "enabledModules": ["lua-module-listener", "lua-module-brief"]
       },
       "responseContent": "{{getvar::requestModule}}",
       "expectedOutput": "selected"
@@ -2967,9 +3009,12 @@
       "observeTriggers": true,
       "root": {
         "modules": [
+          {"id": "lua-module-brief", "name": "Voice notes", "description": "", "lorebook": [
+            {"comment":"brief","key":"snowfall","secondkey":"","insertorder":100,"mode":"normal","selective":false,"alwaysActive":false,"content":"for {{user}}"}
+          ]},
           {"id": "lua-module-listener", "name": "Lua request module", "description": "", "lowLevelAccess": true,
             "trigger": [{"comment": "", "type": "start", "conditions": [], "effect": [
-              {"type": "triggerlua", "code": "listenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  value[#value].content = value[#value].content .. \" [selected module request]\"\n  return value\nend)\n"}
+              {"type": "triggerlua", "code": "function onStart(id)\n  setChatVar(id, \"briefCount\", cbs(\"{{arraylength::{{lorebook}}}}\"))\nend\nlistenEdit(\"editRequest\", function(id, value)\n  setChatVar(id, \"requestModule\", \"selected\")\n  local brief = getLoreBooks(id, \"brief\")\n  value[#value].content = value[#value].content .. \" [selected module request] \" .. cbs(\"{{getvar::briefCount}}\") .. \": \" .. brief[1].content .. \" / \" .. brief[2].content .. \" / \" .. brief[3].content .. \" / \" .. getPersonaDescription(id)\n  return value\nend)\n"}
             ]}]}
         ],
         "enabledModules": []
@@ -3029,6 +3074,46 @@
       "id":"prebuilt-assets-custom",
       "preset":{"promptTemplate":[{"type":"plain","type2":"globalNote","text":"Custom only.{{//@customimageinstruction}}","role":"system"},{"type":"chat","rangeStart":0,"rangeEnd":"end"}]},
       "character":{"prebuiltAssetCommand":true,"additionalAssets":[["Dawn","assets/dawn.png","png"]]}
+    },
+    {
+      "id": "trigger-command-pipeline",
+      "observeTriggers": true,
+      "conversation": {
+        "scriptstate": {
+          "preserve": "value",
+          "$hp": "4"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "command",
+                "value": "/setvar key=delta 2"
+              },
+              {
+                "type": "v2Command",
+                "valueType": "value",
+                "value": "/getvar key=delta | /addvar key=hp | /getvar key=hp | /setvar key=seen",
+                "indent": 0
+              },
+              {
+                "type": "v2SystemPrompt",
+                "location": "promptend",
+                "value": "seen",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          }
+        ]
+      },
+      "responseContent": "{{getvar::hp}}|{{getvar::seen}}",
+      "expectedOutput": "6|6"
     }
   ],
   "effectMessages": [
@@ -3549,6 +3634,62 @@
         4,
         6
       ]
+    },
+    {
+      "id": "trigger-record-writes",
+      "outcome": "success",
+      "observeTriggers": true,
+      "observeRecords": true,
+      "character": {
+        "globalLore": [
+          {
+            "key": "unused",
+            "secondkey": "",
+            "insertorder": 100,
+            "comment": "Global entry",
+            "content": "Trigger lore.",
+            "mode": "normal",
+            "alwaysActive": false,
+            "selective": false
+          }
+        ],
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {"type":"v2SetCharacterDesc","valueType":"value","value":"Trigger description.","indent":0},
+              {"type":"v2SetPersonaDesc","valueType":"value","value":"Trigger persona.","indent":0},
+              {"type":"v2SetReplaceGlobalNote","valueType":"value","value":"Trigger note.","indent":0},
+              {"type":"v2SetLorebookAlwaysActive","indexType":"value","index":"0","value":true,"indent":0}
+            ]
+          }
+        ]
+      },
+      "expectedIdAssignments": [0,1,4,6]
+    },
+    {
+      "id": "lua-record-writes",
+      "outcome": "success",
+      "observeTriggers": true,
+      "observeRecords": true,
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "function onStart(id)\n  setName(id, 'Lua character')\n  setDescription(id, 'Lua description.')\n  setCharacterFirstMessage(id, 'Lua greeting.')\n  setBackgroundEmbedding(id, '<div>Lua background</div>')\n  upsertLocalLoreBook(id, 'Local entry', 'Draft.', {})\n  upsertLocalLoreBook(id, 'Local entry', 'Lua lore.', { alwaysActive = true })\nend\n"
+              }
+            ]
+          }
+        ]
+      },
+      "expectedIdAssignments": [0,1,4,6]
     }
   ]
 }

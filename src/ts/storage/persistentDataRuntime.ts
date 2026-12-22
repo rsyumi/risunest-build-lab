@@ -3,7 +3,8 @@ import { getGenerationOutputPhase, recheckGenerationOutputOwners } from '../proc
 import { advancePluginStorageRemoteChanges, fenceUnknownPluginStorageDrain } from '../plugins/pluginStorageProtection'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import { canonicalJson, canonicalClone } from './saveCoordinatorHelpers'
-import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
+import { responseEditReplacement } from '../responseVariants'
+import {claimCommittedWorkingSetRecovery, continueCommittedWorkingSetRefresh, hasCommittedWorkingSetContinuation, hasRetryableCommittedWorkingSetContinuation, rebaseCommittedWorkingSetContinuation, registerCommittedWorkingSetContinuation} from './committedWorkingSetContinuation'
 import { diffRootMutations } from './rootMutation'
 import { generatingConversations } from './generatingConversationRegistry'
 import {
@@ -17,16 +18,24 @@ import {
     type NativeGenerationHoldOutcome,
     type NativeGenerationSettlement,
 } from './nativeGenerationGuard'
-import { NATIVE_GENERATION_STATUS_WAIT_MS, NativeGenerationUnknownTicketError, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
-import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
+import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
+import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
+import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability } from './nativeReceiveDriver'
+import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
+import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
+import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
+import { captureMaterializedCharacter } from './persistentUnitCapture'
+import type { NativeConflictCopyRequest, NativeReceiveCapability, NativeReceiveCompletion, NativeReceiveEvidence, NativeReceiveState } from './persistentDataStore'
 import { PersistentRootBaseline, captureRootFields, setRootBaselineField } from './persistentRootBaseline'
 import { translatePersistentRootUnitIntents } from './persistentIdentityHooks'
-import type { LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
+import type { LwwReceiveHeader, LwwStageReceive, LwwStoredReceive, LwwApplyReceive, LwwApplyResult, PersistentUnitMutation, ConversationMutation, WholeMessageIntent, GeneratingConversation } from './persistentDataStore'
 import { isTauri } from '../platform'
 import type { PersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import type { Chat, Database, Message, botPreset, character } from './database.svelte'
 import {
     ActiveWorkingSet,
+    isSameSelectedConversationTarget,
     type ActiveConversationViewportSourceListener,
     type CharacterActivationOptions,
     type ConversationPublicationOptions,
@@ -81,6 +90,7 @@ import {
 } from './workingSetResidency'
 import {
     createCatalogCharacterStub,
+    carryCatalogCharacterMetadata,
     getCatalogCharacterMetadata,
     hasIncompletePersistentWorkingSet,
     isCatalogCharacterStub,
@@ -352,6 +362,7 @@ export interface PersistentDataRuntimeStateAdapter {
     captureWorkingSetDatabase?(): Database | null
     /** Host caches outside the working set that a remote change invalidates. */
     onPluginStorageChanged?(owner: string, key: string): void
+    onPluginStorageAuthorityChanged?(): void
     onPluginDeviceStorageChanged?(owner?: string): void
     getGeneratingConversations?(): readonly GeneratingConversation[]
     conversationViewportRowBudget?: number
@@ -373,6 +384,7 @@ export interface PersistentDataRuntimeDependencies {
     onBackgroundError?(error: unknown): void
     onLocalSaveFailure?(error: unknown | null): void
     onWorkingSetRefreshRequired?(revision: DataRevision | null): void
+    onReceiveConflictChanged?(conflict: PersistentReceiveConflict | null): void
     onDestructiveReplacementFenceChanged?(active: boolean): void
     /** Detaches the input synchronously before any asynchronous preparation. */
     prepareDatabase(database: Database): Promise<Database>
@@ -381,7 +393,7 @@ export interface PersistentDataRuntimeDependencies {
     deletedCharacterAssets?: SaveCoordinatorDependencies['deletedCharacterAssets']
     /** The native generation commands, or null where the build has none. */
     getNativeGenerationPort?(): NativeGenerationPort | null
-    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream']): () => void
+    startNativeLiveReply?(status: NativeGenerationLiveReplyStatus, read: NativeGenerationPort['stream'], onEmotions?: NativeStreamEmotionHandler): () => void
     /** Reads of native generation state before giving up, and the first backoff delay. */
     nativeGenerationRetry?: { readonly attempts: number; readonly delayMs: number }
     /**
@@ -431,6 +443,23 @@ export interface PersistentUnitIntentProjectionObserver {
     afterProjection(receipt: PersistentUnitIntentProjectionReceipt): void
 }
 
+export interface PersistentReceiveConflict {
+    id: string
+    kind: 'history-conflict' | 'history-budget' | 'archived-owner'
+    canSaveSeparateCopy: boolean
+    canDiscard: boolean
+    operationError?: unknown
+}
+
+export interface PersistentReceiveConflictRequest {
+    id: string
+    action: 'save-separate-copy' | 'discard-covered-edits'
+}
+
+export interface PersistentReceiveConflictOutcome {
+    kind: 'resolved' | 'conflict-changed' | 'committed-refresh-required'
+}
+
 export interface PersistentReceiveDiscardAction {
     readonly characterId: string
     readonly conversationId: string
@@ -441,12 +470,14 @@ export interface PersistentDataRuntime {
     adoptObservedRevision(revision: DataRevision): Promise<void>
     withLiveConversationWrite<T>(reason: string, operation: () => Promise<T>, saveFailed?: (error: unknown) => void): Promise<T>
     withPausedPersistentWrites<T>(reason: string, operation: (token: PersistentMutationToken) => Promise<T>): Promise<T>
+    withPausedSyncBindingWrites?<T>(mode: 'resume' | 'unbind', operation: () => Promise<T>): Promise<T>
     beginActivatedLibraryGuard(token: PersistentMutationToken): PersistentActivatedLibraryGuard
     setActivatedLibraryRecoveryLifecycle(token: PersistentMutationToken, lifecycle: ActivatedLibraryRecoveryLifecycle): void
     refreshActivatedLibraryUnderPause(token: PersistentMutationToken): Promise<CommittedApplyOutcome>
-    applyLwwReceive(request: LwwStageReceive): Promise<LwwApplyResult>
-    applyStoredLwwReceive(request: LwwStoredReceive, apply: (request: LwwApplyReceive) => Promise<LwwApplyResult>): Promise<LwwApplyResult>
+    applyLwwReceive(request: LwwStageReceive, signal?: AbortSignal): Promise<LwwApplyResult | NativeReceiveCompletion>
+    applyStoredLwwReceive(request: LwwStoredReceive, apply?: (request: LwwApplyReceive) => Promise<LwwApplyResult>, signal?: AbortSignal): Promise<LwwApplyResult | NativeReceiveCompletion>
     captureStoredReceiveDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction | null
+    resolveStoredReceiveConflict(request: PersistentReceiveConflictRequest): Promise<PersistentReceiveConflictOutcome>
     drainLwwDeferred(expectedAuthorityEpoch?: number): Promise<void>
     commitPersistentUnitIntent(reason: string, mutations: readonly PersistentUnitMutation[], conversations?: readonly ConversationMutation[], wholeMessages?: readonly WholeMessageIntent[], projectionObserver?: PersistentUnitIntentProjectionObserver, check?: PluginStorageWriteCheck): Promise<void>
     /** Prepares at the revision the commit expects, through a reader pinned there; `null` commits nothing. */
@@ -639,9 +670,11 @@ export interface PersistentDataRuntime {
     installNativeGenerationGuard(ticket: NativeGenerationGuardTicket, target: NativeGenerationGuardTarget, effectKeys?: readonly string[]): void
     setNativeGenerationEffectKeys(ticket: NativeGenerationGuardTicket, effectKeys: readonly string[]): boolean
     /** Starts the display reader after the local route projects the Issued commit. */
-    followNativeGenerationStream(status: NativeGenerationRouteStatus): void
+    followNativeGenerationStream(status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler): void
     /** Records a status; a settled one releases the ticket, after adopting its committed output. Never call it inside the save queue. */
     settleNativeGeneration(status: NativeGenerationRouteStatus): Promise<NativeGenerationSettlement>
+    /** A detached page gets pending only before dispatch, so it can resume outside the save queue. */
+    finishNativeReroll(request: NativeGenerationFinishRerollRequest, authorityEpoch: number, isCurrent: () => boolean | 'detached'): Promise<NativeGenerationFinishRerollResult>
     /** Projects a proof's units into the working set in the save queue, without flushing first. */
     adoptNativeGenerationCommit(proof: NativeGenerationProof, beforeNewerReply?: () => Promise<void>): Promise<void>
     /** The same adoption from inside the paused-writes callback that owns the token. */
@@ -723,23 +756,27 @@ const SUMMARY_STUB_FIELDS: ReadonlySet<string> = new Set(['id', 'name', 'folderI
 /**
  * Replays edits held while native committed the target by `chatId`: rows changed or
  * removed since the persisted baseline are changed or removed in the committed history.
- * Throws when an edit has no `chatId` to place it by, such as a new or reordered row.
+ * An editor change without a unique ID needs the original rows at their exact positions.
  */
 function replayHeldMessageEdits(baseline: readonly Message[], live: readonly Message[], committed: readonly Message[]): Message[] {
     const idOf = (message: Message | undefined) => typeof message?.chatId === 'string' && message.chatId ? message.chatId : null
-    const unique = (messages: readonly Message[]) => {
-        const ids = messages.flatMap((message) => idOf(message) ?? [])
-        return new Set(ids).size === ids.length
+    const byId = (messages: readonly Message[]) => {
+        const rows = new Map<string, Message | null>()
+        for (const message of messages) {
+            const id = idOf(message)
+            if (id) rows.set(id, rows.has(id) ? null : message)
+        }
+        return rows
     }
     const unplaceable = () => new NativeGenerationAdoptionError('unplaceable-edit')
-    if (!unique(baseline) || !unique(live) || !unique(committed)) throw unplaceable()
-    const liveById = new Map(live.flatMap((message) => idOf(message) ? [[idOf(message)!, message] as const] : []))
+    const baselineById = byId(baseline)
+    const liveById = byId(live)
     const edited = new Map<string, Message>()
     const removed = new Set<string>()
-    for (const message of baseline) {
-        const id = idOf(message)
-        if (!id) continue
+    for (const [id, message] of baselineById) {
+        if (!message) continue
         const current = liveById.get(id)
+        if (current === null) throw unplaceable()
         if (!current) removed.add(id)
         else if (canonicalJson(current) !== canonicalJson(message)) edited.set(id, current)
     }
@@ -748,9 +785,27 @@ function replayHeldMessageEdits(baseline: readonly Message[], live: readonly Mes
         const id = idOf(message)
         return id && removed.has(id) ? [] : [id ? edited.get(id) ?? message : message]
     })
-    if (canonicalJson(explained) !== canonicalJson(live)) throw unplaceable()
-    const committedIds = new Set(committed.flatMap((message) => idOf(message) ?? []))
-    if ([...edited.keys(), ...removed].some((id) => !committedIds.has(id))) throw unplaceable()
+    const liveJson = canonicalJson(live)
+    if (canonicalJson(explained) !== liveJson) {
+        // A duplicate or empty ID cannot locate a row. Only accept the editor's exact
+        // replacement on unchanged history, optionally followed by one new reply.
+        const appended = committed.slice(baseline.length)
+        const replyId = idOf(appended[0])
+        if (live.length !== baseline.length || appended.length > 1 ||
+            (appended.length === 1 && (!replyId || baselineById.has(replyId))) ||
+            canonicalJson(committed.slice(0, baseline.length)) !== canonicalJson(baseline)) throw unplaceable()
+        const index = baseline.findIndex((row, i) => row?.data !== live[i]?.data)
+        const original = baseline[index]
+        const data = live[index]?.data
+        if (typeof original?.chatId !== 'string' || typeof data !== 'string') throw unplaceable()
+        const replacement = responseEditReplacement(baseline, index, { ...original, data })
+        const expected = [...baseline]
+        expected.splice(index, replacement.length, ...replacement)
+        if (canonicalJson(expected) !== liveJson) throw unplaceable()
+        return canonicalClone([...live, ...appended])
+    }
+    const committedById = byId(committed)
+    if ([...edited.keys(), ...removed].some((id) => !committedById.get(id))) throw unplaceable()
     return committed.flatMap((message) => {
         const id = idOf(message)
         if (id && removed.has(id)) return []
@@ -781,9 +836,28 @@ export function createPersistentDataRuntime(
     let workingSet: ActiveWorkingSet
     let activatedLibraryGuard: { owner: symbol; ready: boolean; lifecycle?: ActivatedLibraryRecoveryLifecycle } | null = null
     let committedWorkingSetRecovery: Promise<CommittedApplyOutcome | null> | null = null
+    let receivingNative = false
+    const startRecovery = <T extends CommittedApplyOutcome | null>(start: () => Promise<T>): Promise<T> => {
+        const promise = Promise.resolve().then(start)
+        committedWorkingSetRecovery = promise
+        const clear = () => { if (committedWorkingSetRecovery === promise) committedWorkingSetRecovery = null }
+        void promise.then(clear, clear)
+        return promise
+    }
+    type ReceiveAction = PersistentReceiveDiscardAction & { saveCopy?(): Promise<CommittedApplyOutcome> }
+    let receiveConflict: { id: string; action: ReceiveAction } | null = null
+    const publishReceiveConflict = (kind?: PersistentReceiveConflict['kind'], action?: ReceiveAction | null, failed = false) => {
+        if (!action && !receiveConflict) return
+        receiveConflict = action ? { id: crypto.randomUUID(), action } : null
+        try {
+            dependencies.onReceiveConflictChanged?.(receiveConflict && kind
+                ? { id: receiveConflict.id, kind, canSaveSeparateCopy: !!action?.saveCopy, canDiscard: true,
+                    ...(failed ? { operationError: true } : {}) } : null)
+        } catch (error) { dependencies.onBackgroundError?.(error) }
+    }
     let pendingStoredReceiveRecovery: {
         retry(): Promise<CommittedApplyOutcome>
-        captureDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction
+        captureDiscard(characterId: string, conversationId: string): PersistentReceiveDiscardAction | null
     } | null = null
     let lastStoredReceiveProjection: { bindingAuthority: string; requestId: string } | null = null
     let pendingRefreshChangeSet: ReplacementChangeSet | null = null
@@ -814,10 +888,13 @@ export function createPersistentDataRuntime(
         readonly target: NativeGenerationGuardTarget
         authorityEpoch: number
         readonly library: Promise<string | undefined>
+        issued: boolean
+        restored?: 'following' | 'reroll'
         pin: Promise<PersistentRevisionLease | null> | null
         /** The windowed baseline revision `pin` leases, or null while the target is not the windowed selection. */
         pinRevision: DataRevision | null
         releaseLiveReply?: () => void
+        unwatchBans?: () => void
     }
     const nativeTickets = new Map<string, NativeTicketRecord>()
     /**
@@ -857,7 +934,7 @@ export function createPersistentDataRuntime(
         library.catch(() => undefined)
         const record: NativeTicketRecord = {
             target: { characterId: target.characterId, conversationId: target.conversationId },
-            authorityEpoch: coordinator.storageAuthorityEpoch, library, pin: null, pinRevision: null,
+            authorityEpoch: coordinator.storageAuthorityEpoch, library, issued: false, pin: null, pinRevision: null,
         }
         nativeTickets.set(id, record)
         // A superseded baseline can no longer be leased, and native may commit before an edit is recorded.
@@ -894,11 +971,16 @@ export function createPersistentDataRuntime(
         if (adoptingNativeTarget) return
         for (const record of nativeTickets.values()) pinNativeBaseline(record)
     }
+    const releaseNativeObservers = (record: NativeTicketRecord) => {
+        record.releaseLiveReply?.()
+        record.unwatchBans?.()
+        record.unwatchBans = undefined
+    }
     const pruneNativeTickets = () => {
         const guarded = new Set(nativeGuard.snapshot().map((entry) => nativeTicketId(entry.ticket)))
         for (const [id, record] of nativeTickets) {
             if (guarded.has(id)) continue
-            record.releaseLiveReply?.()
+            releaseNativeObservers(record)
             void record.pin?.then(releaseLease)
             record.pin = null
             record.pinRevision = null
@@ -910,7 +992,7 @@ export function createPersistentDataRuntime(
     const nativeSettlementScopes = new Map<number, AbortController>()
     const releaseStaleNativeLiveReplies = (currentAuthority?: number) => {
         for (const record of nativeTickets.values()) {
-            if (record.authorityEpoch !== currentAuthority) record.releaseLiveReply?.()
+            if (record.authorityEpoch !== currentAuthority) releaseNativeObservers(record)
         }
         for (const [authorityEpoch, scope] of nativeSettlementScopes) {
             if (authorityEpoch === currentAuthority) continue
@@ -960,8 +1042,12 @@ export function createPersistentDataRuntime(
         adopt: async (status) => {
             // Read before any await: a retry under the committed-refresh fence sets it for this call only.
             const owner = nativeRecoveryOwner
+            const record = nativeTickets.get(nativeTicketId(status.ticket))
+            // A lost acknowledgement can clear the pending flag even though adoption still needs the receipt.
+            if (status.rerollPending && record?.restored) record.restored = 'reroll'
             const proof = await requireNativePort().proof(status.ticket)
-            if (nativeTicketId(proof.ticket) !== nativeTicketId(status.ticket) || proof.at === 'issued') {
+            if (nativeTicketId(proof.ticket) !== nativeTicketId(status.ticket) || proof.at === 'issued' ||
+                (status.committedRevision != null && proof.revision < status.committedRevision)) {
                 throw new NativeGenerationAdoptionError('proof-mismatch')
             }
             if (owner) await adoptNativeCommit(proof, { owner })
@@ -972,9 +1058,11 @@ export function createPersistentDataRuntime(
             const error = event.error ?? nativeFenceCause?.error
             nativeRecoveries.set(nativeTicketId(event.ticket), { status: event.status, error, reason: event.reason })
             const committed = event.status?.committedRevision
+            // The receive still owns the old baseline and epoch. Keep the newer revision as a refresh minimum only.
             coordinator.markCommittedWorkingSetRefreshRequired(
                 typeof committed === 'number' ? Math.max(coordinator.revision, committed) : coordinator.revision,
                 error ?? new NativeGenerationAdoptionError('fenced', `Native generation was fenced: ${event.reason}`),
+                receivingNative || pendingStoredReceiveRecovery !== null,
             )
         },
         onError: (error) => dependencies.onBackgroundError?.(error),
@@ -1066,7 +1154,7 @@ export function createPersistentDataRuntime(
             // Another writer committed after the proof, or between the working set's revision and the
             // commit's base: its units are merged as a receive would.
             if (database && baseline && coordinator.revision < lease.revision &&
-                (lease.revision !== commit.revision || (commit.base !== undefined && coordinator.revision !== commit.base))) {
+                (pendingStoredReceiveRecovery || lease.revision !== commit.revision || (commit.base !== undefined && coordinator.revision !== commit.base))) {
                 for (const key of (await readLwwReceiveRebaseKeys(database, baseline, lease, coordinator.revision)).keys) keys.add(key)
             }
             const { characterId, conversationId } = target
@@ -1094,7 +1182,7 @@ export function createPersistentDataRuntime(
             assertCurrent()
             adoptingNativeTarget = target
             try {
-                await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys], heldKeys: [], deferredKeys: [] }, baseline, false,
+                await projectAppliedUnits({ revision: lease.revision, affectedKeys: [...keys] }, baseline, false,
                     observer, { owner, lease, baselineLease, allowLocalFields: true })
             } finally {
                 adoptingNativeTarget = null
@@ -1115,6 +1203,85 @@ export function createPersistentDataRuntime(
             }
         }
     }
+    const assertNativeLibrary = async (record: NativeTicketRecord) => {
+        const library = await record.library
+        if ((library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library) ||
+            (pendingStoredReceiveRecovery && record.authorityEpoch !== coordinator.storageAuthorityEpoch)) {
+            throw new NativeGenerationAdoptionError('library-changed')
+        }
+    }
+    const resolveNativeReroll = async (request: NativeGenerationFinishRerollRequest) => {
+        const port = requireNativePort()
+        if (!port.finishReroll) throw new Error('Native reroll settlement is unavailable')
+        // A lost reply can follow a durable commit. Repeat only the idempotent settlement.
+        let result: NativeGenerationFinishRerollResult
+        try { result = await port.finishReroll(request) }
+        catch { result = await port.finishReroll(request) }
+        if (result.kind === 'pending') throw new Error('Native reroll settlement is pending')
+        return result
+    }
+    const unconfirmedRerolls = new Map<string, NativeGenerationFinishRerollRequest>()
+    const finishNativeReroll: PersistentDataRuntime['finishNativeReroll'] = async (request, authorityEpoch, isCurrent) => {
+        const assertCurrent = () => coordinator.assertPersistentMutationAllowed(authorityEpoch)
+        const release: NativeGenerationFinishRerollRequest = { ticket: request.ticket, action: 'release' }
+        const pending = { kind: 'pending' } as const
+        let started = false
+        const finish = async (action: NativeGenerationFinishRerollRequest, queued: boolean) => {
+            started = true
+            let result: NativeGenerationFinishRerollResult | undefined
+            try {
+                result = await resolveNativeReroll(action)
+                if (result.kind === 'projected' || result.kind === 'retained') {
+                    const commit = result
+                    const adopt = async () => {
+                        await projectAcrossJournalChanges(assertCurrent, () =>
+                            projectNativeCommit({ ...commit, base: commit.revision - 1 }, commit, null, assertCurrent))
+                        repinNativeBaselines()
+                        void coordinator.deferNativeCommitPublication(coordinator.revision).catch(error => dependencies.onBackgroundError?.(error))
+                        dependencies.onLocalRevision?.(coordinator.revision)
+                    }
+                    if (queued) await adopt()
+                    else await coordinator.enqueueWithoutFlush(adopt)
+                    // A retained answer is no longer owned by rollback. Restore the original beside it.
+                    if (result.kind === 'retained') return { kind: 'released' } as const
+                }
+                return result
+            } catch (error) {
+                if (coordinator.storageAuthorityEpoch === authorityEpoch) {
+                    if (!result) unconfirmedRerolls.set(nativeTicketId(request.ticket), action)
+                    coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
+                }
+                throw error
+            }
+        }
+        // Stop may arrive inside a plugin callback which itself needs the queue.
+        const releaseOnly = async () => {
+            const result = await finish(release, false)
+            assertCurrent()
+            return result
+        }
+        try {
+            const initial = isCurrent()
+            if (initial === 'detached') return pending
+            if (request.action === 'release' || !initial) return releaseOnly()
+            return await coordinator.withPausedPersistentWrites('finish-native-reroll', async () => {
+                const current = isCurrent()
+                if (current === 'detached') return pending
+                assertCurrent()
+                return finish(current ? request : release, true)
+            })
+        } catch (error) {
+            // A flush can fail before the callback. A dispatched commit must never turn into a release.
+            if (started) throw error
+            if (isCurrent() === 'detached') {
+                dependencies.onBackgroundError?.(error)
+                return pending
+            }
+            const result = await releaseOnly()
+            dependencies.onBackgroundError?.(error)
+            return result
+        }
+    }
     const adoptNativeCommit = async (proof: NativeGenerationProof, mode: { owner?: symbol; token?: PersistentMutationToken; beforeNewerReply?: () => Promise<void> }): Promise<void> => {
         const record = nativeTickets.get(nativeTicketId(proof.ticket))
         if (!record) throw new NativeGenerationAdoptionError('unguarded')
@@ -1124,13 +1291,23 @@ export function createPersistentDataRuntime(
             if (mode.token) coordinator.assertPausedPersistentWrites(mode.token)
         }
         assertCurrent()
-        const library = await record.library
-        if (library !== undefined && await dependencies.store.readLibraryIdentity?.() !== library) {
-            throw new NativeGenerationAdoptionError('library-changed')
-        }
+        await assertNativeLibrary(record)
         const { characterId, conversationId } = record.target
+        let commit: Parameters<typeof projectNativeCommit>[0] = { revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys, beforeNewerReply: mode.beforeNewerReply }
+        if (record.restored === 'reroll') {
+            assertCurrent()
+            const result = await resolveNativeReroll({ ticket: proof.ticket, action: 'recover' })
+            if (result.kind === 'projected' || result.kind === 'retained') {
+                if (result.characterId !== characterId || result.conversationId !== conversationId) {
+                    throw new NativeGenerationAdoptionError('proof-mismatch')
+                }
+                // Publish the original effects and the candidate or corrected recovery record
+                // in one projection before any waiter can restore the old tail.
+                commit = { revision: result.revision, base: result.revision - 1, affectedUnitKeys: [...proof.affectedUnitKeys, ...result.affectedUnitKeys] }
+            }
+        }
         await projectAcrossJournalChanges(assertCurrent, async () => {
-            await projectNativeCommit({ revision: proof.revision, affectedUnitKeys: proof.affectedUnitKeys, beforeNewerReply: mode.beforeNewerReply }, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
+            await projectNativeCommit(commit, record.target, (await record.pin) ?? null, assertCurrent, mode.owner, (lease) => {
                 // A ticket that keeps running is rebased from this revision next.
                 if (proof.at !== 'issued' || coordinator.windowedSelectedConversationBaselineRevision(characterId, conversationId) !== lease.revision) return false
                 const previous = record.pin
@@ -1141,10 +1318,12 @@ export function createPersistentDataRuntime(
             })
         })
         if (proof.at === 'issued') {
-            // Pre-dispatch effects no longer race; only the target conversation stays guarded.
-            nativeGuard.setEffectKeys(proof.ticket, [])
+            // Preparation is complete, but output scripts may still write records.
+            nativeGuard.setEffectKeys(proof.ticket, nativeGenerationRecordGuardKeys(proof.outputRecordKeys))
             // Repinning paused while the projection moved the baseline.
             pinNativeBaseline(record)
+            record.issued = true
+            nativeGuard.releaseAdoptedConflicts(proof.ticket, coordinator.revision)
             reportNativeGeneration({ revision: coordinator.revision, at: 'issued' })
         }
     }
@@ -1221,7 +1400,7 @@ export function createPersistentDataRuntime(
     }
     const settledNativeStatus = (status: NativeGenerationGuardStatus) =>
         status.phase !== 'reserved' && status.phase !== 'running' && !status.pendingCommit
-    const followNativeGenerationStream = (status: NativeGenerationRouteStatus) => {
+    const followNativeGenerationStream = (status: NativeGenerationRouteStatus, onEmotions?: NativeStreamEmotionHandler) => {
         const record = nativeTickets.get(nativeTicketId(status.ticket))
         if (!record || activatedLibraryGuard || record.releaseLiveReply || !status.streaming || status.phase !== 'running'
             || status.dispatch !== 'issued' || !status.messageId
@@ -1231,10 +1410,11 @@ export function createPersistentDataRuntime(
         if (!port) return
         record.releaseLiveReply = dependencies.startNativeLiveReply?.({
             ...record.target, ticket: status.ticket, messageId: status.messageId,
+            ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
             time: status.messageTime ?? dependencies.now?.() ?? Date.now(),
             deferDisplay: status.deferStreamingDisplay === true,
         },
-            (ticket, have, waitMs) => port.stream(ticket, have, waitMs))
+            (...args) => port.stream(...args), onEmotions)
     }
     const settleNativeGeneration = (status: NativeGenerationRouteStatus) => {
         if (settledNativeStatus(status) && status.output === 'none') {
@@ -1258,9 +1438,9 @@ export function createPersistentDataRuntime(
     }
     /**
      * One recovery attempt: adopted, still running, failed for now (kept fenced with the held
-     * edits), or beyond adoption.
+     * edits), blocked by held edits, or beyond adoption.
      */
-    const attemptNativeRecovery = async (port: NativeGenerationPort, id: string, entry: NativeGenerationGuardEntry, owner: symbol): Promise<'adopted' | 'pending' | 'transient' | 'abandon' | 'gone'> => {
+    const attemptNativeRecovery = async (port: NativeGenerationPort, id: string, entry: NativeGenerationGuardEntry, owner: symbol): Promise<'adopted' | 'pending' | 'transient' | 'blocked' | 'abandon' | 'gone'> => {
         let status: NativeGenerationRouteStatus
         try {
             status = await port.status(entry.ticket)
@@ -1270,21 +1450,46 @@ export function createPersistentDataRuntime(
             if (recovery) recovery.error = error
             return 'transient'
         }
+        if (nativeTicketId(status.ticket) !== id || status.characterId !== entry.characterId || status.conversationId !== entry.conversationId) {
+            return 'transient'
+        }
         // A held ticket adopts as it settles; a fenced one records native's current status first.
         let settlement = await adoptUnderRefreshFence(owner, () => nativeGuard.settle(status))
         if (settlement === 'pending') return 'pending'
         if (entry.state === 'fenced' && settlement === 'fenced') {
             if (!settledNativeStatus(status)) return 'pending'
-            if (status.output === 'unavailable') return 'abandon'
+            if (status.output === 'unavailable') return status.rerollPending ? 'transient' : 'abandon'
             settlement = await adoptUnderRefreshFence(owner, () => nativeGuard.retryAdoption(entry.ticket))
         } else if (settlement === 'fenced' && status.output === 'unavailable') {
-            return 'abandon'
+            return status.rerollPending ? 'transient' : 'abandon'
         }
         if (settlement === 'released') return 'adopted'
         if (settlement !== 'fenced') return 'gone'
         // Held edits that cannot be placed, a lost pin or another library stay so on every retry.
         const error = nativeRecoveries.get(id)?.error
-        return error instanceof NativeGenerationAdoptionError && error.reason !== 'fenced' ? 'abandon' : 'transient'
+        if (!(error instanceof NativeGenerationAdoptionError) || error.reason === 'fenced') return 'transient'
+        if (status.rerollPending && error.reason === 'proof-mismatch') return 'transient'
+        if (!pendingStoredReceiveRecovery) return 'abandon'
+        // A failed proof projection cannot be replaced by a refresh without its affected keys.
+        return error.reason === 'proof-mismatch' || error.reason === 'library-changed' ? 'transient' : 'blocked'
+    }
+    // An unavailable ticket has no proof to adopt. Merge the store head before releasing it
+    // so a full reload does not erase edits the receive preserved.
+    const refreshUnavailableTarget = async (id: string, owner: symbol) => {
+        const record = nativeTickets.get(id)
+        if (!record) throw new NativeGenerationAdoptionError('unguarded')
+        await assertNativeLibrary(record)
+        const assertCurrent = () => coordinator.assertDestructiveReplacementFence(owner)
+        const revision = Math.max(coordinator.revision, coordinator.pendingWorkingSetRefreshRevision ?? 0)
+        try {
+            await projectAcrossJournalChanges(assertCurrent, async () =>
+                projectNativeCommit({ revision, affectedUnitKeys: [] }, record.target, await record.pin, assertCurrent, owner))
+            return true
+        } catch (error) {
+            if (error instanceof NativeGenerationAdoptionError &&
+                (error.reason === 'unplaceable-edit' || error.reason === 'windowed-journal')) return false
+            throw error
+        }
     }
     /** Stops guarding a fenced ticket whose committed state cannot be adopted; a refresh reloads its target. */
     const abandonNativeRecovery = async (port: NativeGenerationPort, id: string, unsettled: boolean) => {
@@ -1298,14 +1503,12 @@ export function createPersistentDataRuntime(
         if (nativeGuard.release(entry.ticket)) recordNativeSettlement(entry, false)
     }
     /**
-     * Adopts again, under the committed-refresh fence, every ticket a fence waits on. A ticket
-     * whose committed state cannot be adopted, or one native never settled after the close bound,
-     * stops guarding its target, and `reload` asks the committed refresh to load that target from
-     * the store. A failure that can pass keeps the fence and the held edits for the next retry.
+     * Adopts again under the committed-refresh fence. Only a standalone refresh can reload
+     * after the close bound or a failed adoption. A retained receive still owns dirty edits.
      */
     const retryNativeAdoptions = async (): Promise<CommittedApplyOutcome | 'reload'> => {
         const owner = await coordinator.acquireCommittedWorkingSetRefreshFence()
-        let reload = false
+        let reload = unconfirmedRerolls.size > 0
         try {
             const port = requireNativePort()
             for (const id of [...nativeRecoveries.keys()]) {
@@ -1318,12 +1521,17 @@ export function createPersistentDataRuntime(
                 if (result === 'adopted') {
                     nativeRecoveries.delete(id)
                     // Each adoption moves the baselines the next one is checked against.
-                    coordinator.completeCommittedUnitProjection(owner)
+                    coordinator.completeCommittedUnitProjection(owner, nativeRecoveries.size > 0 || reload)
                 } else if (result === 'gone') {
                     nativeRecoveries.delete(id)
                 } else if (result === 'abandon' || (result === 'pending' && nativeRecoveries.get(id)?.reason === 'close-timeout')) {
+                    const receiving = pendingStoredReceiveRecovery !== null
+                    if (receiving && (result === 'pending' || !await refreshUnavailableTarget(id, owner))) continue
                     await abandonNativeRecovery(port, id, result === 'pending')
-                    reload = true
+                    if (receiving) {
+                        pruneNativeTickets()
+                        coordinator.completeCommittedUnitProjection(owner, nativeRecoveries.size > 0 || reload)
+                    } else reload = true
                 }
             }
             pruneNativeTickets()
@@ -1354,14 +1562,53 @@ export function createPersistentDataRuntime(
         const id = nativeTicketId(initial.ticket)
         const authorityEpoch = coordinator.storageAuthorityEpoch
         const port = initial.phase === 'running' ? dependencies.getNativeGenerationPort?.() : undefined
+        const record = nativeTickets.get(id)!
+        if (newlyFollowed) record.restored = 'following'
+        // Dispatch or settlement can commit between loading the working set and listing the tickets.
+        // A refresh retry already reloads the store under its own fence.
+        const missedCommit = newlyFollowed && initial.committedRevision != null && initial.committedRevision > coordinator.revision &&
+            coordinator.pendingWorkingSetRefreshRevision === null
+        const missedIssue = missedCommit && initial.phase === 'running' && initial.dispatch === 'issued'
+        const followIssue = missedIssue || (newlyFollowed && initial.dispatch === 'none')
+        let readyForDrain: (() => void) | undefined
+        const startup = (missedIssue && !initial.pendingCommit) || ((missedCommit || initial.rerollPending) && settledNativeStatus(initial))
+            ? new Promise<void>(resolve => { readyForDrain = resolve }) : undefined
+        const stopWatchingBans = () => {
+            record.unwatchBans?.()
+            record.unwatchBans = undefined
+        }
         const host = port?.handoffRestoredHost ? new AbortController() : undefined
-        if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal).catch(error => dependencies.onBackgroundError?.(error))
+        let onProviderStart: (() => (streaming: boolean) => void) | undefined
+        if (newlyFollowed && port && initial.banCharacterset?.length) {
+            const cancelBuffered = () => {
+                stopWatchingBans()
+                void port.cancel(initial.ticket, 'user', true).catch(error => dependencies.onBackgroundError?.(error))
+            }
+            let onBanEdit = cancelBuffered
+            onProviderStart = () => {
+                // A plugin may still return a stream, which ignores the ban list.
+                let edited = false
+                onBanEdit = () => { edited = true }
+                return streaming => {
+                    onBanEdit = cancelBuffered
+                    if (streaming) stopWatchingBans()
+                    else if (edited && record.unwatchBans) {
+                        cancelBuffered()
+                        host?.abort()
+                    }
+                }
+            }
+            record.unwatchBans = watchNativeGenerationBans(initial.banCharacterset,
+                () => dependencies.state.captureWorkingSetDatabase?.(), () => onBanEdit())
+        }
+        if (host) void port?.handoffRestoredHost?.(initial.ticket, host.signal, onProviderStart).catch(error => dependencies.onBackgroundError?.(error))
         void (async () => {
             let status = initial
             let failures = 0
             // A restored page only reports rounds completed after it took over the ticket.
             let shownToolAlerts = initial.toolAlerts?.length ?? 0
             while (nativeTickets.has(id)) {
+                if (status.streaming || status.phase !== 'running' || status.output !== 'none' || status.cancelDecision != null) stopWatchingBans()
                 if (newlyFollowed && coordinator.storageAuthorityEpoch === authorityEpoch && status.toolAlerts) {
                     while (shownToolAlerts < status.toolAlerts.length) {
                         const message = status.toolAlerts[shownToolAlerts++]
@@ -1379,6 +1626,20 @@ export function createPersistentDataRuntime(
                     return
                 }
                 try {
+                    if (followIssue && !record.issued &&
+                        status.phase === 'running' && status.dispatch === 'issued' && !status.pendingCommit) {
+                        const proof = await requireNativePort().proof(status.ticket)
+                        if (nativeTicketId(proof.ticket) !== id || (status.committedRevision != null && proof.revision < status.committedRevision)) {
+                            throw new NativeGenerationAdoptionError('proof-mismatch')
+                        }
+                        if (proof.at !== 'issued') {
+                            // It settled during the proof read. Let terminal adoption own the writes.
+                            status = await requireNativePort().status(status.ticket)
+                            continue
+                        }
+                        await coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, {}))
+                    }
+                    readyForDrain?.()
                     status = await requireNativePort().status(status.ticket, NATIVE_GENERATION_STATUS_WAIT_MS)
                     failures = 0
                 } catch (error) {
@@ -1396,7 +1657,12 @@ export function createPersistentDataRuntime(
                     return
                 }
             }
-        })().catch((error) => dependencies.onBackgroundError?.(error)).finally(() => host?.abort())
+        })().catch((error) => dependencies.onBackgroundError?.(error)).finally(() => {
+            readyForDrain?.()
+            stopWatchingBans()
+            host?.abort()
+        })
+        return startup
     }
     /** Guards again the tickets native still lists; false when the list could not be read. */
     const reinstallNativeGenerations = async (): Promise<boolean> => {
@@ -1413,10 +1679,19 @@ export function createPersistentDataRuntime(
         }
         if (!active) return false
         nativeReinstallFailure = null
+        // A terminal ticket still owned by this document has already released its guard.
+        // Its presentation may itself need the save queue or a child generation.
+        active = active.filter(status => !status.rerollPending || status.rerollDetached || !settledNativeStatus(status))
         const known = new Set(nativeTickets.keys())
-        nativeGuard.reinstall(active.map((status) => ({ status, characterId: status.characterId, conversationId: status.conversationId })))
+        nativeGuard.reinstall(active.map((status) => ({
+            status, characterId: status.characterId, conversationId: status.conversationId,
+            effectKeys: status.phase === 'running' && status.dispatch === 'none'
+                ? nativeGenerationPreparationGuardKeys(status, status.outputRecordKeys)
+                : nativeGenerationRecordGuardKeys(status.outputRecordKeys),
+        })))
         for (const status of active) recordNativeTicket(status.ticket, status)
-        for (const status of active) resumeNativeGeneration(status, !known.has(nativeTicketId(status.ticket)))
+        // The startup drain needs the adopted revision, but must not wait for a running send.
+        await Promise.all(active.map(status => resumeNativeGeneration(status, !known.has(nativeTicketId(status.ticket)))))
         return true
     }
     // Rendered messages read settings, presets, character and conversation fields when they are
@@ -1438,7 +1713,7 @@ export function createPersistentDataRuntime(
             return session && phase ? { session, phase } : null
         },
         onRoutineUnitsCommitted: dependencies.state.captureWorkingSetDatabase ? async (revision, affectedKeys) => {
-            await projectAppliedUnits({revision, affectedKeys: [...affectedKeys], heldKeys: [], deferredKeys: []}, undefined, true)
+            await projectAppliedUnits({revision, affectedKeys: [...affectedKeys]}, undefined, true)
         } : undefined,
         onLiveUnitsCommitted: notifyDisplayedDataChange,
         canonicalCapture: dependencies.state.canonicalCapture,
@@ -1530,6 +1805,29 @@ export function createPersistentDataRuntime(
         },
         onConversationMutationRecorded: holdRecordedConversationMutation,
         nativeGenerationGuard: nativeGuard,
+        async commitNativeGenerationPatch(scope, input) {
+            const id = nativeTicketId(scope.ticket)
+            const record = nativeTickets.get(id)
+            if (!record?.issued) throw new PersistentMutationFencedError()
+            const assertCurrent = () => {
+                scope.assertCurrent()
+                coordinator.assertPersistentMutationAllowed(record.authorityEpoch)
+                if (nativeTickets.get(id) !== record || !nativeGuard.permitsRequestPatch(scope.ticket, scope, input)) {
+                    throw new PersistentMutationFencedError()
+                }
+            }
+            assertCurrent()
+            await assertNativeLibrary(record)
+            const { nativeGenerationRequestPatch, NativeGenerationPatchAmbiguousError } = await import('./nativeGeneration')
+            try {
+                return await nativeGenerationRequestPatch({ ...scope, assertCurrent }, input)
+            } catch (error) {
+                if (error instanceof NativeGenerationPatchAmbiguousError) {
+                    coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
+                }
+                throw error
+            }
+        },
         onNativeGenerationConflictFenced: (tickets, error) => {
             for (const ticket of tickets) {
                 const id = nativeTicketId(ticket)
@@ -1812,7 +2110,7 @@ export function createPersistentDataRuntime(
             const rootBefore = canonicalClone(dependencies.state.captureRoot())
             releaseStaleNativeLiveReplies(activatedLibraryGuard ? undefined : previousAuthority)
             for (const { record, library } of nativeRefreshEvidence) {
-                if (library !== undefined && refreshLibrary !== undefined && library !== refreshLibrary) record.releaseLiveReply?.()
+                if (library !== undefined && refreshLibrary !== undefined && library !== refreshLibrary) releaseNativeObservers(record)
             }
             workingSet.invalidateNavigation()
             dependencies.state.replaceDatabase(
@@ -1885,6 +2183,17 @@ export function createPersistentDataRuntime(
                         coordinator.assertDestructiveReplacementFence(owner)
                         const reconciledRevision = await activatedLibraryGuard?.lifecycle?.beforeRefresh()
                         coordinator.assertDestructiveReplacementFence(owner)
+                        // Resolve lost live acknowledgements before loading the head or permitting rollback.
+                        if (unconfirmedRerolls.size) {
+                            const active = await requireNativePort().active()
+                            for (const [id, request] of unconfirmedRerolls) {
+                                coordinator.assertDestructiveReplacementFence(owner)
+                                if (active.some(status => status.rerollPending && nativeTicketId(status.ticket) === id)) {
+                                    await resolveNativeReroll(request)
+                                }
+                                unconfirmedRerolls.delete(id)
+                            }
+                        }
                         const latestRevision = await readCurrentRevision(dependencies.store)
                         coordinator.assertDestructiveReplacementFence(owner)
                         const minimum = Math.max(
@@ -2004,10 +2313,33 @@ export function createPersistentDataRuntime(
         }
         open()
     }
-    type UnitProjectionRecovery = { owner?: symbol; lease: PersistentRevisionLease; baselineLease?: PersistentRevisionLease; allowLocalFields: boolean; exactReceiveKeys?: readonly string[]; journalPublished?(): void; coordinatorPublished?(): void; discard?: {
+    type UnitProjectionRecovery = { owner?: symbol; lease: PersistentRevisionLease; baselineLease?: PersistentRevisionLease; allowLocalFields: boolean; exactReceiveKeys?: readonly string[]
+        onConflict?(error: unknown, kind: PersistentReceiveConflict['kind'], target: SelectedConversationTarget, generationBlocked: () => boolean): void
+        assertDiscard?(): void
+        provisional?: boolean; verifyProjection?(): Promise<void>; afterPause?(open: () => void): void
+        journalPublished?(baseline: LwwWorkingSetBaseline): void; coordinatorPublished?(): void; discard?: {
         captured: CapturedReceiveConversationEdits; publication: ReturnType<CapturedReceiveConversationEdits['prepareDiscard']>
+        copy?: NativeConflictCopyRequest
     } }
-    const projectAppliedUnits = async (result: LwwApplyResult, baseline?: UnitProjectionBaseline | LwwWorkingSetBaseline, localIntent = false, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery): Promise<void> => {
+    type UnitProjection = Pick<LwwApplyResult, 'revision' | 'affectedKeys'>
+    const openProjectedSelection = (reopen: string | null, database: Database | null | undefined, result: UnitProjection,
+        recovery?: UnitProjectionRecovery) => {
+        const navigation = workingSet.navigationGenerationToken
+        const selected = dependencies.state.getSelectedCharacterId()
+        const activate = !reopen && recovery && database && selected && result.affectedKeys.includes(JSON.stringify(['archive', selected]))
+        if (!reopen && !activate) return
+        const open = () => {
+            if (navigation !== workingSet.navigationGenerationToken || selected !== dependencies.state.getSelectedCharacterId()) return
+            openReconciledConversation(reopen)
+            const character = activate && database?.characters.find(value => value.chaId === selected)
+            if (selected && character && getCatalogCharacterMetadata(character)?.residency === 'catalog') {
+                void Promise.resolve().then(() => workingSet.activateCharacter(selected)).catch(error => dependencies.onBackgroundError?.(error))
+            }
+        }
+        if (recovery?.afterPause) recovery.afterPause(open)
+        else open()
+    }
+    const projectAppliedUnits = async (result: UnitProjection, baseline?: UnitProjectionBaseline | LwwWorkingSetBaseline, localIntent = false, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery): Promise<void> => {
         if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
         const windowed = workingSet.selectedConversationMode === 'windowed'
         const observedRevision = Math.max(result.revision, coordinator.revision)
@@ -2017,6 +2349,7 @@ export function createPersistentDataRuntime(
             return
         }
         const database = dependencies.state.captureWorkingSetDatabase?.()
+        if (!database && recovery?.discard?.copy) throw new ConversationJournalConflictError('journal-owner-changed')
         if (!database && !windowed) { coordinator.adoptAppliedUnitState(observedRevision, null, null, []); return }
         let revision = recovery?.lease.revision ?? observedRevision
         let lease = recovery?.lease
@@ -2039,18 +2372,10 @@ export function createPersistentDataRuntime(
             }
         } finally { if (!recovery) await releasePersistentRevisionLease(lease) }
         // Only the reported keys were projected, even if we had to read them at a newer head.
-        await commitContentCursor(result.revision)
-        openReconciledConversation(reopen)
-        if (!reopen && recovery && database) {
-            const selected = dependencies.state.getSelectedCharacterId()
-            const selectedCharacter = database.characters.find(value => value.chaId === selected)
-            if (selected && selectedCharacter && result.affectedKeys.includes(JSON.stringify(['archive', selected])) &&
-                getCatalogCharacterMetadata(selectedCharacter)?.residency === 'catalog') {
-                void Promise.resolve().then(() => workingSet.activateCharacter(selected)).catch(error => dependencies.onBackgroundError?.(error))
-            }
-        }
+        if (!recovery?.provisional) await commitContentCursor(result.revision)
+        if (!recovery?.afterPause) openProjectedSelection(reopen, database, result, recovery)
     }
-    const projectPinnedUnits = async (database: Database, lease: PersistentRevisionLease, result: LwwApplyResult, baseline: UnitProjectionBaseline | LwwWorkingSetBaseline | undefined, localIntent: boolean, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery): Promise<string | null> => {
+    const projectPinnedUnits = async (database: Database, lease: PersistentRevisionLease, result: UnitProjection, baseline: UnitProjectionBaseline | LwwWorkingSetBaseline | undefined, localIntent: boolean, projectionObserver?: PersistentUnitIntentProjectionObserver, recovery?: UnitProjectionRecovery): Promise<string | null> => {
         // The pinned handoff can retire an owner or change its metadata before the received units are applied.
         const characters = recovery && baseline && 'characters' in baseline ? baseline.characters : coordinator.captureMaterializedBaseline()
         const projectionBaseline = baseline ? { ...baseline, characters } : captureLwwWorkingSetBaseline(
@@ -2088,11 +2413,30 @@ export function createPersistentDataRuntime(
             }
         }
         const journalAuthority = workingSet.captureSelectedConversationAuthority()
+        const navigation = workingSet.navigationGenerationToken
         const assertJournalPublicationCurrent = recovery?.baselineLease ? coordinator.captureWindowedJournalPublicationGuard() : () => {}
         let journalPlan: Awaited<ReturnType<SaveCoordinator['prepareWindowedJournalRebase']>> | null = null
         let discardSelection: Awaited<ReturnType<ActiveWorkingSet['prepareReceiveConversationDiscard']>> | null = null
         const discardedOwners = new Set<string>()
+        let selectedArchived = false
         const discardedConversations: Array<{ characterId: string; conversationId: string }> = []
+        // A sibling ticket may need this projection to finish before it can adopt its own reply.
+        const generationBlocksDiscard = (target: GeneratingConversation, copyTargetId?: string, allowSettled = false) => {
+            const blocks = (owner: GeneratingConversation) => owner.characterId === copyTargetId ||
+                owner.characterId === target.characterId && (owner.conversationId === target.conversationId ||
+                    discardedOwners.has(owner.characterId) || discardedConversations.some(removed =>
+                        removed.characterId === owner.characterId && removed.conversationId === owner.conversationId))
+            return generating().some(blocks) || nativeGuard.snapshot().some(entry => {
+                if (!blocks(entry)) return false
+                // A cancelled send with no writes can only release its fence after this projection.
+                const status = nativeRecoveries.get(nativeTicketId(entry.ticket))?.status
+                return !allowSettled || entry.state !== 'fenced' || !status || !settledNativeStatus(status) ||
+                    status.output !== 'none' || status.committedRevision != null
+            })
+        }
+        const reportConflict = (error: unknown, kind: PersistentReceiveConflict['kind']) => {
+            if (selectedTarget) recovery?.onConflict?.(error, kind, selectedTarget, () => generationBlocksDiscard(selectedTarget))
+        }
         const rootFields = [...new Set(result.affectedKeys.flatMap((key) => {
             const [kind, field] = JSON.parse(key) as string[]
             return kind === 'root' ? [field] : []
@@ -2109,6 +2453,18 @@ export function createPersistentDataRuntime(
         }))
         let pluginsBefore = ''
         let pluginsChanged = false
+        let receivedPublication = false
+        const notifyReceivedChanges = () => {
+            const changedRootFields = new Set(rootFields.filter((field, index) => rootValue(field) !== rootBefore[index]))
+            if (changedRootFields.size > 0) {
+                try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
+                catch (error) { dependencies.onBackgroundError?.(error) }
+            }
+            if (pluginsChanged) {
+                try { dependencies.state.afterRemotePluginChange?.() }
+                catch (error) { dependencies.onBackgroundError?.(error) }
+            }
+        }
         // Membership and order units can move the selected entries away from their indexes.
         const reselect = result.affectedKeys.some((key) => {
             const [kind, id] = JSON.parse(key) as string[]
@@ -2121,14 +2477,33 @@ export function createPersistentDataRuntime(
             if (recovery) {
                 for (const key of result.affectedKeys) {
                     const [kind, scope, characterId, conversationId] = JSON.parse(key) as string[]
-                    if (kind === 'archive' && (await lease.readCharacterSummary(scope))?.archived) discardedOwners.add(scope)
+                    if (kind === 'archive' && (await lease.readCharacterSummary(scope))?.archived) {
+                        discardedOwners.add(scope)
+                        if (scope === selectedTarget?.characterId) selectedArchived = true
+                    }
                     if (kind === 'exists' && scope === 'character' && !await lease.readCharacterSummary(characterId)) discardedOwners.add(characterId)
                     if (kind === 'exists' && scope === 'conversation' && !await lease.readConversationMetadata(characterId, conversationId)) discardedConversations.push({ characterId, conversationId })
                 }
             }
+            const copy = recovery?.discard?.copy
             discardSelection = recovery?.discard ? await workingSet.prepareReceiveConversationDiscard(lease,
                 recovery.discard.captured.characterId, recovery.discard.captured.conversationId,
-                result.affectedKeys.includes(JSON.stringify(['messages', recovery.discard.captured.characterId, recovery.discard.captured.conversationId]))) : null
+                result.affectedKeys.includes(JSON.stringify(['messages', recovery.discard.captured.characterId, recovery.discard.captured.conversationId])), copy) : null
+            const resident = discardSelection?.copy
+            if (copy && (!selectedTarget || selectedTarget.characterId !== copy.source.characterId ||
+                selectedTarget.conversationId !== copy.source.conversationId ||
+                (!selectedArchived && discardedOwners.has(copy.source.characterId)) ||
+                discardedConversations.some(value => value.characterId === copy.source.characterId && value.conversationId === copy.source.conversationId) ||
+                resident?.chaId !== copy.targetCharacterId || discardedOwners.has(copy.targetCharacterId) ||
+                !result.affectedKeys.includes(JSON.stringify(['exists', 'character', copy.targetCharacterId])))) {
+                throw new ConversationJournalConflictError('journal-owner-changed')
+            }
+            const copyBaseline = resident && captureMaterializedCharacter(resident)
+            const verifyProjection = copy ? async () => {
+                if (!dependencies.store.verifyConflictCopyTarget || !recovery?.verifyProjection) throw new ConversationJournalConflictError('missing-history')
+                await dependencies.store.verifyConflictCopyTarget(lease, copy)
+                await recovery.verifyProjection()
+            } : recovery?.verifyProjection
             const removedWindow = journalAuthority && (discardedOwners.has(journalAuthority.characterId) ||
                 discardedConversations.some(target => target.characterId === journalAuthority.characterId &&
                     target.conversationId === journalAuthority.conversationId))
@@ -2137,22 +2512,51 @@ export function createPersistentDataRuntime(
                     const [kind, owner, conversation] = JSON.parse(key) as string[]
                     return kind === 'messages' && owner === journalAuthority.characterId && conversation === journalAuthority.conversationId
                 })
-                journalPlan = await coordinator.prepareWindowedJournalRebase(recovery.baselineLease, lease,
-                    { changed, verifyMetadataHistory: !adoptingNativeTarget })
+                try {
+                    journalPlan = await coordinator.prepareWindowedJournalRebase(recovery.baselineLease, lease,
+                        { changed, verifyMetadataHistory: !adoptingNativeTarget })
+                } catch (error) {
+                    if (selectedTarget && error instanceof ConversationJournalConflictError) {
+                        if (['history-budget', 'journal-budget'].includes(error.reason)) {
+                            reportConflict(error, 'history-budget')
+                        } else if (['ambiguous-history', 'overlapping-history', 'changed-insertion-gap'].includes(error.reason)) {
+                            reportConflict(error, 'history-conflict')
+                        }
+                    }
+                    throw error
+                }
             }
             applied = await applyLwwWorkingSetUnits(database, projectionBaseline, lease, result.affectedKeys, dependencies.state.captureCharacterIndex?.(), localIntent || recovery?.allowLocalFields === true, () => {
                 if (recovery?.owner) coordinator.assertDestructiveReplacementFence(recovery.owner)
                 else coordinator.assertPersistentMutationAllowed(authorityEpoch)
                 if (dependencies.state.captureWorkingSetDatabase?.() !== database) throw new Error('Persistent working set changed during unit projection')
                 dependencies.state.beforeCapture?.()
+                if (recovery?.verifyProjection && workingSet.navigationGenerationToken !== navigation) {
+                    throw new ConversationJournalConflictError('journal-changed')
+                }
                 assertJournalPublicationCurrent()
                 if (recovery?.discard) {
                     recovery.discard.publication.assertRemovalCovered(discardedOwners, discardedConversations)
                     discardSelection!.assertCurrent()
-                    if (generating().some(owner => owner.characterId === recovery.discard!.captured.characterId)) {
+                    if (copy && database.characters.some(value => value.chaId === copy.targetCharacterId)) {
+                        throw new ConversationJournalConflictError('journal-owner-changed')
+                    }
+                    if (generationBlocksDiscard(recovery.discard.captured, copy?.targetCharacterId, !copy)) {
                         throw new ConversationJournalConflictError('active-generation')
                     }
-                } else if (recovery) coordinator.assertReceiveRemovalHasNoPendingEdits(discardedOwners, discardedConversations)
+                } else if (recovery) {
+                    // Removal of a different owner or chat can raise the same journal error.
+                    if (selectedArchived && selectedTarget && recovery.onConflict) {
+                        try { coordinator.assertReceiveRemovalHasNoPendingEdits(new Set([selectedTarget.characterId]), []) }
+                        catch (error) {
+                            if (error instanceof ConversationJournalConflictError && error.reason === 'journal-owner-changed') {
+                                reportConflict(error, 'archived-owner')
+                            }
+                            throw error
+                        }
+                    }
+                    coordinator.assertReceiveRemovalHasNoPendingEdits(discardedOwners, discardedConversations)
+                }
                 if (journalPlan) {
                     journalPlan.assertCurrent()
                     if (!journalPlan.historyUnchanged && generating().some(owner => owner.characterId === journalPlan.authority.characterId && owner.conversationId === journalPlan.authority.conversationId)) {
@@ -2161,12 +2565,16 @@ export function createPersistentDataRuntime(
                 } else if (recovery && journalAuthority && workingSet.captureSelectedConversationAuthority()?.sessionVersion !== journalAuthority.sessionVersion) {
                     throw new ConversationJournalConflictError('journal-changed')
                 }
+                recovery?.assertDiscard?.()
                 if (recovery && result.affectedKeys.some(key => {
                     const [kind, id] = JSON.parse(key) as string[]
                     return kind === 'archive' && generating().some(owner => owner.characterId === id)
                 })) throw new Error('Received archive conflicts with active generation')
                 if (recovery && result.affectedKeys.some(key => {
                     const [kind, scope, characterId, conversationId] = JSON.parse(key) as string[]
+                    if (kind === 'messages' && recovery.verifyProjection) {
+                        return generating().some(owner => owner.characterId === scope && owner.conversationId === characterId)
+                    }
                     return kind === 'exists' && generating().some(owner => owner.characterId === characterId &&
                         (scope === 'character' || scope === 'conversation' && owner.conversationId === conversationId))
                 })) throw new ConversationJournalConflictError('active-generation')
@@ -2187,23 +2595,51 @@ export function createPersistentDataRuntime(
                     repinNativeBaselines()
                 }
                 // The effective baseline was projected before fallible derivation and coordinator adoption.
-                if (recovery?.baselineLease && !recovery.discard) recovery.journalPublished?.()
+                if (recovery?.baselineLease && !recovery.discard) recovery.journalPublished?.(projectionBaseline)
                 // Corrected in the same turn as the projection, before any view reads the indexes.
                 if (pinnedSelection && !recovery?.discard) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
+                pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
                 if (discardSelection && recovery?.discard) {
-                    discardSelection.publish()
-                    recovery.discard.publication.publish(projectionBaseline.characters.find(character => character.chaId === recovery.discard!.captured.characterId) ?? null, discardSelection.authority)
+                    const source = projectionBaseline.characters.find(character => character.chaId === recovery.discard!.captured.characterId) ?? null
+                    let target: CompleteCharacter | undefined
+                    if (resident && copyBaseline) {
+                        // Replace the new catalog stub and bind the session to its reactive resident.
+                        const index = database.characters.findIndex(value => value.chaId === resident.chaId)
+                        database.characters[index] = carryCatalogCharacterMetadata(database.characters[index], resident)
+                        target = database.characters[index]
+                        projectionBaseline.characters.push(copyBaseline)
+                    }
+                    discardSelection.publish(source)
                     const authority = discardSelection.authority
+                    recovery.discard.publication.publish(copyBaseline ?? source, authority)
+                    if (target) {
+                        workingSet.reconcileActiveCharacterIds(database, target.chaId)
+                        dependencies.state.publishCharacter(target)
+                    }
                     coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
                         projectionBaseline.characters, projectionBaseline.presetRecords, authority ? {
                             characterId: authority.characterId, conversationId: authority.conversationId, totalMessages: authority.totalMessages,
                         } : undefined)
-                    recovery.journalPublished?.()
+                    recovery.journalPublished?.(projectionBaseline)
                     recovery.coordinatorPublished?.()
-                    if (pinnedSelection) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
-                    discardSelection.notify()
+                    receivedPublication = !!recovery.verifyProjection
+                    if (target && source && !selectedArchived) {
+                        dependencies.state.releaseInactiveCharacter?.(source.chaId)
+                        if (!dependencies.state.captureCharacter(source.chaId)) {
+                            projectionBaseline.characters = projectionBaseline.characters.filter(value => value !== source)
+                            coordinator.forgetMaterializedCharacter(source.chaId)
+                        }
+                    }
+                    if (pinnedSelection && !copy) reopenConversation = reconcileAppliedSelection(database, pinnedSelection)
                 }
-                pluginsChanged = receivedPlugins.length > 0 && pluginLoadInputs() !== pluginsBefore
+                if (recovery?.verifyProjection && !recovery.discard) {
+                    coordinator.adoptAppliedUnitState(lease.revision, PersistentRootBaseline.fromParts(projectionBaseline), projectionBaseline.presets,
+                        projectionBaseline.characters, projectionBaseline.presetRecords)
+                    recovery.coordinatorPublished?.()
+                    receivedPublication = true
+                }
+                if (recovery?.afterPause) openProjectedSelection(reopenConversation, database, result, recovery)
+                discardSelection?.notify()
                 const canonicalCapture = dependencies.state.canonicalCapture
                 const beforeDerive = canonicalCapture?.rootDigests() ?? captureRootFields(dependencies.state.captureRoot(), null, false).digests
                 if (rootFields.length > 0) dependencies.state.fillRootFieldDefaults?.(rootFields)
@@ -2234,8 +2670,21 @@ export function createPersistentDataRuntime(
                         generationInvalidationVersion: session?.generationInvalidationVersion ?? null,
                     })
                 }
-            }, recovery !== undefined, adoptingNativeTarget)
+            }, recovery !== undefined, adoptingNativeTarget, verifyProjection, recovery && (recovery.verifyProjection || pendingStoredReceiveRecovery) && nativeTickets.size ? {
+                targets: nativeGuard.snapshot().filter(target =>
+                    (target.characterId !== recovery.discard?.captured.characterId || target.conversationId !== recovery.discard?.captured.conversationId) &&
+                    (target.characterId !== adoptingNativeTarget?.characterId || target.conversationId !== adoptingNativeTarget?.conversationId)),
+                replay: replayHeldMessageEdits,
+            } : undefined)
+        } catch (error) {
+            if (selectedArchived && selectedTarget && error instanceof LwwWorkingSetConflictError &&
+                error.kind === 'archived-owner' && error.characterId === selectedTarget.characterId) {
+                reportConflict(error, 'archived-owner')
+            }
+            throw error
         } finally {
+            // A retry after publication sees the new baseline, even if mirror derivation failed.
+            if (receivedPublication) notifyReceivedChanges()
             discardSelection?.dispose()
         }
         if (!recovery?.discard) {
@@ -2249,15 +2698,7 @@ export function createPersistentDataRuntime(
             const [kind, id] = JSON.parse(key) as string[]
             if (recovery && kind === 'archive') coordinator.forgetMaterializedCharacter(id)
         }
-        const changedRootFields = new Set(rootFields.filter((field, index) => rootValue(field) !== rootBefore[index]))
-        if (changedRootFields.size > 0) {
-            try { dependencies.state.afterRemoteRootChange?.(changedRootFields) }
-            catch (error) { dependencies.onBackgroundError?.(error) }
-        }
-        if (pluginsChanged) {
-            try { dependencies.state.afterRemotePluginChange?.() }
-            catch (error) { dependencies.onBackgroundError?.(error) }
-        }
+        if (!receivedPublication) notifyReceivedChanges()
         if (!projectionObserver && !recovery?.discard) refreshSelectedSession()
         notifyDisplayedDataChange(result.affectedKeys)
         for (const key of result.affectedKeys) {
@@ -2295,8 +2736,448 @@ export function createPersistentDataRuntime(
             throw error
         }
     }
+    type ProcessedReceiveProjection = {
+        revision: DataRevision
+        seal: string
+        copy?: { request: NativeConflictCopyRequest; revision?: DataRevision }
+        conflict?: {
+            prepareCopy?(): Promise<NativeConflictCopyRequest>
+            error: unknown
+            kind: PersistentReceiveConflict['kind']
+            edits: CapturedReceiveConversationEdits
+            isCurrent(): boolean
+        }
+    }
+    const retainReceiveRecovery = (
+        error: unknown, complete: (owner: symbol, discard?: CapturedReceiveConversationEdits, request?: NativeConflictCopyRequest) => Promise<unknown>,
+        releaseJournalLeases: () => Promise<void>, baselineCoherent: () => boolean, afterRelease?: () => Promise<void>, readProcessed?: () => ProcessedReceiveProjection | null,
+        prepareRetry?: () => Promise<void>,
+    ) => {
+        let received = false
+        const publish = (error: unknown, failedCopy = false) => {
+            const processed = readProcessed?.()
+            const conflict = processed?.conflict
+            if (!processed?.copy && conflict && (failedCopy || error === conflict.error) && baselineCoherent() && conflict.isCurrent()) {
+                const { characterId, conversationId } = conflict.edits
+                publishReceiveConflict(conflict.kind, recovery.captureDiscard(characterId, conversationId), failedCopy)
+            } else publishReceiveConflict()
+        }
+        const recover = async (discard?: CapturedReceiveConversationEdits, saveCopy = false): Promise<CommittedApplyOutcome> => {
+            if (!received) {
+                const confirmed = readProcessed?.()
+                const copying = saveCopy || !!confirmed?.copy
+                try {
+                    if (prepareRetry && !copying) await prepareRetry()
+                    const request = saveCopy ? await confirmed?.conflict?.prepareCopy?.() : undefined
+                    if ((saveCopy && !request) || (discard && !discard.isCurrent())) throw new ConversationJournalConflictError('journal-changed')
+                    const owner = await coordinator.acquireCommittedWorkingSetRefreshFence()
+                    try {
+                        await complete(owner, discard, request)
+                        if (copying && readProcessed?.() === confirmed) throw new ConversationJournalConflictError('journal-changed')
+                        await releaseJournalLeases()
+                        if (!nativeRecoveries.size) coordinator.completeCommittedUnitProjection(owner)
+                        received = true
+                    } finally { coordinator.releaseDestructiveReplacementFence(owner) }
+                } catch (error) {
+                    publish(error, copying && readProcessed?.() === confirmed)
+                    return requireCommittedRefresh(coordinator.revision, error)
+                }
+                publishReceiveConflict()
+            }
+            // A running ticket can settle behind the receive. Keep the write gate until its own
+            // proof projects, and never repeat delivery or a confirmed discard on a proof retry.
+            if (nativeRecoveries.size) {
+                const adopted = await retryNativeAdoptions()
+                if (adopted === 'reload') {
+                    pendingStoredReceiveRecovery = null
+                    return runtime.refreshActiveWorkingSetFromStore(coordinator.pendingWorkingSetRefreshRevision ?? coordinator.revision)
+                }
+                if (adopted.projection === 'refresh-required') return adopted
+            }
+            pendingStoredReceiveRecovery = null
+            try { await afterRelease?.() }
+            catch (error) { return requireCommittedRefresh(coordinator.revision, error) }
+            return { kind: 'committed', revision: coordinator.revision,
+                projection: coordinator.pendingWorkingSetRefreshRevision === null ? 'applied' : 'refresh-required' }
+        }
+        const recovery = {
+            retry: () => recover(),
+            captureDiscard: (characterId: string, conversationId: string): ReceiveAction | null => {
+                if (received) return null
+                const processed = readProcessed?.()
+                if (processed?.copy || readProcessed && !processed) return null
+                const conflict = processed?.conflict
+                if (conflict && (characterId !== conflict.edits.characterId || conversationId !== conflict.edits.conversationId)) return null
+                if (!baselineCoherent()) throw new ConversationJournalConflictError('journal-owner-changed')
+                const captured = conflict?.edits ?? coordinator.captureReceiveConversationEdits(characterId, conversationId, coordinator.revision)
+                const run = (saveCopy: boolean) => {
+                    if (committedWorkingSetRecovery) return Promise.reject(new ConversationJournalConflictError('journal-changed'))
+                    return startRecovery(async () => {
+                        if (received || processed?.copy || pendingStoredReceiveRecovery !== recovery || !baselineCoherent() ||
+                            readProcessed?.() !== processed || !(conflict ? conflict.isCurrent() : captured.isCurrent())) {
+                            throw new ConversationJournalConflictError('journal-changed')
+                        }
+                        return recover(captured, saveCopy)
+                    })
+                }
+                return {
+                    characterId, conversationId, discard: () => run(false),
+                    saveCopy: conflict?.prepareCopy ? () => run(true) : undefined,
+                }
+            },
+        }
+        pendingStoredReceiveRecovery = recovery
+        coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
+        publish(error)
+    }
+    let deferredReceive: { capability: NativeReceiveCapability; presets: botPreset[] | null } | null = null
+    const deferredProducer = async () => {
+        const current = deferredReceive
+        if (!current) return null
+        const slots = await dependencies.store.nativeReceive!.recover()
+        if (deferredReceive !== current) throw new PersistentMutationFencedError()
+        if (slots.some(entry => sameReceiveCapability(entry.state.capability, current.capability) &&
+            ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))) return current
+        deferredReceive = null
+        return null
+    }
+    const runNativeReceive = async (
+        input: LwwStageReceive | LwwReceiveHeader | null, authorityEpoch: number, signal?: AbortSignal,
+    ): Promise<NativeReceiveCompletion | null> => {
+        const { store, state } = dependencies
+        const native = store.nativeReceive!
+        const readEvidence = store.readNativeReceiveEvidence?.bind(store)
+        if (!readEvidence) throw new Error('Native receive evidence is unavailable')
+        const assertPreparing = () => {
+            signal?.throwIfAborted()
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+        }
+        assertPreparing()
+        const deferred = await deferredProducer()
+        assertPreparing()
+        let transportBlocked = false
+        let prepared: Awaited<ReturnType<typeof prepareStoredReceive>>
+        try {
+            prepared = await prepareStoredReceive(native, input && !('changes' in input)
+                ? { bindingAuthority: input.bindingAuthority, requestId: input.requestId } : undefined, assertPreparing, capability => {
+                    transportBlocked = true
+                    if (!deferredReceive || !sameReceiveCapability(deferredReceive.capability, capability)) {
+                        deferredReceive = { capability, presets: canonicalClone(state.capturePresets?.() ?? null) }
+                    }
+                })
+        } catch (error) {
+            if (!input && transportBlocked) return null
+            throw error
+        }
+        const openings: Array<() => void> = []
+        const openAfterPause = () => {
+            if (authorityEpoch === coordinator.storageAuthorityEpoch) for (const open of openings.splice(0)) open()
+        }
+        const receive = async (token?: PersistentMutationToken) => {
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            signal?.throwIfAborted()
+            if (deferred !== deferredReceive) throw new PersistentMutationFencedError()
+            const revision = token?.revision ?? coordinator.revision
+            const database = state.captureWorkingSetDatabase?.()
+            let baseline = database ? captureLwwWorkingSetBaseline(database, coordinator.capturePersistentBaselineRoot(),
+                deferred ? deferred.presets : state.capturePresets?.() ?? null, coordinator.captureMaterializedBaseline(), coordinator.capturePresetRecordBaseline()) : undefined
+            let baselineLease = await store.acquireRevision(revision)
+            const held = new Set([baselineLease])
+            const releaseLeases = async (all = true) => {
+                for (const lease of held) {
+                    if (!all && lease === baselineLease) continue
+                    await releasePersistentRevisionLease(lease)
+                    held.delete(lease)
+                }
+            }
+            const original = await readEvidence(baselineLease).catch(async error => { await releaseLeases(); throw error })
+            let effective = original
+            let coherent = true
+            let processed: ProcessedReceiveProjection | null = null
+            // A receive retry rebuilds the projection, but the same rejected journal cannot be copied.
+            let rejectedCopy: CapturedReceiveConversationEdits | undefined
+            const rejectCopy = () => {
+                if (!processed?.conflict) return
+                rejectedCopy = processed.conflict.edits
+                delete processed.conflict.prepareCopy
+            }
+            const assertAuthority = () => {
+                if (coordinator.storageAuthorityEpoch !== authorityEpoch || state.captureWorkingSetDatabase?.() !== database) {
+                    throw new ConversationJournalConflictError('receive-authority-changed')
+                }
+            }
+            const staged = input && 'changes' in input ? input : undefined
+            const driver = createNativeReceiveDriver({
+                store, native, database, plugins: state, staged, generating, prepared,
+                source: input ? { mode: staged ? 'staged' : 'stored', header: { bindingAuthority: input.bindingAuthority, requestId: input.requestId } }
+                    : { mode: 'drain', bindingAuthority: original.bindingAuthority },
+                baseline: () => effective,
+                deferStored: capability => {
+                    deferredReceive = { capability, presets: baseline?.presets ?? null }
+                    transportBlocked = true
+                },
+            })
+            const verify = async (lease: PersistentRevisionLease, assertCurrent = assertAuthority) => {
+                const evidence = await readEvidence(lease)
+                assertCurrent()
+                const before = original.identity, current = evidence.identity
+                if (before.storeId !== current.storeId || before.libraryEpoch !== current.libraryEpoch ||
+                    before.generation !== current.generation || before.selectionEpoch !== current.selectionEpoch ||
+                    evidence.bindingAuthority !== original.bindingAuthority || current.revision !== lease.revision) {
+                    throw new ConversationJournalConflictError('receive-authority-changed')
+                }
+                return evidence
+            }
+            const seal = (state: NativeReceiveState) => canonicalJson([state.capability, state.revision, state.phase, state.outcome, state.roots, state.foreign.scope])
+            const verifySeal = async (confirmed: ProcessedReceiveProjection) => {
+                if (!(await native.recover()).some(entry => seal(entry.state) === confirmed.seal)) {
+                    throw new ConversationJournalConflictError('receive-authority-changed')
+                }
+            }
+            const verifyCopyHead = async (lease: PersistentRevisionLease, guard = assertAuthority) => {
+                try {
+                    if (!processed) throw new ConversationJournalConflictError('journal-changed')
+                    await verifySeal(processed)
+                    return await verify(lease, guard)
+                } catch (error) {
+                    // The next receive retry must establish a fresh actionable seal.
+                    processed = null
+                    throw error
+                }
+            }
+            const resolveCopy = async (owner: symbol, confirmed: ProcessedReceiveProjection, request?: NativeConflictCopyRequest) => {
+                const lease = request && await store.acquireRevision(request.expectedRevision)
+                if (lease) held.add(lease)
+                try {
+                    if (request && lease) {
+                        await verifyCopyHead(lease)
+                        coordinator.assertDestructiveReplacementFence(owner)
+                        if (!confirmed.conflict?.isCurrent() || confirmed !== processed || !coherent) {
+                            throw new ConversationJournalConflictError('journal-changed')
+                        }
+                        confirmed.conflict.edits.prepareDiscard()
+                        confirmed.copy = { request }
+                    }
+                    // Keep the exact operation on an unknown outcome. Native consults its receipt first.
+                    const copy = confirmed.copy!
+                    const result = await store.copyConflictedConversation!(copy.request).catch(error => {
+                        if (error instanceof RevisionConflictError && error.expectedRevision === copy.request.expectedRevision) {
+                            confirmed.copy = undefined
+                        }
+                        throw error
+                    })
+                    if (result.status === 'conflict') {
+                        confirmed.copy = undefined
+                        if (result.kind === 'identity') processed = null
+                        else if (result.kind === 'asset-binding' || result.kind === 'unsupported-field' || result.kind === 'range') rejectCopy()
+                        throw new Error(`Conflict copy rejected: ${result.kind}`)
+                    }
+                    if (result.status === 'historical-status-unavailable') throw new Error('Conflict copy history is unavailable')
+                    const revision = receiveCopyRevision(copy.request, result)
+                    if (revision === null) throw new Error('Conflict copy receipt mismatch')
+                    copy.revision = revision
+                } finally { if (lease) await releaseLeases(false) }
+            }
+            const attempt = (owner?: symbol, captured?: CapturedReceiveConversationEdits) => {
+                const confirmed = captured && processed
+                const copy = confirmed?.copy
+                if (!copy) processed = null
+                const assertRetryState = (state: NativeReceiveState) => {
+                    if (captured && (!confirmed || seal(state) !== confirmed.seal ||
+                        (confirmed.conflict && (confirmed.conflict.edits !== captured || !confirmed.conflict.isCurrent())))) {
+                        throw new ConversationJournalConflictError('journal-changed')
+                    }
+                }
+                const assertCurrent = () => {
+                    if (!owner) {
+                        signal?.throwIfAborted()
+                        coordinator.assertPersistentMutationAllowed(authorityEpoch)
+                        if (token) coordinator.assertPausedPersistentWrites(token)
+                    }
+                    assertAuthority()
+                }
+                const project = async (operation: NativeReceiveState, scope: ReceiveProjectionScope) => {
+                    assertRetryState(operation)
+                    const discard = captured && baseline ? {
+                        ...prepareLwwReceiveDiscardBaseline(baseline, captured),
+                        captured, publication: captured.prepareDiscard(), copy: copy?.request,
+                    } : undefined
+                    const projectionBaseline = discard?.baseline ?? baseline
+                    await releaseLeases(false)
+                    const lease = await acquireNativeAdoptionLease(copy?.revision ?? baselineLease.revision)
+                    held.add(lease)
+                    try {
+                        let evidence = await verify(lease, assertCurrent)
+                        if (confirmed && (copy ? copy.revision === undefined || lease.revision < copy.revision : lease.revision !== confirmed.revision)) {
+                            throw new ConversationJournalConflictError('receive-authority-changed')
+                        }
+                        if (!copy) processed = operation.phase === 'sealed' && operation.outcome === 'processed' && !!operation.roots && !operation.foreign.scope
+                            ? { revision: lease.revision, seal: seal(operation) } : null
+                        const onConflict: NonNullable<UnitProjectionRecovery['onConflict']> = (error, kind, target, generationBlocked) => {
+                            if (captured || !processed || !coherent) return
+                            const { characterId, conversationId } = target
+                            const session = workingSet.activeConversationSession
+                            const generation = session?.generationInvalidationVersion
+                            const current = () => {
+                                const selected = workingSet.captureSelectedConversationTarget()
+                                return !!selected && isSameSelectedConversationTarget(selected, target) &&
+                                    session === workingSet.activeConversationSession && generation === session?.generationInvalidationVersion &&
+                                    state.getSelectedCharacterId() === characterId && state.getSelectedConversationId?.() === conversationId &&
+                                    coordinator.storageAuthorityEpoch === authorityEpoch && state.captureWorkingSetDatabase?.() === database &&
+                                    !activatedLibraryGuard && !nativeReinstallFailure && !hasCommittedWorkingSetContinuation(runtime, authorityEpoch) &&
+                                    !generationBlocked()
+                            }
+                            if (!current()) return
+                            try {
+                                const edits = coordinator.captureReceiveConversationEdits(characterId, conversationId, coordinator.revision)
+                                if (!edits.canDiscard) return
+                                if (rejectedCopy) rejectedCopy = rejectedCopy.isCurrent() ? edits : undefined
+                                const prepareCopy = !rejectedCopy && canCopyReceiveEdits(store, baselineLease, edits) ? async () => {
+                                    const publication = edits.prepareDiscard()
+                                    const guard = () => {
+                                        if (!current()) throw new ConversationJournalConflictError('journal-changed')
+                                        publication.assertCurrent()
+                                    }
+                                    const head = await acquireNativeAdoptionLease(lease.revision)
+                                    held.add(head)
+                                    try {
+                                        const fresh = await verifyCopyHead(head, guard)
+                                        const request = await prepareReceiveCopy(store, baselineLease, effective, fresh, edits, guard).catch(error => {
+                                            if (error instanceof UnsaveableValueError || error instanceof PayloadTooLargeError ||
+                                                (error instanceof ConversationJournalConflictError && error.reason === 'history-budget')) rejectCopy()
+                                            throw error
+                                        })
+                                        guard()
+                                        await store.hydrateConflictCopy!(request)
+                                        guard()
+                                        return request
+                                    } finally { await releaseLeases(false) }
+                                } : undefined
+                                processed.conflict = { error, kind, edits, isCurrent: () => current() && edits.isCurrent(), prepareCopy }
+                            } catch (cause) {
+                                if (!(cause instanceof ConversationJournalConflictError)) dependencies.onBackgroundError?.(cause)
+                            }
+                        }
+                        const gaps = invalidateReceiveGaps(state, operation, evidence)
+                        if (!operation.outcome && !gaps && lease.revision === baselineLease.revision) return evidence
+                        const foreign = gaps || !operation.outcome
+                        const rebased = database && projectionBaseline
+                            ? await readLwwReceiveRebaseKeys(database, projectionBaseline, lease, baselineLease.revision, foreign || !!copy, scope)
+                            : null
+                        const keys = rebased?.keys ?? []
+                        if (discard) for (const key of discard.keys) if (!keys.includes(key)) keys.push(key)
+                        const verifyProjection = async () => {
+                            if (copy) await verifySeal(confirmed!)
+                            const current = await verify(lease, assertCurrent)
+                            if (current.deviceRevision !== evidence.deviceRevision ||
+                                current.devicePlugins.instanceId !== evidence.devicePlugins.instanceId ||
+                                current.devicePlugins.revision !== evidence.devicePlugins.revision) {
+                                invalidateReceiveGaps(state, operation, current)
+                            }
+                            evidence = current
+                        }
+                        const publish = (applied?: LwwWorkingSetBaseline) => {
+                            if (copy && !applied) throw new ConversationJournalConflictError('journal-changed')
+                            if (applied) baseline = applied
+                            baselineLease = lease
+                            effective = evidence
+                            processed = null
+                            coherent = false
+                            let countsChanged = false
+                            for (const [character, count] of scope.counts) {
+                                const metadata = getCatalogCharacterMetadata(character)
+                                if (!metadata || metadata.conversationCount === count) continue
+                                metadata.conversationCount = count
+                                countsChanged = true
+                            }
+                            // Catalog metadata is nonreactive. Notify list readers without replacing active owners.
+                            if (database && countsChanged) database.characters = [...database.characters]
+                        }
+                        for (let retry = 0; ; retry++) {
+                            try {
+                                assertCurrent()
+                                await projectAppliedUnits({ revision: lease.revision, affectedKeys: keys },
+                                    projectionBaseline, false, undefined, {
+                                        owner, lease, baselineLease, allowLocalFields: true, discard, verifyProjection, onConflict, provisional: !operation.outcome,
+                                        assertDiscard: discard ? () => assertRetryState(operation) : undefined,
+                                        afterPause: open => openings.push(open), journalPublished: publish,
+                                        coordinatorPublished: () => {
+                                            coherent = true
+                                            if (copy) queueMicrotask(() => {
+                                                void coordinator.deferNativeCommitPublication(lease.revision).catch(error => dependencies.onBackgroundError?.(error))
+                                                try { dependencies.onLocalRevision?.(lease.revision) }
+                                                catch (error) { dependencies.onBackgroundError?.(error) }
+                                            })
+                                        },
+                                    })
+                                if (copy && processed === confirmed) throw new ConversationJournalConflictError('journal-changed')
+                                if (!database) { publish(); coherent = true }
+                                return evidence
+                            } catch (error) {
+                                if (discard || !(error instanceof ConversationJournalConflictError) || error.reason !== 'journal-changed' || retry >= 7) throw error
+                            }
+                        }
+                    } finally { await releaseLeases(false) }
+                }
+                return { assertCurrent, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
+            }
+            try {
+                if (original.identity.revision !== revision || (input && input.bindingAuthority !== original.bindingAuthority)) {
+                    throw new ConversationJournalConflictError('receive-authority-changed')
+                }
+                receivingNative = true
+                const completion = await driver.run(attempt())
+                if (!completion && input) throw new Error('Native receive completion is missing')
+                if (deferred === deferredReceive) deferredReceive = null
+                await releaseLeases()
+                return completion
+            } catch (error) {
+                if (!driver.pending) {
+                    await releaseLeases()
+                    if (!input && transportBlocked) return null
+                    throw error
+                }
+                const resumeDrain = !input && driver.helpingPrior
+                const afterRelease = async () => {
+                    openAfterPause()
+                    if (!input && startupDrainFailure) {
+                        startupDrainFailure = null
+                        await commitContentCursor(coordinator.revision)
+                    }
+                    if (resumeDrain) await drainLwwDeferred(authorityEpoch)
+                }
+                retainReceiveRecovery(error, async (owner, discard, request) => {
+                    const confirmed = processed
+                    if (request || confirmed?.copy) {
+                        if (!confirmed?.conflict) throw new ConversationJournalConflictError('journal-changed')
+                        if (confirmed.copy?.revision === undefined) await resolveCopy(owner, confirmed, request)
+                        discard = confirmed.conflict.edits
+                    }
+                    await driver.retry(attempt(owner, discard))
+                }, releaseLeases, () => coherent, afterRelease, () => processed, () => driver.prepareRetry(assertAuthority))
+                throw error
+            } finally { receivingNative = false }
+        }
+        // The retained producer blocks ordinary commits. Resume it before flushing its dirty overlay.
+        const result = deferred ? coordinator.enqueueWithoutFlush(() => receive())
+            : coordinator.withPausedPersistentWrites(input ? 'lww-receive' : 'generation-deferred-drain', receive)
+        return result.finally(() => {
+            if (!pendingStoredReceiveRecovery) openAfterPause()
+        })
+    }
+    let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
     const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
+        if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
+        if (dependencies.store.nativeReceive) {
+            // A release wakes the settlement listener and the send together. Later releases need a fresh drain.
+            const promise: Promise<void> = Promise.resolve().then(async () => {
+                if (queuedNativeDrain?.promise === promise) queuedNativeDrain = undefined
+                await runNativeReceive(null, authorityEpoch)
+            })
+            queuedNativeDrain = { authorityEpoch, promise }
+            return promise
+        }
         if (!dependencies.store.lwwBindingState || !dependencies.store.lwwDrainDeferred) return
         await coordinator.withPausedPersistentWrites('generation-deferred-drain', async () => {
             coordinator.assertPersistentMutationAllowed(authorityEpoch)
@@ -2322,6 +3203,20 @@ export function createPersistentDataRuntime(
         adoptObservedRevision: (revision) => coordinator.adoptObservedRevision(revision),
         withLiveConversationWrite: (reason, operation, saveFailed) => coordinator.withLiveConversationWrite(reason, operation, saveFailed),
         withPausedPersistentWrites: (reason, operation) => coordinator.withPausedPersistentWrites(reason, operation),
+        async withPausedSyncBindingWrites(mode, operation) {
+            const authorityEpoch = coordinator.storageAuthorityEpoch
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            const deferred = await deferredProducer()
+            coordinator.assertPersistentMutationAllowed(authorityEpoch)
+            if (!deferred) return coordinator.withPausedPersistentWrites('sync-binding', operation)
+            const result = await coordinator.enqueueWithoutFlush(async () => {
+                coordinator.assertPersistentMutationAllowed(authorityEpoch)
+                if (deferred !== deferredReceive) throw new PersistentMutationFencedError()
+                return operation()
+            })
+            if (mode === 'unbind') await drainLwwDeferred(authorityEpoch)
+            return result
+        },
         setActivatedLibraryRecoveryLifecycle(token, lifecycle) {
             const guard = activatedLibraryGuard
             if (!guard || guard.lifecycle) throw new PersistentMutationFencedError()
@@ -2370,8 +3265,9 @@ export function createPersistentDataRuntime(
             guard.ready = true
             return {kind:'committed', revision:latestRevision, projection:'applied'}
         },
-        async applyLwwReceive(request) {
+        async applyLwwReceive(request, signal) {
             const staged = canonicalClone(request)
+            if (dependencies.store.nativeReceive) return runNativeReceive(staged, coordinator.storageAuthorityEpoch, signal)
             return coordinator.withPausedPersistentWrites('lww-receive', async () => {
                 const store = dependencies.store
                 if (!store.lwwStageReceive || !store.lwwApplyReceive || !store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
@@ -2392,8 +3288,12 @@ export function createPersistentDataRuntime(
                 return result
             })
         },
-        async applyStoredLwwReceive(request, apply) {
+        async applyStoredLwwReceive(request, apply, signal) {
+            if (dependencies.store.nativeReceive) return runNativeReceive({
+                bindingAuthority: request.bindingAuthority, requestId: request.requestId,
+            }, coordinator.storageAuthorityEpoch, signal)
             const stored = canonicalClone(request)
+            if (!apply) throw new Error('LWW receive is unavailable')
             return coordinator.withPausedPersistentWrites('lww-receive', async (token) => {
                 const store = dependencies.store
                 if (!store.lwwFinishReceive) throw new Error('LWW receive is unavailable')
@@ -2514,45 +3414,27 @@ export function createPersistentDataRuntime(
                 } catch (error) {
                     if (!possiblyCommitted) { await releaseJournalLeases(); throw error }
                     fenceUnknownStoredReceive()
-                    const recover = async (discard?: CapturedReceiveConversationEdits): Promise<CommittedApplyOutcome> => {
-                        if (discard && !discard.isCurrent()) throw new ConversationJournalConflictError('journal-changed')
-                        const owner = await coordinator.acquireCommittedWorkingSetRefreshFence()
-                        try {
-                            await complete(owner, discard)
-                            await releaseJournalLeases()
-                            coordinator.completeCommittedUnitProjection(owner)
-                            pendingStoredReceiveRecovery = null
-                            return { kind: 'committed', revision: coordinator.revision, projection: 'applied' }
-                        } catch (error) { return requireCommittedRefresh(coordinator.revision, error) }
-                        finally { coordinator.releaseDestructiveReplacementFence(owner) }
-                    }
-                    const recovery = {
-                        retry: () => recover(),
-                        captureDiscard: (characterId: string, conversationId: string): PersistentReceiveDiscardAction => {
-                            if (!coordinatorBaselineCoherent) throw new ConversationJournalConflictError('journal-owner-changed')
-                            const captured = coordinator.captureReceiveConversationEdits(characterId, conversationId, coordinator.revision)
-                            return {
-                                characterId, conversationId,
-                                discard: () => {
-                                    if (pendingStoredReceiveRecovery !== recovery || committedWorkingSetRecovery || !coordinatorBaselineCoherent || !captured.isCurrent()) {
-                                        return Promise.reject(new ConversationJournalConflictError('journal-changed'))
-                                    }
-                                    const promise = recover(captured)
-                                    committedWorkingSetRecovery = promise
-                                    const clear = () => { if (committedWorkingSetRecovery === promise) committedWorkingSetRecovery = null }
-                                    void promise.then(clear, clear)
-                                    return promise
-                                },
-                            }
-                        },
-                    }
-                    pendingStoredReceiveRecovery = recovery
-                    coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, error)
+                    retainReceiveRecovery(error, complete, releaseJournalLeases, () => coordinatorBaselineCoherent)
                     throw error
                 }
             })
         },
         captureStoredReceiveDiscard: (characterId, conversationId) => pendingStoredReceiveRecovery?.captureDiscard(characterId, conversationId) ?? null,
+        async resolveStoredReceiveConflict(request): Promise<PersistentReceiveConflictOutcome> {
+            const conflict = receiveConflict
+            const action = request.action === 'save-separate-copy' ? conflict?.action.saveCopy
+                : request.action === 'discard-covered-edits' ? conflict?.action.discard : undefined
+            if (!action || request.id !== conflict?.id || committedWorkingSetRecovery) return { kind: 'conflict-changed' }
+            try {
+                const result = await action()
+                if (request.action === 'save-separate-copy' && receiveConflict) return { kind: 'conflict-changed' }
+                return { kind: result.projection === 'applied' ? 'resolved' : 'committed-refresh-required' }
+            } catch (error) {
+                if (!(error instanceof ConversationJournalConflictError) || error.reason !== 'journal-changed') throw error
+                if (receiveConflict === conflict) publishReceiveConflict()
+                return { kind: 'conflict-changed' }
+            }
+        },
         drainLwwDeferred,
         async commitPersistentUnitIntent(reason, mutations, conversations, wholeMessages, projectionObserver, check) {
             // Translation reads the effective identity records, so unsaved mirror
@@ -2563,7 +3445,7 @@ export function createPersistentDataRuntime(
             for (const value of wholeMessages ?? []) affectedKeys.push(JSON.stringify(['messages', value.characterId, value.conversationId]))
             await coordinator.commitPersistentUnitIntent(reason, translated, conversations, wholeMessages, async (revision) => {
                 const windowed = workingSet.selectedConversationMode === 'windowed'
-                try { await projectAppliedUnits({ revision, affectedKeys, heldKeys: [], deferredKeys: [] }, undefined, true, projectionObserver) }
+                try { await projectAppliedUnits({ revision, affectedKeys }, undefined, true, projectionObserver) }
                 catch (error) {
                     if (!windowed) coordinator.markCommittedWorkingSetRefreshRequired(revision, error)
                     throw error
@@ -2571,6 +3453,7 @@ export function createPersistentDataRuntime(
             }, check)
         },
         async commitPreparedUnitIntent(reason, prepare, applyToLive, lifecycle) {
+            if (lifecycle?.nativeGenerationPatch && applyToLive) throw new PersistentMutationFencedError()
             dependencies.state.beforeCapture?.()
             let affectedKeys: string[] = []
             return coordinator.commitPreparedUnitIntent(reason, async (revision) => {
@@ -2582,11 +3465,18 @@ export function createPersistentDataRuntime(
                 const translated = translatePersistentRootUnitIntents(prepared.unitMutations)
                 affectedKeys = unitIntentAffectedKeys(translated, prepared.conversations)
                 return { unitMutations: translated, conversations: prepared.conversations }
-            }, async (revision) => {
+            }, async (revision, rebaseEdits) => {
                 const windowed = workingSet.selectedConversationMode === 'windowed'
                 try {
                     if (applyToLive) await applyToLive(revision)
-                    else await projectAppliedUnits({ revision, affectedKeys, heldKeys: [], deferredKeys: [] }, undefined, true)
+                    else await projectAppliedUnits({ revision, affectedKeys }, undefined, true, rebaseEdits && !windowed ? {
+                        beforeProjection() {
+                            // Check at publication, since the editor can save during the store read.
+                            const session = workingSet.activeConversationSession
+                            if (session && session.version !== session.persistedVersion) rebaseEdits(session)
+                        },
+                        afterProjection() {},
+                    } : undefined)
                 } catch (error) {
                     if (!windowed) coordinator.markCommittedWorkingSetRefreshRequired(revision, error)
                     throw error
@@ -2618,17 +3508,29 @@ export function createPersistentDataRuntime(
             dependencies.state.afterRemoteApply?.()
             const result = await workingSet.initializeActiveWorkingSet(database)
             // The loaded working set must not overwrite what a ticket that outlived the old one commits.
-            const reinstalled = await reinstallNativeGenerations()
+            const authorityEpoch = coordinator.storageAuthorityEpoch
+            const reinstall = reinstallNativeGenerations()
+            // A terminal adoption also requests a drain. Join it to startup before taking the save queue.
+            const drain: Promise<void> = reinstall.finally(() => {
+                if (queuedNativeDrain?.promise === drain) queuedNativeDrain = undefined
+            }).then(() => drainLwwDeferred(authorityEpoch))
+            queuedNativeDrain = { authorityEpoch, promise: drain }
             startupDrainFailure = null
             try {
-                await drainLwwDeferred()
+                await drain
             } catch (error) {
+                // A failed adoption has already fenced the page. The refresh will retry the drain.
+                if (nativeRecoveries.size > 0 && coordinator.pendingWorkingSetRefreshRevision !== null) {
+                    startupDrainFailure = { error }
+                    return result
+                }
                 if (error instanceof PersistentMutationFencedError) throw error
                 startupDrainFailure = { error }
             }
+            const reinstalled = await reinstall
             // A recreated WebView starts from a projection of the current
             // revision, so the cursor is realigned with it, unless the drain failed.
-            await commitContentCursor(coordinator.revision)
+            if (!deferredReceive) await commitContentCursor(coordinator.revision)
             // Without native's list a surviving ticket is unguarded, so editing waits for a refresh retry.
             if (!reinstalled || startupDrainFailure) {
                 coordinator.markCommittedWorkingSetRefreshRequired(coordinator.revision, nativeReinstallFailure?.error ?? startupDrainFailure?.error)
@@ -2645,13 +3547,13 @@ export function createPersistentDataRuntime(
         },
         retryCommittedWorkingSetRefresh() {
             if (committedWorkingSetRecovery) return committedWorkingSetRecovery
-            const recovering = (async () => {
-                if (pendingStoredReceiveRecovery) return pendingStoredReceiveRecovery.retry()
+            return startRecovery(async () => {
                 if (coordinator.pendingWorkingSetRefreshRevision === null) return null
                 // Tickets native may still commit for are guarded again before the working set reloads.
                 if (nativeReinstallFailure && !await reinstallNativeGenerations()) {
                     return requireCommittedRefresh(coordinator.revision, nativeReinstallFailure?.error)
                 }
+                if (pendingStoredReceiveRecovery) return pendingStoredReceiveRecovery.retry()
                 // A fenced native adoption keeps the edits it held until adopting again clears it. A
                 // ticket that cannot be adopted stops guarding, and its target reloads below.
                 const adopted = nativeRecoveries.size > 0 ? await retryNativeAdoptions() : null
@@ -2701,11 +3603,7 @@ export function createPersistentDataRuntime(
                     }
                     return outcome
                 } finally { releaseRecovery() }
-            })()
-            committedWorkingSetRecovery = recovering
-            const clearRecovery = () => { if (committedWorkingSetRecovery === recovering) committedWorkingSetRecovery = null }
-            void recovering.then(clearRecovery, clearRecovery)
-            return recovering
+            })
         },
         runStorageOnlyMutation: (operation) =>
             coordinator.runStorageOnlyMutation(operation),
@@ -3084,6 +3982,7 @@ export function createPersistentDataRuntime(
         setNativeGenerationEffectKeys: (ticket, effectKeys) => nativeGuard.setEffectKeys(ticket, effectKeys),
         followNativeGenerationStream,
         settleNativeGeneration,
+        finishNativeReroll,
         adoptNativeGenerationCommit: (proof, beforeNewerReply) => coordinator.enqueueWithoutFlush(() => adoptNativeCommit(proof, { beforeNewerReply })),
         async adoptNativeGenerationCommitInQueue(token, proof) {
             coordinator.assertPausedPersistentWrites(token)

@@ -6,7 +6,9 @@ use super::{
     operation::Owner,
     owner::OwnerStore,
     provider_http::{self as http, DiagnosticSecrets, OpenResponse},
+    tool_driver::{self, FollowUpSend, ToolLoopSettings, ToolSession},
     tool_records::ToolRecords,
+    tools::Pending,
 };
 use crate::native_media::InlayEncodeOptions;
 use risunest_ir::{
@@ -14,12 +16,13 @@ use risunest_ir::{
     Text, Value,
 };
 use risunest_providers::{
-    common::{attempts::AttemptRule, built::BuiltRequest, reformat::reformat},
+    common::{attempts::AttemptRule, built::BuiltRequest, reformat::reformat, tool_loop::{Outcome as LoopOutcome, Reply, Step, ToolLoop}},
     google::{
         project::Projected,
         request::build_request,
         response::{read_buffered_events, read_buffered_reporting, read_stream_start_text, Buffered, BufferedEvent, Meta, ReplyContext},
         stream::StreamSession,
+        tool_loop::{GoogleLoopOptions, GoogleToolLoop},
         BuildError,
     },
 };
@@ -34,12 +37,13 @@ pub(super) struct GeminiConfig {
     encoding: Option<(Encoder, InlayEncodeOptions)>,
     images: Option<Arc<Writer>>,
     tool_records: ToolRecords,
+    tool_loop: ToolLoopSettings,
     // The tools offered with the request; a stored record of a tool not offered is left out of the replay.
     offered: Vec<ToolSpec>,
     schema: Option<Value>,
     extract_json: Option<Text>,
     // RESOURCE_EXHAUSTED retries the identical request after the owner obtains a new dispatch claim.
-    retry_request: Option<(Retry, Charge, ReplySecrets)>,
+    retry_request: Option<(Retry, Charge, Option<Box<BuiltRequest>>, ReplySecrets)>,
     mode: &'static str,
     #[cfg(test)]
     origin: Option<String>,
@@ -59,8 +63,10 @@ struct ReplySecrets {
 impl GeminiConfig {
     pub(super) fn new(projected: Projected, streaming: bool) -> Self {
         let streaming = streaming && !projected.image_output();
-        Self { projected, streaming, encoding: None, images: None, tool_records: ToolRecords::default(), offered: Vec::new(), retry_request: None, mode: "model",
-            schema: None, extract_json: None, #[cfg(test)] origin: None, #[cfg(test)] test_time_ms: None }
+        Self { projected, streaming, encoding: None, images: None, tool_records: ToolRecords::default(),
+            tool_loop: ToolLoopSettings::default(), offered: Vec::new(),
+            schema: None, extract_json: None, retry_request: None, mode: "model",
+            #[cfg(test)] origin: None, #[cfg(test)] test_time_ms: None }
     }
 
     pub(super) fn capture_images(&mut self, snapshot: &PreparationSnapshot, encoder: Option<&Encoder>) {
@@ -94,15 +100,35 @@ impl GeminiConfig {
         self
     }
 
-    #[cfg(test)]
-    pub(super) fn with_offered_tools(mut self, tools: Vec<ToolSpec>) -> Self {
-        self.offered = tools;
+    pub(super) fn with_tool_loop(mut self, settings: ToolLoopSettings) -> Self {
+        self.tool_loop = settings;
         self
+    }
+
+    pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
+
+    pub(super) fn take_offered(&mut self) -> Vec<ToolSpec> { std::mem::take(&mut self.offered) }
+
+    fn loop_options(&self, context: ReplyContext, budget: &Budget) -> Result<GoogleLoopOptions, risunest_ir::Error> {
+        let mut tool_names = Vec::with_capacity(self.offered.len());
+        for tool in &self.offered {
+            if let Value::Text(name) = &tool.name { tool_names.push(name.copy(budget)?); }
+        }
+        Ok(GoogleLoopOptions {
+            tool_names, remember_tool_usage: self.tool_loop.remember_tool_usage, simplified_tool_use: self.tool_loop.simplified_tool_use,
+            request_retries: self.tool_loop.request_retries, stream_thoughts: self.projected.settings.stream_gemini_thoughts,
+            context,
+        })
     }
 
     pub(super) fn attempt_rule(&self) -> AttemptRule { self.projected.attempts }
     pub(super) fn is_streaming(&self) -> bool { self.streaming }
     pub(super) fn is_vertex(&self) -> bool { self.projected.vertex.is_some() }
+    fn source(&self) -> &'static str {
+        if self.is_vertex() { http::VERTEX_SOURCE }
+        else if self.images.is_some() { http::GEMINI_IMAGE_SOURCE }
+        else { "native-generation-gemini" }
+    }
     pub(super) fn has_retry_request(&self) -> bool { self.retry_request.is_some() }
     pub(super) fn model_label(&self) -> String {
         let label = &self.projected.label;
@@ -141,11 +167,7 @@ impl GeminiConfig {
     fn build_with_bearer(&self, messages: Vec<PromptMessage>, bearer: Option<&Text>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let projected = &self.projected;
         let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
-        let mut tools = Vec::new();
-        for tool in &self.offered {
-            tools.push(ToolSpec { name: copy_value(&tool.name, 0, budget)?, description: copy_value(&tool.description, 0, budget)?,
-                input_schema: copy_value(&tool.input_schema, 0, budget)? });
-        }
+        let tools = tool_driver::copy_tools(&self.offered, budget)?;
         let call = ProviderCall {
             model: projected.model_copy(budget)?, messages, sampling: Vec::new(), bias: Vec::new(), tools,
             schema: self.schema.as_ref().map(|schema| copy_value(schema, 0, budget)).transpose()?,
@@ -230,6 +252,20 @@ async fn observe_meta(meta: Vec<Meta>, context: &TransportContext, secrets: &Dia
     Ok(())
 }
 
+fn image_id() -> String { uuid::Uuid::new_v4().to_string() }
+
+async fn publish_events(events: Vec<BufferedEvent>, writer: &Arc<Writer>, context: &TransportContext,
+    secrets: &DiagnosticSecrets) -> Result<(), Failure> {
+    for event in events {
+        if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
+        match event {
+            BufferedEvent::Image { id, data } => writer.publish(id, data, context).await?,
+            BufferedEvent::Meta(meta) => observe_meta(vec![meta], context, secrets).await?,
+        }
+    }
+    Ok(())
+}
+
 fn redact_stream_meta(mut value: Value, secrets: &DiagnosticSecrets, budget: &Budget) -> Result<Value, Failure> {
     let at = |error| transport::at(Stage::StreamJson, error);
     let Value::Object(fields) = &mut value else { return transport::redact_output(value, secrets, budget); };
@@ -247,72 +283,229 @@ fn redact_stream_meta(mut value: Value, secrets: &DiagnosticSecrets, budget: &Bu
     Ok(value)
 }
 
-async fn publish(session: &StreamSession, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
+enum GeminiStream<'a> {
+    Plain(StreamSession),
+    Tools(Box<GoogleToolLoop>, &'a mut ToolSession),
+}
+
+impl GeminiStream<'_> {
+    fn snapshot(&self, budget: &Budget) -> Result<Text, Failure> {
+        match self {
+            Self::Plain(reader) => reader.snapshot(budget),
+            Self::Tools(machine, _) => machine.stream_snapshot(budget),
+        }.map_err(|error| transport::at(Stage::StreamJson, error))
+    }
+}
+
+async fn publish(shown: Text, terminal: bool, secrets: &DiagnosticSecrets, delivery: &mut Delivery<'_>,
     limits: TransportLimits, budget: &Budget) -> Result<(), Failure> {
-    let shown = session.snapshot(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+    if terminal && !delivery.has_stream_update() {
+        return delivery.publish_snapshot(Value::Undefined, limits, false, true).await;
+    }
     delivery.publish_snapshot(Value::Text(secrets.output(shown, budget)?), limits, false, terminal).await
 }
 
-async fn stream(opened: OpenResponse, mut session: StreamSession, keys: &ReplySecrets, limits: TransportLimits,
-    context: &TransportContext, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+async fn read_round(opened: OpenResponse, session: &mut GeminiStream<'_>, sender: &GeminiFollowUp<'_>,
+    context: &TransportContext, delivery: &mut Delivery<'_>, mut pending: bool) -> Result<(Text, bool), Failure> {
     let status = opened.status;
-    let secrets = &keys.replies;
     let budget = &context.budget;
+    let limits = sender.limits;
+    let secrets = &sender.secrets.replies;
     let mut body = opened.into_body(limits, context)?;
-    let mut pending = false;
     loop {
         let pull = body.pull(&context.cancel);
         tokio::pin!(pull);
         let part = if let Some(ready) = pending.then(|| delivery.stream_ready()).flatten() {
             tokio::select! { biased;
                 _ = ready => {
-                    publish(&session, false, secrets, delivery, limits, budget).await?;
+                    publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?;
                     pending = false;
                     pull.await
                 }
                 part = &mut pull => part,
             }
         } else { pull.await };
-        let part = match part {
-            Ok(Some(part)) => part,
-            Ok(None) => {
-                if context.interceptors.is_some() {
-                    let value = session.last_value(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
-                    http::observe("meta_gemini_stream", redact_stream_meta(value, secrets, budget)?, Stage::StreamJson, context).await?;
-                }
-                return publish(&session, true, secrets, delivery, limits, budget).await;
-            }
-            Err(error) => {
-                if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
-                return Err(http::read_failure(error.into(), status));
-            }
+        let pushed = match part {
+            Ok(Some(part)) => match session {
+                GeminiStream::Plain(reader) => reader.push(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget)
+                    .map_err(|error| provider_error(error, Stage::StreamJson, Some(status), &sender.secrets.diagnostics, budget)),
+                GeminiStream::Tools(machine, tools) => machine.push_stream(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget)
+                    .map_err(|error| sender.machine_failure(error, tools.tools_ran())),
+            },
+            Ok(None) => return Ok((session.snapshot(budget)?, pending)),
+            Err(error) => Err(http::read_failure(error.into(), status)),
         };
-        match session.push(part.bytes(), limits.max_line_bytes, limits.max_output_value_units, budget) {
-            Ok(true) if delivery.stream_ready_at().is_some() => pending = true,
-            Ok(true) => publish(&session, false, secrets, delivery, limits, budget).await?,
+        match pushed {
+            Ok(true) => {
+                delivery.stream_updated();
+                if delivery.stream_ready_at().is_some() { pending = true; }
+                else { publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?; }
+            }
             Ok(false) => {}
             Err(error) => {
-                if pending && !context.cancel.is_cancelled() { publish(&session, false, secrets, delivery, limits, budget).await?; }
-                return Err(provider_error(error, Stage::StreamJson, Some(status), &keys.diagnostics, budget));
+                if pending && !context.cancel.is_cancelled() {
+                    publish(session.snapshot(budget)?, false, secrets, delivery, limits, budget).await?;
+                }
+                return Err(error);
             }
         }
     }
 }
 
-async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
-    delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
-    if config.projected.image_output() && config.images.is_none() {
-        return Err(http::diagnostic("consumer", Stage::Request, Some("image-writer"), None, None));
-    }
+async fn stream(mut opened: OpenResponse, request: Option<Box<BuiltRequest>>, tools: Option<&mut ToolSession>,
+    reply: ReplyContext, mut sender: GeminiFollowUp<'_>, context: &TransportContext, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
+    let status = opened.status;
     let budget = &context.budget;
-    let extract = config.extract_json.as_ref().map(|key| key.copy(budget)).transpose()
-        .map_err(|error| transport::at(Stage::Request, error))?;
-    let bearer = match &config.projected.vertex {
-        Some(credentials) => Some(config.bearer(credentials, limits, context, allow_retry).await?),
-        None => None,
+    let limits = sender.limits;
+    let ReplySecrets { replies: secrets, .. } = sender.secrets;
+    let mut session = if let Some(tools) = tools {
+        let invalid = || Failure::Type { stage: Stage::Headers, operation: "tool-loop-open" };
+        let mut machine = Box::new(sender.machine(*request.ok_or_else(invalid)?, reply)?);
+        let failed = |error| sender.machine_failure(error, tools.tools_ran());
+        // The owner's initial claim already opened this stream.
+        if !matches!(machine.start().map_err(failed)?, Step::Send)
+            || !matches!(machine.resume(Reply::Opened { status, content_type: None }, budget).map_err(failed)?, Step::Read) {
+            return Err(invalid());
+        }
+        GeminiStream::Tools(machine, tools)
+    } else {
+        GeminiStream::Plain(StreamSession::new(sender.config.projected.settings.stream_gemini_thoughts, false).with_extract(reply.extract))
     };
+    let mut pending = false;
+    loop {
+        let (shown, flush) = read_round(opened, &mut session, &sender, context, delivery, pending).await?;
+        // Ended may append calls to the prefix. Keep the old text until the next 200.
+        if let GeminiStream::Tools(machine, tools) = &mut session {
+            let step = machine.resume(Reply::Ended, budget);
+            if !matches!(step, Ok(Step::Done(LoopOutcome::Closed))) {
+                if flush && !context.cancel.is_cancelled() {
+                    let copy = shown.copy(budget).map_err(|error| transport::at(Stage::StreamJson, error))?;
+                    publish(copy, false, secrets, delivery, limits, budget).await?;
+                }
+                let step = step.map_err(|error| sender.machine_failure(error, tools.tools_ran()))?;
+                let Some((next, prefix)) = sender.next_stream(machine, tools, step, context).await? else {
+                    return publish(shown, true, secrets, delivery, limits, budget).await;
+                };
+                opened = next;
+                delivery.stream_updated();
+                pending = delivery.stream_ready_at().is_some();
+                if !pending { publish(prefix, false, secrets, delivery, limits, budget).await?; }
+                continue;
+            }
+        }
+        if context.interceptors.is_some() {
+            let value = match &session {
+                GeminiStream::Plain(reader) => reader.last_value(budget),
+                GeminiStream::Tools(machine, _) => machine.stream_last_value(budget),
+            }.map_err(|error| transport::at(Stage::StreamJson, error))?;
+            http::observe("meta_gemini_stream", redact_stream_meta(value, secrets, budget)?, Stage::StreamJson, context).await?;
+        }
+        return publish(shown, true, secrets, delivery, limits, budget).await;
+    }
+}
+
+struct GeminiFollowUp<'a> {
+    limits: TransportLimits,
+    config: &'a GeminiConfig,
+    secrets: &'a ReplySecrets,
+    budget: &'a Budget,
+    status: Option<u16>,
+}
+
+impl GeminiFollowUp<'_> {
+    fn machine(&self, request: BuiltRequest, reply: ReplyContext) -> Result<GoogleToolLoop, Failure> {
+        let at = |error| transport::at(Stage::Request, error);
+        let options = self.config.loop_options(reply, self.budget).map_err(at)?;
+        let mut machine = GoogleToolLoop::new(request, options, self.config.streaming, self.budget).map_err(at)?;
+        if self.config.images.is_some() { machine.set_image_ids(image_id); }
+        machine.set_reply_filter(http::tool_reply_filter(&self.secrets.replies));
+        Ok(machine)
+    }
+
+    async fn exchange(&mut self, machine: &mut GoogleToolLoop, context: &TransportContext) -> Result<OpenResponse, Failure> {
+        self.status = None;
+        // requestGoogle stringifies the original object again for every exchange, including overload repeats.
+        let mut wire = machine.request().spec.clone();
+        let label = if self.config.streaming { "gemini_tool" } else { "gemini_base" };
+        http::intercept(&mut wire, label, http::BodyForm::Text, context).await?;
+        http::fetch_refusal(machine.request().fetch_error)?;
+        #[cfg(test)]
+        let wire = self.config.test_target(wire);
+        let opened = http::exchange_streamed(wire, self.limits, context, self.config.source(), None).await?;
+        self.status = Some(opened.status);
+        Ok(opened)
+    }
+
+    async fn next_stream(&mut self, machine: &mut GoogleToolLoop, tools: &mut ToolSession, mut step: Step, context: &TransportContext)
+        -> Result<Option<(OpenResponse, Text)>, Failure> {
+        let mut effects = tool_driver::loop_budget(context)?;
+        let invalid = || Failure::Type { stage: Stage::StreamJson, operation: "tool-loop" };
+        loop {
+            if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
+            let status = self.status.ok_or_else(invalid)?;
+            match tool_driver::advance(machine, step, tools, context, &mut effects, status).await? {
+                Step::Send => (),
+                Step::Done(LoopOutcome::Closed) => return Ok(None),
+                Step::Done(LoopOutcome::Errored(text)) =>
+                    return Err(provider_error(BuildError::Thrown(text), Stage::StreamJson, self.status, &self.secrets.diagnostics, self.budget)),
+                _ => return Err(invalid()),
+            }
+            let opened = self.exchange(machine, context).await?;
+            let failed = |error| self.machine_failure(error, tools.tools_ran());
+            step = machine.resume(Reply::Opened { status: opened.status, content_type: None }, self.budget).map_err(failed)?;
+            match step {
+                Step::Show(prefix) => {
+                    if !matches!(machine.resume(Reply::Ack, self.budget).map_err(failed)?, Step::Read) { return Err(invalid()); }
+                    return Ok(Some((opened, prefix)));
+                }
+                Step::Send | Step::Alert(_) => (),
+                _ => return Err(invalid()),
+            }
+        }
+    }
+}
+
+impl FollowUpSend<GoogleToolLoop> for GeminiFollowUp<'_> {
+    fn send<'a>(&'a mut self, machine: &'a mut GoogleToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(u16, Text), Failure>> {
+        Box::pin(async move {
+            let opened = self.exchange(machine, context).await?;
+            let status = opened.status;
+            let body = http::read_body_text(opened, self.limits, context).await?;
+            Ok((status, body))
+        })
+    }
+
+    fn observe<'a>(&'a mut self, machine: &'a mut GoogleToolLoop, context: &'a TransportContext) -> Pending<'a, Result<(), Failure>> {
+        match &self.config.images {
+            Some(writer) => Box::pin(publish_events(machine.take_image_events(), writer, context, &self.secrets.replies)),
+            None => Box::pin(observe_meta(machine.take_meta(), context, &self.secrets.replies)),
+        }
+    }
+
+    fn machine_failure(&self, error: BuildError, tools_ran: bool) -> Failure {
+        let stage = if self.config.streaming { Stage::StreamJson } else { Stage::BufferedJson };
+        match error {
+            BuildError::Unsupported(_) => {
+                let mut failure = if self.config.streaming { tool_driver::machine_failure(error, tools_ran) }
+                    else { tool_driver::buffered_machine_failure(error, tools_ran) };
+                if let Failure::Provider { status, .. } = &mut failure { *status = self.status; }
+                failure
+            }
+            _ => provider_error(error, stage, self.status, &self.secrets.diagnostics, self.budget),
+        }
+    }
+}
+
+async fn open(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits, context: &TransportContext,
+    bearer: Option<&Text>, keep_request: bool)
+    -> Result<(OpenResponse, Option<Retry>, Charge, Option<Box<BuiltRequest>>, ReplySecrets), Failure> {
+    let budget = &context.budget;
     let anti_server_overloads = !config.is_vertex() && config.projected.settings.anti_server_overloads;
-    let (wire, charge, retry_wire, secrets) = match config.retry_request.take() {
+    let (retry, mut original) = match config.retry_request.take() {
+        Some((wire, charge, original, secrets)) => (Some((wire, charge, secrets)), original),
+        None => (None, None),
+    };
+    let (wire, charge, retry_wire, secrets) = match retry {
         Some((Retry::Prepared(wire), charge, secrets)) => {
             let retry_wire = anti_server_overloads.then(|| Retry::Prepared(wire.try_clone().expect("reusable Gemini JSON body")));
             (wire, charge, retry_wire, secrets)
@@ -322,8 +515,16 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             let (mut spec, fetch_error, secrets) = match kept {
                 Some((Retry::Built(spec, _), _, secrets)) => (spec, None, secrets),
                 _ => {
-                    let (built, secrets) = config.build_for_send(messages, bearer.as_ref(), budget)?;
-                    (built.spec, built.fetch_error, secrets)
+                    let (mut built, secrets) = config.build_for_send(messages, bearer, budget)?;
+                    let fetch_error = built.fetch_error;
+                    let spec = if keep_request {
+                        // Follow-ups rebuild the body from the original contents, before interception.
+                        let body = std::mem::take(&mut built.spec.body);
+                        let spec = HttpRequestSpec { body, ..built.spec.clone() };
+                        original = Some(Box::new(built));
+                        spec
+                    } else { built.spec };
+                    (spec, fetch_error, secrets)
                 }
             };
             let built = match anti_server_overloads && context.interceptors.is_some() {
@@ -340,51 +541,103 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
             (wire, charge, retry_wire, secrets)
         }
     };
-    let source = if config.is_vertex() { http::VERTEX_SOURCE }
-        else if config.images.is_some() { http::GEMINI_IMAGE_SOURCE }
-        else { "native-generation-gemini" };
-    let opened = http::exchange_prepared(wire, limits, context, source, Some(http::DEFAULT_STREAM_IDLE)).await?;
-    let status = opened.status;
-    let output_secrets = &secrets.replies;
-    if config.streaming && status == 200 {
-        drop(retry_wire);
-        drop(charge);
-        let session = StreamSession::new(config.projected.settings.stream_gemini_thoughts, false).with_extract(extract);
-        return stream(opened, session, &secrets, limits, context, delivery).await;
+    let opened = http::exchange_prepared(wire, limits, context, config.source(), Some(http::DEFAULT_STREAM_IDLE)).await?;
+    Ok((opened, retry_wire, charge, original, secrets))
+}
+
+async fn buffered_round(request: BuiltRequest, first: Option<(u16, Text)>, reply: ReplyContext, config: &GeminiConfig, session: &mut ToolSession,
+    limits: TransportLimits, context: &TransportContext, secrets: &ReplySecrets)
+    -> Result<(Stage, u16, Buffered), Failure> {
+    let budget = &context.budget;
+    let mut sender = GeminiFollowUp { limits, config, secrets, budget, status: first.as_ref().map(|(status, _)| *status) };
+    let mut machine = sender.machine(request, reply)?;
+    let (status, body) = match first {
+        Some(first) => first,
+        None => sender.send(&mut machine, context).await?,
+    };
+    let result = tool_driver::run_buffered(&mut machine, status, &body, session, &mut sender, context).await?;
+    let stage = Stage::BufferedJson;
+    let reply = match result {
+        LoopOutcome::Success(text) => Buffered::Success { text, meta: Vec::new() },
+        LoopOutcome::Fail { text, server_error, failure: Some(failure) } =>
+            Buffered::Fail { text, server_error: server_error.unwrap_or(false), failure },
+        LoopOutcome::Raised(text) => return Err(provider_error(BuildError::Thrown(text), stage, sender.status, &secrets.diagnostics, budget)),
+        _ => return Err(Failure::Type { stage, operation: "tool-loop" }),
+    };
+    Ok((stage, sender.status.unwrap_or(status), reply))
+}
+
+async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
+    context: &TransportContext, delivery: &mut Delivery<'_>, overloaded: &mut bool, allow_retry: &mut bool) -> Result<(), Failure> {
+    if config.projected.image_output() && config.images.is_none() {
+        return Err(http::diagnostic("consumer", Stage::Request, Some("image-writer"), None, None));
     }
-    let reply = ReplyContext { vertex: config.is_vertex(), aborted: context.cancel.is_cancelled(),
+    let budget = &context.budget;
+    let extract = config.extract_json.as_ref().map(|key| key.copy(budget)).transpose()
+        .map_err(|error| transport::at(Stage::Request, error))?;
+    let mut reply = ReplyContext { vertex: config.is_vertex(), aborted: false,
         anti_server_overloads: config.projected.settings.anti_server_overloads, save_signatures: false, extract };
-    let body = http::read_body_text(opened, limits, context).await?;
-    // An image response can request a wire replay only for a non-2xx status. Free the prompt before decoding images.
-    let repeat = retry_wire.filter(|_| config.images.is_none() || !(200..300).contains(&status)).map(|wire| (wire, charge));
-    // A reply that fails after its items are read still reports their usage to the interceptors first.
-    let mut published = false;
-    let (stage, result) = if config.streaming {
-        (Stage::Body, read_stream_start_text(status, body, &reply, budget))
-    } else if let Some(writer) = &config.images {
-        let mut events = Vec::new();
-        let result = read_buffered_events(status, body, &reply, budget, &mut events, &mut || uuid::Uuid::new_v4().to_string());
-        for event in events {
-            if context.cancel.is_cancelled() { return Err(Failure::Cancelled); }
-            match event {
-                BufferedEvent::Image { id, data } => {
-                    writer.publish(id, data, context).await?;
-                    published = true;
+    let bearer = match &config.projected.vertex {
+        Some(credentials) => Some(config.bearer(credentials, limits, context, allow_retry).await?),
+        None => None,
+    };
+    let secrets;
+    let (stage, status, result) = if !config.streaming && tools.as_ref().is_some_and(|session| session.has_selected_entries()) {
+        let (request, keys) = config.build_for_send(messages, bearer.as_ref(), budget)?;
+        secrets = keys;
+        buffered_round(request, None, reply, config, tools.unwrap(), limits, context, &secrets).await?
+    } else {
+        // A stream can receive a function call even without a selected MCP client.
+        let keep_request = tools.is_some() && (config.streaming || config.projected.inputs().custom_url.is_some()
+            || !config.projected.settings.additional_params.is_empty() || context.interceptors.is_some());
+        let (opened, retry_wire, charge, original, keys) = open(messages, config, limits, context, bearer.as_ref(), keep_request).await?;
+        secrets = keys;
+        let status = opened.status;
+        if config.streaming && status == 200 {
+            delivery.stream_opened();
+            drop(retry_wire);
+            drop(charge);
+            let sender = GeminiFollowUp { limits, config, secrets: &secrets, budget, status: Some(status) };
+            return stream(opened, original, tools, reply, sender, context, delivery).await;
+        }
+        reply.aborted = context.cancel.is_cancelled();
+        let body = http::read_body_text(opened, limits, context).await?;
+        // A successful image request cannot be repeated. Free the wire body before decoding.
+        let repeat = retry_wire.filter(|_| config.images.is_none() || !(200..300).contains(&status)).map(|wire| (wire, charge));
+        match (original, tools) {
+            // Read eligible replies once. Only rejected requests can require an outer overload retry.
+            (Some(request), Some(session)) if !config.streaming && (200..300).contains(&status) => {
+                buffered_round(*request, Some((status, body)), reply, config, session, limits, context, &secrets).await?
+            }
+            (original, _) => {
+                // A reply that fails after its items are read still reports their usage to the interceptors first.
+                let (stage, result) = if config.streaming {
+                    (Stage::Body, read_stream_start_text(status, body, &reply, budget))
+                } else if let Some(writer) = &config.images {
+                    let mut events = Vec::new();
+                    let result = read_buffered_events(status, body, &reply, budget, &mut events, &mut image_id);
+                    publish_events(events, writer, context, &secrets.replies).await?;
+                    (Stage::BufferedJson, result)
+                } else {
+                    let mut read_meta = Vec::new();
+                    let result = read_buffered_reporting(status, body, &reply, budget, &mut read_meta);
+                    observe_meta(read_meta, context, &secrets.replies).await?;
+                    (Stage::BufferedJson, result)
+                };
+                let result = result.map_err(|error| provider_error(error, stage, Some(status), &secrets.diagnostics, budget))?;
+                if matches!(result, Buffered::Retry) {
+                    let (wire, charge) = repeat.expect("anti-overload repeat");
+                    config.retry_request = Some((wire, charge, original, secrets.clone()));
                 }
-                BufferedEvent::Meta(meta) => observe_meta(vec![meta], context, output_secrets).await?,
+                (stage, status, result)
             }
         }
-        (Stage::BufferedJson, result)
-    } else {
-        let mut read_meta = Vec::new();
-        let result = read_buffered_reporting(status, body, &reply, budget, &mut read_meta);
-        observe_meta(read_meta, context, output_secrets).await?;
-        (Stage::BufferedJson, result)
     };
-    match result.map_err(|error| provider_error(error, stage, Some(status), &secrets.diagnostics, budget))? {
+    let published = config.images.as_ref().is_some_and(|writer| !writer.ids.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty());
+    match result {
         Buffered::Success { text, meta } => {
-            observe_meta(meta, context, output_secrets).await?;
-            delivery.publish_buffered(Value::Text(output_secrets.output(text, budget)?), limits).await
+            observe_meta(meta, context, &secrets.replies).await?;
+            delivery.publish_buffered(Value::Text(secrets.replies.output(text, budget)?), limits).await
         }
         Buffered::Fail { text, server_error, failure } => {
             let message = secrets.diagnostics.shown(&text, budget)?;
@@ -395,8 +648,6 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
         }
         Buffered::Retry if published => Err(http::diagnostic("http", stage, Some("resource-exhausted"), Some(status), None)),
         Buffered::Retry => {
-            let (wire, charge) = repeat.expect("anti-overload repeat");
-            config.retry_request = Some((wire, charge, secrets));
             *allow_retry = true;
             *overloaded = true;
             Err(http::diagnostic("http", stage, Some("resource-exhausted"), Some(status), None))
@@ -404,12 +655,18 @@ async fn execute(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits
     }
 }
 
+#[cfg(test)]
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &mut GeminiConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
+    generate_with_tools(messages, config, None, limits, context, sink).await
+}
+
+pub(super) async fn generate_with_tools(messages: Vec<PromptMessage>, config: &mut GeminiConfig, tools: Option<&mut ToolSession>,
+    limits: TransportLimits, context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
     let mut delivery = Delivery::new(context, sink);
     let mut overloaded = false;
     let mut allow_retry = false;
-    let result = execute(messages, config, limits, context, &mut delivery, &mut overloaded, &mut allow_retry).await;
+    let result = execute(messages, config, tools, limits, context, &mut delivery, &mut overloaded, &mut allow_retry).await;
     (delivery.settle(result), overloaded, allow_retry)
 }
 
@@ -455,18 +712,23 @@ mod tests {
         body
     }
 
+    fn schema_config(budget: &Budget, streaming: bool) -> (GeminiConfig, serde_json::Value) {
+        let fields = serde_json::json!({"aiModel":"gemini-flash-latest", "jsonSchemaEnabled":true});
+        let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), budget).unwrap());
+        let projected = risunest_providers::google::project::project(&source, budget).unwrap();
+        let mut config = GeminiConfig::new(projected, streaming);
+        let schema = serde_json::json!({"type":"object","properties":{"answer":{"type":"string"}}});
+        config.set_schema(Some(risunest_ir::json::parse_json(&schema.to_string(), budget).unwrap()),
+            Some(Text::from_str("answer", budget).unwrap()));
+        (config, schema)
+    }
+
     #[tokio::test]
     async fn schema_gemini_buffered_extracts_each_part_before_joining() {
         let limits = OwnerLimits::production();
         let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
         let budget = &context.budget;
-        let fields = serde_json::json!({"aiModel":"gemini-flash-latest", "jsonSchemaEnabled":true});
-        let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), budget).unwrap());
-        let projected = risunest_providers::google::project::project(&source, budget).unwrap();
-        let mut config = GeminiConfig::new(projected, false);
-        let schema = serde_json::json!({"type":"object","properties":{"answer":{"type":"string"}}});
-        config.set_schema(Some(risunest_ir::json::parse_json(&schema.to_string(), budget).unwrap()),
-            Some(Text::from_str("answer", budget).unwrap()));
+        let (mut config, schema) = schema_config(budget, false);
         let body = serde_json::json!({"candidates":[{"content":{"parts":[
             {"thought":true,"text":r#"{"answer":"Reason"}"#}, {"text":r#"{"answer":"Result"}"#}
         ]}}]});
@@ -479,6 +741,68 @@ mod tests {
         assert_eq!(text.as_unicode(), Some("<Thoughts>\n\nReason\n\n</Thoughts>\n\nResult"));
         let request: serde_json::Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
         assert_eq!(request["generation_config"]["response_schema"], schema);
+    }
+
+    #[tokio::test]
+    async fn schema_gemini_streamed_tool_follow_up_keeps_signature_and_extracts_answer() {
+        use crate::native_generation::tools::Tools;
+        use serde_json::json;
+
+        struct Claim;
+        impl tool_driver::FollowUps for Claim {
+            fn claim(&mut self) -> Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
+        }
+
+        let limits = OwnerLimits::production();
+        let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+        let budget = &context.budget;
+        let (mut config, schema) = schema_config(budget, true);
+        let call = json!({"functionCall":{"name":"unknown","args":{}}, "thoughtSignature":"signed"});
+        let event = |part| {
+            let frame = json!({"candidates":[{"content":{"parts":[part]}}]});
+            respond("200 OK", &[], vec![format!("data: {frame}\n\n").into_bytes()], End::Finish)
+        };
+        let server = serve(|_, _| vec![event(call.clone()), event(json!({"text":r#"{"answer":"Result"}"#}))]).await;
+        config.set_test_origin(&server.origin);
+        let mut tools = ToolSession::new(Tools::empty_for_tests(), Box::new(Claim), Arc::default());
+        let (outcome, _, _) = generate_with_tools(messages(budget), &mut config, Some(&mut tools),
+            limits.transport, &context, &mut Sink::default()).await;
+        assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+        let snapshot = outcome.last_accepted.unwrap();
+        let Value::Text(text) = &snapshot.value else { panic!("expected visible Gemini text"); };
+        assert_eq!(text.as_unicode(), Some("Result"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let follow_up: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(follow_up["generation_config"]["response_schema"], schema);
+        let turns = follow_up["contents"].as_array().unwrap();
+        assert!(turns[turns.len() - 2]["parts"].as_array().unwrap().contains(&call));
+    }
+
+    #[tokio::test]
+    async fn streamed_gemini_distinguishes_silence_from_an_empty_part() {
+        let limits = OwnerLimits::production();
+        let frame = serde_json::json!({"candidates":[{"content":{"parts":[{"text":""}]}}]});
+        let empty = format!("data: {frame}\n\n").into_bytes();
+        for (parts, updated) in [(Vec::new(), false), (vec![empty], true)] {
+            let context = TransportContext::new(limits.compat, Cancellation::new()).unwrap();
+            let fields = serde_json::json!({"aiModel": "gemini-flash-latest", "google": {"accessToken": "synthetic-key"}});
+            let source = TestSource(risunest_ir::json::parse_json(&fields.to_string(), &context.budget).unwrap());
+            let projected = risunest_providers::google::project::project(&source, &context.budget).unwrap();
+            let mut config = GeminiConfig::new(projected, true);
+            let server = serve(|_, _| vec![respond("200 OK", &[], parts, End::Finish)]).await;
+            config.set_test_origin(&server.origin);
+            let (outcome, _, _) = generate(messages(&context.budget), &mut config, limits.transport, &context, &mut Sink::default()).await;
+            assert!(matches!(outcome.settlement, Settlement::Normal), "{outcome:?}");
+            let terminal = outcome.last_accepted.unwrap();
+            assert!(terminal.terminal);
+            assert_eq!(terminal.terminal_repeat, updated);
+            if updated {
+                assert!(matches!(&terminal.value, Value::Text(text) if text.as_unicode() == Some("")));
+            } else {
+                assert!(matches!(&terminal.value, Value::Undefined));
+            }
+        }
     }
 
     #[tokio::test]
@@ -586,7 +910,9 @@ mod tests {
         let lookup = ToolSpec { name: risunest_ir::Value::Text(Text::from_str("synthetic_lookup", &budget).unwrap()),
             description: risunest_ir::Value::Text(Text::from_str("Synthetic lookup.", &budget).unwrap()),
             input_schema: risunest_ir::json::parse_json(r#"{"type":"object","properties":{"query":{"type":"string"}}}"#, &budget).unwrap() };
-        let offered = body(GeminiConfig::new(projected(), false).with_tool_records(records()).with_offered_tools(vec![lookup]));
+        let mut config = GeminiConfig::new(projected(), false).with_tool_records(records());
+        config.offer(vec![lookup]);
+        let offered = body(config);
         assert_eq!(offered["contents"], serde_json::json!([
             {"role": "user", "parts": [{"text": "Find facts."}]},
             {"role": "model", "parts": [{"text": "Looking."}, {"functionCall": {"name": "synthetic_lookup", "args": "{\"query\":\"cats\"}"}}]},

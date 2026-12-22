@@ -149,7 +149,7 @@ fn send(source: &Stored, root: &[(String, Jv)], target: &Text, mode: &str, messa
     };
     let mut decode = |_: &Text| -> Result<Option<DecodedToolCall>, Error> { Ok(None) };
     let multi_gen = projected.multi_gen(false, false);
-    let built = build_request(&call, &projected.inputs(&[], multi_gen), &mut decode, b)?;
+    let built = build_request(&call, projected.inputs(&[], multi_gen), &mut decode, b)?;
     Ok((projected, built))
 }
 

@@ -159,7 +159,9 @@ fn stored_settings_build_the_typescript_requests() {
             tools: Vec::new(), schema: None, stream: false, mode: t("model", &b),
         };
         let built = build_request(&call, &projected.inputs(&char_name, &user_name), &b).unwrap();
-        assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+        let requests = result.need("requests").list();
+        assert_eq!(requests.len(), 1, "{id}: sent requests");
+        assert_request(&id, &built.spec, &requests[0]);
         sent += 1;
     }
     assert_eq!(sent, 19);

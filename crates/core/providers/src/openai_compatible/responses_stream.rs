@@ -237,7 +237,7 @@ impl StreamSession {
         Ok(js::from_units(&shown, budget)?)
     }
 
-    fn process(&mut self, last: bool, every_event: bool, budget: &Budget) -> Result<Vec<Text>, BuildError> {
+    fn process(&mut self, last: bool, every_event: bool, budget: &Budget) -> Result<(Vec<Text>, bool), BuildError> {
         let mut buffer = std::mem::take(&mut self.buffer);
         budget.work(buffer.len())?;
         let mut events = split_events(&buffer);
@@ -284,7 +284,7 @@ impl StreamSession {
         if (emitted && !every_event) || (last && !emitted) { snapshots.push(self.emit(budget)?); }
         buffer.drain(..retained_start);
         self.buffer = buffer;
-        Ok(snapshots)
+        Ok((snapshots, emitted))
     }
 
     /// One chunk of the body; the snapshots TS enqueues for it.
@@ -300,11 +300,11 @@ impl StreamSession {
     fn feed_chunk(&mut self, chunk: &[u8], every_event: bool, budget: &Budget) -> Result<Vec<Text>, BuildError> {
         let decoded = self.decoder.decode(chunk, false, budget)?;
         self.buffer.extend(decoded.units());
-        self.process(false, every_event, budget)
+        self.process(false, every_event, budget).map(|(snapshots, _)| snapshots)
     }
 
-    /// The end of the body (`flush`): the remaining text is read as one event, and a stream that gave no snapshot at all
-    /// gives one. A stream whose last snapshot carried function calls ends with a decline, since TS runs the tools then.
+    /// At EOF, flush any remaining data event or emit the current state again.
+    /// A stream whose last snapshot carried function calls ends with a decline, since TS runs the tools then.
     pub fn finish(&mut self, budget: &Budget) -> Result<StreamEnd, BuildError> {
         self.finish_stream(true, budget)
     }
@@ -317,8 +317,8 @@ impl StreamSession {
     fn finish_stream(&mut self, every_event: bool, budget: &Budget) -> Result<StreamEnd, BuildError> {
         let decoded = self.decoder.decode(&[], true, budget)?;
         self.buffer.extend(decoded.units());
-        let snapshots = self.process(true, every_event, budget)?;
-        Ok(StreamEnd { snapshots, decline: self.last_had_calls.then_some("tool-round") })
+        let (snapshots, final_event) = self.process(true, every_event, budget)?;
+        Ok(StreamEnd { snapshots, final_event, decline: self.last_had_calls.then_some("tool-round") })
     }
 }
 
@@ -326,6 +326,8 @@ impl StreamSession {
 #[derive(Debug)]
 pub struct StreamEnd {
     pub snapshots: Vec<Text>,
+    /// Whether EOF consumed a data event, even if its text matched the last snapshot.
+    pub final_event: bool,
     /// Set when the stream asks for tools, which the native path leaves to the TS one.
     pub decline: Option<&'static str>,
 }

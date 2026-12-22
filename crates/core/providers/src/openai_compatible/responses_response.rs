@@ -7,7 +7,7 @@ use super::BuildError;
 use crate::common::jsprop::{read_optional, stringify, to_text, truthy, Failed, Prop};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
 use crate::common::schema::extract_json;
-use risunest_ir::provider::{FailureCategory, ProviderFailure};
+use risunest_ir::provider::{BodyFailure, FailureCategory, ProviderFailure};
 use risunest_ir::{Budget, Text, Value};
 
 /// What the response handling reads besides the body.
@@ -226,7 +226,18 @@ pub fn read_buffered_round(reply: &BufferedReply<'_>, context: &ResponsesContext
 }
 
 fn read_reply(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, rounds: bool, budget: &Budget) -> Result<ResponsesRead, BuildError> {
-    let classified = classify(reply, budget)?;
+    let classified = match (classify(reply, budget), reply) {
+        // A parser diagnostic we cannot reproduce is still a failed fetch, eligible for a follow-up retry.
+        (Err(BuildError::Unsupported("json-parse-message")), BufferedReply::NotJson { status, .. }) => {
+            let message = js::text("SyntaxError: the response is not valid JSON", budget)?;
+            let mut text = context.http_error_prefix.copy(budget)?;
+            text.append(&stringify(&J::Str(message.copy(budget)?), budget)?)?;
+            let mut failure = buffered_failure(FailureCategory::Decode, Some(*status), Some(message));
+            failure.body_failure = Some(BodyFailure::Json);
+            return Ok(ResponsesRead::Done(ResponsesBuffered { result: ResponsesOutcome::Fail(text), failure: Some(failure) }));
+        }
+        (classified, _) => classified?,
+    };
     let result = match parse_reply(classified.ok, classified.data(), context, rounds, budget)? {
         Parsed::Round(round) => return Ok(ResponsesRead::Round(round)),
         Parsed::Outcome(outcome) => outcome,
@@ -238,7 +249,9 @@ fn read_reply(reply: &BufferedReply<'_>, context: &ResponsesContext<'_>, rounds:
                 (_, Some(message)) => Some(bound_message(message, budget)?),
                 (_, None) => Some(bound_message(text, budget)?),
             };
-            Some(buffered_failure(classified.category.clone(), classified.status, message))
+            let mut failure = buffered_failure(classified.category.clone(), classified.status, message);
+            if matches!(reply, BufferedReply::NotJson { .. }) { failure.body_failure = Some(BodyFailure::Json); }
+            Some(failure)
         }
         ResponsesOutcome::Success(_) => None,
     };

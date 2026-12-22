@@ -6,7 +6,7 @@ use super::families::{self, Call, ChatVar, Out};
 use super::local_time::{self, time_clip};
 use super::parser;
 use super::processor::{CallArgs, Database, LocalTime, MetadataScope, Platform};
-use super::{array_ops, json_string, make_array, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
+use super::{array_ops, json_string, number_string, pick_hash_rand, scalar, split, to_string, units, Context, Json, Units};
 use risunest_ir::clock::Clock;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{MessageEdit, StageError};
@@ -79,7 +79,7 @@ struct Data {
     viewport: (u32, u32),
     modules: Vec<Module>,
     module_lorebooks: Vec<Option<Json>>,
-    model_info: Option<Json>,
+    model_info: Option<Value>,
     metadata_scope: MetadataScope,
     language: Option<Units>,
     platform: Platform,
@@ -293,7 +293,7 @@ pub(super) fn context(database: Database, user: Units, consistant_char: bool, cl
     let data = Data {
         character, persona_prompt, main_prompt, jailbreak, global_note, author_notes, model, sub_model, jailbreak_toggle,
         max_context, trigger_id, viewport, modules, module_lorebooks: module_lorebooks.iter().map(defined).collect(),
-        model_info: model_info.as_ref().map(json), metadata_scope, language, platform, local_time,
+        model_info, metadata_scope, language, platform, local_time,
     };
     let host = Host {
         data: Arc::new(data),
@@ -441,6 +441,18 @@ fn appended_row(role: MessageRole, data: &Value, chat_id: &Text, budget: &StageB
     Ok(Arc::new(Row { role: Some(role), data, time: super::units("0"), time_value: None, fields, writable: true, _held: Some(held) }))
 }
 
+fn id_row(row: &Row, chat_id: &Text, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
+    let key = &[99, 104, 97, 116, 73, 100];
+    let mut bytes = size_of::<Row>().saturating_add(2 * size_of::<usize>()).saturating_add(json_bytes(&row.data, budget)?)
+        .saturating_add(role_bytes(row.role.as_ref(), budget)?).saturating_add(units_bytes(&row.time, budget)?)
+        .saturating_add(unit_count_bytes(chat_id.len_units(), budget)?);
+    if let Some(value) = &row.time_value { bytes = bytes.saturating_add(json_bytes(value, budget)?); }
+    let (index, held) = reserve_row_edit(&row.fields, key, bytes, budget)?;
+    let fields = edit_fields(&row.fields, index, key, &Json::Str(chat_id.units().collect()))?;
+    Ok(Arc::new(Row { role: row.role.clone(), data: row.data.clone(), time: row.time.clone(), time_value: row.time_value.clone(),
+        fields, writable: true, _held: Some(held) }))
+}
+
 fn role_row(row: &Row, role: MessageRole, budget: &StageBudget) -> Result<Arc<Row>, StageError> {
     let key = &[114, 111, 108, 101];
     let role = super::units(if role == MessageRole::User { "user" } else { "char" });
@@ -473,8 +485,9 @@ fn assigned_row(value: &Value, budget: &StageBudget) -> Result<Arc<Row>, StageEr
 }
 
 // The edited view owns its complete row list with no prepared overrides or search results. When no snapshot shares
-// it, a text edit can replace one row without copying the list again. `history` keeps the view across set_call.
-fn set_edited_data(host: &mut Host, index: f64, data: &Value, budget: &StageBudget) -> Result<bool, StageError> {
+// it, a field edit can replace one row without copying the list again. `history` keeps the view across set_call.
+fn set_edited_row(host: &mut Host, index: f64, update: impl FnOnce(&Row) -> Result<Arc<Row>, StageError>)
+    -> Result<bool, StageError> {
     let Some(call) = Arc::get_mut(&mut host.call) else { return Ok(false) };
     let Some(access) = call.access.as_mut().filter(|access|
         host.history.as_ref().is_some_and(|history| Arc::ptr_eq(access, history))) else { return Ok(false) };
@@ -484,7 +497,7 @@ fn set_edited_data(host: &mut Host, index: f64, data: &Value, budget: &StageBudg
         let start = if view.absolute { 0 } else { host.data.character.as_ref().and_then(|c| c.window_start).unwrap_or_default() };
         let rows = view.complete.as_mut().expect("complete edited history");
         if let Some(at) = window_at_index(index, start, rows.len()).filter(|&at| rows[at].writable) {
-            rows[at] = edited_row(&rows[at], data, budget)?;
+            rows[at] = update(&rows[at])?;
         }
         Ok(true)
     })();
@@ -497,7 +510,9 @@ fn set_edited_data(host: &mut Host, index: f64, data: &Value, budget: &StageBudg
 pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageBudget) -> Result<(), StageError> {
     budget.check()?;
     if let MessageEdit::SetData { index, data } = edit {
-        if set_edited_data(host, *index, data, budget)? { return Ok(()); }
+        if set_edited_row(host, *index, |row| edited_row(row, data, budget))? { return Ok(()); }
+    } else if let MessageEdit::SetId { index, chat_id } = edit {
+        if set_edited_row(host, *index, |row| id_row(row, chat_id, budget))? { return Ok(()); }
     }
     let character = host.data.character.as_ref().ok_or_else(|| unsupported("character"))?;
     let access = host.call.access.as_deref();
@@ -518,6 +533,10 @@ pub(super) fn apply_message(host: &mut Host, edit: &MessageEdit, budget: &StageB
         MessageEdit::SetData { index, data } => {
             let Some(index) = window_at_index(*index, window_start, length).filter(|&index| get(index).writable) else { return Ok(()) };
             (0, length, Some((index, edited_row(get(index), data, budget)?)), None, None, None)
+        }
+        MessageEdit::SetId { index, chat_id } => {
+            let Some(index) = window_at_index(*index, window_start, length).filter(|&index| get(index).writable) else { return Ok(()) };
+            (0, length, Some((index, id_row(get(index), chat_id, budget)?)), None, None, None)
         }
         MessageEdit::SetRole { index, role } => {
             let Some(index) = window_at_index(*index, window_start, length).filter(|&index| get(index).writable) else { return Ok(()) };
@@ -828,44 +847,83 @@ fn stored_data(data: &Json) -> Out {
     stored_text(Some(data)).map_or(Out::Preserve, Out::Text)
 }
 
-// A cloned row with `data` replaced, as JSON.
-fn row_json(fields: &[(Units, Json)], data: Units) -> Units {
-    let key = units("data");
-    let mut data = Some(data);
-    let fields = fields
-        .iter()
-        .map(|(k, v)| if *k == key { (k.clone(), Json::Str(data.take().unwrap_or_default())) } else { (k.clone(), v.clone()) })
-        .collect();
-    json_string(&Json::Obj(fields))
+enum RowElement<'a> {
+    Text(Units),
+    Object(&'a [(Units, Json)], Units),
 }
-// makeArray over `items` then the rows mapped by `item`, bounded by the output limit.
-fn row_array(
+
+// Stream both JSON layers into the result. A reparsed row may itself contain a history array.
+fn row_array<'a>(
     c: &mut Call,
-    mut items: Vec<Units>,
-    rows: &[&Row],
-    mut item: impl FnMut(&mut Call, &Row) -> Result<Option<Units>, String>,
+    first: Option<RowElement<'_>>,
+    rows: &[&'a Row],
+    mut item: impl FnMut(&mut Call, &'a Row) -> Result<Option<RowElement<'a>>, String>,
 ) -> Result<Out, String> {
-    let mut total = items.iter().map(Vec::len).sum::<usize>();
+    let limit = c.env.budget.max_output;
+    if limit < 2 {
+        return Err("output-limit".into());
+    }
+    let data_key = units("data");
+    let mut out = vec![91];
+    let mut append = |value: RowElement<'_>| -> Result<(), String> {
+        let comma = out.len() > 1;
+        let mut put = |unit| -> Result<(), String> {
+            // makeArray replaces each non-overlapping :: before quoting the element.
+            if unit == 58 && out.last() == Some(&58) {
+                out.pop();
+                let pair = r"\\u003A\\u003A";
+                if pair.len() > limit - 1 - out.len() {
+                    return Err("output-limit".into());
+                }
+                out.extend(pair.encode_utf16());
+            } else {
+                if out.len() >= limit - 1 {
+                    return Err("output-limit".into());
+                }
+                out.push(unit);
+            }
+            Ok(())
+        };
+        if comma {
+            put(44)?;
+        }
+        match value {
+            RowElement::Text(text) => super::write_quoted(&mut put, &text),
+            RowElement::Object(fields, data) => {
+                put(34)?;
+                // The inner JSON already escaped controls and isolated surrogates.
+                super::write_object(&mut |unit| {
+                    if matches!(unit, 34 | 92) {
+                        put(92)?;
+                    }
+                    put(unit)
+                }, fields, Some((&data_key, &Json::Str(data))))?;
+                put(34)
+            }
+        }
+    };
+    if let Some(first) = first {
+        append(first)?;
+    }
     for row in rows {
         c.env.budget.tick()?;
         let Some(value) = item(c, row)? else { return Ok(Out::Preserve) };
-        total = total.saturating_add(value.len());
-        if total > c.env.budget.max_output {
-            return Err("output-limit".into());
-        }
-        items.push(value);
+        append(value)?;
     }
-    Ok(Out::Text(make_array(items)))
+    out.push(93);
+    Ok(Out::Text(out))
 }
-// The row's data, read as text, reparsed into the cloned row, as userhistory, charhistory and history write it.
-fn parsed_row(c: &mut Call, row: &Row) -> Result<Option<Units>, String> {
-    let data = data_text(&row.data);
-    Ok(match reparse(c, Some(&data))? {
-        Out::Text(data) => Some(row_json(&row.fields, data)),
+fn parsed_row<'a>(c: &mut Call, row: &'a Row) -> Result<Option<RowElement<'a>>, String> {
+    let converted;
+    let data = match &row.data {
+        Json::Str(text) => text,
+        value => { converted = data_text(value); &converted }
+    };
+    Ok(match reparse(c, Some(data))? {
+        Out::Text(data) => Some(RowElement::Object(&row.fields, data)),
         _ => None,
     })
 }
-
 pub(super) fn char_(c: &mut Call) -> Result<Out, String> {
     if flags(c)?.consistant_char {
         return text(&units("botname"));
@@ -982,7 +1040,7 @@ fn history_by_role(c: &mut Call, role: &str) -> Result<Out, String> {
     let Some(all) = history_rows(call.access.as_deref(), data.character.as_ref())? else { return Ok(Out::Preserve) };
     let role = units(role);
     let selected: Vec<&Row> = all.iter().filter(|r| r.role.as_ref() == Some(&role)).map(AsRef::as_ref).collect();
-    row_array(c, Vec::new(), &selected, parsed_row)
+    row_array(c, None, &selected, parsed_row)
 }
 pub(super) fn userhistory(c: &mut Call) -> Result<Out, String> {
     history_by_role(c, "user")
@@ -998,7 +1056,7 @@ pub(super) fn messageunixtimearray(c: &mut Call) -> Result<Out, String> {
     let (data, call) = (data(c)?, invocation(c)?);
     let Some(all) = history_rows(call.access.as_deref(), data.character.as_ref())? else { return Ok(Out::Preserve) };
     let all: Vec<&Row> = all.iter().map(AsRef::as_ref).collect();
-    row_array(c, Vec::new(), &all, |_, row| Ok(Some(row.time.clone())))
+    row_array(c, None, &all, |_, row| Ok(Some(RowElement::Text(row.time.clone()))))
 }
 pub(super) fn model(c: &mut Call) -> Result<Out, String> {
     Ok(data(c)?.model.clone().map_or(Out::Preserve, Out::Text))
@@ -1140,21 +1198,21 @@ pub(super) fn history(c: &mut Call) -> Result<Out, String> {
         let all: Vec<&Row> = all.iter().map(AsRef::as_ref).collect();
         // A window that starts after the first message leaves the greeting out.
         if character.window_start.unwrap_or(0) > 0 {
-            return row_array(c, Vec::new(), &all, parsed_row);
+            return row_array(c, None, &all, parsed_row);
         }
         let written = written_first_message(c)?;
         let Out::Text(first) = reparse(c, greeting(character, written.as_ref().map(|first| &first.0)).map(Vec::as_slice))?
             else { return Ok(Out::Preserve) };
-        let greeting = json_string(&Json::Obj(vec![(units("role"), Json::Str(units("char"))), (units("data"), Json::Str(first))]));
-        return row_array(c, vec![greeting], &all, parsed_row);
+        let fields = [(units("role"), Json::Str(units("char"))), (units("data"), Json::Null)];
+        return row_array(c, Some(RowElement::Object(&fields, first)), &all, parsed_row);
     }
     let Some(all) = history_rows(access, character)? else { return Ok(Out::Preserve) };
     let all: Vec<&Row> = all.iter().map(AsRef::as_ref).collect();
     let with_role = c.args.iter().any(|a| *a == units("role"));
-    row_array(c, Vec::new(), &all, |_, row| {
+    row_array(c, None, &all, |_, row| {
         let data = data_text(&row.data);
         let role = row.role.as_deref().unwrap_or_default();
-        Ok(Some(if with_role { [role, &units(": "), &data].concat() } else { data }))
+        Ok(Some(RowElement::Text(if with_role { [role, &units(": "), &data].concat() } else { data })))
     })
 }
 // A message's data read as text; a nullish value is empty.
@@ -1405,42 +1463,42 @@ pub(super) fn chardisplayasset(c: &mut Call) -> Result<Out, String> {
     }
     names(c, &shown)
 }
-fn member<'a>(value: &'a Json, key: &str) -> Option<&'a Json> {
-    let Json::Obj(fields) = value else { return None };
-    let key = units(key);
-    fields.iter().find(|(k, _)| *k == key).map(|(_, v)| v)
+fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    let Value::Object(fields) = value else { return None };
+    fields.as_slice().iter().find(|(k, _)| k.equals_ascii(key.as_bytes())).map(|(_, v)| v)
+        .filter(|v| !matches!(v, Value::Undefined))
 }
-fn model_info(data: &Data) -> Result<&Json, String> {
-    data.model_info.as_ref().ok_or_else(|| "model-info".into())
-}
-// The first of `keys` that is neither null nor undefined, as the callback returns it: a falsy value keeps the
-// macro, and a value other than a string is not text the parser can append.
-fn model_name(data: &Data, keys: &[&str]) -> Result<Out, String> {
-    let info = model_info(data)?;
-    match keys.iter().find_map(|k| member(info, k).filter(|v| !matches!(v, Json::Null))) {
-        None | Some(Json::Bool(false)) => Ok(Out::Preserve),
-        Some(Json::Num(n)) if *n == 0.0 || n.is_nan() => Ok(Out::Preserve),
-        Some(Json::Str(name)) => text(name),
-        Some(_) => Err("model-info".into()),
-    }
-}
-// modelInfo[key].toString(), which throws for null and undefined.
-fn model_field(data: &Data, key: &str) -> Result<Out, String> {
-    match member(model_info(data)?, key) {
-        None | Some(Json::Null) => Ok(Out::Preserve),
-        Some(value @ (Json::Str(_) | Json::Num(_) | Json::Bool(_))) => Ok(Out::Text(to_string(value))),
-        Some(_) => Err("model-info".into()),
-    }
+
+fn model_metadata(info: Option<&Value>, key: &str) -> Result<Option<Out>, String> {
+    let (keys, stringify): (&[&str], bool) = match key {
+        "modelshortname" => (&["shortName", "name", "id"], false),
+        "modelname" => (&["name", "id"], false),
+        "modelinternalid" => (&["internalID", "id"], false),
+        "modelformat" => (&["format"], true),
+        "modelprovider" => (&["provider"], true),
+        "modeltokenizer" => (&["tokenizer"], true),
+        _ => return Ok(None),
+    };
+    let info = info.ok_or("model-info")?;
+    let value = keys.iter().find_map(|k| member(info, k).filter(|v| !matches!(v, Value::Null)));
+    Ok(Some(match value {
+        None => Out::Preserve,
+        Some(Value::Text(name)) => Out::Text(name.units().collect()),
+        Some(v @ (Value::Number(_) | Value::Bool(_))) if stringify => Out::Text(to_string(&json(v))),
+        Some(Value::Bool(false)) => Out::Preserve,
+        Some(Value::Number(n)) if *n == 0.0 || n.is_nan() => Out::Preserve,
+        Some(_) => return Err("model-info".into()),
+    }))
 }
 // Anthropic and AnthropicLegacy models report the hasPrefill flag; other models a 'claude' id.
 pub(super) fn prefillsupported(c: &mut Call) -> Result<Out, String> {
     let data = data(c)?;
-    let info = model_info(&data)?;
+    let info = data.model_info.as_ref().ok_or("model-info")?;
     let bit = |v: bool| text(&units(if v { "1" } else { "0" }));
-    if matches!(member(info, "format"), Some(Json::Num(n)) if *n == 2.0 || *n == 3.0) {
+    if matches!(member(info, "format"), Some(Value::Number(n)) if *n == 2.0 || *n == 3.0) {
         return match member(info, "flags") {
-            None | Some(Json::Null) => Ok(Out::Preserve),
-            Some(Json::Arr(flags)) => bit(flags.iter().any(|f| matches!(f, Json::Num(n) if *n == 4.0))),
+            None | Some(Value::Null) => Ok(Out::Preserve),
+            Some(Value::Array(flags)) => bit(flags.as_slice().iter().any(|f| matches!(f, Value::Number(n) if *n == 4.0))),
             Some(_) => Err("model-info".into()),
         };
     }
@@ -1467,10 +1525,13 @@ impl Platform {
 }
 
 impl Database {
-    /// Non-model metadata a Send output script can read from its snapshot.
+    /// Send output admission requires resolved text, never a preserved macro.
     pub fn captured_metadata(&self, key: &[u16]) -> Option<Units> {
-        if self.metadata_scope != MetadataScope::Send { return None; }
-        self.platform.metadata(&String::from_utf16_lossy(&super::text::lower(key)), &self.language, self.max_context)
+        if self.metadata_scope == MetadataScope::All { return None; }
+        match resolve_metadata(key, self.metadata_scope, &self.platform, &self.language, self.max_context, self.model_info.as_ref()) {
+            Ok(Out::Text(value)) => Some(value),
+            _ => None,
+        }
     }
 }
 
@@ -1479,21 +1540,25 @@ pub(super) fn metadata(c: &mut Call) -> Result<Out, String> {
     let Some(key) = c.args.first() else {
         return if data.metadata_scope == MetadataScope::All { Ok(Out::Preserve) } else { Err("declined:metadata".into()) };
     };
+    resolve_metadata(key, data.metadata_scope, &data.platform, &data.language, data.max_context, data.model_info.as_ref())
+}
+
+fn resolve_metadata(key: &[u16], scope: MetadataScope, platform: &Platform, language: &Option<Units>,
+    max_context: f64, info: Option<&Value>) -> Result<Out, String> {
     let lowered = String::from_utf16_lossy(&super::text::lower(key));
-    if data.metadata_scope != MetadataScope::ModelOnly {
-        if let Some(value) = data.platform.metadata(&lowered, &data.language, data.max_context) {
+    if scope != MetadataScope::ModelOnly {
+        if let Some(value) = platform.metadata(&lowered, language, max_context) {
             return Ok(Out::Text(value));
         }
     }
+    if scope != MetadataScope::All && info.is_none() {
+        return Err("declined:metadata".into());
+    }
+    if let Some(value) = model_metadata(info, &lowered)? {
+        return Ok(value);
+    }
     match lowered.as_str() {
-        _ if data.metadata_scope != MetadataScope::All && data.model_info.is_none() => Err("declined:metadata".into()),
-        "modelshortname" => model_name(&data, &["shortName", "name", "id"]),
-        "modelname" => model_name(&data, &["name", "id"]),
-        "modelinternalid" => model_name(&data, &["internalID", "id"]),
-        "modelformat" => model_field(&data, "format"),
-        "modelprovider" => model_field(&data, "provider"),
-        "modeltokenizer" => model_field(&data, "tokenizer"),
-        _ if data.metadata_scope != MetadataScope::All => Err("declined:metadata".into()),
+        _ if scope != MetadataScope::All => Err("declined:metadata".into()),
         "language" | "locale" | "lang" => Ok(Out::Preserve),
         _ => Ok(Out::Text([&units("Error: ")[..], key, &units(" is not a valid metadata key.")].concat())),
     }

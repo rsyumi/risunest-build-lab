@@ -19,6 +19,8 @@ type PageRequest =
     | { kind: 'approveStdio', id: number, entry: string }
     | { kind: 'openUrl', id: number, url: string }
     | { kind: 'prompt', id: number, message: string }
+    | { kind: 'loadGoogleSearch', id: number }
+    | { kind: 'storeGoogleSearch', id: number, loadId: number, key: string, engine: string }
     | { kind: 'loadRefresh', id: number, entry: string }
     | { kind: 'storeRefresh', id: number, entry: string, record: Record<string, string> }
     | { kind: 'unhandled', id: number, error: string }
@@ -73,7 +75,17 @@ export async function releaseNativeStdio(): Promise<void> {
     }
 }
 
-type PageSession = { closed: boolean }
+type PageSession = {
+    closed: boolean
+    googleSearch?: { id: number, db: WeakRef<object>, key: unknown, engine: unknown }
+}
+
+// Preserve truthiness for the handshake without serializing arbitrary malformed objects.
+function googleSetting(value: unknown) {
+    if (value == null) return null
+    if (typeof value === 'object') return {}
+    return value && String(value)
+}
 
 // Only these two commands are replayable. The queue acknowledges a cursor and accepts one answer per id.
 async function pageIpc<T>(page: PageSession, command: 'native_mcp_page_next' | 'native_mcp_page_answer', args: Record<string, unknown>) {
@@ -119,6 +131,30 @@ async function servePageRequest(page: PageSession, request: PageRequest): Promis
             try { text = await alertInput(request.message) } catch { /* The client reads a failed prompt as no input. */ }
             return answer(JSON.stringify(text ?? ''))
         }
+        case 'loadGoogleSearch': {
+            const { DBState } = await import('src/ts/stores.svelte')
+            if (page.closed) return
+            const db = DBState.db
+            const key = db.risunestGoogleSearchApiKey
+            const engine = db.risunestGoogleSearchEngineId
+            page.googleSearch = { id: request.id, db: new WeakRef(db), key, engine }
+            return answer(JSON.stringify([googleSetting(key), googleSetting(engine)]))
+        }
+        case 'storeGoogleSearch': {
+            const { DBState } = await import('src/ts/stores.svelte')
+            if (page.closed) return
+            const db = DBState.db
+            const loaded = page.googleSearch
+            if (!loaded || loaded.id !== request.loadId) return answer(null)
+            page.googleSearch = undefined
+            if (loaded.db.deref() !== db || loaded.key !== db.risunestGoogleSearchApiKey
+                || loaded.engine !== db.risunestGoogleSearchEngineId) return answer(null)
+            // Keep malformed originals intact. The native client can use the entered pair in memory.
+            if ([loaded.key, loaded.engine].some(value => value != null && typeof value !== 'string')) return answer('false')
+            db.risunestGoogleSearchApiKey = request.key
+            db.risunestGoogleSearchEngineId = request.engine
+            return answer('true')
+        }
         case 'loadRefresh': {
             const { DBState } = await import('src/ts/stores.svelte')
             if (page.closed) return
@@ -155,7 +191,7 @@ async function pumpPage(): Promise<void> {
     }
 }
 
-/** Serves the browser, the code prompt and the refresh records the native MCP clients ask this page for. */
+/** Serves the browser, input prompts, Google Search settings and refresh records the native MCP clients ask this page for. */
 export function serveNativeMcpPage(): void {
     serving ??= pumpPage()
         .catch(error => console.error('MCP: page requests stopped', error))

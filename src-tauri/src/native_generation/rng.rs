@@ -2,7 +2,7 @@ use super::cbs::Draws;
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::{OsEntropy, Rng};
 use risunest_ir::Error;
-use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc, Mutex, PoisonError};
+use std::sync::{atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering}, Arc, Mutex, PoisonError};
 
 #[derive(Clone, Default)]
 pub(super) struct DependencyCut(Arc<CutState>);
@@ -13,7 +13,7 @@ pub(super) enum Dependency { Summary = 1, HypaV3Summary, Embedding, HypaV3Embedd
     TriggerSearch }
 
 #[derive(Default)]
-struct CutState { started: AtomicBool, pending: AtomicU8 }
+struct CutState { started: AtomicBool, pending: AtomicU8, v3_queue: AtomicUsize }
 
 impl DependencyCut {
     pub(super) fn start(&self) { self.0.started.store(true, Ordering::Release); }
@@ -21,6 +21,17 @@ impl DependencyCut {
         self.start();
         self.0.pending.store(dependency as u8, Ordering::Release);
     }
+    // Keep the experimental queue open across tokenizer calls. Zero is inactive, one is the last running batch.
+    pub(super) fn wait_for_v3_summary(&self, queued: Option<usize>) {
+        self.0.v3_queue.store(queued.map_or(0, |n| n + 1), Ordering::Release);
+        self.wait(Dependency::HypaV3Summary);
+    }
+    pub(super) fn wait_for_v3_embedding(&self, queued: usize) {
+        self.0.v3_queue.store(queued + 1, Ordering::Release);
+        self.wait(Dependency::HypaV3Embedding);
+    }
+    pub(super) fn finish_v3(&self) { self.0.v3_queue.store(0, Ordering::Release); }
+    pub(super) fn queued_hypa_v3(&self) -> Option<usize> { self.0.v3_queue.load(Ordering::Acquire).checked_sub(1) }
     pub(super) fn resumed(&self) { self.0.pending.store(0, Ordering::Release); }
     pub(super) fn pending(&self, dependency: Dependency) -> bool { self.0.pending.load(Ordering::Acquire) == dependency as u8 }
     pub(super) fn started(&self) -> bool { self.0.started.load(Ordering::Acquire) }

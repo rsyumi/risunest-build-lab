@@ -24,6 +24,9 @@ pub(crate) enum PageRequest {
     ApproveStdio { entry: String },
     OpenUrl { url: String },
     Prompt { message: &'static str },
+    /// One snapshot of the key and engine ID. Both are written together after both prompts succeed.
+    LoadGoogleSearch,
+    StoreGoogleSearch { load_id: u64, key: String, engine: String },
     /// The refresh record stored for `entry`, answered with its JSON or nothing.
     LoadRefresh { entry: String },
     /// `record` is a JSON object holding the fields the client defined.
@@ -38,6 +41,7 @@ impl PageRequest {
             #[cfg(desktop)]
             Self::ApproveStdio { .. } => true,
             Self::Prompt { .. } | Self::LoadRefresh { .. } => true,
+            Self::LoadGoogleSearch | Self::StoreGoogleSearch { .. } => true,
             _ => false,
         }
     }
@@ -50,6 +54,8 @@ pub(crate) enum WireRequest {
     ApproveStdio { id: u64, entry: String },
     OpenUrl { id: u64, url: String },
     Prompt { id: u64, message: &'static str },
+    LoadGoogleSearch { id: u64 },
+    StoreGoogleSearch { id: u64, #[serde(rename = "loadId")] load_id: u64, key: Box<RawValue>, engine: Box<RawValue> },
     LoadRefresh { id: u64, entry: String },
     StoreRefresh { id: u64, entry: String, record: Box<RawValue> },
     Unhandled { id: u64, error: Box<RawValue> },
@@ -133,13 +139,17 @@ impl PageQueue {
 
     /// Queues a request and returns where its answer arrives. A page start drops the sender.
     pub(crate) fn ask(&self, request: PageRequest) -> oneshot::Receiver<Option<String>> {
+        self.ask_identified(request).1
+    }
+
+    pub(super) fn ask_identified(&self, request: PageRequest) -> (u64, oneshot::Receiver<Option<String>>) {
         let (sender, receiver) = oneshot::channel();
         let mut state = self.state();
         let id = state.push(request);
         state.waiting.insert(id, sender);
         drop(state);
         self.changed.notify_waiters();
-        receiver
+        (id, receiver)
     }
 
     /// A page may begin opening a client before its first long poll reaches the owner.
@@ -201,6 +211,10 @@ impl PageQueue {
                         PageRequest::ApproveStdio { entry } => WireRequest::ApproveStdio { id, entry },
                         PageRequest::OpenUrl { url } => WireRequest::OpenUrl { id, url },
                         PageRequest::Prompt { message } => WireRequest::Prompt { id, message },
+                        PageRequest::LoadGoogleSearch => WireRequest::LoadGoogleSearch { id },
+                        PageRequest::StoreGoogleSearch { load_id, key, engine } => WireRequest::StoreGoogleSearch {
+                            id, load_id, key: raw(key)?, engine: raw(engine)?,
+                        },
                         PageRequest::LoadRefresh { entry } => WireRequest::LoadRefresh { id, entry },
                         PageRequest::StoreRefresh { entry, record } => WireRequest::StoreRefresh { id, entry, record: raw(record)? },
                         PageRequest::Unhandled { error } => WireRequest::Unhandled { id, error: raw(error)? },

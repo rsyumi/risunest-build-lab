@@ -2,6 +2,7 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tokenize } from '../../src/ts/tokenizer'
 import { runEmbedding } from '../../src/ts/process/transformers'
 import { generateAIImage } from '../../src/ts/process/stableDiff'
 import { writeInlayImage } from '../../src/ts/process/files/inlays'
@@ -11,7 +12,7 @@ import { alertStore, DBState } from '../../src/ts/stores.svelte'
 import { getModuleTriggers } from '../../src/ts/process/modules'
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/process/lorebook.svelte'
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
-import { risuChatParser } from '../../src/ts/parser/parser.svelte'
+import { hasher, risuChatParser } from '../../src/ts/parser/parser.svelte'
 import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 import { readMirroredLuaTriggerCases } from './lua-trigger.cases.mjs'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
@@ -44,6 +45,7 @@ vi.mock('../../src/ts/process/transformers', async original => ({
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(),
     invoke: async (command: string) => {
+        if (command === 'tokenize_batch') throw new Error('Native tokenizer unavailable')
         // A cold native cache. The frame starts with the little-endian byte length of its JSON header.
         if (command === 'pds_read_hypa_embeddings') return Uint8Array.of(2, 0, 0, 0, 123, 125)
         if (command !== 'pds_write_hypa_embeddings') throw new Error(`Unexpected command: ${command}`)
@@ -68,6 +70,10 @@ type Trigger = { effect?: { type: string; code?: string }[]; lowLevelAccess?: bo
 // listener edits after the start trigger ran.
 type TriggerCase = OracleCase & {
     images?: (string | false)[]
+    records?: {
+        character: { name: string; desc: string; firstMessage: string; backgroundHTML?: string }
+        localLore: unknown[]
+    }
     triggers: Trigger[]; lowLevelAccess: boolean; modules: Trigger[]; rows: Row[]; scriptstate: Record<string, unknown>; note: string
     request?: { role: string; content: string }[]
 }
@@ -139,6 +145,9 @@ beforeAll(async () => {
     vi.mocked(parseKeyValue).mockImplementation(util.parseKeyValue)
     vi.mocked(getPersonaPrompt).mockImplementation(util.getPersonaPrompt)
     const parser = await vi.importActual<typeof import('../../src/ts/parser/parser.svelte')>('../../src/ts/parser/parser.svelte')
+    const tokenizer = await vi.importActual<typeof import('../../src/ts/tokenizer')>('../../src/ts/tokenizer')
+    vi.mocked(tokenize).mockImplementation(tokenizer.tokenize)
+    vi.mocked(hasher).mockImplementation(parser.hasher)
     vi.mocked(risuChatParser).mockImplementation(parser.risuChatParser)
     // The Send rows' characters, conversations and modules hold no lorebook.
     vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockResolvedValue({ actives: [] } as never)
@@ -148,10 +157,10 @@ beforeAll(async () => {
 
 function startConversation(entry: TriggerCase) {
     const chat = { id: `lua-trigger-chat-${entry.id}`, message: structuredClone(entry.rows), scriptstate: structuredClone(entry.scriptstate),
-        note: entry.note, localLore: [] }
+        note: entry.note, localLore: structuredClone(entry.records?.localLore ?? []) }
     const char = { type: 'character', chaId: `lua-trigger-${entry.id}`, name: 'Synthetic character', chatPage: 0, chats: [chat],
         triggerscript: structuredClone(entry.triggers), lowLevelAccess: entry.lowLevelAccess, defaultVariables: '', globalLore: [],
-        alternateGreetings: [] }
+        alternateGreetings: [], ...entry.records?.character }
     const database = { characters: [char], templateDefaultVariables: '' }
     DBState.db = database as never
     vi.mocked(getDatabase).mockReturnValue(database as never)
@@ -199,7 +208,10 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
                 // `errors` counts what the host logged and continued past, such as a Lua runtime error.
                 expect(images, entry.id).toEqual([])
                 if (calls.length) result.images = calls
-                result.start = { ...start, errors: errors.mock.calls.length, ...conversation(chat, ids) }
+                if (entry.records) expect(start.threw, entry.id).toBe(false)
+                result.start = { ...start, errors: errors.mock.calls.length, ...conversation(chat, ids),
+                    ...(entry.records ? { records: tag({ name: char.name, desc: char.desc, firstMessage: char.firstMessage,
+                        backgroundHTML: char.backgroundHTML, localLore: chat.localLore }) } : {}) }
                 if (entry.request) {
                     errors.mockClear()
                     const data = await scriptings.runLuaEditTrigger(char as never, 'editRequest', structuredClone(entry.request) as never)
@@ -219,7 +231,7 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
 }, 60000)
 
 type InteractionCase = OracleCase & {
-    code: string; lowLevelAccess: boolean; answers: (string | boolean)[]; embeddings?: number[][][]
+    code: string; lowLevelAccess: boolean; answers: (string | boolean)[]; embeddings?: number[][][]; aiModel?: string
 }
 
 it('records Lua interaction requests and typed replies through the alert queue and HypaProcesser', async () => {
@@ -234,6 +246,7 @@ it('records Lua interaction requests and typed replies through the alert queue a
                 rows: [{ role: 'user', data: 'hello', chatId: 'message' }],
                 triggers: [{ type: 'start', comment: '', conditions: [], effect: [{ type: 'triggerlua', code: entry.code }] }],
             })
+            if (entry.aiModel) getDatabase().aiModel = entry.aiModel
             const answers = [...entry.answers]
             const embeddings = [...entry.embeddings ?? []]
             const hosts: [string, string | string[]][] = []
@@ -281,7 +294,8 @@ it('records Lua interaction requests and typed replies through the alert queue a
         generator: import.meta.url,
         tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts',
             'src/ts/process/luaRuntime.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/storage/activeConversationSession.ts',
-            'src/ts/alert.ts', 'src/ts/alertQueue.ts', 'src/ts/process/memory/hypamemory.ts',
-            'src/ts/process/memory/hypaCacheKey.ts', 'src/ts/storage/hypaEmbeddingCache.ts'],
+            'src/ts/parser/parser.svelte.ts', 'src/ts/alert.ts', 'src/ts/alertQueue.ts', 'src/ts/process/memory/hypamemory.ts',
+            'src/ts/process/memory/hypaCacheKey.ts', 'src/ts/storage/hypaEmbeddingCache.ts', 'src/ts/tokenizer.ts', 'src/ts/model/modellist.ts',
+            'src/ts/model/providers/openai.ts'],
     })).toMatch(/written|matched/)
 })

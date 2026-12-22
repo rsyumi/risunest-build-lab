@@ -1,6 +1,6 @@
 //! The text-generation-webui formats: `LLMFormat.Ooba` (`requestOoba`, the OpenAI-style `/v1/completions` endpoint) in
 //! [`completions`] and `LLMFormat.OobaLegacy` (`requestOobaLegacy`, the `/api/v1/generate` endpoint, `mancer`) in
-//! [`legacy`] (`src/ts/process/request/request.ts`). Both are buffered; the legacy WebSocket stream is declined.
+//! [`legacy`] (`src/ts/process/request/request.ts`). The legacy format also supports a WebSocket stream.
 
 pub mod completions;
 pub mod legacy;
@@ -21,6 +21,8 @@ use risunest_ir::{Budget, Error, Text, Value};
 pub struct OobaSettings {
     /// `db.textgenWebUIBlockingURL`.
     pub blocking_url: Text,
+    /// `db.textgenWebUIStreamURL`.
+    pub stream_url: Text,
     /// `db.ooba`, read with JavaScript property semantics (a missing field is `undefined`).
     pub ooba: Value,
     /// `db.ooba.formating.userPrefix`; `None` when it is `undefined`.
@@ -49,7 +51,8 @@ pub struct OobaSettings {
 impl std::fmt::Debug for OobaSettings {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("OobaSettings")
-            .field("blocking_url", &self.blocking_url)
+            .field("blocking_url", &format_args!("<redacted>"))
+            .field("stream_url", &format_args!("<redacted>"))
             .field("user_prefix", &self.user_prefix)
             .field("username", &self.username)
             .field("local_stop_strings", &self.local_stop_strings.as_ref().map(Vec::len))

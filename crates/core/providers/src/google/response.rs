@@ -1,6 +1,6 @@
 //! The responses of `requestGoogle` (`google.ts:584-962`): the buffered reply, the failure of a stream that did not start,
 //! and the retry of an overloaded model. A reply that asks for tools is a round for the tool loop
-//! ([`read_buffered_round`]) and is declined by [`read_buffered`]. Only [`read_buffered_events`] accepts inline images.
+//! ([`read_buffered_round`]) and is declined by [`read_buffered`]. Inline images require an event sink.
 
 use super::BuildError;
 use crate::common::js::{self, J};
@@ -101,14 +101,14 @@ pub enum BufferedEvent {
 enum Mode<'a> {
     Buffered,
     Rounds,
-    Events { events: &'a mut Vec<BufferedEvent>, next_id: &'a mut dyn FnMut() -> String },
+    Events { events: &'a mut Vec<BufferedEvent>, next_id: &'a mut dyn FnMut() -> String, rounds: bool },
 }
 
 /// Reserve a fresh ID per image. Publish each event before handling the result, including on error.
 /// Stop on the first failed publication and discard the result. All metadata is in `events`.
 pub fn read_buffered_events(status: u16, text: Text, ctx: &ReplyContext, budget: &Budget,
     events: &mut Vec<BufferedEvent>, next_id: &mut dyn FnMut() -> String) -> Result<Buffered, BuildError> {
-    read_direct(status, text, ctx, Mode::Events { events, next_id }, budget, &mut Vec::new())
+    read_direct(status, text, ctx, Mode::Events { events, next_id, rounds: false }, budget, &mut Vec::new())
 }
 
 fn read_direct(status: u16, text: Text, ctx: &ReplyContext, mode: Mode<'_>, budget: &Budget, meta: &mut Vec<Meta>) -> Result<Buffered, BuildError> {
@@ -141,12 +141,22 @@ pub enum GoogleRead {
 
 /// [`read_buffered`] for the tool loop: a reply that asks for tools is a round instead of a decline.
 pub fn read_buffered_round(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budget) -> Result<GoogleRead, BuildError> {
-    read_text(status, response_text(body, budget)?, ctx, Mode::Rounds, budget, &mut Vec::new())
+    read_buffered_round_reporting(status, body, ctx, budget, &mut Vec::new(), None)
+}
+
+/// Preserve earlier items even if a later one fails. Image rounds report usage in the same queue as the images.
+pub(super) fn read_buffered_round_reporting<'a>(status: u16, body: &[u8], ctx: &ReplyContext, budget: &Budget,
+    meta: &mut Vec<Meta>, images: Option<(&'a mut Vec<BufferedEvent>, &'a mut dyn FnMut() -> String)>) -> Result<GoogleRead, BuildError> {
+    let mode = match images {
+        Some((events, next_id)) => Mode::Events { events, next_id, rounds: true },
+        None => Mode::Rounds,
+    };
+    read_text(status, response_text(body, budget)?, ctx, mode, budget, meta)
 }
 
 fn read_text(status: u16, text: Text, ctx: &ReplyContext, mut mode: Mode<'_>, budget: &Budget, meta: &mut Vec<Meta>) -> Result<GoogleRead, BuildError> {
     let done = |buffered: Buffered| Ok(GoogleRead::Done(buffered));
-    let rounds = matches!(mode, Mode::Rounds);
+    let rounds = matches!(mode, Mode::Rounds | Mode::Events { rounds: true, .. });
     let images = matches!(mode, Mode::Events { .. });
     if !(200..300).contains(&status) {
         let overloaded = contains(&text, "RESOURCE_EXHAUSTED");
@@ -170,10 +180,16 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, mut mode: Mode<'_>, bu
     let items = match &mut data { Value::Array(items) => items.as_mut_slice(), other => std::slice::from_mut(other) };
     let mut parts: Vec<(Text, bool)> = Vec::new();
     let mut calls = false;
+    // Preserve the original model parts for a follow-up, but do not duplicate a final image payload.
+    let keep_parts = rounds && (!images || items.iter_mut().filter_map(item_parts).any(|parts| {
+        parts.array().unwrap_or_default().iter().any(|part| {
+            part.object().unwrap_or_default().iter().any(|(key, value)| key.equals_ascii(b"functionCall") && value.truthy())
+        })
+    }));
     let mut every_part: Vec<J> = Vec::new();
     for item in items {
         if let Some(value) = item_parts(item).filter(|value| value.truthy()) {
-            if rounds {
+            if keep_parts {
                 for part in value.array().unwrap_or_else(|| std::slice::from_ref(value)).iter().filter(|part| part.truthy()) {
                     every_part.push(js::from_value(part, budget)?);
                 }
@@ -195,7 +211,7 @@ fn read_text(status: u16, text: Text, ctx: &ReplyContext, mut mode: Mode<'_>, bu
                     return Err(BuildError::Unsupported("signature-response"));
                 }
                 if part.get(b"inlineData", budget)?.is_some_and(Value::truthy) {
-                    let Mode::Events { events, next_id } = &mut mode else { return Err(BuildError::Unsupported("inline-data-response")); };
+                    let Mode::Events { events, next_id, .. } = &mut mode else { return Err(BuildError::Unsupported("inline-data-response")); };
                     let mut inline = part.take(b"inlineData", budget)?.expect("truthy inlineData");
                     if !matches!(inline.get(b"mimeType", budget)?, Some(Value::Text(mime)) if js::starts_with(mime, "image/")) {
                         return Err(BuildError::Unsupported("inline-data-response"));
@@ -308,6 +324,19 @@ mod tests {
         assert!(meta.is_empty());
         assert_eq!(text.as_unicode(), Some("<Thoughts>\n\nreason\n\n</Thoughts>\n\n{{inlayeddata::one}}\n\ncaption\n\nnext\n\n{{inlayeddata::two}}"));
         assert!(matches!(read_buffered(200, body.as_bytes(), &CONTEXT, &b), Err(BuildError::Unsupported("inline-data-response"))));
+
+        // A call in a later item needs the original earlier parts for the model as well as the visible marker.
+        let body = br#"[
+            {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"YQ=="}}]}}],"usageMetadata":1},
+            {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{}}}]}}]}
+        ]"#;
+        let mut events = Vec::new();
+        let read = read_buffered_round_reporting(200, body, &CONTEXT, &b, &mut Vec::new(), Some((&mut events, &mut || "one".into()))).unwrap();
+        let GoogleRead::Round(round) = read else { panic!("expected image tool round") };
+        assert_eq!(round.text.as_unicode(), Some("{{inlayeddata::one}}"));
+        assert_eq!(string_of(&J::Arr(round.parts), &b).unwrap().as_unicode(),
+            Some(r#"[{"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"functionCall":{"name":"lookup","args":{}}}]"#));
+        assert!(matches!(events.as_slice(), [BufferedEvent::Image { data, .. }, BufferedEvent::Meta(_)] if data.equals_ascii(b"YQ==")));
     }
 
     #[test]

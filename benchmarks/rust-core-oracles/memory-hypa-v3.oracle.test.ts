@@ -34,6 +34,7 @@ import { normalizeDatabaseDefaults, setDatabase, type Chat, type character, type
 import { setRuntimePerformanceProfile } from '../../src/ts/runtimePerformanceProfile'
 import { HypaProcesserEx, hypaMemoryV3, type HypaV3Settings } from '../../src/ts/process/memory/hypav3'
 import { HypaProcesser } from '../../src/ts/process/memory/hypamemory'
+import { HypaProcessorV2 } from '../../src/ts/process/memory/hypamemoryv2'
 import { createNativeHypaEmbeddingCache, resilientHypaEmbeddingCache, type HypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
 import { ChatTokenizer } from '../../src/ts/tokenizer'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
@@ -131,18 +132,29 @@ it('records actual HypaV3 summaries, selection, retrieval and stored data over c
     const realPrepare = HypaProcesser.prototype.addText
     const realEmbeds = HypaProcesser.prototype.getEmbeds
     const realQuery = HypaProcesserEx.prototype.similaritySearchScoredEx
+    const realDocuments = HypaProcessorV2.prototype.addTexts
+    const realBatch = HypaProcessorV2.prototype.similaritySearchScoredBatch
+    vi.spyOn(navigator, 'hardwareConcurrency', 'get').mockReturnValue(10)
     const realTokenize = ChatTokenizer.prototype.tokenizeChat
     let events: Record<string, unknown>[] = []
     let random: number[] = []
     let randomIndex = 0
-    let active: { purpose: 'document' | 'query'; input: string | string[] } | undefined
+    let active: 'document' | 'query' | undefined
     vi.spyOn(Math, 'random').mockImplementation(() => {
         if (randomIndex >= random.length) reject('Math.random tape exhausted')
         return random[randomIndex++]
     })
     vi.spyOn(HypaProcesser.prototype, 'getEmbeds').mockImplementation(async function(this: HypaProcesser, input, purpose = 'query') {
-        active = { input, purpose }
+        active = purpose
         try { return await realEmbeds.call(this, input, purpose) } finally { active = undefined }
+    })
+    vi.spyOn(HypaProcessorV2.prototype, 'addTexts').mockImplementation(async function(this: HypaProcessorV2<unknown>, texts) {
+        active = 'document'
+        try { return await realDocuments.call(this, texts) } finally { active = undefined }
+    })
+    vi.spyOn(HypaProcessorV2.prototype, 'similaritySearchScoredBatch').mockImplementation(async function(this: HypaProcessorV2<unknown>, queries) {
+        active = 'query'
+        try { return await realBatch.call(this, queries) } finally { active = undefined }
     })
     vi.spyOn(HypaProcesser.prototype, 'addText').mockImplementation(async function(this: HypaProcesser, input) {
         const event: Record<string, unknown> = { kind: 'prepare', input: [...input] }
@@ -206,25 +218,29 @@ it('records actual HypaV3 summaries, selection, retrieval and stored data over c
         boundary.embedding = (async (texts, model, device, signal) => {
             if (!active) reject(`Unplanned embedding in ${entry.id}`)
             if (model !== 'Xenova/all-MiniLM-L6-v2' || device !== 'wasm' || signal !== undefined) reject(`Unexpected embedding target in ${entry.id}`)
-            const event: Record<string, unknown> = { kind: 'local-embedding', purpose: active!.purpose, input: [...texts] }
+            const event: Record<string, unknown> = { kind: 'local-embedding', purpose: active, input: [...texts] }
             events.push(event)
             const fail = input.embeddings?.fail
-            if (fail && fail.purpose === active!.purpose && (fail.text === undefined || texts.includes(fail.text))) {
+            if (fail && fail.purpose === active && (fail.text === undefined || texts.includes(fail.text))) {
                 event.failure = { name: 'Error', message: fail.message }
                 throw new Error(fail.message)
             }
-            return texts.map(text => Float32Array.from(input.embeddings?.vectors?.[text] ?? hashVector(text)))
+            const reply = texts.map(text => Float32Array.from(input.embeddings?.vectors?.[text] ?? hashVector(text)))
+            if (input.settings.useExperimentalImpl) event.reply = reply
+            return reply
         }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding']
         const stored = new Map<string, Row>()
         boundary.cache = resilientHypaEmbeddingCache(createNativeHypaEmbeddingCache(async <T>(command: string, args?: unknown): Promise<T> => {
             if (command === 'pds_read_hypa_embeddings') {
                 const keys = (args as { keys: string[] }).keys
-                events.push({ kind: 'cache-read', keys: keys.length })
+                events.push({ kind: 'cache-read', keys: keys.length, ...(input.settings.useExperimentalImpl && { ids: keys }) })
                 return readFrame(keys.flatMap(key => stored.has(key) ? [stored.get(key)!] : [])) as T
             }
             if (command === 'pds_write_hypa_embeddings') {
                 const rows = writeRows(args as Uint8Array)
-                events.push({ kind: 'cache-write', keys: rows.length })
+                events.push({ kind: 'cache-write', keys: rows.length, ...(input.settings.useExperimentalImpl && {
+                    ids: rows.map(row => row.key), bytes: rows.map(row => Array.from(row.bytes)),
+                }) })
                 for (const row of rows) stored.set(row.key, row)
                 return undefined as T
             }
@@ -264,7 +280,8 @@ it('records actual HypaV3 summaries, selection, retrieval and stored data over c
     }
     expect(failures).toEqual([])
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources: [
-        'src/ts/process/memory/hypav3.ts', 'src/ts/process/memory/hypamemory.ts', 'src/ts/process/memory/hypaCacheKey.ts',
+        'src/ts/process/memory/hypav3.ts', 'src/ts/process/memory/taskRateLimiter.ts', 'src/ts/process/memory/hypamemory.ts', 'src/ts/process/memory/hypaCacheKey.ts',
+        'src/ts/process/memory/hypamemoryv2.ts',
         'src/ts/storage/hypaEmbeddingCache.ts', 'src/ts/tokenizer.ts', 'src/ts/plugins/plugins.svelte.ts', 'src/ts/parser/chatML.ts',
         'src/ts/util/inlayTokens.ts', 'src/ts/runtimePerformanceProfile.ts', 'src/ts/storage/database.svelte.ts',
         'benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts',

@@ -61,6 +61,30 @@ fn tool_loops_match_the_typescript_loops() {
     assert_loops(&failures);
 }
 
+#[test]
+fn buffered_tool_loop_reports_metadata_before_a_later_item_throws() {
+    use crate::common::tool_loop::{Reply, Step, ToolLoop};
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "two-calls-one-round");
+    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    assert!(matches!(machine.start(), Ok(Step::Send)));
+    let body = br#"[
+        {"usageMetadata":{"totalTokenCount":3},"modelStatus":"ok"},
+        {"usageMetadata":{"totalTokenCount":4},"promptFeedback":{"blockReason":"test"}},
+        {"candidates":[{"content":{"parts":[null]}}],"usageMetadata":{"totalTokenCount":5}}
+    ]"#;
+    assert!(matches!(machine.resume(Reply::Response { status: 200, body }, &b), Err(BuildError::Thrown(_))));
+    let events = machine.take_meta();
+    assert_eq!(events.len(), 2);
+    assert_eq!(stringified(&events[0].usage_metadata, &b), r#"{"totalTokenCount":3}"#);
+    assert_eq!(stringified(&events[0].model_status, &b), r#""ok""#);
+    assert_eq!(stringified(&events[1].usage_metadata, &b), r#"{"totalTokenCount":4}"#);
+    assert_eq!(stringified(&events[1].prompt_feedback, &b), r#"{"blockReason":"test"}"#);
+    assert!(machine.take_meta().is_empty());
+}
+
 /// A body whose `contents` is not a list declines the round before its first tool runs.
 #[test]
 fn a_round_the_machine_does_not_run_declines_before_any_tool() {
@@ -84,6 +108,7 @@ fn fresh_identical_call_runs_again() {
 
 #[test]
 fn control_chunks_keep_the_published_prefix() {
+    use crate::common::tool_loop_kit::Event;
     let b = budget();
     let fixture = parse(TOOL_CASES, &b);
     let recorded = parse(TOOL_EXPECTED, &b);
@@ -93,10 +118,48 @@ fn control_chunks_keep_the_published_prefix() {
         r#"{"chunks":[{"utf8":""},{"utf8":"\r\n"},{"utf8":": keepalive\n\n"}]}"#,
         r#"{"chunks":[{"utf8":"data: [DONE]\n\n"}]}"#,
         r#"{"chunks":[{"utf8":"da"},{"utf8":"ta: [DO"},{"utf8":"NE]\n\n"}]}"#,
+        r#"{"chunks":[{"utf8":"data: {\"candidates\":[{\"content\":{\"parts\":[{},{\"text\":null}]}}]}\n\n"}]}"#,
     ] {
         let input = with_follow_up(entry, parse(reply.as_bytes(), &b));
         let mut machine = machine(&fixture, &input, result, &|_| {}, &b);
         compare_loop(id, drive(&mut machine, &input, &b), expected(result, &b), PINS, &b)
             .unwrap_or_else(|failure| panic!("{reply}: {failure}"));
     }
+
+    // Only the first reader shows the initial keepalive, even when the call publishes no text.
+    let (off, off_result) = record_of(&fixture, &recorded, "stream-remember-off");
+    let mut reader = machine(&fixture, off, off_result, &|_| {}, &b);
+    let follow_up = br#"{"chunks":[
+        {"utf8":": keepalive\n\n"},
+        {"utf8":"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}\n\n"},
+        {"utf8":"da"},{"utf8":"ta: [DO"},{"utf8":"NE]\n\n"}
+    ]}"#;
+    let mut input = with_follow_up(off, parse(follow_up, &b));
+    let Jv::Obj(fields) = &mut input else { unreachable!() };
+    let (_, Jv::Arr(replies)) = fields.iter_mut().find(|(key, _)| key == "replies").unwrap() else { unreachable!() };
+    let call = replies[0].need("chunks").list()[1].clone();
+    let keepalive = replies[1].need("chunks").list()[0].clone();
+    replies[0] = Jv::Obj(vec![("chunks".into(), Jv::Arr(vec![keepalive, call]))]);
+    let observed = drive(&mut reader, &input, &b);
+    assert!(matches!(observed.trace.as_slice(), [
+        Event::Send { .. }, Event::Show(initial), Event::Show(call), Event::Tool { .. },
+        Event::Send { .. }, Event::Show(prefix), Event::Show(explicit)
+    ] if initial.is_empty() && call.is_empty() && prefix.is_empty() && explicit.is_empty()), "{observed:?}");
+
+    let mut baseline = machine(&fixture, entry, result, &|_| {}, &b);
+    let mut empty = drive(&mut baseline, entry, &b);
+    let Some(Event::Show(prefix)) = empty.trace.last() else { panic!("expected tool prefix") };
+    let shown = format!("{prefix}\n\n");
+    empty.trace.push(Event::Show(shown.clone()));
+    empty.trace.push(Event::Show(shown.clone()));
+    let reply = br#"{"chunks":[
+        {"utf8":"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}"},
+        {"utf8":"\n\n: keepalive\n\n"},
+        {"utf8":"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]}}]}\n\n"},
+        {"utf8":": keepalive\n\n"}
+    ]}"#;
+    let input = with_follow_up(entry, parse(reply, &b));
+    let mut machine = machine(&fixture, &input, result, &|_| {}, &b);
+    assert_eq!(drive(&mut machine, &input, &b), empty);
+    assert_eq!(machine.stream_snapshot(&b).unwrap().as_unicode(), Some(shown.as_str()));
 }

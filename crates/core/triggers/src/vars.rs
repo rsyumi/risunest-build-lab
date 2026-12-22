@@ -128,6 +128,20 @@ impl Variables {
         }
     }
 
+    /// `commandOperation` flushes pending writes first. Subsequent trigger reads see stored text
+    /// even when a prior effect produced a number or boolean. Its ordered effects are already queued.
+    pub fn flush_variables(&mut self, budget: &Budget) -> Result<(), StageError> {
+        budget.work(self.pending.len())?;
+        for (key, var) in std::mem::take(&mut self.pending) { self.stored.insert(key, var.value); }
+        Ok(())
+    }
+
+    /// Commands read `scriptstate['$' + key]` including earlier commands, without defaults.
+    pub fn command_value(&self, key: &[u16], budget: &Budget) -> Result<&Value, StageError> {
+        budget.work(key.len().saturating_add(1))?;
+        Ok(self.pending.get(key).map(|var| &var.value).or_else(|| self.stored.get(key)).unwrap_or(&Value::Undefined))
+    }
+
     fn lookup(&self, key: &[u16], budget: &Budget) -> Result<Option<Var>, StageError> {
         budget.work(key.len().saturating_add(1))?;
         if let Some(pending) = self.pending.get(key).filter(|pending| !matches!(pending.value, Value::Undefined)) {

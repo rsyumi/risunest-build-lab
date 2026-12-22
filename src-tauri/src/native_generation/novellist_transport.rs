@@ -14,6 +14,7 @@ pub(super) struct NovelListConfig {
     retry_count: u32,
     char_name: String,
     user_name: String,
+    continuing: bool,
     #[cfg(test)]
     test_origin: Option<String>,
 }
@@ -27,8 +28,8 @@ struct Built {
 }
 
 impl NovelListConfig {
-    pub(super) fn new(projected: Projected, retry_count: u32, char_name: String, user_name: String) -> Self {
-        Self { projected, bias: Vec::new(), retry_count, char_name, user_name, #[cfg(test)] test_origin: None }
+    pub(super) fn new(projected: Projected, retry_count: u32, char_name: String, user_name: String, continuing: bool) -> Self {
+        Self { projected, bias: Vec::new(), retry_count, char_name, user_name, continuing, #[cfg(test)] test_origin: None }
     }
 
     pub(super) fn set_bias(&mut self, bias: Vec<(Text, f64)>) {
@@ -36,6 +37,8 @@ impl NovelListConfig {
     }
 
     pub(super) fn retained_name_bytes(&self) -> usize { self.char_name.len() + self.user_name.len() }
+
+    pub(super) fn take_bias(&mut self) -> Vec<(Text, f64)> { std::mem::take(&mut self.bias) }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
 
@@ -69,7 +72,9 @@ impl NovelListConfig {
             schema: None, stream: false, mode: Text::from_str("model", budget)?,
         };
         let (char_name, user_name) = (Text::from_str(&self.char_name, budget)?, Text::from_str(&self.user_name, budget)?);
-        let request = build_request(&call, &projected.inputs(&char_name, &user_name), budget)?;
+        let mut inputs = projected.inputs(&char_name, &user_name);
+        inputs.continued = self.continuing;
+        let request = build_request(&call, &inputs, budget)?;
         Ok(Built { request, formated: call.messages, char_name, user_name })
     }
 

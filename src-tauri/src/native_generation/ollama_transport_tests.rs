@@ -121,8 +121,8 @@ pub(super) mod generation {
             max_buffered_bytes: 65536, max_line_bytes: 65536, max_output_bytes: 65536, max_output_value_units: 65536 }
     }
     fn turn(character: &str, user: &str) -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
-            input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { lua_edit_output: false, request_triggers: false, messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
+            chat_bias: Vec::new(), deferred_chat_bias_error: None, deferred_novelai_bias_error: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: character.into(), user_name: user.into(), prompt_info: None, stop_strings: None, schema: None, tools: Default::default(), banned: Default::default() }
     }
     fn json_value(value: &Value) -> Json {

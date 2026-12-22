@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import type { Database } from '../database.svelte'
-import type { LwwApplyReceive, LwwApplyResult, PersistentRoot } from '../persistentDataStore'
+import type { PersistentRoot } from '../persistentDataStore'
+import { nativeReceiveEvidence, nativeReceiveIpc } from '../nativeReceive.testSupport'
 import { canonicalJson } from '../saveCoordinator'
 
 type StagedDatabase = {
@@ -17,20 +18,28 @@ class InMemoryNativeCommandDouble {
     private staging = new Map<string, StagedDatabase>()
     private stagingSequence = 0
     private leases = new Map<string, {revision:number;database:Database}>()
+    private receive = nativeReceiveIpc({
+        revision: async () => this.revision,
+        apply: async (source, request) => {
+            if (source.mode !== 'drain' || source.bindingAuthority !== '1') throw new Error('Binding authority changed')
+            if (!request.capability.nonce || !Array.isArray(request.generating)) throw new Error('Invalid deferred drain request')
+            return { revision: this.revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+        },
+    })
 
     get stagedDatabaseCount(): number {
         return this.staging.size
     }
 
     async invoke(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
+        if (command.startsWith('pds_native_receive_')) return this.receive(command, args)
         switch (command) {
             case 'pds_lww_binding_state':
                 return {target:{kind:'none'},targetAuthority:'1',selectionEpoch:'0',libraryId:null,progress:null}
-            case 'pds_lww_drain_deferred': {
-                const request = args.request as LwwApplyReceive
-                if (request.bindingAuthority !== '1') throw new Error('Binding authority changed')
-                if (!request.requestId || !Array.isArray(request.generating)) throw new Error('Invalid deferred drain request')
-                return {revision:this.revision,affectedKeys:[],heldKeys:[],deferredKeys:[]} satisfies LwwApplyResult
+            case 'pds_read_native_receive_evidence': {
+                const lease = this.leases.get(args.lease as string)
+                if (!lease || lease.revision !== this.revision) throw new Error('Requested revision is unavailable')
+                return nativeReceiveEvidence(lease.revision)
             }
             case 'pds_acquire_revision': {
                 if (args.revision !== this.revision) throw new Error('Requested revision is unavailable')

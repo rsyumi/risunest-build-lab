@@ -4,12 +4,12 @@
 //! while `attempt <= db.requestRetrys`, counted per round; nothing else bounds the number of rounds.
 
 use super::js::{self, J};
-use super::owner::{compose_tool_round, finish_call, finish_encode, prepare_calls, read_buffered, stream_start_failure, CallStart, RoundReplies, ToolRun};
+use super::owner::{compose_tool_round, finish_call, finish_encode, parse_call_arguments, prepare_call, prepare_calls, read_buffered, stream_start_failure, CallStart, RoundReplies, ToolRun};
 use super::request::BuiltRequest;
 use super::response::{AssistantMessage, Buffered, ParseContext, ToolCallEntry, ToolCalls};
 use super::stream::{stream_start, SessionOptions, StreamContext, StreamEnd, StreamSession, StreamStart, StreamToolRound};
 use super::BuildError;
-use crate::common::tool_loop::{out_of_order, texts, tool_call_code, Fetched, KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolInvocation, ToolLoop};
+use crate::common::tool_loop::{out_of_order, texts, tool_call_code, Fetched, KeptParts, Outcome, Reply, ReplyFilter, Step, ToolCallRecord, ToolInvocation, ToolLoop};
 use crate::common::wire;
 use risunest_ir::provider::{HttpRequestSpec, LlmFlag, ProviderFailure};
 use risunest_ir::{Budget, Error, Text, Value};
@@ -46,6 +46,46 @@ enum Round {
 impl Round {
     fn calls(&self) -> &[ToolCallEntry] { match self { Self::Buffered(round) => &round.calls, Self::Stream(round) => &round.calls } }
     fn assistant(&self) -> &AssistantMessage { match self { Self::Buffered(round) => &round.assistant, Self::Stream(round) => &round.assistant } }
+
+    fn prepare(&mut self, filter: &ReplyFilter, names: &[Option<&Text>], budget: &Budget) -> Result<Vec<CallStart>, BuildError> {
+        if !filter.enabled() { return prepare_calls(self.calls(), names, budget); }
+        // The follow-up retains the full assistant message, including calls skipped by the executor.
+        let streamed = matches!(self, Self::Stream(_));
+        let (text, assistant, calls) = match self {
+            Self::Buffered(round) => {
+                let text = match &mut round.text { Ok(text) | Err(text) => text };
+                (text, &mut round.assistant.0, &mut round.calls)
+            }
+            Self::Stream(round) => (&mut round.content, &mut round.assistant.0, &mut round.calls),
+        };
+        filter.text(text, budget)?;
+        let Some(J::Arr(entries)) = js::get_mut(assistant, "tool_calls") else { return Err(out_of_order()) };
+        let mut starts = Vec::with_capacity(calls.len());
+        let mut calls = calls.iter_mut();
+        for entry in entries {
+            let Some(function) = js::get_mut(entry, "function") else { continue };
+            let named = js::get(function, "name").is_some_and(js::truthy);
+            let Some(J::Str(raw)) = js::get_mut(function, "arguments") else { continue };
+            // Escaped credentials can be present even on an unlisted or unnamed call.
+            let mut parsed = parse_call_arguments(raw, budget)?;
+            if let Some(value) = &mut parsed {
+                if filter.value(value, budget)? {
+                    *raw = risunest_ir::json::stringify(value, budget)?.ok_or_else(out_of_order)?;
+                }
+            }
+            // Only these entries have a parallel ToolCallEntry in the decoder's original order.
+            if !named || (streamed && raw.len_units() == 0) { continue; }
+            let call = calls.next().ok_or_else(out_of_order)?;
+            filter.json(&mut call.id, budget)?;
+            filter.json(&mut call.name, budget)?;
+            if !call.arguments.equals(raw) { call.arguments = raw.copy(budget)?; }
+            filter.text(&mut call.arguments, budget)?;
+            starts.push(prepare_call(call, parsed, names, budget)?);
+        }
+        if calls.next().is_some() { return Err(out_of_order()); }
+        filter.json(assistant, budget)?;
+        Ok(starts)
+    }
 }
 
 /// A round whose calls are being answered.
@@ -87,6 +127,7 @@ pub struct ChatToolLoop {
     request: BuiltRequest,
     options: ChatLoopOptions,
     session: Option<StreamSession>,
+    reply_filter: ReplyFilter,
     /// Rounds whose follow-up is in flight, innermost last. A stream has at most one.
     waiting: Vec<Waiting>,
     aborted: bool,
@@ -96,15 +137,17 @@ pub struct ChatToolLoop {
 impl ChatToolLoop {
     /// A buffered request: each [`Step::Send`] is answered with [`Reply::Response`].
     pub fn buffered(request: BuiltRequest, options: ChatLoopOptions) -> Self {
-        Self { request, options, session: None, waiting: Vec::new(), aborted: false, state: State::Idle }
+        Self { request, options, reply_filter: ReplyFilter::default(), session: None, waiting: Vec::new(), aborted: false, state: State::Idle }
     }
 
     /// A streamed request: each [`Step::Send`] is answered with [`Reply::Opened`].
     pub fn streaming(request: BuiltRequest, options: ChatLoopOptions, budget: &Budget) -> Result<Self, Error> {
         let context = StreamContext { flags: options.flags.clone(), multi_gen: options.multi_gen, extract_json: options.extract_json.as_ref().map(|text| text.copy(budget)).transpose()? };
         let session = StreamSession::new(context, SessionOptions { simplified_tool_use: options.simplified_tool_use, deepseek_thinking_enabled: options.deepseek_thinking_enabled }, budget)?;
-        Ok(Self { request, options, session: Some(session), waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, reply_filter: ReplyFilter::default(), session: Some(session), waiting: Vec::new(), aborted: false, state: State::Idle })
     }
+
+    pub fn set_reply_filter(&mut self, filter: ReplyFilter) { self.reply_filter = filter; }
 
     /// The request a [`Step::Send`] sends.
     pub fn request(&self) -> &BuiltRequest { &self.request }
@@ -135,10 +178,10 @@ impl ChatToolLoop {
     }
 
     /// Starts a round: every call is prepared before the first tool runs.
-    fn begin(&mut self, round: Round, budget: &Budget) -> Result<Step, BuildError> {
+    fn begin(&mut self, mut round: Round, budget: &Budget) -> Result<Step, BuildError> {
         if !matches!(js::get(&self.request.body, "messages"), Some(J::Arr(_))) { return Err(BuildError::Unsupported("body-messages")); }
         let names: Vec<Option<&Text>> = self.options.tool_names.iter().map(Option::as_ref).collect();
-        let starts = prepare_calls(round.calls(), &names, budget)?.into();
+        let starts = round.prepare(&self.reply_filter, &names, budget)?.into();
         self.answer(Active { round, starts, index: 0, output: RoundReplies::default(), name: None }, budget)
     }
 

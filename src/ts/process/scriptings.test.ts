@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { beforeAll, expect, inject, test, vi } from 'vitest'
+import { invoke } from '@tauri-apps/api/core'
 
 // Factory inspection and injected clocks apply only to the main-thread runtime.
 const localRuntimeTest = test.skipIf(inject('luaWorker') === true)
@@ -64,7 +65,12 @@ vi.mock('../parser/parser.svelte', async () => (await import('./tests/scriptings
 vi.mock('../alert', async () => (await import('./tests/scriptingsTestHarness')).alertModule())
 
 vi.mock('../globalApi.svelte', () => ({ fetchNative: vi.fn(), readImage: vi.fn() }))
-vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule({ runtime: 'tauri', os: 'android' }))
+vi.mock('@tauri-apps/api/core', async original => ({
+  ...await original<typeof import('@tauri-apps/api/core')>(),
+  invoke: (await import('../globalApi.testSupport')).tauriCoreModule().invoke,
+}))
+const scriptingPlatform = vi.hoisted(() => ({ runtime: 'tauri' as 'tauri' | 'web', os: 'android' as const }))
+vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => scriptingPlatform))
 vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule())
 vi.mock('../util', async () => (await import('./tests/scriptingsTestHarness')).utilModule())
 
@@ -2582,6 +2588,113 @@ test.each([
   }
 })
 
+test('Tauri Lua requests use the native transport only for valid keys and fail closed on IPC loss', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(invoke).mockReset()
+    .mockResolvedValueOnce(JSON.stringify({ status: 201, data: 'synthetic reply' }))
+    .mockResolvedValueOnce(JSON.stringify({ status: 400, data: 'internal error' }))
+    .mockResolvedValueOnce(JSON.stringify({ status: 400, data: 'Only https requests are allowed' }))
+    .mockResolvedValueOnce(JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }))
+    .mockRejectedValueOnce(new Error('synthetic IPC failure'))
+  vi.mocked(fetchNative).mockReset()
+  try {
+    const result = await runScripted(`onStart = async(function(id)
+      request('invalid-key', 'https://example.invalid/blocked'):await()
+      local success = request(id, 'https://example.invalid/native'):await()
+      local object = request(id, { url = 'https://example.invalid/table' }):await()
+      local invalid = request(id, 'invalid'):await()
+      local denied = request(id, 'https://example.invalid/denied'):await()
+      local failed = request(id, 'https://example.invalid/failed'):await()
+      return { success = success, object = object, invalid = invalid, denied = denied, failed = failed }
+    end)`, {
+      char: { chaId: 'lua-shared-quota' } as never,
+      chat: { message: [] } as never,
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(result.res).toEqual({
+      success: JSON.stringify({ status: 201, data: 'synthetic reply' }),
+      object: JSON.stringify({ status: 400, data: 'internal error' }),
+      invalid: JSON.stringify({ status: 400, data: 'Only https requests are allowed' }),
+      denied: JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }),
+      failed: JSON.stringify({ status: 400, data: 'internal error' }),
+    })
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      ['lua_request', { url: 'https://example.invalid/native' }],
+      ['lua_request', { url: null }],
+      ['lua_request', { url: 'invalid' }],
+      ['lua_request', { url: 'https://example.invalid/denied' }],
+      ['lua_request', { url: 'https://example.invalid/failed' }],
+    ])
+    expect(fetchNative).not.toHaveBeenCalled()
+    expect([...log.mock.calls, ...error.mock.calls].flat().map(String).join('\n'))
+      .not.toMatch(/example\.invalid|synthetic reply|synthetic IPC failure/)
+  } finally {
+    log.mockRestore()
+    error.mockRestore()
+    vi.mocked(invoke).mockReset()
+  }
+})
+
+test('Lua requests discard detached replies after the key expires', async () => {
+  let resolve!: (value: string) => void
+  vi.mocked(invoke).mockReset().mockReturnValueOnce(new Promise<string>(done => { resolve = done }))
+  const run = () => runScripted(`onStart = async(function(id)
+    if pending then return pending:await() or 'expired' end
+    pending = request(id, 'https://example.invalid/detached')
+    return 'started'
+  end)`, {
+    char: { chaId: 'lua-detached-reply' } as never,
+    chat: { message: [] } as never,
+    lowLevelAccess: true,
+    mode: 'start',
+  })
+  try {
+    expect((await run()).res).toBe('started')
+    expect(invoke).toHaveBeenCalledWith('lua_request', { url: 'https://example.invalid/detached' })
+    resolve(JSON.stringify({ status: 200, data: 'late response' }))
+    expect((await run()).res).toBe('expired')
+  } finally {
+    vi.mocked(invoke).mockReset()
+  }
+})
+
+test('web Lua requests keep validation and quota without logging', async () => {
+  scriptingPlatform.runtime = 'web'
+  vi.mocked(invoke).mockReset()
+  vi.mocked(fetchNative).mockReset()
+    .mockResolvedValueOnce(new Response('web reply', { status: 202 }))
+    .mockRejectedValueOnce(new Error('synthetic web failure'))
+  try {
+    const result = await runScripted(`onStart = async(function(id)
+      local success = request(id, 'https://example.invalid/web'):await()
+      local failed = request(id, 'https://example.invalid/error'):await()
+      local invalid
+      for i = 1, 4 do invalid = request(id, 'invalid'):await() end
+      local denied = request(id, 'https://example.invalid/denied'):await()
+      return { success = success, failed = failed, invalid = invalid, denied = denied }
+    end)`, {
+      char: { chaId: 'lua-web-quota' } as never,
+      chat: { message: [] } as never,
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(result.res).toEqual({
+      success: JSON.stringify({ status: 202, data: 'web reply' }),
+      failed: JSON.stringify({ status: 400, data: 'internal error' }),
+      invalid: JSON.stringify({ status: 400, data: 'Only https requests are allowed' }),
+      denied: JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' }),
+    })
+    expect(fetchNative).toHaveBeenCalledWith('https://example.invalid/web', { method: 'GET', logFetch: false })
+    expect(fetchNative).toHaveBeenCalledTimes(2)
+    expect(invoke).not.toHaveBeenCalled()
+  } finally {
+    scriptingPlatform.runtime = 'tauri'
+    vi.mocked(fetchNative).mockReset()
+  }
+})
+
 test.each([
   ['LLM', `LLM(id, {{ role = 'user', content = 'wait' }})`],
   ['axLLM', `axLLM(id, {{ role = 'user', content = 'wait' }})`],
@@ -2619,9 +2732,9 @@ test.each([
     observeWait()
     return false
   })
-  vi.mocked(fetchNative).mockReset().mockImplementation(async () => {
+  if (api === 'request') vi.mocked(invoke).mockReset().mockImplementationOnce(async () => {
     observeWait()
-    return new Response('done')
+    return JSON.stringify({ status: 200, data: 'done' })
   })
   vi.mocked(HypaProcesser).mockReset().mockImplementation(function () {
     return {
@@ -2650,7 +2763,7 @@ test.each([
     timeout.mockRestore()
     vi.mocked(requestChatData).mockReset()
     vi.mocked(generateAIImage).mockReset()
-    vi.mocked(fetchNative).mockReset()
+    if (api === 'request') vi.mocked(invoke).mockReset()
     vi.mocked(HypaProcesser).mockReset()
     vi.mocked(loadLoreBookV3PromptFromCompatibilitySnapshot).mockReset()
     continuationRuntime.session = null

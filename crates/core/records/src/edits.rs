@@ -127,6 +127,11 @@ pub fn edit_window_messages(stored: &mut Value, window_start: usize, edit: &Mess
             let message = &mut messages.as_mut_slice()[at];
             define(message, "data", copy(data, budget)?, budget)
         }
+        MessageEdit::SetId { index, chat_id } => {
+            let Some(at) = window_at_index(*index, window_start, length) else { return Ok(()) };
+            let message = &mut messages.as_mut_slice()[at];
+            define(message, "chatId", Value::Text(chat_id.copy(budget)?), budget)
+        }
         MessageEdit::SetRole { index, role } => {
             let Some(at) = window_at_index(*index, window_start, length) else { return Ok(()) };
             let message = &mut messages.as_mut_slice()[at];
@@ -158,7 +163,7 @@ pub fn message_edit_applies(stored: &Value, window_start: usize, edit: &MessageE
     let rows = stored.stored_list();
     let length = rows.len();
     match edit {
-        MessageEdit::SetData { index, .. } | MessageEdit::SetRole { index, .. } => {
+        MessageEdit::SetData { index, .. } | MessageEdit::SetId { index, .. } | MessageEdit::SetRole { index, .. } => {
             window_at_index(*index, window_start, length).is_some_and(|at| rows[at].object().is_some())
         }
         MessageEdit::Cut { start, end } => window_slice(*start, *end, window_start, length) != (0..length),

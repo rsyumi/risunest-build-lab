@@ -1,12 +1,18 @@
 //! The tool entries a native send lists and calls: what `getTools` and `callTool` of `src/ts/process/mcp/mcp.ts` do
-//! with the selected entries that have a native client. Each such entry is an [`Executor`] behind one seam, and
+//! with the selected clients. Each such entry is an [`Executor`] behind one seam, and
 //! [`Tools`] keeps them in the order `MCPs` holds its clients: the MCP owner's order of the selected entries.
 //!
 //! A new kind of entry implements [`Executor`] and gets a case in [`Tools::new`]; listing, the order and the choice of
 //! the entry that runs a call stay here.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::tool_entries::{Entry, Internal, Kind};
+mod google;
+mod graphmem;
+
+pub(super) use graphmem::GraphMem;
+use super::host_port::{HostAnswer, HostCall, HostPort, McpAction};
+use super::ollama_decode::{CancelOrigin, Cancellation};
+use super::tool_entries::{Entry, Internal, Kind, RISU_ACCESS};
 use crate::native_mcp::{McpOwner, Reply, RemoteEntry};
 use risunest_ir::chat::copy_value;
 use risunest_ir::rng::Rng;
@@ -15,6 +21,7 @@ use risunest_services::exchange::{Machine, ServiceError, Step};
 use risunest_services::tools::{self as builtins, Builtin, Call, Outcome, Run, Server};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// A future an [`Executor`] returns.
 pub(super) type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -26,6 +33,10 @@ pub(super) type Settled = Result<Value, Text>;
 /// What ends a listing or a call outside the TypeScript client's own results.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ToolsError {
+    /// The page disappeared or returned an unusable reply.
+    Page(&'static str),
+    /// A newly created internal client threw during initialization.
+    Handshake(Text),
     /// A budget limit or the cancellation the budget carries.
     Budget(Error),
     /// Initialization threw before the client was ready.
@@ -40,8 +51,15 @@ impl From<Error> for ToolsError {
     fn from(error: Error) -> Self { Self::Budget(error) }
 }
 
-/// One selected entry that has a native client, as `MCPs[key]` holds it.
+fn check_cancel(cancel: &Cancellation) -> Result<(), ToolsError> {
+    if cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
+    Ok(())
+}
+
+/// One selected client, as `MCPs[key]` holds it.
 pub(super) trait Executor: Send {
+    /// After discovery, lookup and execution of a dispatched round outlive a user Stop.
+    fn begin_calls(&mut self, _hard_cancel: &Cancellation) {}
     /// What `initializeMCPs` does for this entry: whether the entry has a client afterwards. A client whose start
     /// failed in a way TypeScript logs and skips leaves the entry without one.
     fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>>;
@@ -63,7 +81,7 @@ pub(super) struct Listed {
 struct Slot {
     key: String,
     executor: Box<dyn Executor>,
-    /// Whether the last `initializeMCPs` left the entry with a client.
+    /// Whether lookup can reach this client, including one initialized lazily.
     ready: bool,
 }
 
@@ -74,8 +92,10 @@ pub(super) struct Tools {
     selected: Vec<String>,
     /// The call-only entries `initializeMCPs` adds, which the native send never lists.
     call_only: Vec<String>,
-    /// The entries with a native client kind, in selection order.
+    /// The entries with executors, in selection order.
     slots: Vec<Slot>,
+    // Discovery stops on User. Once dispatched, only a hard cancellation stops the round.
+    cancel: Cancellation,
 }
 
 impl Tools {
@@ -83,44 +103,72 @@ impl Tools {
     /// are the kept entries in selection order, every one of a kind with a native executor; `rng` is the
     /// `Math.random` of `internal:dice`.
     pub(super) fn new(registry: McpOwner, selected: Vec<String>, call_only: Vec<String>, entries: Vec<Entry>,
-        rng: Box<dyn Rng + Send>) -> Result<Self, ToolsError> {
+        rng: Box<dyn Rng + Send>, host: Option<ToolHost>, mut graph: Option<GraphMem>) -> Result<Self, ToolsError> {
+        let ToolHost { port, cancel } = host.unwrap_or_else(|| ToolHost { port: None, cancel: Cancellation::new() });
         let mut rng = Some(rng);
         let mut slots = Vec::with_capacity(entries.len());
         for Entry { key, kind } in entries {
             let executor: Box<dyn Executor> = match kind {
+                Kind::Internal(Internal::GoogleSearch) => Box::new(google::GoogleExecutor::new(registry.clone(), cancel.clone())),
                 Kind::Internal(Internal::Dice) => {
                     let rng = rng.take().ok_or(ToolsError::Declined(key.clone()))?;
-                    Box::new(BuiltinExecutor { server: Server::new(Builtin::Dice, rng) })
+                    Box::new(BuiltinExecutor { server: Server::new(Builtin::Dice, rng), graph: None })
+                }
+                Kind::Internal(Internal::GraphMem) => {
+                    let host = graph.take().ok_or(ToolsError::Protocol("graphmem-host"))?;
+                    Box::new(BuiltinExecutor { server: Server::new(Builtin::GraphMem, Box::new(risunest_ir::rng::OsEntropy)), graph: Some(host) })
                 }
                 Kind::Remote { .. } | Kind::StdioCommand | Kind::StdioInvalid => Box::new(McpExecutor {
-                    owner: registry.clone(), entry: key.clone(), kind, denied: false,
+                    owner: registry.clone(), entry: key.clone(), kind, denied: false, cancel: cancel.clone(),
                 }),
+                Kind::Plugin | Kind::Internal(Internal::Fs | Internal::RisuAi | Internal::AiAccess) => {
+                    let port = port.clone().ok_or(ToolsError::Page("lost"))?;
+                    Box::new(PageExecutor { port, entry: key.clone(), cancel: cancel.clone(), in_round: false })
+                }
                 _ => return Err(ToolsError::Declined(key)),
             };
             slots.push(Slot { key, executor, ready: false });
         }
-        Ok(Self { registry, selected, call_only, slots })
+        Ok(Self { registry, selected, call_only, slots, cancel })
     }
 
     #[cfg(test)]
     pub(super) fn with_executors(registry: McpOwner, selected: Vec<String>, slots: Vec<(String, Box<dyn Executor>)>) -> Self {
         let slots = slots.into_iter().map(|(key, executor)| Slot { key, executor, ready: false }).collect();
-        Self { registry, selected, call_only: Vec::new(), slots }
+        Self { registry, selected, call_only: Vec::new(), slots, cancel: Cancellation::new() }
     }
 
     #[cfg(test)]
     pub(super) fn empty_for_tests() -> Self { Self::with_executors(McpOwner::default(), Vec::new(), Vec::new()) }
 
-    pub(super) fn has_entries(&self) -> bool { !self.slots.is_empty() }
+    pub(super) fn has_selected_entries(&self) -> bool {
+        self.slots.iter().any(|slot| !self.call_only.contains(&slot.key))
+    }
+
+    pub(super) fn has_risu_access(&self) -> bool {
+        self.slots.iter().any(|slot| slot.key == RISU_ACCESS)
+    }
+
+    pub(super) fn begin_calls(&mut self, hard_cancel: &Cancellation) {
+        self.cancel = hard_cancel.clone();
+        for slot in &mut self.slots { slot.executor.begin_calls(&self.cancel); }
+    }
+
+    pub(super) fn cancel_origin(&self) -> Option<CancelOrigin> {
+        self.cancel.is_cancelled().then(|| self.cancel.origin())
+    }
 
     /// `initializeMCPs()`: register the selection, then initialize each entry in selection order.
-    /// Returns the indexes of the slots with a client, in that order.
+    /// Returns ready slots in registry order. Call-only clients open only when lookup reaches them.
     async fn initialize(&mut self, budget: &Budget) -> Result<Vec<usize>, ToolsError> {
         // The owner must know the selection before it reserves a pending stdio approval.
+        budget.check()?;
+        check_cancel(&self.cancel)?;
         let order = self.registry.order(&self.selected, &self.call_only);
         for slot in &mut self.slots {
             budget.check()?;
-            slot.ready = slot.executor.initialize(budget).await?;
+            check_cancel(&self.cancel)?;
+            slot.ready = self.call_only.contains(&slot.key) || slot.executor.initialize(budget).await?;
         }
         let mut ready = Vec::with_capacity(self.slots.len());
         for key in &order {
@@ -136,6 +184,9 @@ impl Tools {
         let ready = self.initialize(budget).await?;
         let mut listed = Vec::new();
         for index in ready {
+            if self.call_only.contains(&self.slots[index].key) { continue; }
+            budget.check()?;
+            check_cancel(&self.cancel)?;
             let list = match self.slots[index].executor.tools(budget).await? {
                 Ok(list) => list,
                 Err(thrown) => return Ok(Err(thrown)),
@@ -158,8 +209,21 @@ impl Tools {
     /// `callMCPTool(name, args)`: `initializeMCPs()` again, then the first client whose list has a tool of that name
     /// runs it; when none has one, [`builtins::not_found`]. `Err(text)` is `String(error)` of what a client threw.
     pub(super) async fn call(&mut self, name: &Text, arguments: &Value, budget: &Budget) -> Result<Settled, ToolsError> {
-        let ready = self.initialize(budget).await?;
+        let ready = match self.initialize(budget).await {
+            Err(ToolsError::Thrown(message)) => return Ok(Err(message)),
+            result => result?,
+        };
         for index in ready {
+            if self.call_only.contains(&self.slots[index].key) {
+                check_cancel(&self.cancel)?;
+                match self.slots[index].executor.initialize(budget).await {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(ToolsError::Thrown(message)) => return Ok(Err(message)),
+                    Err(error) => return Err(error),
+                }
+            }
+            check_cancel(&self.cancel)?;
             let list = match self.slots[index].executor.tools(budget).await? {
                 Ok(list) => list,
                 Err(thrown) => return Ok(Err(thrown)),
@@ -179,7 +243,10 @@ impl Tools {
                     break;
                 }
             }
-            if found { return self.slots[index].executor.call(name, arguments, budget).await; }
+            if found {
+                check_cancel(&self.cancel)?;
+                return self.slots[index].executor.call(name, arguments, budget).await;
+            }
         }
         Ok(Ok(builtins::not_found(name, budget).map_err(service_error)?))
     }
@@ -208,17 +275,85 @@ fn service_error(error: ServiceError) -> ToolsError {
     }
 }
 
-/// An `internal:` entry the services crate serves without needs: `internal:dice`.
+/// The ticket also controls a stdio approval when there are no page tools.
+pub(super) struct ToolHost {
+    pub(super) port: Option<Arc<HostPort>>,
+    pub(super) cancel: Cancellation,
+}
+
+struct PageExecutor {
+    port: Arc<HostPort>,
+    cancel: Cancellation,
+    entry: String,
+    in_round: bool,
+}
+
+impl PageExecutor {
+    async fn request(&self, action: McpAction, budget: &Budget) -> Result<Settled, ToolsError> {
+        let entry = Text::from_str(&self.entry, budget)?;
+        let answer = self.port.call(HostCall::Mcp { entry, action, in_round: self.in_round }, &self.cancel, budget).await;
+        if self.cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
+        match answer {
+            HostAnswer::Value(value) => Ok(Ok(value)),
+            // JSON.stringify omits a plugin method's undefined result.
+            HostAnswer::Unchanged => Ok(Ok(Value::Undefined)),
+            HostAnswer::Failed { message } => Ok(Err(message)),
+            HostAnswer::Cancelled => Err(Error::Cancelled.into()),
+            HostAnswer::Lost => Err(ToolsError::Page("lost")),
+            HostAnswer::Limit => Err(Error::Limit("tools-page").into()),
+            HostAnswer::Invalid | HostAnswer::Fallback { .. } => Err(ToolsError::Page("result")),
+        }
+    }
+}
+
+impl Executor for PageExecutor {
+    fn begin_calls(&mut self, hard_cancel: &Cancellation) {
+        self.cancel = hard_cancel.clone();
+        self.in_round = true;
+    }
+
+    fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> {
+        Box::pin(async move {
+            match self.request(McpAction::Initialize, budget).await? {
+                Ok(Value::Bool(true)) => Ok(true),
+                Ok(Value::Bool(false)) if self.entry.starts_with("plugin:") => Ok(false),
+                Ok(_) => Err(ToolsError::Page("result")),
+                Err(message) => Err(ToolsError::Thrown(message)),
+            }
+        })
+    }
+
+    fn tools<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
+        Box::pin(self.request(McpAction::List, budget))
+    }
+
+    fn call<'a>(&'a mut self, name: &'a Text, arguments: &'a Value, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
+        Box::pin(async move {
+            self.request(McpAction::Call { name: name.copy(budget)?, arguments: copy_value(arguments, 0, budget)? }, budget).await
+        })
+    }
+}
+
+/// A built-in runs on the send's budget, including the owner's replies to its needs.
 struct BuiltinExecutor {
     server: Server,
+    graph: Option<GraphMem>,
 }
 
 impl BuiltinExecutor {
-    fn run(&mut self, call: Call, budget: &Budget) -> Result<Settled, ToolsError> {
-        match Run::new(call).start(&mut self.server, budget).map_err(service_error)? {
-            Step::Done(Outcome::Returned(value)) => Ok(Ok(value)),
-            Step::Done(Outcome::Threw(text)) => Ok(Err(text)),
-            Step::Need(_) => Err(ToolsError::Protocol("tools-builtin-need")),
+    async fn run(&mut self, call: Call, budget: &Budget) -> Result<Settled, ToolsError> {
+        let mut run = Run::new(call);
+        let mut step = run.start(&mut self.server, budget).map_err(service_error)?;
+        let mut read = None;
+        loop {
+            let need = match step {
+                Step::Done(Outcome::Returned(value)) => return Ok(Ok(value)),
+                Step::Done(Outcome::Threw(text)) => return Ok(Err(text)),
+                Step::Need(need) => need,
+            };
+            let graph = self.graph.as_mut().ok_or(ToolsError::Protocol("tools-builtin-need"))?;
+            let reply = graph.answer(need, &mut read, budget).await?;
+            step = run.resume(&mut self.server, reply, budget).map_err(service_error)?;
         }
     }
 }
@@ -228,13 +363,13 @@ impl Executor for BuiltinExecutor {
     fn initialize<'a>(&'a mut self, _budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> { Box::pin(async { Ok(true) }) }
 
     fn tools<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
-        Box::pin(async move { self.run(Call::ListTools, budget) })
+        Box::pin(self.run(Call::ListTools, budget))
     }
 
     fn call<'a>(&'a mut self, name: &'a Text, arguments: &'a Value, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
         Box::pin(async move {
             let call = Call::CallTool { name: name.copy(budget)?, arguments: Some(copy_value(arguments, 0, budget)?) };
-            self.run(call, budget)
+            self.run(call, budget).await
         })
     }
 }
@@ -245,6 +380,7 @@ struct McpExecutor {
     entry: String,
     kind: Kind,
     denied: bool,
+    cancel: Cancellation,
 }
 
 impl McpExecutor {
@@ -272,8 +408,11 @@ fn rethrown(text: String) -> String {
 }
 
 impl Executor for McpExecutor {
+    fn begin_calls(&mut self, hard_cancel: &Cancellation) { self.cancel = hard_cancel.clone(); }
+
     fn initialize<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<bool, ToolsError>> {
         Box::pin(async move {
+            if self.cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
             match &self.kind {
                 Kind::Remote { url } => {
                     let declined = Box::pin(self.owner.ensure(&[RemoteEntry { entry: self.entry.clone(), url: url.clone() }])).await;
@@ -282,13 +421,20 @@ impl Executor for McpExecutor {
                 }
                 // A call initializes the selection again. Don't repeat a declined prompt in this send.
                 Kind::StdioCommand if self.denied => Ok(false),
-                Kind::StdioCommand => match Box::pin(self.owner.ensure_stdio(&self.entry)).await {
-                    Ok(ready) => {
-                        self.denied = !ready;
-                        Ok(ready)
-                    }
-                    Err(message) => Err(ToolsError::Thrown(Text::from_str(&error_text(message), budget)?)),
-                },
+                Kind::StdioCommand => {
+                    let result = tokio::select! {
+                        biased;
+                        _ = self.cancel.cancelled() => return Err(Error::Cancelled.into()),
+                        result = Box::pin(self.owner.ensure_stdio(&self.entry, self.cancel.flag())) => result,
+                    };
+                    if self.cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
+                    let ready = match result {
+                        Ok(ready) => ready,
+                        Err(message) => return Err(ToolsError::Thrown(Text::from_str(&error_text(message), budget)?)),
+                    };
+                    self.denied = !ready;
+                    Ok(ready)
+                }
                 Kind::StdioInvalid => Err(ToolsError::Thrown(Text::from_str(
                     "Error: Failed to initialize stdio MCP: Error: MCP JSON does not contain a valid URL", budget)?)),
                 _ => Err(ToolsError::Protocol("tools-mcp-entry")),
@@ -298,9 +444,11 @@ impl Executor for McpExecutor {
 
     fn tools<'a>(&'a mut self, budget: &'a Budget) -> Pending<'a, Result<Settled, ToolsError>> {
         Box::pin(async move {
+            if self.cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
             let mut reply = self.owner.entry_tools(&self.entry).await;
             // Only listing may reconnect a client that disappeared while the request was in flight.
             if reply.is_none() && self.initialize(budget).await? {
+                check_cancel(&self.cancel)?;
                 reply = self.owner.entry_tools(&self.entry).await;
             }
             Self::settle(reply, budget)
@@ -314,6 +462,7 @@ impl Executor for McpExecutor {
                 serde_json::value::RawValue::from_string(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())))
                 .transpose().map_err(|_| ToolsError::Protocol("tools-call-arguments"))?;
             // A lost reply can follow an executed call. Never retry it on a fresh client.
+            if self.cancel.is_cancelled() { return Err(Error::Cancelled.into()); }
             Self::settle(self.owner.entry_call(&self.entry, &name, arguments.as_deref()).await, budget)
         })
     }
@@ -401,6 +550,39 @@ mod tests {
     }
 
     #[test]
+    fn page_tools_risu_access_is_call_only_when_implicit() {
+        let budget = budget();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let key = "internal:risuai".to_owned();
+        let registry = McpOwner::default();
+        registry.order(std::slice::from_ref(&key), &[]);
+        let (_, only) = scripted(&log, "access", true, r#"[{"name":"only_access"}]"#);
+        let mut single = Tools::with_executors(McpOwner::default(), vec![key.clone()], vec![(key.clone(), only)]);
+        single.call_only = vec![key.clone()];
+        assert!(single.has_risu_access() && !single.has_selected_entries(), "an implicit Claude client is not a selected Gemini client");
+        single.call_only.clear();
+        assert!(single.has_selected_entries(), "explicit RisuAccess is a selected client");
+
+        let (_, access) = scripted(&log, "access", true, r#"[{"name":"shared"},{"name":"only_access"}]"#);
+        let mut tools = Tools::with_executors(registry, vec!["entry:plugin".into(), key.clone()], vec![
+            scripted(&log, "plugin", true, r#"[{"name":"shared"}]"#), (key.clone(), access),
+        ]);
+        tools.call_only = vec![key];
+        assert!(tools.has_selected_entries(), "implicit RisuAccess does not hide a selected plugin");
+        let listed = run(tools.list(&budget)).unwrap().unwrap();
+        assert_eq!(listed.len(), 1, "implicit RisuAccess was advertised");
+        assert_eq!(as_json(&listed[0].name, &budget), r#""shared""#);
+        for (name, source) in [("shared", "plugin"), ("only_access", "access")] {
+            let result = run(tools.call(&text(name, &budget), &Value::Undefined, &budget)).unwrap().unwrap();
+            assert_eq!(as_json(&result, &budget), format!(r#"[{{"type":"text","text":"{source}"}}]"#), "{name}");
+        }
+        tools.call_only.clear();
+        let explicit = run(tools.list(&budget)).unwrap().unwrap();
+        assert_eq!(explicit.iter().map(|tool| as_json(&tool.name, &budget)).collect::<Vec<_>>(),
+            [r#""shared""#, r#""only_access""#, r#""shared""#], "explicit RisuAccess follows registry order");
+    }
+
+    #[test]
     fn a_name_no_entry_lists_answers_that_no_mcp_has_it() {
         let budget = budget();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -417,7 +599,7 @@ mod tests {
         let budget = budget();
         let entries = vec![Entry { key: "internal:dice".into(), kind: Kind::Internal(Internal::Dice) }];
         let mut tools = Tools::new(McpOwner::default(), vec!["internal:dice".into()], vec!["internal:risuai".into()], entries,
-            Box::new(Tape::new(vec![0.5, 0.0]))).unwrap();
+            Box::new(Tape::new(vec![0.5, 0.0])), None, None).unwrap();
         let listed = run(tools.list(&budget)).unwrap().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(as_json(&listed[0].name, &budget), r#""rollDice""#);
@@ -428,9 +610,9 @@ mod tests {
 
     #[test]
     fn a_kind_without_an_executor_is_declined() {
-        let entries = vec![Entry { key: "internal:fs".into(), kind: Kind::Internal(Internal::Fs) }];
-        let declined = Tools::new(McpOwner::default(), Vec::new(), Vec::new(), entries, Box::new(Tape::new(Vec::new()))).err();
-        assert_eq!(declined, Some(ToolsError::Declined("internal:fs".into())));
+        let entries = vec![Entry { key: "internal:unknown".into(), kind: Kind::UnknownInternal }];
+        let declined = Tools::new(McpOwner::default(), Vec::new(), Vec::new(), entries, Box::new(Tape::new(Vec::new())), None, None).err();
+        assert_eq!(declined, Some(ToolsError::Declined("internal:unknown".into())));
     }
 
     #[test]

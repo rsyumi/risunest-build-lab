@@ -1,15 +1,20 @@
 //! The route's CBS stage: the native CBS processor over the stored records `risuChatParser` reads during a send.
 
-use risunest_cbs_experimental::cbs::processor::{LocalTime, Processor, Snapshot, TimeZone};
+use risunest_cbs_experimental::cbs::processor::{Calculator, LocalTime, Processor, Snapshot, Source, TimeZone};
 #[cfg(test)]
-use risunest_cbs_experimental::cbs::processor::{MetadataScope, Source};
+use risunest_cbs_experimental::cbs::processor::MetadataScope;
 use risunest_ir::clock::Clock;
+use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
-use risunest_ir::{json::parse_json, Budget, Text, Value};
+use risunest_ir::{json::parse_json, Budget, Charge, Text, Value};
 use risunest_prompt::machine::PromptInput;
+use risunest_records::modules::{module_lorebooks, SelectedModules};
+use risunest_records::root::copy;
 use risunest_records::settings::Settings;
+use risunest_triggers::input::TriggerList;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::mem::size_of;
 use std::sync::Arc;
 
 // Only literal registrations are known before evaluating a stored prompt.
@@ -25,43 +30,58 @@ pub(super) fn uses_unavailable_registration(prompt: &str, host: Option<&HostCapt
 #[path = "output_admission.rs"]
 mod output_admission;
 
+pub(super) fn admit_output_source(input: &PromptInput, host: Option<&HostCapture>, source: &[u16], budget: &Budget)
+    -> Result<(), StageError> {
+    let snapshot = snapshot(input, budget, host)?;
+    output_admission::admit_source(&snapshot, source, output_admission::Scope::Strict, budget)
+}
+
 pub(super) fn admit_output_replacement(input: &PromptInput, host: Option<&HostCapture>, replacement: &[u16], budget: &Budget)
     -> Result<(), StageError> {
     let snapshot = snapshot(input, budget, host)?;
     output_admission::admit(&snapshot, replacement, budget)
 }
 
-
-pub(super) fn admit_output_trigger_sources(input: &PromptInput, host: Option<&HostCapture>, triggers: &Value, budget: &Budget)
-    -> Result<(), StageError> {
-    fn visit(snapshot: &Snapshot, value: &Value, budget: &Budget) -> Result<(), StageError> {
+pub(super) fn admit_trigger_sources(input: &PromptInput, host: Option<&HostCapture>, lists: &[TriggerList], mode: &str, budget: &Budget)
+    -> Result<Snapshot, StageError> {
+    use output_admission::Scope;
+    fn visit(snapshot: &Snapshot, value: &Value, scope: Scope, budget: &Budget) -> Result<(), StageError> {
         match value {
             Value::Text(text) => {
                 budget.work(text.len_units())?;
                 let _charge = budget.reserve_owned(text.len_units().saturating_mul(2))?;
                 let units = text.units().collect::<Vec<_>>();
                 if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-                    output_admission::admit_trigger_source(snapshot, &units, budget)?;
+                    output_admission::admit_source(snapshot, &units, scope, budget)?;
                 }
             }
-            Value::Array(values) => for value in values.as_slice() { visit(snapshot, value, budget)?; },
-            Value::Object(entries) => for (_, value) in entries.as_slice() { visit(snapshot, value, budget)?; },
+            Value::Array(values) => for value in values.as_slice() { visit(snapshot, value, scope, budget)?; },
+            Value::Object(entries) => for (_, value) in entries.as_slice() { visit(snapshot, value, scope, budget)?; },
             _ => {}
         }
         Ok(())
     }
     let snapshot = snapshot(input, budget, host)?;
-    for trigger in triggers.array().unwrap_or_default() {
-        if let Some(conditions) = trigger.get(b"conditions", budget)? { visit(&snapshot, conditions, budget)?; }
-        if let Some(effects) = trigger.get(b"effect", budget)?.and_then(Value::array) {
-            for effect in effects {
-                if !risunest_records::root::is_text(effect.get(b"type", budget)?, "triggerlua") {
-                    visit(&snapshot, effect, budget)?;
-                }
+    let scope = if mode == "request" { Scope::RequestTrigger } else { Scope::OutputTrigger };
+    for trigger in lists.iter().flat_map(|list| list.triggers.array().unwrap_or_default()) {
+        // A Lua-led trigger also evaluates its conditions outside its declared phase.
+        let effects = trigger.get(b"effect", budget)?.and_then(Value::array).unwrap_or_default();
+        if !risunest_records::root::is_text(trigger.get(b"type", budget)?, mode) {
+            let Some(first) = effects.first() else { continue };
+            if !risunest_records::root::is_text(first.get(b"type", budget)?, "triggerlua") { continue; }
+        }
+        if let Some(conditions) = trigger.get(b"conditions", budget)? { visit(&snapshot, conditions, scope, budget)?; }
+        for effect in effects {
+            let kind = effect.get(b"type", budget)?;
+            if mode == "request" && !matches!(kind, Some(Value::Text(name)) if risunest_triggers::runner::request_effect(name)) {
+                continue;
+            }
+            if !risunest_records::root::is_text(kind, "triggerlua") {
+                visit(&snapshot, effect, scope, budget)?;
             }
         }
     }
-    Ok(())
+    Ok(snapshot)
 }
 
 /// Ollama entries of `getModelInfo` in the property order used by `JSON.stringify`.
@@ -83,8 +103,21 @@ pub(crate) struct HostCapture {
     pub(super) display_recovery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plugins: Option<PluginCapture>,
+    /// Total rows in the selected, persisted window when the page can use summary-aware history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) summary_aware_total: Option<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) block_plugins: bool,
     #[serde(default, rename = "localMiniLM", skip_serializing_if = "std::ops::Not::not")]
     pub(crate) local_mini_lm: bool,
+    /// Post-output inference uses a separate port after the preparation host has closed.
+    #[serde(default, rename = "emotionMiniLM", skip_serializing_if = "std::ops::Not::not")]
+    pub(super) emotion_mini_lm: bool,
+    /// The initiating page can generate an image from a completed reply's prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) image_view: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_distil_bart: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) finish_local_embedding_on_stop: bool,
     #[serde(default, deserialize_with = "context_limit_error", skip_serializing_if = "Option::is_none")]
@@ -112,9 +145,17 @@ impl HostCapture {
         self.plugins.as_ref()?.provider.as_ref()
     }
 
-    pub(super) fn request_provider(&self) -> Option<&PluginProvider> {
+    pub(super) fn provider_for(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> Option<&PluginProvider> {
         let plugins = self.plugins.as_ref()?;
-        plugins.request_provider.as_ref().or(plugins.provider.as_ref())
+        plugins.request_provider.iter().chain(&plugins.provider).chain(&plugins.fallback_providers)
+            .filter(|provider| provider.matches_model(id, preset, root))
+            // A V3 model and the legacy custom target can share a registered name.
+            .min_by_key(|provider| provider.model.is_some())
+    }
+
+    fn has_request_provider(&self) -> bool {
+        self.plugins.as_ref().is_some_and(|plugins| plugins.request_provider.is_some()
+            || plugins.provider.is_some() || !plugins.fallback_providers.is_empty())
     }
 
     pub(super) fn has_before_request(&self) -> bool {
@@ -122,7 +163,7 @@ impl HostCapture {
     }
 
     pub(super) fn has_after_request(&self, streaming: bool) -> bool {
-        (!streaming || self.request_provider().is_some())
+        (!streaming || self.has_request_provider())
             && self.plugins.as_ref().is_some_and(|report| report.settled && report.replacer_after_request != 0)
     }
 
@@ -137,7 +178,7 @@ impl HostCapture {
 
     pub(super) fn needs_exchange(&self, streaming: bool) -> bool {
         self.has_before_request() || self.has_after_request(streaming) || self.has_edit_process() || self.has_edit_output()
-            || self.has_body_intercepters() || self.request_provider().is_some()
+            || self.has_body_intercepters() || self.has_request_provider()
     }
 
     /// `editoutput` handlers the reply runs: once on a buffered reply, and on a stream for each processed snapshot.
@@ -172,9 +213,15 @@ pub(crate) struct PluginCapture {
     /// The separate main request target. Prompt metadata and tokenization still use `provider`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) request_provider: Option<PluginProvider>,
+    /// Distinct explicit main targets not already captured above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fallback_providers: Vec<PluginProvider>,
     /// Only providers the reserved sub-request can select, including fallback targets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) aux_providers: Vec<PluginProvider>,
+    /// Start triggers can choose model or submodel independently of the memory request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) script_providers: Vec<PluginProvider>,
 }
 
 /// A legacy `custom` model has no V3 descriptor.
@@ -192,10 +239,14 @@ pub(crate) struct PluginProvider {
 }
 
 impl PluginProvider {
+    // setPreset keeps the current provider when the preset omits it.
+    pub(super) fn current_name<'a>(preset: &'a serde_json::Value, root: &'a serde_json::Value) -> &'a str {
+        preset["currentPluginProvider"].as_str().or_else(|| root["currentPluginProvider"].as_str()).unwrap_or_default()
+    }
+
     pub(super) fn matches_model(&self, id: &str, preset: &serde_json::Value, root: &serde_json::Value) -> bool {
         if id == "custom" {
-            // setPreset keeps the current provider when the preset omits it.
-            preset["currentPluginProvider"].as_str().or_else(|| root["currentPluginProvider"].as_str()).unwrap_or_default() == self.name
+            Self::current_name(preset, root) == self.name
         } else {
             self.model_for(id).is_some()
         }
@@ -221,9 +272,10 @@ impl HostCapture {
     #[cfg(test)]
     pub(crate) fn new(transitions: Vec<(i64, i64)>, end: i64) -> Self {
         Self { time_zone: Zone { transitions, end }, cbs: None, month_names: None, regex_excluded: false,
-            display_recovery: false, plugins: None,
-            local_mini_lm: false, finish_local_embedding_on_stop: false, hanurai_context_limit_error: None, http_error_prefix: None,
-            page_calls: false, low_spec: false }
+            display_recovery: false, plugins: None, summary_aware_total: None, block_plugins: false,
+            local_mini_lm: false, emotion_mini_lm: false, local_distil_bart: false, finish_local_embedding_on_stop: false,
+            hanurai_context_limit_error: None, http_error_prefix: None,
+            image_view: false, page_calls: false, low_spec: false }
     }
 
     #[cfg(test)]
@@ -237,18 +289,11 @@ impl HostCapture {
 }
 
 /// The stored records and host state consumed by the send's CBS calls.
-fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
+pub(super) fn snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
     let crate::cbs_records::Records { user, mut database } =
         crate::cbs_records::read(input, false, budget, |settings, model| send_model_info(settings, model, host, budget))?;
     database.local_time = host.and_then(HostCapture::time_zone).map(|zone| LocalTime { zone, ..LocalTime::default() });
     Ok(crate::cbs_records::send_snapshot(user, database, host.and_then(|host| host.cbs.as_ref())))
-}
-
-fn scoped_snapshot(input: &PromptInput, budget: &Budget, host: Option<&HostCapture>) -> Result<Snapshot, StageError> {
-    let mut snapshot = snapshot(input, budget, host)?;
-    // Inside a trigger, `{{trigger_id}}` reads the run's own ID.
-    snapshot.declined.retain(|name| *name != "trigger_id");
-    Ok(snapshot)
 }
 
 /// `getModelInfo(db.aiModel)` for the models whose record the route builds, from the stored `aiModel`.
@@ -297,7 +342,6 @@ fn refusal(error: StageError) -> StageError {
         _ => return error,
     };
     match reason {
-        "declined:trigger_id" => StageError::Unsupported(Cow::Borrowed("cbs.trigger_id")),
         "declined:screenwidth" => StageError::Unsupported(Cow::Borrowed("cbs.screenwidth")),
         "declined:screenheight" => StageError::Unsupported(Cow::Borrowed("cbs.screenheight")),
         "declined:metadata" => StageError::Unsupported(Cow::Borrowed("cbs.metadata")),
@@ -306,7 +350,17 @@ fn refusal(error: StageError) -> StageError {
     }
 }
 
-struct RouteText { text: Box<dyn TextProcessor + Send> }
+#[derive(Clone)]
+pub(super) struct RouteText { text: Box<Processor<super::rng::SharedRng>> }
+
+impl RouteText {
+    pub(super) fn new(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng,
+        clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>) -> Result<Self, StageError> {
+        let snapshot = snapshot(input, budget, host)?;
+        Ok(Self { text: Box::new(Processor::with_clock(snapshot, rng, clock)) })
+    }
+}
+
 impl TextProcessor for RouteText {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
         self.text.process(input, context, budget).map_err(refusal)
@@ -345,13 +399,89 @@ pub(super) fn processor(input: &PromptInput, budget: &Budget, draws: &Draws, hos
 
 pub(super) fn processor_with_runtime(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng,
     clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>) -> Result<Box<dyn TextProcessor + Send>, StageError> {
-    let snapshot = snapshot(input, budget, host)?;
-    Ok(Box::new(RouteText { text: Box::new(Processor::with_clock(snapshot, rng, clock)) }))
+    Ok(Box::new(RouteText::new(input, budget, rng, clock, host)?))
+}
+
+trait LuaProcessor: Send + Sync {
+    fn processor(&self) -> Box<dyn ScopedTextProcessor + Send>;
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError>;
+}
+
+impl<R: Rng + Send + Sync + Clone + 'static> LuaProcessor for Processor<R> {
+    fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { Box::new(self.clone()) }
+
+    fn with_history(&self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<Arc<dyn LuaProcessor>, StageError> {
+        let mut next = self.clone();
+        next.apply(&Effect::Message(risunest_ir::stage::MessageEdit::Replace { messages }), budget)?;
+        for edit in edits { next.apply(edit, budget)?; }
+        Ok(Arc::new(next))
+    }
+}
+
+/// The stage's unedited CBS view. Each Lua job gets its own overlay on the shared host records
+/// and continues drawing from the stage's clock and random source.
+#[derive(Clone)]
+pub(crate) struct LuaSeed {
+    pub(crate) module_lore: Arc<[Value]>,
+    pub(crate) lore_rng: super::lua_lore::LoreRng,
+    pub(crate) max_context: f64,
+    pub(crate) template_default_variables: Arc<str>,
+    pub(crate) username: Arc<str>,
+    pub(crate) persona_prompt: Arc<str>,
+    factory: Arc<dyn LuaProcessor>,
+    _charge: Arc<Charge>,
+}
+
+impl LuaSeed {
+    pub(super) fn capture(input: &PromptInput, modules: &SelectedModules, rng: super::rng::SharedRng,
+        clock: Arc<dyn Clock + Send + Sync>, host: Option<&HostCapture>, budget: &Budget) -> Result<Self, StageError> {
+        Self::new(snapshot(input, budget, host)?, input, modules, rng, clock, budget)
+    }
+
+    pub(crate) fn new<R: Rng + Send + Sync + Clone + 'static>(mut snapshot: Snapshot, input: &PromptInput,
+        modules: &SelectedModules, rng: R, clock: Arc<dyn Clock + Send + Sync>, budget: &Budget) -> Result<Self, StageError> {
+        let Source::Database(database) = &mut snapshot.source else { return Err(StageError::Invalid("lua-database".into())) };
+        let card = database.character.as_mut().ok_or_else(|| StageError::Invalid("lua-character".into()))?;
+        card.global_lore = crate::cbs_records::values(input.character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
+        card.chat.local_lore = crate::cbs_records::values(input.conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
+        let records = modules.records().iter().collect::<Vec<_>>();
+        let entries = module_lorebooks(&records, budget)?;
+        let units = snapshot.user.len().saturating_add(database.persona_prompt.len()).saturating_add(database.template_default_variables.len());
+        budget.work(units)?;
+        let charge = budget.reserve_owned(units.saturating_mul(3).saturating_add(entries.len().saturating_mul(size_of::<Value>())))?;
+        // The CBS host converts entries to its JSON representation. Lua's exact comment lookup needs the original fields.
+        database.module_lorebooks = entries.iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?;
+        let username = String::from_utf16_lossy(&snapshot.user).into();
+        let persona_prompt = String::from_utf16_lossy(&database.persona_prompt).into();
+        let template_default_variables = String::from_utf16_lossy(&database.template_default_variables).into();
+        let max_context = database.max_context;
+        let lore_rng = super::lua_lore::LoreRng::new(rng.clone());
+        // Lua's TextScope supplies no manual trigger ID.
+        snapshot.declined.retain(|name| !matches!(*name, "lorebook" | "trigger_id"));
+        let processor = Processor::with_clock(snapshot, rng, clock);
+        let module_lore = entries.into_iter().map(|entry| copy(entry, budget)).collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { module_lore: module_lore.into(), lore_rng, max_context, template_default_variables, username, persona_prompt,
+            factory: Arc::new(processor), _charge: Arc::new(charge) })
+    }
+
+    pub(crate) fn processor(&self) -> Box<dyn ScopedTextProcessor + Send> { self.factory.processor() }
+
+    /// A later listener sees the current rows and earlier character and local lore edits together.
+    pub(super) fn set_history(&mut self, messages: Value, edits: &[&Effect], budget: &Budget) -> Result<(), StageError> {
+        self.factory = self.factory.with_history(messages, edits, budget)?;
+        Ok(())
+    }
 }
 
 /// The CBS a start trigger evaluates against its own variables (`risuChatParser` inside `runTrigger`): the prompt's
 /// snapshot with its declines, drawing from the prompt's `Math.random()` and reading its clock.
 pub(super) struct ScopedText { text: Processor<super::rng::SharedRng> }
+
+impl ScopedText {
+    pub(super) fn from_snapshot(snapshot: Snapshot, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self { text: Processor::with_clock(snapshot, rng, clock) }
+    }
+}
 
 impl TextProcessor for ScopedText {
     fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
@@ -359,6 +489,12 @@ impl TextProcessor for ScopedText {
     }
     fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
         self.text.apply(effect, budget).map_err(refusal)
+    }
+}
+
+impl Calculator for ScopedText {
+    fn calc_string(&self, expression: &[u16], budget: &Budget) -> Result<Option<Text>, StageError> {
+        self.text.calc_string(expression, budget).map_err(refusal)
     }
 }
 
@@ -377,8 +513,7 @@ impl ScopedTextProcessor for ScopedText {
 
 pub(super) fn scoped_processor(input: &PromptInput, budget: &Budget, rng: super::rng::SharedRng, clock: Arc<dyn Clock + Send + Sync>,
     host: Option<&HostCapture>) -> Result<ScopedText, StageError> {
-    let snapshot = scoped_snapshot(input, budget, host)?;
-    Ok(ScopedText { text: Processor::with_clock(snapshot, rng, clock) })
+    Ok(ScopedText::from_snapshot(snapshot(input, budget, host)?, rng, clock))
 }
 
 #[cfg(test)]
@@ -520,8 +655,8 @@ mod tests {
         let mut out = String::new();
         out.push_str("## rich\n");
         out.push_str(&describe(snapshot(&rich, &budget, Some(&host)).unwrap(), &rich, &budget));
-        out.push_str("## rich scoped\n");
-        out.push_str(&describe(scoped_snapshot(&rich, &budget, None).unwrap(), &rich, &budget));
+        out.push_str("## rich without host\n");
+        out.push_str(&describe(snapshot(&rich, &budget, None).unwrap(), &rich, &budget));
         out.push_str("## plain\n");
         out.push_str(&describe(snapshot(&plain, &budget, None).unwrap(), &plain, &budget));
         for (model, extra) in [
@@ -591,9 +726,12 @@ fn buffered_cbs_reads_the_catalog_model_from_the_bound_preset() {
         let Some(Value::Text(name)) = model.get(b"name", &budget).unwrap() else { panic!("model name missing") };
         assert_eq!(name.as_unicode(), Some(expected_name));
         let mut cbs = processor(&input, &budget, &Draws::Fresh, None).unwrap();
-        let source = Text::from_str(concat!("Prefill={{prefill_supported}}. ",
+        let metadata = concat!(
             "{{metadata::modelName}} / {{metadata::modelshortname}} / {{metadata::modelinternalid}} / ",
-            "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}"), &budget).unwrap();
+            "{{metadata::modelformat}} / {{metadata::modelprovider}} / {{metadata::modeltokenizer}}");
+        let replacement = metadata.encode_utf16().collect::<Vec<_>>();
+        admit_output_replacement(&input, None, &replacement, &budget).unwrap();
+        let source = Text::from_str(&format!("Prefill={{{{prefill_supported}}}}. {metadata}"), &budget).unwrap();
         let result = cbs.process(&source, &TextContext::default(), &budget).unwrap();
         let internal = match id {
             "instructgpt35" => "gpt-3.5-turbo-instruct",

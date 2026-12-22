@@ -27,7 +27,8 @@ import { fetchNative, readImage } from "../globalApi.svelte";
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from './lorebook.svelte';
 import { getPersonaPrompt, getUserName, getUserIcon } from '../util';
 import { effectiveAuthorNote } from '../authorNotePresets';
-import { isTauriMobile } from '../platform';
+import { isTauri, isTauriMobile } from '../platform';
+import { invoke } from '@tauri-apps/api/core';
 import { getRuntimePerformanceBudgets, subscribeRuntimePerformanceProfile } from '../runtimePerformanceProfile';
 import { createLuaFactory, runLuaSource } from './luaRuntime';
 import { LuaWorkerExecutor, LuaWorkerUnavailableError } from './luaWorkerExecutor';
@@ -98,9 +99,35 @@ async function ensureLocalLuaFactory() {
 }
 let ScriptingSafeIds = new Set<string>()
 let ScriptingEditDisplayIds = new Set<string>()
-let ScriptingLowLevelIds = new Set<string>()
+const ScriptingLowLevelIds = new Map<string, BasicScriptingEngineState>()
 let lastRequestResetTime = 0
 let lastRequestsCount = 0
+
+async function webLuaRequest(url: unknown) {
+    const now = Date.now()
+    if(lastRequestResetTime + 60000 < now){
+        lastRequestsCount = 0
+        lastRequestResetTime = now
+    }
+    if(lastRequestsCount > 5){
+        return JSON.stringify({ status: 429, data: 'Too many requests. you can request 5 times per minute' })
+    }
+    lastRequestsCount++
+    if(typeof url !== 'string') return JSON.stringify({ status: 400, data: 'internal error' })
+    if(url.length > 120){
+        return JSON.stringify({ status: 413, data: 'URL to large. max is 120 characters' })
+    }
+    if(!url.startsWith('https://')){
+        return JSON.stringify({ status: 400, data: 'Only https requests are allowed' })
+    }
+    for(const prefix of ['https://realm.risuai.net', 'https://risuai.net', 'https://risuai.xyz']){
+        if(url.startsWith(prefix)){
+            return JSON.stringify({ status: 400, data: 'request to ' + url + ' is not allowed' })
+        }
+    }
+    const response = await fetchNative(url, { method: 'GET', logFetch: false })
+    return JSON.stringify({ status: response.status, data: await response.text() })
+}
 
 type CapturedCharacterField = 'name'|'desc'|'firstMessage'|'backgroundHTML'
 
@@ -700,74 +727,22 @@ export async function runScripted(code:string, arg:{
                 return await processer.similaritySearch(source)
             })
 
-            declareAPI('request', async (id:string, url:string) => {
-                if(!ScriptingLowLevelIds.has(id)){
+            declareAPI('request', async (id:string, url:unknown) => {
+                if(ScriptingLowLevelIds.get(id) !== ScriptingEngineState){
                     return
                 }
                 flushScriptingVariables()
-
-                if(lastRequestResetTime + 60000 < Date.now()){
-                    lastRequestsCount = 0
-                    lastRequestResetTime = Date.now()
-                }
-                
-                if(lastRequestsCount > 5){
-                    return JSON.stringify({
-                        status: 429,
-                        data: 'Too many requests. you can request 5 times per minute'
-                    })
-                }
-
-                lastRequestsCount++
-
+                let reply: string
                 try {
-                    //for security and other reasons, only get request in 120 char is allowed
-                    if(url.length > 120){
-                        return JSON.stringify({
-                            status: 413,
-                            data: 'URL to large. max is 120 characters'
-                        })
-                    }
-
-                    if(!url.startsWith('https://')){
-                        return JSON.stringify({
-                            status: 400,
-                            data: "Only https requests are allowed"
-                        })
-                    }
-
-                    const bannedURL = [
-                        "https://realm.risuai.net",
-                        "https://risuai.net",
-                        "https://risuai.xyz"
-                    ]
-
-                    for(const burl of bannedURL){
-
-                        if(url.startsWith(burl)){
-                            return JSON.stringify({
-                                status: 400,
-                                data: "request to " + url + ' is not allowed'
-                            })
-                        }
-                    }
-
-                    //browser fetch
-                    const d = await fetchNative(url, {
-                        method: "GET"
-                    })
-                    const text = await d.text()
-                    return JSON.stringify({
-                        status: d.status,
-                        data: text
-                    })
-
-                } catch (error) {
-                    return JSON.stringify({
-                        status: 400,
-                        data: 'internal error'
-                    })
+                    reply = isTauri
+                        ? await invoke<string>('lua_request', { url: typeof url === 'string' ? url : null })
+                        : await webLuaRequest(url)
+                } catch {
+                    reply = JSON.stringify({ status: 400, data: 'internal error' })
                 }
+                if(ScriptingLowLevelIds.get(id) !== ScriptingEngineState) return
+                ScriptingEngineState.outputConversation?.requireActive()
+                return reply
             })
 
             declareAPI('generateImage', async (id:string, value:string, negValue:string = '', options?:ImageGenerationOptions) => {
@@ -1410,7 +1385,6 @@ export async function runScripted(code:string, arg:{
                 return ''
             })
 
-            console.log('Running Lua code:', code)
             if(ScriptingEngineState.type === 'lua'){
                 await initializeLuaScript(ScriptingEngineState, code, luaCallbacks, functionTimeout,
                     mode === 'output' || arg.userStarted === true, arg.signal)
@@ -1433,7 +1407,7 @@ export async function runScripted(code:string, arg:{
         else{
             ScriptingSafeIds.add(accessKey)
             if(lowLevelAccess){
-                ScriptingLowLevelIds.add(accessKey)
+                ScriptingLowLevelIds.set(accessKey, ScriptingEngineState)
             }
         }
         try {

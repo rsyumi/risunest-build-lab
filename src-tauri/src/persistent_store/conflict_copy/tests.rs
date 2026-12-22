@@ -76,6 +76,35 @@ fn copy_uses_captured_history_and_only_selected_scope_without_restoring_original
 }
 
 #[test]
+fn copy_target_proof_requires_current_lease_exact_receipt_and_ordered_history() {
+    let (_directory, mut store) = fixture();
+    let mut request = copy_request(&mut store, "copy-proof");
+    request.ranges.push(CopyRange { start:1, delete_count:1, messages:vec![json!({"chatId":"duplicate","data":"edited"})] });
+    store.copy_conflicted_conversation(&request, &|| false).unwrap();
+    let committed = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    store.verify_conflict_copy_target(&committed, &request).unwrap();
+    let mut unknown = request.clone();
+    unknown.header.request_id = "not-committed".into();
+    assert_eq!(store.verify_conflict_copy_target(&committed, &unknown), Err(conflict(CopyConflict::Identity)));
+
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(),
+        unit_mutations:Some(vec![mutation(&["character","unrelated","name"], json!("new name"))]), ..Default::default() }).unwrap();
+    assert_eq!(store.verify_conflict_copy_target(&committed, &request), Err(conflict(CopyConflict::Identity)));
+    let current = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    store.verify_conflict_copy_target(&current, &request).unwrap();
+
+    store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), conversations:Some(vec![ConversationMutation::ReplaceRange {
+        character_id:"copy".into(), conversation_id:"copied-chat".into(), start:0, delete_count:2,
+        messages:vec![json!({"chatId":"duplicate","data":"edited"}), json!({"chatId":"duplicate","data":"first"})],
+        conversation:None, configured_index:None,
+    }]), ..Default::default() }).unwrap();
+    let revision = store.revision().unwrap();
+    let changed = store.acquire_revision(revision).unwrap().lease;
+    assert_eq!(store.verify_conflict_copy_target(&changed, &request), Err(conflict(CopyConflict::SourceHistory)));
+    assert_eq!(store.revision().unwrap(), revision);
+}
+
+#[test]
 fn copy_receipt_precedes_expired_lease_revision_and_changed_selection() {
     let (directory, mut store) = fixture();
     let request = copy_request(&mut store, "copy-replay");
@@ -162,6 +191,13 @@ fn copy_preserves_old_and_introduced_bindings_per_token_and_manifest_without_ove
     assert_eq!(entries[0].payload_hash.map(hex::encode), old.object_hash);
     assert_ne!(entries[0].tuple[1], "same-key");
     assert_eq!(store.read_asset_alias("asset", &entries[0].tuple[1], None).unwrap().unwrap().value.metadata, old.metadata);
+
+    let current = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    store.verify_conflict_copy_target(&current, &request).unwrap();
+    let rebound = alias(&PayloadCas::new(directory.path()).unwrap(), &note[0].target_key, "inlay", b"rebound");
+    store.commit_asset_alias(&rebound, store.revision().unwrap()).unwrap();
+    let changed = store.acquire_revision(store.revision().unwrap()).unwrap().lease;
+    assert_eq!(store.verify_conflict_copy_target(&changed, &request), Err(conflict(CopyConflict::AssetBinding)));
 }
 
 #[test]
@@ -415,4 +451,53 @@ fn cancelled_copy_keeps_unreferenced_witness_payload_until_caller_discards_lease
     let discarded = store.asset_gc_dry_run(64, None, 100, 10).unwrap().report;
     assert!(discarded.potential_delete_hashes.contains(&hash));
     assert!(!discarded.marked_hashes.contains(&hash));
+}
+
+#[test]
+fn renderer_copy_commands_require_current_leases_but_replay_after_reset() {
+    use super::super::commands::{self, PersistentStoreState};
+    use tauri::Manager;
+
+    let (_directory, mut store) = fixture();
+    let mut request = copy_request(&mut store, "renderer-copy");
+    let app = crate::test_app::mock_app();
+    app.manage(PersistentStoreState::with_test_store(store));
+    let state = app.state::<PersistentStoreState>();
+    state.claim_renderer_document("copy-page").unwrap();
+    let handle = app.handle().clone();
+    tauri::async_runtime::block_on(async {
+        let read = |lease| commands::read_conflict_copy_source(handle.clone(), lease, "source".into(), "selected".into());
+        assert!(matches!(read(request.source.lease.clone()).await, Err(StoreError::SnapshotReleased)));
+        commands::pds_release_revision(app.state(), request.source.lease.clone()).unwrap();
+        let acquired = commands::pds_acquire_revision(app.state(), request.expected_revision, Some("copy-page".into())).unwrap();
+        request.source = read(acquired.lease.clone()).await.unwrap();
+        assert_eq!(request.source.lease, acquired.lease);
+        assert_eq!(request.source.message_count, 3);
+        request.ranges.push(CopyRange { start:1, delete_count:1, messages:vec![json!({"data":"local edit"})] });
+        commands::hydrate_conflict_copy(handle.clone(), request.clone(), "hydrate".into()).await.unwrap();
+        let result = commands::copy_conflicted_conversation(handle.clone(), request.clone(), "copy".into()).await.unwrap();
+        let expected = request.expected_revision + 1;
+        assert!(matches!(result, ConflictCopyResult::Committed { revision, .. } if revision == expected));
+        let chat = commands::with_store(app.state(), |store| store.read_conversation("copy", "copied-chat", None)).unwrap().unwrap();
+        assert_eq!(chat.value["message"][1]["data"], "local edit");
+
+        let verify = |lease| commands::verify_conflict_copy_target(handle.clone(), lease, request.clone());
+        let target = commands::pds_acquire_revision(app.state(), expected, Some("copy-page".into())).unwrap();
+        verify(target.lease).await.unwrap();
+        let foreign = commands::pds_acquire_revision(app.state(), expected, None).unwrap();
+        assert_eq!(verify(foreign.lease).await, Err(StoreError::SnapshotReleased));
+
+        // The outgoing page still has a live snapshot until the reset drains it.
+        state.claim_renderer_document("next-page").unwrap();
+        let next = commands::pds_acquire_revision(app.state(), expected, Some("next-page".into())).unwrap();
+        assert_eq!(verify(next.lease).await, Err(conflict(CopyConflict::SourceHistory)));
+        assert!(matches!(read(acquired.lease).await, Err(StoreError::SnapshotReleased)));
+        assert_eq!(commands::hydrate_conflict_copy(handle.clone(), request.clone(), "stale".into()).await,
+            Err(conflict(CopyConflict::SourceHistory)));
+        state.reset_renderer_session().unwrap();
+        let replay = commands::copy_conflicted_conversation(handle.clone(), request, "retry".into()).await.unwrap();
+        assert!(matches!(replay, ConflictCopyResult::Replayed {
+            committed_revision, requires_current_recovery:true, .. } if committed_revision == expected));
+        assert_eq!(commands::pds_read_revision(app.state()).unwrap(), expected);
+    });
 }

@@ -104,6 +104,38 @@ fn voyage_document_and_query_singletons() {
 }
 
 #[test]
+fn voyage_document_groups_preserve_positions_and_boundaries() {
+    let b = ample();
+    let documents = || {
+        let mut groups = OwnedVec::new(&b).unwrap();
+        for words in [&["first", "second"][..], &["third"][..]] {
+            let mut group = OwnedVec::new(&b).unwrap();
+            for word in words { group.push(text(word, &b)).unwrap(); }
+            groups.push(group).unwrap();
+        }
+        Request { purpose: Purpose::Document, input: Input::DocumentGroups(groups), ..voyage_query(&b) }
+    };
+    let mut service = Service::new();
+    let req = documents();
+    assert!(!format!("{req:?}").contains("first"));
+    let request = http(&mut service, req, &b);
+    assert!(request.body == br#"{"model":"voyage-context-4","inputs":[["first","second"],["third"]],"input_type":"document"}"#);
+    drop(request);
+    let body = br#"{"data":[{"index":1,"data":[{"index":1,"embedding":[1]},{"index":0,"embedding":[2]}]},{"index":0,"data":[{"embedding":[3]}]}]}"#;
+    let Step::Done(output) = reply(&mut service, 200, body, &b).unwrap() else { panic!() };
+    assert_eq!(output.as_slice().len(), 3);
+    for (row, expected) in output.as_slice().iter().zip([1.0, 2.0, 3.0]) {
+        assert_eq!(row.as_ref().unwrap().as_slice(), &[expected]);
+    }
+    drop(output);
+    let mut service = Service::new();
+    drop(http(&mut service, documents(), &b));
+    let shifted = br#"{"data":[{"data":[{"embedding":[1]}]},{"data":[{"embedding":[2]},{"embedding":[3]}]}]}"#;
+    assert!(matches!(reply(&mut service, 200, shifted, &b), Err(Failure::Decode { .. })));
+    assert_eq!(b.owned_bytes(), Budget::context_bytes());
+}
+
+#[test]
 fn voyage_requires_its_own_key() {
     let b = ample();
     let unrelated = text("unrelated", &b);

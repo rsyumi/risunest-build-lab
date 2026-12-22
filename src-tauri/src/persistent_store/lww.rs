@@ -213,7 +213,7 @@ impl IntentAdmissionGuard {
     }
 
     /// `None` when another connection holds the lock, the only refusal that clears once that commit ends.
-    fn try_acquire(device: &Connection, library: &Connection) -> StoreResult<Option<Self>> {
+    pub(super) fn try_acquire(device: &Connection, library: &Connection) -> StoreResult<Option<Self>> {
         if !device.is_autocommit() || !library.is_autocommit() { return Err(StoreError::CommitBusy); }
         let path = Self::path(device)?;
         let mut options = std::fs::OpenOptions::new();
@@ -452,9 +452,27 @@ pub(super) enum NativeReceiveLibraryState {
     Projected,
 }
 
-fn read_native_receive_receipt(db: &Connection, device: bool, header: &Header) -> StoreResult<Option<NativeReceivePartitionReceipt>> {
+fn native_receive_receipt_body(db: &Connection, device: bool) -> StoreResult<Option<String>> {
     let (table, key) = if device { ("device_settings", NATIVE_RECEIVE_RECEIPT_SETTING) } else { ("app_kv", NATIVE_RECEIVE_LIBRARY_RECEIPT) };
-    let value: Option<String> = db.query_row(&format!("SELECT value FROM {table} WHERE key=?1"), [key], |row| row.get(0)).optional()?;
+    Ok(db.query_row(&format!("SELECT value FROM {table} WHERE key=?1"), [key], |row| row.get(0)).optional()?)
+}
+
+/// Recovery only needs the projection marker, not the old receipt's lists of keys.
+fn native_receive_receipt_state(db: &Connection, device: bool, header: &Header) -> StoreResult<NativeReceiveLibraryState> {
+    #[derive(Deserialize)]
+    struct Projection { #[serde(rename = "revision")] _revision: i64 }
+    #[derive(Deserialize)]
+    struct Receipt { header: Header, result: Option<Projection> }
+    let receipt = native_receive_receipt_body(db, device)?.map(|body| serde_json::from_str::<Receipt>(&body)).transpose()?;
+    Ok(match receipt.filter(|receipt| receipt.header == *header) {
+        None => NativeReceiveLibraryState::Unstarted,
+        Some(receipt) if receipt.result.is_some() => NativeReceiveLibraryState::Projected,
+        Some(_) => NativeReceiveLibraryState::Started,
+    })
+}
+
+fn read_native_receive_receipt(db: &Connection, device: bool, header: &Header) -> StoreResult<Option<NativeReceivePartitionReceipt>> {
+    let value = native_receive_receipt_body(db, device)?;
     let receipt = value.map(|value| serde_json::from_str::<NativeReceivePartitionReceipt>(&value)).transpose()?;
     Ok(receipt.filter(|receipt| receipt.header == *header))
 }
@@ -1612,7 +1630,18 @@ impl PersistentStore {
         let device = self.device_store.as_mut().map_err(|failure| error(failure))?;
         let tx = device.transaction()?;
         let library = Transaction::new_unchecked(library, TransactionBehavior::Immediate)?;
-        super::receive_batches::require_unowned_intent_admission(&tx, &library)?;
+        match intent {
+            Intent::Switch { change, .. } if super::receive_batches::read_coordinator(&tx)?
+                .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) => {
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM lww_intents WHERE complete=0)", [], |row| row.get::<_, bool>(0))? {
+                    return Err(StoreError::CommitBusy);
+                }
+                super::sync_selection::verify_receive_switch(&library, header, change, None)?;
+                let log = crate::server_sync::lww_client::OperationLog::open(&self.repository_root).map_err(|failure| error(failure.code))?;
+                super::receive_batches::verify_stored_switch(&tx, &library, &log.0, &change.expected_epoch, None)?;
+            }
+            _ => super::receive_batches::require_unowned_intent_admission(&tx, &library)?,
+        }
         verify(&tx, header.binding_authority)?;
         let previous: Option<(String, String)> = tx
             .query_row(
@@ -1873,6 +1902,38 @@ impl PersistentStore {
     pub(super) fn lww_recover_intents_at_open(&mut self) -> StoreResult<bool> {
         self.recover_intents(true)
     }
+    /// A producer normally excludes all intent replay. Only the sole, journaled target
+    /// switch that interrupted this stored page can finish while its producer is retained.
+    pub(super) fn recover_receive_switch_holding(&mut self, admission: &IntentAdmissionGuard) -> StoreResult<()> {
+        let db = self.device_store()?.connection();
+        admission.require(db)?;
+        let pending: i64 = db.query_row("SELECT count(*) FROM lww_intents WHERE complete=0", [], |row| row.get(0))?;
+        if pending == 0 { return Ok(()); }
+        if pending != 1 { return Err(StoreError::CommitBusy); }
+        let device = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
+        let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let row: Option<(String, String, String, String, String, String)> = device.query_row(
+            "SELECT i.request_id,i.authority,i.stamp,i.body,i.digest,p.identity FROM lww_intents i
+                JOIN lww_intent_proofs p USING(request_id) WHERE i.complete=0
+                AND NOT EXISTS(SELECT 1 FROM lww_intents j WHERE j.complete=0 AND j.request_id!=i.request_id)
+                AND NOT EXISTS(SELECT 1 FROM lww_intent_failures f WHERE f.request_id=i.request_id AND f.quarantined=1)",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).optional()?;
+        let (request_id, expected, stamp, body, digest, proof) = row.ok_or(StoreError::CommitBusy)?;
+        let Intent::Switch { change, new_authority, .. } = serde_json::from_str::<Intent>(&body)? else {
+            return Err(StoreError::CommitBusy);
+        };
+        let header = Header { binding_authority: authority(&device)?, request_id };
+        if expected != header.binding_authority.0.to_string() || header.binding_authority.0.checked_add(1) != Some(new_authority.0) ||
+            proof != intent_identity(&expected, &stamp, &digest)? || risunest_sync_wire::hash(body.as_bytes()) != digest {
+            return Err(error("request-id-integrity"));
+        }
+        let carried = super::sync_selection::verify_receive_switch(&library, &header, &change, Some(&digest))?;
+        let log = crate::server_sync::lww_client::OperationLog::open(&self.repository_root).map_err(|failure| error(failure.code))?;
+        super::receive_batches::verify_stored_switch(&device, &library, &log.0, &change.expected_epoch, carried.then_some(new_authority))?;
+        library.rollback()?;
+        device.rollback()?;
+        self.finish_lww_switch(admission, &header, &change, new_authority, &digest)
+    }
     fn recover_intents(&mut self, opening: bool) -> StoreResult<bool> {
         let admission = match self.acquire_intent_admission() {
             Err(StoreError::CommitBusy) if opening => return Ok(false),
@@ -1888,6 +1949,13 @@ impl PersistentStore {
                 OR EXISTS(SELECT 1 FROM lww_intent_failures WHERE request_id NOT IN (SELECT request_id FROM lww_intents WHERE complete=0)),
                 EXISTS(SELECT 1 FROM lww_intents i WHERE complete=0 AND NOT EXISTS(SELECT 1 FROM lww_intent_failures f WHERE f.request_id=i.request_id AND f.quarantined=1))",
             [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if opening && pending && super::receive_batches::read_coordinator(self.device_store()?.connection())?
+            .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) {
+            match self.recover_receive_switch_holding(admission) {
+                Ok(()) | Err(StoreError::CommitBusy) => return Ok(false),
+                Err(failure) => return Err(failure),
+            }
+        }
         // Custody is still validated when nothing is pruned or replayed, without a write lock
         // that another connection may hold for a long write.
         let custody = if settled || pending { self.require_unowned_intent_admission(admission) } else { self.observe_unowned_intent_admission(admission) };
@@ -2375,7 +2443,12 @@ impl PersistentStore {
         #[cfg(test)]
         BEFORE_SWITCH_ADMISSION.with(|hook| hook.borrow_mut().take()).map(|hook| hook());
         let admission = self.acquire_intent_admission()?;
-        self.recover_intents_holding(false, &admission)?;
+        if super::receive_batches::read_coordinator(self.device_store()?.connection())?
+            .is_some_and(|state| state.active_producer.is_some_and(|cap| cap.mode == super::receive_batches::Mode::Stored)) {
+            self.recover_receive_switch_holding(&admission)?;
+        } else {
+            self.recover_intents_holding(false, &admission)?;
+        }
         let intent = Intent::Switch {
             device_revision: self.intent_device_revision(&header.request_id)?,
             change: change.clone(),
@@ -2642,6 +2715,17 @@ impl PersistentStore {
         Ok(())
     }
     pub(crate) fn lww_stage_receive(&mut self, request: &StageReceive) -> StoreResult<()> {
+        if self.lww_stage_receive_source(request)? { self.stage_receive_rows(request)?; }
+        Ok(())
+    }
+    /// Save the validated source. The native batch owner stages its rows in bounded steps.
+    pub(crate) fn lww_stage_receive_source(&mut self, request: &StageReceive) -> StoreResult<bool> {
+        self.stage_receive_source(request, None)
+    }
+    pub(crate) fn lww_stage_stored_receive_source(&mut self, request: &StageReceive, log: &Connection) -> StoreResult<bool> {
+        self.stage_receive_source(request, Some(log))
+    }
+    fn stage_receive_source(&mut self, request: &StageReceive, log: Option<&Connection>) -> StoreResult<bool> {
         validate_header(&request.header)?;
         verify(
             self.device_store()?.connection(),
@@ -2718,10 +2802,7 @@ impl PersistentStore {
         if old.as_ref().is_some_and(|(old, _)| old != &digest) {
             return Err(error("request-id-integrity"));
         }
-        // A finished receive is already applied, and its rows may be gone.
-        if old.is_some_and(|(_, finished)| finished) {
-            return Ok(());
-        }
+        let finished = old.is_some_and(|(_, finished)| finished);
         tx.execute(
             "INSERT OR IGNORE INTO lww_receive(request_id,authority,digest,body,applied,finished,kind,writer_id,cursor) VALUES(?1,?2,?3,?4,0,0,?5,?6,?7)",
             params![
@@ -2734,9 +2815,10 @@ impl PersistentStore {
                 request.progress.cursor.0.to_string()
             ],
         )?;
+        let _page = log.map(|log| super::receive_batches::reserve_staging_log(&tx, &request.header, log)).transpose()?;
         tx.commit()?;
-        self.stage_receive_rows(request)?;
-        Ok(())
+        // A finished receive is already applied, and its rows may be gone.
+        Ok(!finished)
     }
     fn stage_receive_rows(&mut self, request: &StageReceive) -> StoreResult<()> {
         let missing = self.copy_device_unit_bodies(&request.changes)?;
@@ -2778,17 +2860,13 @@ impl PersistentStore {
         self.apply_receive(request, true, baseline)
     }
     pub(super) fn native_receive_library_state(&self, header: &Header) -> StoreResult<NativeReceiveLibraryState> {
-        Ok(match read_native_receive_receipt(&self.connection, false, header)? {
-            None => NativeReceiveLibraryState::Unstarted,
-            Some(receipt) if receipt.result.is_some() => NativeReceiveLibraryState::Projected,
-            Some(_) => NativeReceiveLibraryState::Started,
-        })
+        native_receive_receipt_state(&self.connection, false, header)
     }
 
     pub(crate) fn clear_native_receive_receipt(&self, header: &Header) -> StoreResult<()> {
         for (db, device) in [(&self.connection, false), (self.device_store()?.connection(), true)] {
             let tx = db.unchecked_transaction()?;
-            if read_native_receive_receipt(&tx, device, header)?.is_some() {
+            if !matches!(native_receive_receipt_state(&tx, device, header)?, NativeReceiveLibraryState::Unstarted) {
                 let (table, key) = if device { ("device_settings", NATIVE_RECEIVE_RECEIPT_SETTING) } else { ("app_kv", NATIVE_RECEIVE_LIBRARY_RECEIPT) };
                 tx.execute(&format!("DELETE FROM {table} WHERE key=?1"), [key])?;
             }
@@ -3250,23 +3328,29 @@ impl PersistentStore {
         Ok(combined)
     }
     pub(crate) fn lww_finish_receive(&mut self, header: &Header) -> StoreResult<()> {
-        let tx = self.device_store_mut()?.transaction()?;
+        self.finish_receive(header, None)
+    }
+    pub(crate) fn lww_finish_native_receive(&mut self, header: &Header, capability: &super::receive_batches::Capability) -> StoreResult<()> {
+        self.finish_receive(header, Some(capability))
+    }
+    fn finish_receive(&mut self, header: &Header, expected: Option<&super::receive_batches::Capability>) -> StoreResult<()> {
+        let tx = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
         verify(&tx, header.binding_authority)?;
-        let (rowid, body, applied): (i64, String, bool) = tx.query_row(
-            "SELECT rowid,body,applied FROM lww_receive WHERE request_id=?1",
-            [&header.request_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        let (rowid, applied, kind, writer, cursor): (i64, bool, String, String, String) = tx.query_row(
+            "SELECT rowid,applied,kind,writer_id,cursor FROM lww_receive WHERE request_id=?1 AND authority=?2",
+            params![header.request_id, header.binding_authority.0.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
         if !applied {
             return Err(error("receive-not-applied"));
         }
-        super::receive_batches::witness_native_finish(&tx, rowid)?;
-        let request: StageReceive = serde_json::from_str(&body)?;
-        let writer = request.progress.writer_id.unwrap_or_default();
+        let library = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        super::receive_batches::witness_native_finish(&tx, &library, rowid, expected)?;
+        let cursor: DecimalU64 = wire(cursor.try_into())?;
         let old: Option<String> = tx
             .query_row(
                 "SELECT cursor FROM lww_progress WHERE kind=?1 AND writer_id=?2",
-                params![request.progress.kind, writer],
+                params![kind, writer],
                 |r| r.get(0),
             )
             .optional()?;
@@ -3276,15 +3360,16 @@ impl PersistentStore {
             .map(|c| wire(c.try_into()))
             .transpose()?
             .unwrap_or(DecimalU64(0))
-            < request.progress.cursor
+            < cursor
         {
-            tx.execute("INSERT INTO lww_progress VALUES(?1,?2,?3,?4) ON CONFLICT(kind,writer_id) DO UPDATE SET cursor=excluded.cursor,authority=excluded.authority",params![request.progress.kind,writer,request.progress.cursor.0.to_string(),header.binding_authority.0.to_string()])?;
+            tx.execute("INSERT INTO lww_progress VALUES(?1,?2,?3,?4) ON CONFLICT(kind,writer_id) DO UPDATE SET cursor=excluded.cursor,authority=excluded.authority",params![kind,writer,cursor.0.to_string(),header.binding_authority.0.to_string()])?;
         }
         tx.execute(
             "UPDATE lww_receive SET finished=1 WHERE request_id=?1",
             [&header.request_id],
         )?;
         tx.commit()?;
+        library.rollback()?;
         self.prune_receive_history()
     }
     /// Drops the receive history no proof needs. A finished receive stays while a held or

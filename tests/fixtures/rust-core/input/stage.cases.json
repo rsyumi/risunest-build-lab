@@ -1279,15 +1279,25 @@
             "effect": [
               {
                 "type": "triggerlua",
-                "code": "function onInput(id) setChatVar(id, 'order', 'card') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':card' end)"
+                "code": "function onInput(id) setChatVar(id, 'order', 'card') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':card:' .. getPersonaDescription(id) end)"
               }
             ]
           }
         ]
       },
       "root": {
+        "personas": [
+          {
+            "id": "persona-a",
+            "name": "Synthetic user",
+            "personaPrompt": "Visiting {{char}}.",
+            "note": "",
+            "icon": ""
+          }
+        ],
         "enabledModules": [
-          "module-lua"
+          "module-lua",
+          "module-lore"
         ],
         "modules": [
           {
@@ -1304,11 +1314,27 @@
                 "effect": [
                   {
                     "type": "triggerlua",
-                    "code": "function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end\nlistenEdit('editInput', function(id, text, meta) return text .. ':module:' .. getChatVar(id, 'order') end)"
+                    "code": "function onInput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. ':module') end\nlistenEdit('editInput', function(id, text, meta) local topic = getLoreBooks(id, 'topic')[1]\n    return text .. ':module:' .. getChatVar(id, 'order') .. ':' .. cbs('{{getvar::order}}') .. ':' .. topic.content end)"
                   }
                 ]
               }
             ]
+          },
+          {
+            "name": "Synthetic module-lore",
+            "description": "",
+            "id": "module-lore",
+            "regex": [],
+            "lorebook": [
+              {
+                "comment": "topic",
+                "key": "unused",
+                "content": "Order {{getvar::order}}.",
+                "insertorder": 10,
+                "alwaysActive": false
+              }
+            ],
+            "trigger": []
           }
         ]
       }

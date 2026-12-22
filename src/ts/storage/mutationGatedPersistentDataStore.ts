@@ -25,25 +25,21 @@ export function createMutationGatedPersistentDataStore(
     gate: StorageMutationGate,
 ): PersistentDataStore {
     const native = store.nativeReceive
+    function queueReceiveWrite<T, R>(request: T, operation: (captured: T) => Promise<R>): Promise<R> {
+        const captured = prepareNativePersistenceValue(request, 'commit')
+        return gate.runWrite(() => operation(captured))
+    }
     const nativeReceive: PersistentDataStore['nativeReceive'] = native ? {
+        stageStored: (request) => queueReceiveWrite(request, captured => native.stageStored(captured)),
+        recover: () => native.recover(),
         prepare: (source) => native.prepare(prepareNativePersistenceValue(source, 'commit')),
-        begin: (request) => {
-            const captured = prepareNativePersistenceValue(request, 'commit')
-            return gate.runWrite(() => native.begin(captured))
-        },
-        advance: (request) => {
-            const captured = prepareNativePersistenceValue(request, 'commit')
-            return gate.runWrite(() => native.advance(captured))
-        },
+        begin: (request) => queueReceiveWrite(request, captured => native.begin(captured)),
+        advance: (request) => queueReceiveWrite(request, captured => native.advance(captured)),
         readPage: (request) => native.readPage(prepareNativePersistenceValue(request, 'commit')),
-        acknowledgeDelivery: (request) => {
-            const captured = prepareNativePersistenceValue(request, 'commit')
-            return gate.runWrite(() => native.acknowledgeDelivery(captured))
-        },
-        retire: (request) => {
-            const captured = prepareNativePersistenceValue(request, 'commit')
-            return gate.runWrite(() => native.retire(captured))
-        },
+        acknowledgeDelivery: (request) => queueReceiveWrite(request, captured => native.acknowledgeDelivery(captured)),
+        finish: (header, capability) => queueReceiveWrite({ header, capability }, captured => native.finish(captured.header, captured.capability)),
+        retire: (request) => queueReceiveWrite(request, captured => native.retire(captured)),
+        cleanup: (capability) => queueReceiveWrite(capability, captured => native.cleanup(captured)),
     } : undefined
     const gated = {
         nativeReceive,
@@ -52,7 +48,7 @@ export function createMutationGatedPersistentDataStore(
         lwwBindingState: store.lwwBindingState ? () => store.lwwBindingState!() : undefined,
         lwwReadOutbox: store.lwwReadOutbox ? (request) => store.lwwReadOutbox!(request) : undefined,
         lwwCommitReplacement: store.lwwCommitReplacement ? (request) => gate.runTransition(() => store.lwwCommitReplacement!(request)) : undefined,
-        lwwStageReceive: store.lwwStageReceive ? (request) => gate.runWrite(() => store.lwwStageReceive!(request)) : undefined,
+        lwwStageReceive: store.lwwStageReceive ? (request) => queueReceiveWrite(request, captured => store.lwwStageReceive!(captured)) : undefined,
         lwwApplyReceive: store.lwwApplyReceive ? (request) => gate.runWrite(() => store.lwwApplyReceive!(request)) : undefined,
         lwwFinishReceive: store.lwwFinishReceive ? (request) => gate.runWrite(() => store.lwwFinishReceive!(request)) : undefined,
         lwwDrainDeferred: store.lwwDrainDeferred ? (request) => gate.runWrite(() => store.lwwDrainDeferred!(request)) : undefined,
@@ -101,6 +97,7 @@ export function createMutationGatedPersistentDataStore(
         commit: (input: WorkingSetCommit) => gate.runWrite(() => store.commit(input)),
         readNativeReceiveEvidence: store.readNativeReceiveEvidence ? (lease) => store.readNativeReceiveEvidence!(lease) : undefined,
         readConflictCopySource: store.readConflictCopySource ? (...args) => store.readConflictCopySource!(...args) : undefined,
+        verifyConflictCopyTarget: store.verifyConflictCopyTarget ? (...args) => store.verifyConflictCopyTarget!(...args) : undefined,
         hydrateConflictCopy: store.hydrateConflictCopy ? (...args) => store.hydrateConflictCopy!(...args) : undefined,
         copyConflictedConversation: store.copyConflictedConversation ? (request, signal) => {
             const captured = prepareNativePersistenceValue(request, 'commit')

@@ -22,6 +22,7 @@ import type {
     CompleteConversationLease,
     SelectedConversationTarget,
 } from './storage/activeWorkingSet.svelte'
+import type { NativeGenerationTicket } from './storage/nativeGeneration'
 import type { PersistentDataRuntime } from './storage/persistentDataRuntime'
 import type { customscript, Message, triggerscript } from './storage/database.svelte'
 
@@ -67,6 +68,7 @@ export interface LiveChatParserConversationStartRequest {
 export interface LiveChatParserTransientTailRequest {
     readonly message: Message
     readonly storedTotalMessages: number
+    readonly replaceTail?: boolean
     readonly signal: AbortSignal
     readonly onStale: () => void
 }
@@ -74,6 +76,11 @@ export interface LiveChatParserTransientTailRequest {
 export type BoundedLiveChatParserProjection = BoundedChatParserHistoryProjection & {
     /** The projection includes edits not yet visible at its stored revision. */
     readonly pendingHistory?: boolean
+    readonly liveDelivery?: {
+        readonly ticket: NativeGenerationTicket
+        readonly sequence: string
+        readonly replaceTail?: true
+    }
 }
 
 function hasPendingHistory(runtime: LiveParserRuntime, authority = runtime.captureSelectedConversationAuthority()) {
@@ -152,21 +159,27 @@ export function createSelectedConversationLiveParserProjectionResolver(
     dependencies: SelectedConversationLiveParserProjectionDependencies,
 ): LiveChatParserProjectionResolver {
     return {
-        async resolveTransientTail({ message, storedTotalMessages, signal, onStale }) {
+        async resolveTransientTail({ message, storedTotalMessages, replaceTail, signal, onStale }) {
             signal.throwIfAborted()
             const target = dependencies.runtime.captureSelectedConversationTarget()
             if (!target) throw new ChatParserHistoryProjectionStaleError()
             const current = captureExactCurrent(dependencies, target)
             const source = dependencies.runtime.getActiveConversationViewportSource?.()
             const snapshot = source?.snapshot()
-            const totalMessages = storedTotalMessages + 1
-            const chatID = storedTotalMessages
+            const totalMessages = replaceTail ? storedTotalMessages : storedTotalMessages + 1
+            const chatID = totalMessages - 1
             const pendingHistory = hasPendingHistory(dependencies.runtime)
-            const projectedMessage = { ...message }
+            const storedTail = (latest: typeof snapshot) => {
+                const tail = latest ? latest.rowAt(chatID)?.message : current.conversation.message[chatID]
+                if (!message.chatId || tail?.chatId !== message.chatId) throw new ChatParserHistoryProjectionStaleError()
+                return tail
+            }
+            const projectedMessage = replaceTail ? { ...storedTail(snapshot), data: message.data } : { ...message }
             const historyDependencies = new CbsHistoryDependencies()
             const checkCurrent = () => {
                 signal.throwIfAborted()
                 const latest = source?.snapshot()
+                if (replaceTail) storedTail(latest)
                 if (
                     (latest?.totalMessages ?? current.conversation.message.length) !== storedTotalMessages ||
                     dependencies.runtime.getActiveConversationViewportSource?.() !== source ||
@@ -188,7 +201,7 @@ export function createSelectedConversationLiveParserProjectionResolver(
             }
             const parserIndirections = dependencies.parserIndirections?.(current)
             const plan = planChatParserHistory({
-                source: [message, dependencies.parserSource(current)],
+                source: [projectedMessage, dependencies.parserSource(current)],
                 indirections: parserIndirections,
                 unsafeDependencies: dependencies.unsafeDependencies(current),
             })

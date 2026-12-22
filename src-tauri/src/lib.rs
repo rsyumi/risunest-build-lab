@@ -335,6 +335,17 @@ fn window_state_plugin(directory: &std::path::Path) -> tauri::plugin::TauriPlugi
         .build()
 }
 
+#[tauri::command(async)]
+fn lua_request<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    url: Option<String>,
+) -> impl std::future::Future<Output = Result<String, &'static str>> + Send + 'static {
+    // Tauri enforces the local origin. Only the main document's bridge may use this command.
+    let request = (webview.label() == "main" && webview.window().label() == "main")
+        .then(|| native_services::lua_request::request(webview.app_handle(), url));
+    async move { Ok(request.ok_or("main webview required")?.await) }
+}
+
 /// Keeps IPC responses on the custom protocol after a failed body read.
 fn ipc_read_guard_script() -> String {
     include_str!("ipc_read_guard.js").replace(
@@ -861,7 +872,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         server_sync::commands::server_sync_configure,
         server_sync::commands::server_sync_lww_push,
         server_sync::commands::server_sync_lww_pull,
-        server_sync::commands::server_sync_lww_apply_receive,
+        server_sync::commands::server_sync_lww_stage_receive,
         server_sync::commands::server_sync_lww_ack,
         server_sync::commands::server_sync_lww_fence,
         server_sync::commands::server_sync_lww_activate,
@@ -927,11 +938,14 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_preset_chain,
         native_generation::commands::native_generation_reserve_ollama,
         native_generation::commands::native_generation_execute,
+        native_generation::commands::native_generation_emotion,
         native_generation::commands::native_generation_cancel,
         native_generation::commands::native_generation_status,
         native_generation::commands::native_generation_stream,
         native_generation::commands::native_generation_host_exchange,
+        native_generation::commands::native_generation_request_patch,
         native_generation::commands::native_generation_active,
+        native_generation::commands::native_generation_finish_reroll,
         native_generation::commands::native_generation_capture_witness,
         native_generation::commands::native_generation_proof,
         native_generation::commands::native_generation_preview,
@@ -945,6 +959,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_log::native_log_set_file_enabled,
         native_tokenizer::tokenize_batch,
         render_display::render_display_epoch,
+        render_display::render_display_prepare,
         render_display::render_display_start,
         render_display::render_display_resume,
         render_display::render_display_styles,
@@ -1107,9 +1122,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::lww_commands::pds_lww_read_outbox,
         persistent_store::lww_commands::pds_lww_finish_initial_publication,
         persistent_store::lww_commands::pds_lww_stage_receive,
-        persistent_store::lww_commands::pds_lww_apply_receive,
         persistent_store::lww_commands::pds_lww_finish_receive,
-        persistent_store::lww_commands::pds_lww_drain_deferred,
         persistent_store::lww_commands::pds_lww_commit_replacement,
         persistent_store::lww_commands::pds_lww_replace_target_as_new_device,
         #[cfg(windows)]
@@ -1123,10 +1136,22 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_archive_preview,
         persistent_store::commands::pds_archive_character,
         persistent_store::commands::pds_restore_character,
+        persistent_store::commands::pds_read_conflict_copy_source,
+        persistent_store::commands::pds_verify_conflict_copy_target,
+        persistent_store::commands::pds_hydrate_conflict_copy,
+        persistent_store::commands::pds_copy_conflicted_conversation,
         persistent_store::commands::pds_hydrate_archive_reconcile,
         persistent_store::commands::pds_reconcile_archived_character,
         persistent_store::commands::pds_archive_reconcile_histories,
         persistent_store::commands::pds_read_native_receive_evidence,
+        persistent_store::commands::pds_native_receive_recover,
+        persistent_store::commands::pds_native_receive_prepare,
+        persistent_store::commands::pds_native_receive_begin,
+        persistent_store::commands::pds_native_receive_advance,
+        persistent_store::commands::pds_native_receive_read_page,
+        persistent_store::commands::pds_native_receive_acknowledge_delivery,
+        persistent_store::commands::pds_native_receive_retire,
+        persistent_store::commands::pds_native_receive_cleanup,
         persistent_store::commands::pds_cancel_character_archive_operation,
         persistent_store::commands::pds_replace_begin,
         persistent_store::commands::pds_replace_put_root,
@@ -1220,6 +1245,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_change_page,
         persistent_store::commands::pds_commit_working_set_change_cursor,
         native_script::input::native_script_input,
+        lua_request,
         native_mcp::native_mcp_open,
         native_mcp::native_mcp_connect,
         native_mcp::native_mcp_list_tools,

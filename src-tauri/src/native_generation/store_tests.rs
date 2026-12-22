@@ -550,8 +550,9 @@ fn over_cap_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaInten
     let mut messages: Vec<_> = (0..prefix).map(|index| json!({
         "role":"user", "data":format!("prefix {index}"), "futureMessage":{"keep":true}
     })).collect();
+    messages[0]["chatId"] = json!("");
     messages.extend([
-        json!({"role":"user","data":"reset","disabled":"allBefore","chatId":"reset"}),
+        json!({"role":"user","data":"reset","disabled":"allBefore","chatId":""}),
         json!({"role":"char","data":"recent response","chatId":"recent"}),
         json!({"role":"user","data":"recent question","chatId":null}),
     ]);
@@ -585,7 +586,7 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
     drop(store);
     let mut store = PersistentStore::open(directory.path()).unwrap();
     let original = projection_lease(&mut store);
-    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, expected.start + 2]).unwrap();
+    let witness = service::capture_normalization_witness(&store, &ticket, &original, &[0, expected.start, expected.start + 2]).unwrap();
     assert_eq!(witness.original_count, rows.len());
     assert_eq!(witness.rows[0].original_index, 0);
 
@@ -599,12 +600,18 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
     let after = effects_conversation(&store);
     let saved = after["message"].as_array().unwrap();
     assert_eq!(raw_window_prefix(&store, &intent.target, expected.start), raw_prefix);
-    assert!(canonical_uuid(saved[expected.start + 2]["chatId"].as_str().unwrap()));
-    assert_eq!(&saved[expected.start..expected.start + 2], &rows[expected.start..expected.start + 2]);
     let current = projection_lease(&mut store);
     let mapping = mapped(projected(&store, &ticket, &witness, &original, &current));
-    assert_eq!(mapping.rows.len(), 1);
-    assert_eq!(mapping.rows[0].original_index, expected.start + 2);
+    assert_eq!(mapping.rows.len(), 2);
+    let mut suffix = rows[expected.start..].to_vec();
+    for (delta, (offset, state)) in mapping.rows.iter().zip([(0, OriginalIdState::Present), (2, OriginalIdState::Null)]) {
+        assert_eq!((delta.original_index, delta.current_index), (expected.start + offset, expected.start + offset));
+        assert_eq!(delta.original_id_state, state);
+        assert!(canonical_uuid(&delta.assigned_id));
+        suffix[offset]["chatId"] = json!(delta.assigned_id);
+    }
+    assert_ne!(suffix[0]["chatId"], suffix[2]["chatId"]);
+    assert_eq!(&saved[expected.start..], suffix);
 }
 
 #[test]
@@ -742,6 +749,7 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
         let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
         assert_eq!(snapshot.history.offset(), 3);
         assert_eq!(snapshot.history.total(), 6);
+        assert_eq!(snapshot.hypa_v3_window.as_ref().unwrap().boundary_memo, None);
         let generated = snapshot.history.messages[2]["chatId"].as_str().unwrap();
         assert!(canonical_uuid(generated));
         assert_eq!(snapshot.hypa_v3_window.as_ref().unwrap().effective_memos, ["prefix-id", "boundary-id", "recent-id", generated]);
@@ -770,6 +778,231 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
             assert_eq!(response.history.conversation["hypaV3Data"], updated_summary);
             assert_eq!(response.history.offset(), 3);
         }
+    }
+}
+
+fn hypa_v3_summary_case() -> Value {
+    json!({
+        "root":{"hypaV3":true,"supaModelType":"subModel","hypaV3Settings":{
+            "summarizationModel":"subModel", "memoryTokensRatio":0.2, "recentMemoryRatio":1,
+            "similarMemoryRatio":0, "queryChatCount":2, "preserveOrphanedMemory":false,
+        }},
+        "preset":{"subModel":"ollama-hosted"},
+        "character":{"supaMemory":true},
+        "conversation":{"hypaV3Data":{"summaries":[
+            {"text":"First summary.","chatMemos":["first"],"isImportant":false},
+            {"text":"Second summary.","chatMemos":["older","boundary"],"isImportant":false},
+        ]}},
+        "messages":[
+            {"role":"user","data":"First","chatId":"first"},
+            {"role":"char","data":"Earlier reply","chatId":"older"},
+            {"role":"user","data":"Disabled","chatId":"disabled","disabled":true},
+            {"role":"char","data":"Boundary","chatId":"boundary"},
+            {"role":"char","data":"Recent","chatId":"recent"},
+            {"role":"user","data":"Question","chatId":"question"},
+        ],
+    })
+}
+
+fn hypa_v3_summary_store(case: &Value) -> (tempfile::TempDir, PersistentStore, OllamaIntent) {
+    let (directory, store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(case));
+    let mut host = HostCapture::new(vec![(0, 0)], 4_000_000_000_000);
+    host.summary_aware_total = Some(case["messages"].as_array().unwrap().len());
+    intent.host = Some(host);
+    (directory, store, intent)
+}
+
+#[test]
+fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
+    for (start, boundary) in [(4, "boundary"), (1, "first")] {
+        let mut case = hypa_v3_summary_case();
+        if boundary == "first" {
+            // The greeting and first message survive the orphaned second summary.
+            case["conversation"]["hypaV3Data"]["summaries"][0]["chatMemos"] = json!([null, "first"]);
+            case["conversation"]["hypaV3Data"]["summaries"][1]["chatMemos"][0] = json!("deleted");
+        }
+        let (directory, mut store, intent) = hypa_v3_summary_store(&case);
+        let rows = case["messages"].as_array().unwrap();
+        let before = raw_window_prefix(&store, &intent.target, rows.len());
+        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
+        assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
+        assert_eq!(preview.history.messages, *rows);
+        let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, (rows.len() - start) as i64, MAX_HISTORY_BYTES).unwrap();
+        drop(store);
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        let owner = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        assert!(matches!(store.generation_begin_preparing(&owner, &lifecycle).unwrap(), Start::Started { .. }));
+        assert_eq!(store.generation_ensure_history_ids(&owner).unwrap().phase, Phase::Running);
+        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        assert_eq!(snapshot.history.offset(), start);
+        assert_eq!(snapshot.history.total(), rows.len());
+        assert_eq!(snapshot.history.messages, rows[start..]);
+        let plan = snapshot.hypa_v3_window.unwrap();
+        assert_eq!(plan.boundary_memo.as_deref(), Some(boundary));
+        assert_eq!(plan.effective_memos, ["first", "older", "boundary", "recent", "question"]);
+        assert_eq!(raw_window_prefix(&store, &intent.target, rows.len()), before);
+
+        store.generation_complete_preparing(&owner, &lifecycle, PreparingOutcome::Ready, &PreparedVariablePlan::default()).unwrap();
+        assert!(store.generation_promote_preparing(&owner, &lifecycle).unwrap().preparation_ready);
+        let response = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+        assert_eq!(response.history.offset(), start);
+        let mut preset = response.preset;
+        preset["regex"] = json!([{"type":"editoutput","in":"x","out":"y"}]);
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), replace_presets: Some(vec![preset]),
+            ..Default::default() }).unwrap();
+        assert!(store.generation_owned_response_snapshot(&owner).unwrap().is_none());
+        assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
+    }
+}
+
+#[test]
+fn hypa_v3_summary_rechecks_covered_history_and_selection_before_effects() {
+    for change in ["summary", "settings", "prompt", "name-template", "depth", "stop", "schema", "summary-schema", "prefix"] {
+        let mut case = hypa_v3_summary_case();
+        if change == "stop" {
+            case["preset"]["aiModel"] = json!("ooba");
+            case["preset"]["textgenWebUIBlockingURL"] = json!("https://example.invalid/api");
+            case["preset"]["instructChatTemplate"] = json!("chatml");
+            case["preset"]["ooba"] = json!({"formating":{"userPrefix":"user:"}});
+            case["preset"]["localStopStrings"] = json!(["END"]);
+        } else if matches!(change, "schema" | "summary-schema") {
+            case["root"]["openAIKey"] = json!("synthetic");
+            case["preset"][if change == "schema" { "aiModel" } else { "subModel" }] = json!("gpt4o");
+            case["preset"]["jsonSchemaEnabled"] = json!(true);
+            case["preset"]["jsonSchema"] = json!("interface Reply {\nanswer: string;\n}");
+        }
+        let (_directory, mut store, intent) = hypa_v3_summary_store(&case);
+        let (owner, _) = preparing_owner(&mut store, &intent);
+        let mut writer = store.open_native_job_store().unwrap();
+        let mut commit = WorkingSetCommit { expected_revision: writer.revision().unwrap(), ..Default::default() };
+        match change {
+            "summary" => {
+                let key = send_effect_unit_keys(&intent.target).unwrap().hypa_v3_data;
+                commit.unit_mutations = Some(vec![UnitMutation::Set { key, value: json!({"summaries":[]}) }]);
+            }
+            "settings" => {
+                let mut settings = case["root"]["hypaV3Settings"].clone();
+                settings["queryChatCount"] = json!(1);
+                commit.root_mutations = Some(vec![RootMutation::Set { key: "hypaV3Settings".into(), value: settings }]);
+            }
+            "depth" => commit.unit_mutations = Some(vec![UnitMutation::Set {
+                key: UnitKey::new(&["character", "character", "depth_prompt"]).unwrap(),
+                value: json!({"depth":1,"prompt":"{{history}}"}),
+            }]),
+            "prompt" | "name-template" | "stop" | "schema" | "summary-schema" => {
+                let mut preset = writer.read_preset("preset-a", None).unwrap().unwrap().value;
+                if change == "stop" { preset["localStopStrings"] = json!(["END", "{{history}}"]); }
+                else if matches!(change, "schema" | "summary-schema") { preset["jsonSchema"] = json!(HISTORY_SCHEMA); }
+                else if change == "name-template" { preset["messageNameTemplate"] = json!("{{history}}"); }
+                else { preset["mainPrompt"] = json!("{{history}}"); }
+                commit.replace_presets = Some(vec![preset]);
+            }
+            "prefix" => commit.conversations = Some(vec![ConversationMutation::ReplaceRange {
+                character_id: "character".into(), conversation_id: "conversation".into(), start: 0, delete_count: 1,
+                messages: vec![json!({"role":"user","data":"Changed","chatId":"first"})], conversation: None, configured_index: None,
+            }]),
+            _ => unreachable!(),
+        }
+        writer.commit(&commit).unwrap();
+        let revision = store.revision().unwrap();
+        let status = store.generation_ensure_history_ids(&owner).unwrap();
+        assert_eq!(status.phase, Phase::Stale, "{change}");
+        assert_eq!(store.revision().unwrap(), revision, "{change}");
+    }
+}
+
+const HISTORY_SCHEMA: &str = "interface Reply {\n{{arrayelement::{{history::data}}::0}}: string;\n}";
+
+#[test]
+fn hypa_v3_summary_keeps_covered_rows_for_active_schema_history_reads() {
+    // The first value is "First" in the complete conversation, "Recent" in the uncovered tail.
+    let first = "{{arrayelement::{{history::data}}::0}}";
+    let literal = r#"{"type":"object","description":"{{history}}","properties":{"answer":{"type":"string"}}}"#;
+    for (id, model, schema, extract, start) in [
+        ("interface", "gpt4o", HISTORY_SCHEMA, "", 0),
+        ("summary", "ollama-hosted", HISTORY_SCHEMA, "", 0),
+        ("fallback", "ollama-hosted", HISTORY_SCHEMA, "", 0),
+        ("extract", "gpt-5.4-pro", literal, first, 0),
+        ("claude-key", "claude-sonnet-4-6", first, "answer", 0),
+        ("claude-stream", "claude-sonnet-4-6", first, "answer", 4),
+        ("raw-json", "gpt4o", literal, "answer", 4),
+        ("no-structured-output", "gpt-5.4-pro", HISTORY_SCHEMA, "", 4),
+        ("disabled", "gpt4o", HISTORY_SCHEMA, first, 4),
+        ("literal-interface", "gpt4o", "interface Reply {\nanswer: string;\n}", "answer", 4),
+    ] {
+        let mut case = hypa_v3_summary_case();
+        case["root"]["openAIKey"] = json!("synthetic");
+        case["root"]["useStreaming"] = json!(id == "claude-stream");
+        case["preset"]["aiModel"] = json!(model);
+        case["preset"]["jsonSchemaEnabled"] = json!(id != "disabled");
+        case["preset"]["jsonSchema"] = json!(schema);
+        case["preset"]["extractJson"] = json!(extract);
+        if id == "summary" { case["preset"]["subModel"] = json!("gpt4o"); }
+        if id == "fallback" { case["preset"]["fallbackModels"] = json!({"model":["","gemini-2.5-flash"]}); }
+        let (_directory, mut store, intent) = hypa_v3_summary_store(&case);
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        assert_eq!(snapshot.history.messages, case["messages"].as_array().unwrap()[start..], "{id}");
+        assert_eq!(snapshot.hypa_v3_window.is_some(), start != 0, "{id}");
+    }
+}
+
+#[test]
+fn hypa_v3_summary_ignores_unused_local_stop_strings() {
+    let mut case = hypa_v3_summary_case();
+    case["preset"]["aiModel"] = json!("gpt4o");
+    case["preset"]["localStopStrings"] = json!(["{{history}}"]);
+    let (_directory, mut store, intent) = hypa_v3_summary_store(&case);
+    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, 2, MAX_HISTORY_BYTES).unwrap();
+    assert_eq!(snapshot.history.messages, case["messages"].as_array().unwrap()[4..]);
+}
+
+#[test]
+fn hypa_v3_unproven_summary_requires_complete_history_or_declines_before_reservation() {
+    for reason in ["no-selection", "wrong-count", "no-summary", "trailing-null", "orphan", "duplicate", "missing",
+        "ooba", "split-mancer", "fallback-ooba",
+        "reserved-id", "parser", "user-shorthand", "reset", "short-tail", "all-queries"] {
+        let mut case = hypa_v3_summary_case();
+        let summaries = &mut case["conversation"]["hypaV3Data"]["summaries"];
+        match reason {
+            "no-summary" => *summaries = json!([]),
+            "trailing-null" => summaries[0]["chatMemos"] = json!(["first", null]),
+            "ooba" | "split-mancer" | "fallback-ooba" => {
+                case["preset"]["localStopStrings"] = json!(["END", "{{history}}"]);
+                if reason == "ooba" { case["preset"]["aiModel"] = json!("ooba"); }
+                else if reason == "fallback-ooba" { case["preset"]["fallbackModels"] = json!({"model":["","ooba"]}); }
+                else {
+                    case["preset"]["aiModel"] = json!("gpt4o");
+                    case["preset"]["seperateModelsForAxModels"] = json!(true);
+                    case["preset"]["seperateModels"] = json!({"model":"mancer"});
+                }
+            }
+            "orphan" => *summaries = json!([{"text":"Deleted turn","chatMemos":["deleted","boundary"],"isImportant":false}]),
+            "duplicate" => case["messages"][2]["chatId"] = json!("boundary"),
+            "missing" => case["messages"][2]["chatId"] = Value::Null,
+            "reserved-id" => case["messages"][2]["chatId"] = json!("NewChat"),
+            "parser" => case["messages"][0]["data"] = json!("{{history}}"),
+            "user-shorthand" => {
+                summaries[0]["chatMemos"] = json!([null, "first"]);
+                case["messages"][0]["data"] = json!("Hello <UsEr>");
+            }
+            "reset" => case["messages"][0]["disabled"] = json!("allBefore"),
+            "short-tail" => case["messages"][4]["disabled"] = json!(true),
+            "all-queries" => case["root"]["hypaV3Settings"]["queryChatCount"] = json!(0),
+            _ => {}
+        }
+        let (_directory, mut store, mut intent) = hypa_v3_summary_store(&case);
+        if reason == "no-selection" { intent.host = None; }
+        if reason == "wrong-count" { intent.host.as_mut().unwrap().summary_aware_total = Some(5); }
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        assert!(snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(), "{reason}");
+        assert_eq!(snapshot.history.messages, *case["messages"].as_array().unwrap(), "{reason}");
+        let result = store.generation_reserve_ollama_limited(&intent, None, 2, MAX_HISTORY_BYTES);
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
+            if name == "historyReadLimit"), "{reason}: {result:?}");
+        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        assert_eq!(effects_conversation(&store)["message"], case["messages"], "{reason}");
     }
 }
 
@@ -1426,16 +1659,50 @@ fn no_op_normalization_does_not_write_library_and_generic_methods_cannot_bypass_
 }
 
 #[test]
-fn preflight_checks_selected_ids_before_reservation_and_late_literals_fail_the_run() {
-    for patch in [json!({"messages":[{"role":"user","data":"literal","chatId":""}]}),
-        json!({"messages":[{"role":"user","data":"a","chatId":"same"},{"role":"user","data":"b","chatId":"same"}]})] {
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
-        let before = effects_conversation(&store);
-        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(_))), "{patch}");
+fn full_send_assigns_empty_ids_only_when_reached() {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    for (stop, window) in [(true, false), (true, true), (false, false)] {
+        let mut patch = json!({"messages":[
+            {"role":"char","data":"No ID."},
+            {"role":"user","data":"Disabled.","disabled":true,"chatId":""},
+            {"role":"user","data":"First.","chatId":"same"},
+            {"role":"char","data":"Second.","chatId":"same"},
+            {"role":"user","data":"Question.","chatId":"","extra":{"keep":true}}
+        ]});
+        if stop {
+            patch["character"] = json!({"triggerscript":[{"type":"start","conditions":[],"comment":"",
+                "effect":[{"type":"v2StopPromptSending","indent":0}]}]});
+        } else {
+            patch["preset"] = json!({"maxContext":1});
+        }
+        let (directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+        intent.history_window = window.then_some(HistoryWindowRequest { multiplier: 1.0 });
+        let mut expected = stored_rows(&store);
+        let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        assert_eq!(effects_conversation(&store), before);
-        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+        assert_eq!(stored_rows(&store), expected);
+        match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
+            PreparedGeneration::Existing(status) if stop => assert_eq!(status.phase, Phase::Cancelled),
+            PreparedGeneration::Failed { error: PreparationError::ContextLimit, status } if !stop => assert_eq!(status.phase, Phase::Failed),
+            other => panic!("stop={stop}, window={window}: {other:?}"),
+        }
+        drop(store);
+        let reopened = PersistentStore::open(directory.path()).unwrap();
+        let saved = stored_rows(&reopened);
+        let mut ids = std::collections::BTreeSet::new();
+        for (index, assigned) in [(0, true), (1, window), (4, window || !stop)] {
+            if assigned {
+                let id = saved[index]["chatId"].as_str().unwrap();
+                assert!(canonical_uuid(id) && ids.insert(id));
+                expected[index]["chatId"] = json!(id);
+            }
+        }
+        assert_eq!(saved, expected, "stop={stop}, window={window}");
     }
+}
+
+#[test]
+fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
         json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
@@ -1452,7 +1719,7 @@ fn preflight_checks_selected_ids_before_reservation_and_late_literals_fail_the_r
 
 #[test]
 fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving() {
-    for (id, refuse) in [(None, false), (Some(Value::Null), false), (None, true)] {
+    for (id, refuse) in [(None, false), (Some(Value::Null), false), (Some(json!("")), false), (None, true)] {
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
@@ -1475,10 +1742,19 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
             continue;
         }
         let (ticket, ..) = reservation.unwrap();
-        assert!(matches!(service::prepare_reserved_ollama(&mut store, &ticket).unwrap(), PreparedGeneration::Ready { .. }));
+        let Start::Started { owner, .. } = store.generation_resume_preparation(&ticket).unwrap() else { panic!("not started") };
+        store.generation_ensure_history_ids(&owner).unwrap();
+        let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+        let attempt = crate::native_generation::prepare::prepare_ollama_owned(&snapshot);
+        attempt.result.unwrap().turn();
+        let lifecycle = uuid::Uuid::new_v4().to_string();
+        assert!(store.generation_mark_ready_owned(&owner, &lifecycle).unwrap().preparation_ready);
+        store.generation_send_variables(&owner, &lifecycle, &attempt.variables).unwrap();
         let saved = effects_conversation(&store);
         assert_eq!(serde_json::to_vec(&saved["message"][0]).unwrap().len(), bound);
-        assert_eq!(assert_nullish_effect(&before, &saved).len(), 1);
+        assert!(canonical_uuid(saved["message"][0]["chatId"].as_str().unwrap()));
+        expected["chatId"] = saved["message"][0]["chatId"].clone();
+        assert_eq!(saved["message"], json!([expected]));
     }
 }
 
@@ -1948,7 +2224,14 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     let messages = before["message"].as_array().unwrap();
     let count = messages.len() as i64;
     let bytes = messages.iter().map(|message| serde_json::to_vec(message).unwrap().len()).sum::<usize>();
+    let target = &intent.target;
+    let readers = store.revision_leases.len();
     for (max_messages, max_bytes) in [(count - 1, bytes), (count, bytes - 1)] {
+        let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision,
+            max_messages as usize, max_bytes);
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
+            if name == "historyReadLimit"), "{result:?}");
+        assert_eq!(store.revision_leases.len(), readers);
         assert_error(store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes), "history-limit");
         let result = store.generation_reserve_ollama_limited(&intent, None, max_messages, max_bytes);
         assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
@@ -1958,6 +2241,10 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
         assert_eq!(effects_conversation(&store), before);
     }
     for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
+        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision,
+            max_messages as usize, max_bytes).unwrap();
+        assert_eq!(&rows, messages);
+        assert_eq!(store.revision_leases.len(), readers);
         let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes).unwrap();
         assert_eq!(&history.messages, messages);
     }
@@ -1975,6 +2262,11 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     assert_eq!(snapshot.messages.last().unwrap()["data"], "A new reply.");
     assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), count, bytes - 1), "history-limit");
     assert_error(store.generation_snapshot_limited(&intent.target, true, count, bytes), "history-limit");
+    assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision),
+        Err(GenerationError::Store(StoreError::RevisionConflict { .. }))));
+    let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap()).unwrap();
+    assert_eq!(rows, snapshot.messages);
+    assert_eq!(store.revision_leases.len(), readers);
 }
 
 #[test]
@@ -2208,7 +2500,7 @@ fn checkpoint_with_lagging_journal_and_info(store: &mut PersistentStore, owner: 
     with_lagging_journal(store, owner, |store| store.generation_checkpoint_with(owner, checkpoint, info).unwrap())
 }
 
-fn with_lagging_journal(store: &mut PersistentStore, owner: &Owner, commit: impl FnOnce(&mut PersistentStore) -> Status) -> Status {
+fn with_lagging_journal<T>(store: &mut PersistentStore, owner: &Owner, commit: impl FnOnce(&mut PersistentStore) -> T) -> T {
     let captured = Arc::new(Mutex::new(None));
     let captured_at_commit = Arc::clone(&captured);
     let observer = store.open_native_job_store().unwrap();
@@ -2371,7 +2663,7 @@ fn snapshot_restore_keeps_receipts_but_does_not_revive_output_ownership() {
 #[test]
 fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutation() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "prepared", "startIndex": 1,
-        "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
+        "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original.","chatId":"original"}], "responseCount": 1, "outputs": {} });
     let mut generating = recovery.clone();
     generating["phase"] = json!("generating");
     // A Send leaves a prepared record alone and pins a generating one, streamed or buffered.
@@ -2415,6 +2707,20 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         assert_eq!(store.revision().unwrap(), revision);
         assert_eq!(effects_conversation(&store), before);
     }
+
+    // The recovery unit can change between manual Continue admission and dispatch without moving the tail.
+    let database = super::preparation_tests::database(&json!({"messages":[
+        {"role":"user","data":"Question.","chatId":"synthetic-user"}, recovery["original"][0]
+    ]}));
+    let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+    intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+    let (owner, lifecycle) = ready_owned(&mut store, &intent);
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+        unit_mutations: Some(vec![lww::UnitMutation::Set {
+            key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value: recovery,
+        }]), ..Default::default() }).unwrap();
+    assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(),
+        DispatchClaim::Refused(Status { phase: Phase::Stale, .. })));
 }
 
 // TypeScript tracks a reroll output only while its record is generating.
@@ -2530,6 +2836,176 @@ fn buffered_reroll_commits_the_exact_reply_and_protects_the_attempt_across_a_rev
     }
 }
 
+fn issued_reroll(store: &mut PersistentStore, intent: &OllamaIntent) -> Owner {
+    let ticket = service::reserve_ollama(store, intent).unwrap();
+    store.generation_bind_reroll(&ticket, "page").unwrap();
+    let (owner, lifecycle) = ready_owned_ticket(store, &ticket);
+    assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+    owner
+}
+
+fn completed_reroll(follow_up: Option<FollowUp>) -> (tempfile::TempDir, PersistentStore, Owner, Vec<OllamaIntent>) {
+    let (directory, mut store, mut intents) = owned_fixture_with(2, &json!({
+        "root":{"useStreaming":false,"autoContinueMinTokens":100},
+        "messages":[{"role":"user","chatId":"anchor","data":"Question."},
+            {"role":"user","chatId":"independent","data":"Later."}],
+        "conversation":{"rerollRecovery":{
+            "phase":"generating","attemptId":"synthetic-reroll","startIndex":1,"anchorId":"anchor",
+            "original":[{"role":"char","data":"Original.","chatId":"original"},
+                {"role":"user","isComment":true,"chatId":"note","data":"Keep."}],
+            "responseCount":1,"outputs":{},"followingIds":["independent"]
+        }}
+    }));
+    let owner = issued_reroll(&mut store, &intents[0]);
+    let output = checkpoint(1, "First.");
+    store.generation_output_commit(&owner, &output, &PreparedVariablePlan::default(), &partial_output("").info).unwrap();
+    let status = store.generation_settle_owned(&owner, TerminalDecision::Normal {
+        sequence: 1, output_hash: text_hash(&output.text), follow_up, resend_chat: false,
+    }).unwrap();
+    assert_eq!(status.phase, Phase::Completed);
+    assert!(!status.pending_commit);
+    for intent in &mut intents { intent.target.expected_revision = store.revision().unwrap(); }
+    (directory, store, owner, intents)
+}
+
+#[test]
+fn reroll_projection_survives_a_lost_acknowledgement_and_preserves_independent_edits() {
+    let (directory, mut store, owner, intents) = completed_reroll(None);
+    let ticket = &owner.ticket;
+    assert!(store.generation_active().unwrap().iter().any(|entry| &entry.ticket == ticket));
+    assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "page").unwrap(), RerollDisposition::Pending);
+    assert!(matches!(store.generation_reserve_ollama(&intents[0], None),
+        Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:target-active"));
+    let other = service::reserve_ollama(&mut store, &intents[1]).unwrap();
+    store.generation_cancel(&other).unwrap();
+    // Expiring ordinary terminal tickets must not discard a paid reply still awaiting presentation.
+    for _ in 0..MAX_TERMINAL {
+        let later = store.generation_reserve(intents[1].target.clone()).unwrap();
+        store.generation_cancel(&later).unwrap();
+    }
+    assert_error(store.generation_status(&other), "expired-ticket");
+    let receipt = execution(&store, ticket).output_receipt.unwrap();
+    let before = effects_conversation(&store);
+    let mut following = before["message"][1].clone();
+    following["data"] = json!("Edited while presenting.");
+    edit_effect_history(&mut store, 1, 1, vec![following.clone()]);
+    let suffix = json!({"role":"user","chatId":"later","data":"Added after the reply."});
+    edit_effect_history(&mut store, 3, 0, vec![suffix.clone()]);
+    let revision = store.revision().unwrap();
+    let receipts = receipt_count(&store);
+    let proof = with_lagging_journal(&mut store, &owner, |store|
+        store.generation_finish_reroll(ticket, RerollAction::Commit, "page").unwrap());
+    assert!(matches!(&proof, RerollDisposition::Projected(effect) if effect.revision == revision + 1));
+    drop(store);
+    let mut store = PersistentStore::open(directory.path()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof);
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1));
+    }
+    assert_eq!(execution(&store, ticket).output_receipt.unwrap(), receipt);
+    assert!(store.generation_active().unwrap().is_empty());
+    let after = effects_conversation(&store);
+    assert!(after.get("rerollRecovery").is_none());
+    let original = &before["rerollRecovery"]["original"];
+    let mut selected = before["message"][2].clone();
+    selected["chatId"] = json!("original");
+    let variants = &after["message"][1]["responseVariants"];
+    let choices = variants["candidates"].as_array().unwrap();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(variants["groupId"], "original");
+    assert_eq!(variants["selectedId"], choices[1]["id"]);
+    assert_eq!(choices[0]["messages"], json!([original[0]]));
+    assert_eq!(choices[1]["messages"], json!([before["message"][2]]));
+    selected["responseVariants"] = variants.clone();
+    assert_eq!(after["message"], json!([before["message"][0], selected, original[1], following, suffix]));
+}
+
+#[test]
+fn reroll_recovery_cannot_reclaim_a_release_or_change_another_binding_or_attempt() {
+    for change in ["release", "binding", "attempt"] {
+        let (directory, mut store, owner, _) = completed_reroll(None);
+        let ticket = &owner.ticket;
+        match change {
+            "release" => assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Release, "page").unwrap(), RerollDisposition::Released),
+            "binding" => switch_binding(&mut store),
+            _ => {
+                let mut value = effects_conversation(&store)["rerollRecovery"].clone();
+                value["attemptId"] = json!("other-reroll");
+                store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                    unit_mutations: Some(vec![UnitMutation::Set {
+                        key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value,
+                    }]), ..Default::default() }).unwrap();
+            }
+        }
+        let before = effects_conversation(&store);
+        let revision = store.revision().unwrap();
+        drop(store);
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), RerollDisposition::Released, "{change}");
+        assert_eq!((store.revision().unwrap(), effects_conversation(&store)), (revision, before), "{change}");
+        assert!(store.generation_active().unwrap().is_empty(), "{change}");
+    }
+}
+
+#[test]
+fn reroll_recovery_keeps_the_original_and_paid_reply_after_conflicting_edits() {
+    for edit in ["insert", "metadata"] {
+        let (directory, mut store, owner, _) = completed_reroll(None);
+        let ticket = &owner.ticket;
+        let id = store.generation_status(ticket).unwrap().message_id;
+        if edit == "insert" {
+            edit_effect_history(&mut store, 2, 0, vec![json!({"role":"user","chatId":"inserted","data":"New message."})]);
+        } else {
+            // The live row and recovery copy still agree on the text and ID, but the receipt covered different metadata.
+            let mut recovery = effects_conversation(&store)["rerollRecovery"].clone();
+            let mut output = stored_rows(&store)[2].clone();
+            output["generationInfo"]["model"] = json!("Changed after settlement");
+            recovery["outputs"][&id] = output.clone();
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                conversations: Some(vec![ConversationMutation::ReplaceRange {
+                    character_id: "character".into(), conversation_id: "conversation".into(), start: 2, delete_count: 1,
+                    messages: vec![output], conversation: None, configured_index: None,
+                }]),
+                unit_mutations: Some(vec![UnitMutation::Set {
+                    key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value: recovery,
+                }]), ..Default::default() }).unwrap();
+        }
+        let before = effects_conversation(&store);
+        assert_eq!(&before["rerollRecovery"]["outputs"][&id], before["message"].as_array().unwrap().last().unwrap());
+        let revision = store.revision().unwrap();
+        let receipts = receipt_count(&store);
+        let proof = with_lagging_journal(&mut store, &owner, |store|
+            store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap());
+        assert!(matches!(&proof, RerollDisposition::Retained(effect) if effect.revision == revision + 1), "{edit}: {proof:?}");
+        drop(store);
+        let mut store = PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(store.generation_finish_reroll(ticket, RerollAction::Recover, "replacement").unwrap(), proof, "{edit}");
+        assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 1, receipts + 1), "{edit}");
+        assert!(!store.generation_reroll_pending(ticket).unwrap());
+        let after = effects_conversation(&store);
+        assert_eq!(after["message"], before["message"], "{edit}");
+        assert_eq!(after["rerollRecovery"]["original"], before["rerollRecovery"]["original"], "{edit}");
+        assert_eq!(after["rerollRecovery"]["outputs"], json!({}), "{edit}");
+        assert_eq!(after["rerollRecovery"]["firstOutput"], json!({"id":id,"offset":1}), "{edit}");
+        assert_eq!(after["rerollRecovery"]["startIndex"], if edit == "insert" { 2 } else { 1 }, "{edit}");
+    }
+}
+
+#[test]
+fn reroll_waiting_for_continue_only_finishes_after_a_live_no_child_decision() {
+    for live in [false, true] {
+        let (_directory, mut store, owner, _) = completed_reroll(Some(FollowUp::Continue { used_continue_tokens: 2, unfinished: false }));
+        let before = effects_conversation(&store);
+        if live {
+            assert!(matches!(store.generation_finish_reroll(&owner.ticket, RerollAction::Commit, "page").unwrap(), RerollDisposition::Projected(_)));
+            assert_eq!(stored_rows(&store)[1]["responseVariants"]["candidates"][1]["messages"][0], before["message"][2]);
+        } else {
+            assert_eq!(store.generation_finish_reroll(&owner.ticket, RerollAction::Recover, "replacement").unwrap(), RerollDisposition::Released);
+            assert_eq!(effects_conversation(&store), before);
+        }
+    }
+}
+
 #[test]
 fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_lost_acknowledgement() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "generating", "startIndex": 1,
@@ -2545,7 +3021,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
     let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 4.into(), output_tokens: 7.into(),
         max_context: 200.into(), stage3: 1, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
-    let (mut owner, _) = issued(&mut store, &intent);
+    let mut owner = issued_reroll(&mut store, &intent);
     let mut text = "Initial.";
     store.generation_checkpoint_with(&owner, &checkpoint(1, text), Some(&info)).unwrap();
     for (used_continue_tokens, replaced) in [(4, "Initial. More."), (7, "Initial. More. Last.")] {
@@ -2567,6 +3043,8 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         intent.mode = SendMode::Continue { used_continue_tokens };
 
         let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&parent)).unwrap();
+        store.generation_bind_reroll(&ticket, "page").unwrap();
+        assert!(!store.generation_reroll_pending(&parent).unwrap());
         assert_eq!(store.generation_status(&ticket).unwrap().continued_message_id.as_deref(), Some(settled.message_id.as_str()));
         let frozen = journal_body(&store);
         assert!(matches!(store.generation_reserve_ollama(&intent, Some(&parent)),
@@ -2574,7 +3052,36 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         assert_eq!(journal_body(&store), frozen);
         let (child, lifecycle) = ready_owned_ticket(&mut store, &ticket);
         owner = child;
-        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+        let DispatchClaim::Issued { dispatch_id, .. } = store.generation_claim_dispatch(&owner, &lifecycle).unwrap()
+            else { panic!("child dispatch not issued") };
+
+        // The replacer sees the parent's reply. The store alone updates its recovery copy.
+        let mut tail = effects_conversation(&store)["message"][2].clone();
+        tail["__translation"] = json!({"text":format!("Translated {text}")});
+        let patch = metadata_patch(&store, vec![(2, tail.clone())], None);
+        let revision = patch.expected_revision + 1;
+        with_lagging_journal(&mut store, &owner, |store| {
+            assert_eq!(store.generation_request_patch(&owner, patch.clone()).unwrap(), revision);
+            store.generation_status(&ticket).unwrap()
+        });
+        assert_eq!(store.generation_request_patch(&owner, patch.clone()).unwrap(), revision);
+        let saved = effects_conversation(&store);
+        assert_eq!(saved["message"][2], tail);
+        assert_eq!(saved["rerollRecovery"]["outputs"][&settled.message_id], tail);
+        let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+        let keys = send_effect_unit_keys(&intent.target).unwrap();
+        assert!(evidence.affected_unit_keys.iter().any(|key| key == keys.reroll_recovery.as_str()));
+        assert_eq!(evidence.receipts.iter().filter(|receipt| receipt.request_id == patch.request_id).count(), 1);
+
+        let mut changed = patch.clone();
+        let ConversationMutation::ReplaceRange { messages, .. } = &mut changed.conversations[0] else { unreachable!() };
+        messages[0]["__translation"]["text"] = json!("Different");
+        assert_error(store.generation_request_patch(&owner, changed), "receipt-integrity");
+        let mut forged = patch;
+        forged.unit_mutations.push(UnitMutation::Set { key: keys.reroll_recovery, value: saved["rerollRecovery"].clone() });
+        assert!(store.generation_request_patch(&owner, forged).is_err());
+        assert_eq!(store.revision().unwrap(), revision);
+        assert!(matches!(store.generation_claim_retry(&owner, &lifecycle, &dispatch_id).unwrap(), DispatchClaim::Issued { .. }));
 
         let output = checkpoint(1, replaced);
         let committed = if used_continue_tokens == 7 {
@@ -2586,6 +3093,8 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
             let stopped = store.generation_settle_owned(&owner, normal(1, replaced)).unwrap();
             assert_eq!((stopped.phase, stopped.follow_up, stopped.committed_revision),
                 (Phase::Cancelled, None, committed.committed_revision));
+            assert!(!store.generation_reroll_pending(&ticket).unwrap());
+            assert_eq!(store.generation_finish_reroll(&ticket, RerollAction::Recover, "replacement").unwrap(), RerollDisposition::Released);
             committed
         } else {
             let peer = store.open_native_job_store().unwrap();
@@ -2604,6 +3113,7 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         assert_eq!(&rows[..2], prefix.as_array().unwrap().as_slice());
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2]["data"], replaced);
+        assert_eq!(rows[2]["__translation"], tail["__translation"]);
         let mut expected = recovery.clone();
         expected["firstOutput"] = json!({"id":committed.message_id,"offset":1});
         expected["outputs"][&committed.message_id] = rows[2].clone();
@@ -2684,7 +3194,7 @@ fn multigen_checkpoint_replaces_the_reroll_with_its_variants_and_history_edits()
     let mut stale = execution(&store, &owner.ticket).output_receipt.unwrap();
     stale.receipt_revision += 1;
     assert_error(store.generation_claim_igp(&owner, &stale), "output-evidence-unavailable");
-    assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]")), "checkpoint-sequence");
+    assert_error(store.generation_append_igp(&owner, &checkpoint(3, "A![extra]"), &[]), "checkpoint-sequence");
     assert_eq!(commit(&mut store, first).unwrap(), committed);
     assert_eq!(store.generation_settle_owned(&owner, normal(2, "A!")).unwrap().phase, Phase::Completed);
     drop(store);
@@ -2725,13 +3235,46 @@ fn multigen_checkpoint_fixture() -> (tempfile::TempDir, PersistentStore, Owner, 
 
 fn commit_first_choice(store: &mut PersistentStore, owner: &Owner, info: &OutputInfo) -> OutputReceipt {
     let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(owner, &checkpoint(1, "A!"),
-        &PreparedVariablePlan::default(), info, CheckpointRows::FirstChoice { role: MessageRole::Char }).unwrap();
+        &PreparedVariablePlan::default(), info, CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants: Vec::new() }).unwrap();
     let committed = with_lagging_journal(store, owner, commit);
     let OutputResolution::Committed(receipt) = store.generation_resolve_output(owner, 1, &text_hash("A!")).unwrap()
         else { panic!("first choice was not committed") };
     assert_eq!(commit(store), committed);
     assert_eq!(store.generation_resolve_output(owner, 2, &text_hash("A!")).unwrap(), OutputResolution::Uncommitted);
     receipt
+}
+
+#[test]
+fn multigen_checkpoint_needs_a_new_receipt_for_same_text_parser_edits() {
+    let (_directory, mut store, owner, info) = multigen_checkpoint_fixture();
+    let first = commit_first_choice(&mut store, &owner, &info);
+    let before = effects_conversation(&store);
+    let plan = PreparedVariablePlan {
+        original: [("$mood".into(), Some(json!("old")))].into(),
+        assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
+    };
+    let refresh = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner,
+        &checkpoint(1, "A!"), &plan, &info, CheckpointRows::FirstChoice {
+            first: Some(first.clone()), role: MessageRole::Char, variants: vec!["A!".into(), "BA!".into()],
+        });
+    lww::FAIL_INTENT_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(|| invalid("synthetic-rejection"))));
+    assert_error(refresh(&mut store), "synthetic-rejection");
+    assert_eq!(effects_conversation(&store), before);
+    assert_eq!(store.generation_resolve_output(&owner, 1, &text_hash("A!")).unwrap(), OutputResolution::Committed(first.clone()));
+
+    let committed = with_lagging_journal(&mut store, &owner, |store| refresh(store).unwrap());
+    let OutputResolution::Committed(parsed) = store.generation_resolve_output(&owner, 1, &text_hash("A!")).unwrap()
+        else { panic!("missing parser receipt") };
+    assert_ne!(parsed.request_id, first.request_id);
+    assert_eq!(Some(parsed.receipt_revision), committed.committed_revision);
+    assert_error(refresh(&mut store), "output-evidence-unavailable");
+    let saved = effects_conversation(&store);
+    let row = &saved["message"][1];
+    assert_eq!(row["chatId"], before["message"][1]["chatId"]);
+    assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "BA!");
+    assert_eq!(saved["scriptstate"]["$mood"], "bright");
+    assert_eq!(saved["rerollRecovery"]["firstOutput"], before["rerollRecovery"]["firstOutput"]);
+    assert_eq!(&saved["rerollRecovery"]["outputs"][&committed.message_id], row);
 }
 
 #[test]
@@ -2746,17 +3289,59 @@ fn multigen_checkpoint_survives_interruption_and_protects_later_edits() {
         assert_eq!((&status.phase, status.checkpoint.0), (&Phase::Interrupted, 1));
         let rows = stored_rows(&store);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1]["data"], "A!");
+        assert_eq!(rows[0]["data"], "Edited history");
+        assert_eq!(rows[1]["data"], "Edited first");
         assert!(rows[1].get("responseVariants").is_none());
+        let saved = effects_conversation(&store);
+        assert_eq!(saved["scriptstate"]["$mood"], "bright");
+        assert_eq!(saved["rerollRecovery"]["outputs"][&status.message_id], rows[1]);
+        let receipt = execution(&store, &status.ticket).output_receipt.unwrap();
+        assert_eq!((receipt.source_sequence, receipt.output_hash), (1, text_hash("Edited first")));
+        assert_eq!(Some(receipt.receipt_revision), status.committed_revision);
         assert_eq!(receipt_count(&store), before);
         return;
     }
     for change in ["restart", "row", "reroll", "same-fallback"] {
         let (directory, mut store, owner, info) = multigen_checkpoint_fixture();
+        if change == "restart" {
+            use crate::native_generation::preparation_effects::PreparedMessages;
+            let mut rows = stored_rows(&store);
+            rows[0]["data"] = json!("Edited history");
+            let plan = PreparedVariablePlan {
+                messages: Some(PreparedMessages { base_count: 1, start: 0, delete_count: 1, rows: rows.clone() }),
+                original: [("$mood".into(), Some(json!("old")))].into(),
+                assignments: vec![("mood".into(), json!("bright"))], ..Default::default()
+            };
+            let committed = with_lagging_journal(&mut store, &owner, |store| {
+                assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
+                store.generation_status(&owner.ticket).unwrap()
+            });
+            assert_eq!(store.generation_recover(&owner.ticket).unwrap(), committed);
+            assert_eq!(committed.checkpoint.0, 0);
+            assert_eq!(execution(&store, &owner.ticket).output_receipt, None);
+            assert_eq!(stored_rows(&store), rows);
+            let proof = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+            let keys = send_effect_unit_keys(&store.generation_target(&owner.ticket).unwrap()).unwrap();
+            for key in [keys.messages, keys.variables] {
+                assert!(proof.affected_unit_keys.iter().any(|affected| affected == key.as_str()));
+            }
+            assert!(proof.receipts.iter().any(|receipt| Some(receipt.revision) == committed.committed_revision));
+        }
         let first = commit_first_choice(&mut store, &owner, &info);
         assert_error(store.generation_settle_owned(&owner, normal(1, "A!")), "output-evidence-unavailable");
         assert_eq!(execution(&store, &owner.ticket).terminal, None);
         if change == "restart" {
+            let mut expected = stored_rows(&store)[1].clone();
+            assert_eq!(expected["data"], "A!");
+            expected["data"] = json!("Edited first");
+            with_lagging_journal(&mut store, &owner, |store| {
+                let ListenerCommit::Applied(Some(receipt)) = store.generation_commit_listener(&owner, &PreparedVariablePlan::default(),
+                    Some((&first, "Edited first")), &[], &[]).unwrap() else { panic!("missing first-choice receipt") };
+                assert_eq!((receipt.source_sequence, receipt.output_hash), (1, text_hash("Edited first")));
+                assert!(receipt.receipt_revision > first.receipt_revision);
+                assert_eq!(stored_rows(store)[1], expected);
+                store.generation_status(&owner.ticket).unwrap()
+            });
             drop(store);
             run_in_restarted_process(TEST, directory.path());
             continue;
@@ -3340,6 +3925,17 @@ fn generated_inlay_settles_once_and_fences_a_deleted_marker() {
     assert!(store.read_asset_alias("inlay", &first, None).unwrap().is_some());
     assert!(store.read_asset_alias("inlay", &second, None).unwrap().is_none());
     assert_eq!(store.generation_status(&owner.ticket).unwrap().checkpoint.0, 0);
+
+    // A later listener edits the primary but carries the alternate forward unchanged.
+    let variants = vec!["Primary".into(), format!("Other {{{{inlay::{first}}}}}")];
+    let plan = PreparedVariablePlan::default();
+    let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants };
+    let keys = [first.clone(), second];
+    store.generation_output_commit_with_inlays(&owner, &checkpoint(1, "Primary"), &plan, &info, rows, &keys).unwrap();
+    let receipt = execution(&store, &owner.ticket).output_receipt.unwrap();
+    store.delete_asset_alias("inlay", &first, store.revision().unwrap()).unwrap();
+    assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "Edited")), &[], &keys), "missing-inlay");
+    assert_eq!(store.generation_resolve_output(&owner, 1, &text_hash("Primary")).unwrap(), OutputResolution::Committed(receipt));
 }
 
 #[test]
@@ -3534,6 +4130,206 @@ fn tool_output_info() -> OutputInfo {
     OutputInfo { tool_calls: vec![call("first"), call("last")], ..partial_output("").info }
 }
 
+fn metadata_patch(store: &PersistentStore, rows: Vec<(i64, Value)>, variables: Option<Value>) -> GenerationRequestPatch {
+    GenerationRequestPatch {
+        request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
+        character_id: "character".into(), conversation_id: "conversation".into(),
+        unit_mutations: variables.into_iter().map(|value| UnitMutation::Set {
+            key: UnitKey::new(&["conversation", "character", "conversation", "scriptstate"]).unwrap(), value,
+        }).collect(),
+        conversations: rows.into_iter().map(|(start, message)| ConversationMutation::ReplaceRange {
+            character_id: "character".into(), conversation_id: "conversation".into(), start,
+            delete_count: 1, messages: vec![message], conversation: None, configured_index: None,
+        }).collect(),
+    }
+}
+
+#[test]
+fn request_patch_replays_one_mixed_receipt_and_keeps_normalized_ids_through_retry_and_output() {
+    let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({"root":{"useStreaming":false}}));
+    let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+    let DispatchClaim::Issued { dispatch_id, .. } = store.generation_claim_dispatch(&owner, &lifecycle).unwrap() else { panic!("dispatch not issued") };
+    let revision = store.revision().unwrap();
+    let mut rows = stored_rows(&store);
+    rows[0]["__translation"] = json!({"text":"Earlier"});
+    rows[6]["__translation"] = json!({"text":"Question"});
+    let mut variables = effects_conversation(&store)["scriptstate"].clone();
+    variables["$translated"] = json!(true);
+    let patch = metadata_patch(&store, vec![(0, rows[0].clone()), (6, rows[6].clone())], Some(variables.clone()));
+    with_lagging_journal(&mut store, &owner, |store| {
+        assert_eq!(store.generation_request_patch(&owner, patch.clone()).unwrap(), revision + 1);
+        store.generation_status(&ticket).unwrap()
+    });
+    assert_eq!(store.generation_effects_evidence(&ticket).unwrap(), None);
+    assert_eq!(store.generation_request_patch(&owner, patch.clone()).unwrap(), revision + 1);
+    let mut changed = patch.clone();
+    changed.conversations.truncate(1);
+    assert_error(store.generation_request_patch(&owner, changed), "receipt-integrity");
+    assert_eq!((store.revision().unwrap(), stored_rows(&store)), (revision + 1, rows.clone()));
+    assert_eq!(effects_conversation(&store)["scriptstate"], variables);
+    let keys = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap();
+    let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+    for key in [keys.messages, keys.variables] {
+        assert!(evidence.affected_unit_keys.iter().any(|affected| affected == key.as_str()));
+    }
+    assert_eq!(evidence.receipts.iter().filter(|receipt| receipt.request_id == patch.request_id).count(), 1);
+    assert!(matches!(store.generation_claim_retry(&owner, &lifecycle, &dispatch_id).unwrap(), DispatchClaim::Issued { .. }));
+
+    variables["$translated"] = json!(2);
+    let second = metadata_patch(&store, vec![], Some(variables.clone()));
+    assert_eq!(store.generation_request_patch(&owner, second.clone()).unwrap(), revision + 2);
+    let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+    for (id, expected) in [(patch.request_id, revision + 1), (second.request_id, revision + 2)] {
+        assert!(evidence.receipts.iter().any(|receipt| receipt.request_id == id && receipt.revision == expected));
+    }
+    let current = projection_lease(&mut store);
+    let mapping = mapped(projected(&store, &ticket, &witness, &original, &current));
+    assert_eq!(mapping.rows.iter().map(|r| r.original_index).collect::<Vec<_>>(), [0, 1, 4, 6]);
+    for row in &mapping.rows {
+        assert_eq!(rows[row.current_index]["chatId"], row.assigned_id);
+    }
+    store.generation_checkpoint(&owner, &checkpoint(1, "One answer")).unwrap();
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, "One answer")).unwrap().phase, Phase::Completed);
+    let output = projection_lease(&mut store);
+    assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &output)).rows, mapping.rows);
+    let saved = stored_rows(&store);
+    assert_eq!((&saved[..8], saved.len(), &saved[8]["data"]), (&rows[..], 9, &json!("One answer")));
+    assert_eq!(effects_conversation(&store)["scriptstate"], variables);
+}
+
+#[test]
+fn request_patch_requires_the_selected_variant_mirror_and_stop_keeps_only_the_admitted_edit() {
+    let mut messages = json!([
+        {"role":"char","data":"First","chatId":"first","__old":"remove"},
+        {"role":"char","data":"Middle","chatId":"middle"},
+        {"role":"char","data":"Last","chatId":"last"},
+        {"role":"user","data":"Next","chatId":"next"}
+    ]);
+    let selected = json!([messages[0],messages[1],messages[2]]);
+    messages[2]["responseVariants"] = json!({"groupId":"last","selectedId":"last:1","candidates":[
+        {"id":"last:0","messages":[{"role":"char","data":"Other","chatId":"other"}]},
+        {"id":"last:1","messages":selected}
+    ]});
+    let (directory, mut store, intents) = owned_fixture_with(1, &json!({"messages":messages,"root":{"useStreaming":true}}));
+    let (owner, _) = issued(&mut store, &intents[0]);
+    let mut rows = stored_rows(&store);
+    let mut source = rows[0].clone();
+    source.as_object_mut().unwrap().remove("__old");
+    source["__translation"] = json!({"text":"Translated"});
+    let mut carrier = rows[2].clone();
+    carrier["responseVariants"]["candidates"][1]["messages"][0] = source.clone();
+    let patch = metadata_patch(&store, vec![(0, source.clone()), (2, carrier.clone())], None);
+    let mut missing = patch.clone();
+    missing.conversations.truncate(1);
+    assert_error(store.generation_request_patch(&owner, missing), "request-patch");
+    let mut tampered = carrier.clone();
+    tampered["responseVariants"]["candidates"][0]["messages"][0]["data"] = json!("Overwritten");
+    let invalid = metadata_patch(&store, vec![(0, source.clone()), (2, tampered)], None);
+    assert_error(store.generation_request_patch(&owner, invalid), "request-patch");
+    assert_eq!(stored_rows(&store), rows);
+    rows[0] = source;
+    rows[2] = carrier;
+    let revision = patch.expected_revision + 1;
+    with_lagging_journal(&mut store, &owner, |store| {
+        assert_eq!(store.generation_request_patch(&owner, patch).unwrap(), revision);
+        store.generation_status(&owner.ticket).unwrap()
+    });
+    store.generation_cancel(&owner.ticket).unwrap();
+    let late = metadata_patch(&store, vec![], Some(json!({"$late":true})));
+    assert_error(store.generation_request_patch(&owner, late), "execution-closed");
+    let status = store.generation_settle_stream_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User }, None).unwrap();
+    assert_eq!((status.phase, status.checkpoint.0), (Phase::Cancelled, 0));
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    assert_eq!((reopened.revision().unwrap(), stored_rows(&reopened)), (revision, rows));
+    assert!(effects_conversation(&reopened)["scriptstate"].get("$late").is_none());
+}
+
+#[test]
+fn continued_script_patch_keeps_the_tail_reserved_and_replays_only_for_its_holder() {
+    let mut messages = json!([
+        {"role":"char","data":"Earlier","chatId":"shared"},
+        {"role":"char","data":"Continue me","chatId":"shared","__keep":true}
+    ]);
+    let selected = messages.clone();
+    messages[1]["responseVariants"] = json!({"groupId":"shared","selectedId":"shared:1","candidates":[
+        {"id":"shared:0","messages":[{"role":"char","data":"Other","chatId":"other"}]},
+        {"id":"shared:1","messages":selected}
+    ]});
+    for streaming in [false, true] {
+        let database = super::preparation_tests::database(&json!({"root":{"useStreaming":streaming},"messages":messages}));
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+        let (owner, _) = issued(&mut store, &intent);
+        let mut script = GenerationScriptVariables::default();
+        let mut rows = stored_rows(&store);
+        rows[0]["__translation"] = json!("Earlier translation");
+        rows[1]["responseVariants"]["candidates"][1]["messages"][0] = rows[0].clone();
+        let variables = json!({"$seen":"Continue me"});
+        let patch = metadata_patch(&store, vec![(0, rows[0].clone()), (1, rows[1].clone())], Some(variables.clone()));
+        if !streaming {
+            assert_error(store.generation_script_patch(&owner, patch, &mut script), "request-patch");
+            continue;
+        }
+        let mut direct = patch.clone();
+        let ConversationMutation::ReplaceRange { messages, .. } = &mut direct.conversations[1] else { unreachable!() };
+        messages[0]["__keep"] = json!(false);
+        messages[0]["responseVariants"]["candidates"][1]["messages"][1]["__keep"] = json!(false);
+        assert_error(store.generation_script_patch(&owner, direct, &mut script), "request-patch");
+        let mut foreign = patch.clone();
+        foreign.conversation_id = "elsewhere".into();
+        assert_error(store.generation_script_patch(&owner, foreign, &mut script), "stale-target");
+        let revision = patch.expected_revision + 1;
+        assert_eq!(store.generation_script_patch(&owner, patch.clone(), &mut script).unwrap(), revision);
+        assert_eq!(store.generation_script_patch(&owner, patch.clone(), &mut script).unwrap(), revision);
+        assert_error(store.generation_script_patch(&owner, patch.clone(), &mut GenerationScriptVariables::default()), "request-patch");
+        store.generation_cancel(&owner.ticket).unwrap();
+        assert_error(store.generation_script_patch(&owner, patch, &mut script), "execution-closed");
+        assert_eq!(store.revision().unwrap(), revision);
+        assert_eq!(stored_rows(&store), rows);
+        assert_eq!(effects_conversation(&store)["scriptstate"], variables);
+    }
+}
+
+#[test]
+fn request_patch_rejects_protected_writes_and_does_not_rebase_over_a_foreign_edit() {
+    let (_directory, mut store, intents) = owned_fixture(2);
+    let (owner, _) = issued(&mut store, &intents[0]);
+    let original = effects_conversation(&store);
+    let mut row = original["message"][0].clone();
+    row["__translation"] = json!("Translated");
+    let valid = metadata_patch(&store, vec![(0, row.clone())], Some(json!({"$seen":true})));
+    let mut overlap = valid.clone();
+    overlap.conversations.push(valid.conversations[0].clone());
+    let mut foreign = valid.clone();
+    foreign.unit_mutations = vec![UnitMutation::Set {
+        key: UnitKey::new(&["conversation","character","conversation-1","scriptstate"]).unwrap(), value: json!({"$seen":true}),
+    }];
+    let nested = metadata_patch(&store, vec![(0, row.clone())], Some(json!({"$seen":{"bad":true}})));
+    let mut data = row.clone();
+    data["data"] = json!("Rewritten");
+    let rewrite = metadata_patch(&store, vec![(0, data)], None);
+    for (case, invalid) in [("overlap", overlap), ("other chat", foreign), ("object variable", nested), ("message data", rewrite)] {
+        let result = store.generation_request_patch(&owner, invalid);
+        assert!(matches!(result, Err(StoreError::Validation { ref message }) if message == "native-generation:request-patch"), "{case}: {result:?}");
+    }
+    assert_eq!(effects_conversation(&store), original);
+    assert_eq!(store.revision().unwrap(), valid.expected_revision);
+    variable_map(&mut store, json!({"$foreign":"keep"}));
+    assert!(matches!(store.generation_request_patch(&owner, valid), Err(StoreError::RevisionConflict { .. })));
+    let mut edited = original["message"][0].clone();
+    edited["data"] = json!("User edit");
+    edit_effect_history(&mut store, 0, 1, vec![edited.clone()]);
+    row["data"] = edited["data"].clone();
+    let fresh = metadata_patch(&store, vec![(0, row)], None);
+    let revision = store.revision().unwrap();
+    assert_error(store.generation_request_patch(&owner, fresh), "stale-target");
+    assert_eq!(store.generation_status(&owner.ticket).unwrap().phase, Phase::Stale);
+    assert_eq!(store.revision().unwrap(), revision);
+    assert_eq!(stored_rows(&store)[0], edited);
+    assert_eq!(effects_conversation(&store)["scriptstate"], json!({"$foreign":"keep"}));
+}
+
 #[test]
 fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
     let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({
@@ -3569,6 +4365,43 @@ fn tool_calls_recover_cancelled_without_output_and_keep_normalization() {
 }
 
 #[test]
+fn tool_calls_cancel_after_unacknowledged_listener_write() {
+    for (streaming, lost) in [(false, false), (true, false), (true, true)] {
+        let (_directory, mut store, intent) = effects_fixture(json!({"root":{"useStreaming":streaming}}));
+        let (owner, _) = issued(&mut store, &intent);
+        let plan = variables_from_snapshot(&store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap(), &["seen"]);
+        let records = tool_output_info().tool_calls;
+        let revision = store.revision().unwrap();
+        let rows = stored_rows(&store);
+        with_lagging_journal(&mut store, &owner, |store| {
+            assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &records, &[]).unwrap(), ListenerCommit::Applied(None)));
+            store.generation_status(&owner.ticket).unwrap()
+        });
+        let cancel = TerminalDecision::Cancelled { reason: CancelReason::Lifecycle };
+        let settled = if lost {
+            store.generation_settle_lost_with_tools(&owner, &records)
+        } else if streaming {
+            store.generation_settle_stream_owned_with_tools(&owner, cancel, None, &records)
+        } else {
+            store.generation_settle_owned_with_tools(&owner, cancel, &records)
+        }.expect("settle with pending listener receipt");
+        let phase = if lost { Phase::Interrupted } else { Phase::Cancelled };
+        assert_eq!((settled.phase, settled.checkpoint.0, store.revision().unwrap()), (phase, 0, revision + 1));
+        assert_eq!(execution(&store, &owner.ticket).output_receipt, None);
+        let saved = effects_conversation(&store);
+        assert_eq!(saved["message"], json!(rows));
+        assert_eq!(saved["scriptstate"]["$seen"], "true");
+        assert_eq!(saved["toolCalls"]["roll"], records[1].1);
+        let proof = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+        let keys = send_effect_unit_keys(&intent.target).unwrap();
+        for key in [keys.variables, keys.tool_calls] {
+            assert!(proof.affected_unit_keys.iter().any(|affected| affected == key.as_str()));
+        }
+        assert_eq!(proof.receipts.iter().filter(|receipt| receipt.revision == revision + 1).count(), 1);
+    }
+}
+
+#[test]
 fn tool_calls_retry_a_rejected_write_and_recover_the_reserved_failure() {
     let (directory, mut store, intent) = effects_fixture(json!({"root":{"useStreaming":false}}));
     let (owner, _) = issued(&mut store, &intent);
@@ -3598,6 +4431,115 @@ fn tool_calls_retry_a_rejected_write_and_recover_the_reserved_failure() {
     let evidence = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
     let key = send_effect_unit_keys(&intent.target).unwrap().tool_calls;
     assert!(evidence.affected_unit_keys.contains(&key.as_str().to_owned()), "failed tool proof");
+}
+
+#[test]
+fn tool_calls_share_the_staged_stream_receipt_through_stop_or_completion() {
+    for stop in [true, false] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+        let (owner, _) = issued(&mut store, &intents[0]);
+        let info = tool_output_info();
+        let plan = PreparedVariablePlan::default();
+        let revision = store.revision().unwrap();
+        let offer = |store: &mut PersistentStore, sequence, rows| store.generation_offer_stream_output(
+            &owner, &checkpoint(sequence, "Parsed."), &text_hash("Parsed."), &plan, &info, rows, &[]);
+        let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants: Vec::new() };
+        let Some(OutputResolution::Committed(first)) = offer(&mut store, 1, rows).unwrap()
+            else { panic!("uncommitted parser output") };
+        assert_eq!(first.receipt_revision, revision + 1);
+        assert_eq!(effects_conversation(&store)["toolCalls"]["roll"], info.tool_calls[1].1);
+        let final_rows = |first| CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() };
+        if stop {
+            let closing = StreamClosing { variables: None, output: Some(partial_output("Preview.")), tool_calls: Vec::new() };
+            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing))).unwrap();
+            assert_eq!(offer(&mut store, 2, final_rows(first.clone())).unwrap(), None);
+        } else {
+            let mut wrong = first.clone();
+            wrong.receipt_revision += 1;
+            assert_error(offer(&mut store, 2, final_rows(wrong)), "output-evidence-unavailable");
+            let result = offer(&mut store, 2, final_rows(first.clone())).unwrap();
+            assert!(matches!(result, Some(OutputResolution::Committed(receipt)) if receipt.source_sequence == 2));
+        }
+        let status = store.generation_settle_stream_owned_with_tools(&owner, normal(2, "Parsed."), None, &info.tool_calls).unwrap();
+        let (phase, sequence) = if stop { (Phase::Cancelled, 1) } else { (Phase::Completed, 2) };
+        assert_eq!((status.phase, status.checkpoint.0), (phase, sequence));
+        assert_eq!(store.revision().unwrap(), revision + sequence as i64);
+        assert_eq!(stored_rows(&store).last().unwrap()["data"], "Parsed.");
+        let proof = store.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+        assert!(proof.affected_unit_keys.contains(&send_effect_unit_keys(&intents[0].target).unwrap().tool_calls.as_str().to_owned()));
+        if !stop { assert!(proof.receipts.iter().any(|receipt| receipt.request_id == first.request_id)); }
+    }
+}
+
+#[test]
+fn tool_calls_survive_stop_while_the_streamed_tool_finishes() {
+    for (preview, edit, existing) in [(true, false, false), (false, false, false), (true, true, false), (false, false, true)] {
+        let mut calls = json!({"prior":{"response":[]}});
+        if existing { calls["roll"] = tool_output_info().tool_calls.remove(0).1; }
+        let (_directory, mut store, ticket, original, witness) = projection_reserved(json!({
+            "root":{"useStreaming":true}, "conversation":{"toolCalls":calls}
+        }));
+        let (owner, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+        assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+        let mut info = tool_output_info();
+        let records = info.tool_calls.clone();
+        info.tool_calls.truncate(1);
+        let output = preview.then(|| ClosingOutput { prepared_inlays: None, text: "Partial <tool_call>roll\u{f100}dice</tool_call>".into(), info });
+        let closing = StreamClosing { variables: None, output, tool_calls: if preview { Vec::new() } else { records[..1].to_vec() } };
+        let stopped = store.generation_cancel_with_output(&ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+        assert_eq!((stopped.phase.clone(), stopped.checkpoint.0), (Phase::Running, u64::from(preview)));
+        assert_eq!(effects_conversation(&store)["toolCalls"]["roll"], records[0].1, "acknowledged Stop record");
+        let acknowledged = store.revision().unwrap();
+        assert_eq!(store.generation_cancel_with_output(&ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap(), stopped);
+        assert_eq!(store.revision().unwrap(), acknowledged, "repeated Stop");
+        assert_eq!(store.generation_resolve_normalization(&ticket).unwrap().status.phase, Phase::Running);
+        let rows = stored_rows(&store);
+        if edit {
+            let key = send_effect_unit_keys(&store.generation_target(&ticket).unwrap()).unwrap().tool_calls;
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: json!({"edited":true,"roll":records[1].1}) }]), ..Default::default() }).unwrap();
+        }
+        let revision = store.revision().unwrap();
+        let decision = TerminalDecision::Cancelled { reason: CancelReason::User };
+        let status = store.generation_settle_stream_owned_with_tools(&owner, decision.clone(), closing.output.as_ref(), &records).unwrap();
+        assert_eq!(stored_rows(&store), rows);
+        if edit {
+            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Stale, revision));
+            assert_eq!(effects_conversation(&store)["toolCalls"], json!({"edited":true,"roll":records[1].1}));
+            continue;
+        }
+        assert_eq!(effects_conversation(&store)["toolCalls"], json!({"prior":{"response":[]}, "roll":records[1].1}), "late Stop record");
+        assert_eq!(store.generation_settle_stream_owned_with_tools(&owner, decision, closing.output.as_ref(), &records).unwrap(), status);
+        assert_eq!((status.phase, store.revision().unwrap()), (Phase::Cancelled, revision + 1));
+        let current = projection_lease(&mut store);
+        assert_eq!(mapped(projected(&store, &ticket, &witness, &original, &current)).projected_revision, current.revision);
+        let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+        assert!(evidence.receipts.iter().any(|receipt| receipt.revision == current.revision));
+    }
+}
+
+#[test]
+fn tool_calls_survive_lost_dispatch_with_or_without_a_preview() {
+    for preview in [false, true] {
+        let (directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+        let (owner, lifecycle) = issued(&mut store, &intents[0]);
+        let records = tool_output_info().tool_calls;
+        if preview {
+            let mut partial = partial_output("Earlier reply");
+            assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
+            partial.info.tool_calls = records[..1].to_vec();
+            assert!(store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial, None).unwrap());
+        }
+        let revision = store.revision().unwrap();
+        let status = store.generation_settle_lost_with_tools(&owner, &records).unwrap();
+        drop(store);
+        let mut reopened = PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(reopened.generation_recover(&owner.ticket).unwrap(), status);
+        assert_eq!((status.phase, status.checkpoint.0, reopened.revision().unwrap()), (Phase::Interrupted, u64::from(preview), revision + 1));
+        assert_eq!(effects_conversation(&reopened)["toolCalls"]["roll"], records[1].1, "lost dispatch record");
+        assert_eq!(execution(&reopened, &owner.ticket).dispatch_attempts, 1);
+        if preview { assert_eq!(stored_rows(&reopened).last().unwrap()["data"], "Earlier reply"); }
+    }
 }
 
 #[test]
@@ -3688,6 +4630,49 @@ fn journal_lagging_owned_output_resolves_once_from_its_receipt() {
     restarted.session = Some(uuid::Uuid::new_v4().to_string());
     store.generation_replace_record(&owner.ticket, &previous, &restarted).unwrap();
     assert_eq!(store.generation_recover(&owner.ticket).unwrap().phase, Phase::Interrupted);
+}
+
+#[test]
+fn staged_continue_replaces_the_tail_once_with_output_history_edits() {
+    use crate::native_generation::preparation_effects::PreparedMessages;
+    let database = super::preparation_tests::database(&json!({
+        "root":{"useStreaming":false}, "messages":[
+            {"role":"user","chatId":"anchor","data":"Question."},
+            {"role":"char","chatId":"original","data":"Original.","future":{"keep":true}}
+        ]
+    }));
+    let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+    intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+    let (owner, _) = issued(&mut store, &intent);
+    let mut rows = stored_rows(&store);
+    let info = partial_output("").info;
+    let staged = store.generation_output_commit_with_variants(&owner, &checkpoint(1, "Original. More."),
+        &PreparedVariablePlan::default(), &info, CheckpointRows::FirstChoice {
+            first: None, role: MessageRole::Char, variants: Vec::new(),
+        }).unwrap();
+    let pending = stored_rows(&store);
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0], rows[0]);
+    assert_eq!(pending[1]["chatId"], staged.message_id);
+    assert_eq!(pending[1]["data"], "Original. More.");
+    let first = execution(&store, &owner.ticket).output_receipt.unwrap();
+    rows[0]["data"] = json!("Edited question.");
+    rows[1]["data"] = json!("Original. Edited.");
+    let plan = PreparedVariablePlan {
+        messages: Some(PreparedMessages { base_count: 2, start: 0, delete_count: 2, rows: rows.clone() }), ..Default::default()
+    };
+    store.generation_output_commit_with_variants(&owner, &checkpoint(2, "Original. Edited."), &plan, &info,
+        CheckpointRows::FinalChoices { first, role: MessageRole::Char, variants: Vec::new() }).unwrap();
+    assert_eq!(store.generation_settle_owned(&owner, normal(2, "Original. Edited.")).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    let saved = stored_rows(&reopened);
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0], rows[0]);
+    assert_eq!(saved[1]["chatId"], staged.message_id);
+    assert_eq!(saved[1]["generationInfo"]["generationId"], staged.message_id);
+    assert_eq!(saved[1]["future"], rows[1]["future"]);
+    assert_eq!(saved[1]["data"], "Original. Edited.");
 }
 
 #[test]
@@ -3803,13 +4788,13 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
         let plan = buffered_response_variables(&current, vec![ResponseEffect::Conversation(Effect::ChatVariable {
             name: Text::from_str("streamCompleted", &budget).unwrap(),
             value: Ir::Text(Text::from_str("yes", &budget).unwrap()),
-        })]).unwrap();
+        })], Some(current.history.total())).unwrap();
         let revision = store.revision().unwrap();
         let before = effects_conversation(&store);
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
             max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
-        let closing = StreamClosing { output: Some(ClosingOutput { text: same_text.into(), info: info.clone() }) };
+        let closing = StreamClosing { variables: None, output: Some(ClosingOutput { prepared_inlays: None, text: same_text.into(), info: info.clone() }), tool_calls: Vec::new() };
         let first_store = store.open_native_job_store().unwrap();
         let second_store = store.open_native_job_store().unwrap();
         let contender = {
@@ -3829,7 +4814,8 @@ fn streamed_closing_and_final_effects_follow_ticket_gate_order() {
                 } else {
                     let checkpoint = checkpoint(1, same_text);
                     let terminal = OutputInfo { stage3: 7, ..info.clone() };
-                    store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text), &plan, &terminal).unwrap()
+                    store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text), &plan, &terminal,
+                        CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[]).unwrap()
                 }
             })
         };
@@ -3883,7 +4869,7 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         let same_text = "Same visible text.";
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
             max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
-        let closing = ClosingOutput { text: same_text.into(), info: info.clone() };
+        let closing = ClosingOutput { prepared_inlays: None, text: same_text.into(), info: info.clone() };
         let checkpoint = checkpoint(1, same_text);
         if lost_acknowledgement {
             checkpoint_with_lagging_journal_and_info(&mut store, &owner, &checkpoint, Some(&info));
@@ -3898,8 +4884,14 @@ fn streamed_closing_partial_receipt_alone_closes_the_late_terminal_offer() {
         }
         assert_eq!(execution(&store, &owner.ticket).cancel, None);
         let terminal = OutputInfo { stage3: 7, ..info };
-        assert!(store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text),
-            &PreparedVariablePlan::default(), &terminal).unwrap().is_none(), "lost acknowledgement: {lost_acknowledgement}");
+        for rows in [
+            CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() },
+            CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants: Vec::new() },
+        ] {
+            assert!(store.generation_offer_stream_output(&owner, &checkpoint, &text_hash(same_text),
+                &PreparedVariablePlan::default(), &terminal, rows, &[]).unwrap().is_none(), "lost acknowledgement: {lost_acknowledgement}");
+        }
+        assert_eq!(store.generation_resolve_stream_output(&owner, 1, &text_hash(same_text), true).unwrap(), None);
         let status = store.generation_settle_stream_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User }, Some(&closing)).unwrap();
         assert_eq!((status.phase, status.checkpoint.0, status.committed_revision), (Phase::Cancelled, 1, Some(revision + 1)));
         let conversation = effects_conversation(&store);
@@ -3926,7 +4918,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
         max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
     let preview = "Last published text.";
     let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::Edit, Some(&(owner.clone(),
-        StreamClosing { output: Some(ClosingOutput { text: preview.into(), info }) }))).unwrap();
+        StreamClosing { variables: None, output: Some(ClosingOutput { prepared_inlays: None, text: preview.into(), info }), tool_calls: Vec::new() }))).unwrap();
     assert_eq!((status.checkpoint.0, status.pending_commit, status.committed_revision), (1, false, Some(revision + 1)));
     let final_status = store.generation_settle_stream_owned(&owner, normal(1, "Never submitted."), None).unwrap();
     assert_eq!((final_status.phase, final_status.checkpoint.0), (Phase::Cancelled, 1));
@@ -3938,48 +4930,176 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     assert_eq!(store.revision().unwrap(), revision + 1);
 }
 
+const FIRST_GRAPH: &str = r#"[{"name":"A","summary":"first","connections":[]}]"#;
+const SECOND_GRAPH: &str = r#"[{"name":"A","summary":"first","connections":[]},{"name":"B","summary":"second","connections":[]}]"#;
+
+fn graph_stream_closing(preview: bool, remember: bool, second: bool) -> StreamClosing {
+    let mut tool_calls = Vec::new();
+    if remember {
+        let call = |id: &str, name: &str, summary: &str| (id.to_owned(), json!({
+            "call":{"id":id,"name":"writeMemory","arg":json!({"name":name,"summary":summary}).to_string()},
+            "response":[{"type":"text","text":format!("Memory entry \"{name}\" written successfully.")}]
+        }));
+        tool_calls.push(call("write_a", "A", "first"));
+        if second { tool_calls.push(call("write_b", "B", "second")); }
+    }
+    let output = preview.then(|| {
+        let mut output = partial_output("Saved before restart.");
+        output.info.tool_calls = std::mem::take(&mut tool_calls);
+        output
+    });
+    let graph = if second { SECOND_GRAPH } else { FIRST_GRAPH };
+    let variables = PreparedVariablePlan {
+        original: [("$graphmem_graph".into(), None)].into(),
+        assignments: vec![("graphmem_graph".into(), json!(graph))], ..Default::default()
+    };
+    StreamClosing { output, tool_calls, variables: Some(Arc::new(variables)) }
+}
+
+#[test]
+fn streamed_graph_stop_keeps_late_writes_without_replaying_or_overwriting_edits() {
+    for (preview, remember, second, edit) in [
+        (true, true, false, false), (false, true, false, false),
+        (true, false, false, false), (false, false, false, false),
+        (true, true, true, false), (false, false, true, false), (false, true, true, true),
+    ] {
+        let (_directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
+        let (owner, _) = issued(&mut store, &intents[0]);
+        let closing = graph_stream_closing(preview, remember, false);
+        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+        let before = effects_conversation(&store);
+        assert_eq!(before["scriptstate"]["$graphmem_graph"], FIRST_GRAPH);
+        if edit {
+            let key = send_effect_unit_keys(&intents[0].target).unwrap().variables;
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: json!({"$graphmem_graph":"[]"}) }]), ..Default::default() }).unwrap();
+        }
+        let revision = store.revision().unwrap();
+        let late = graph_stream_closing(false, remember, second);
+        let status = store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
+            closing.output.as_ref(), late.records(), late.variables.as_deref()).unwrap();
+        let after = effects_conversation(&store);
+        assert_eq!(after["message"], before["message"]);
+        if edit {
+            assert_eq!((status.phase, store.revision().unwrap()), (Phase::Stale, revision));
+            assert_eq!(after["scriptstate"]["$graphmem_graph"], "[]");
+            assert_eq!(after["toolCalls"], before["toolCalls"]);
+            continue;
+        }
+        assert_eq!(status.phase, Phase::Cancelled);
+        assert_eq!(after["scriptstate"]["$graphmem_graph"], if second { SECOND_GRAPH } else { FIRST_GRAPH }, "late graph");
+        if remember && second {
+            assert_eq!(after["toolCalls"]["write_b"], late.records()[1].1);
+        } else {
+            assert_eq!(after["toolCalls"], before["toolCalls"]);
+        }
+        assert_eq!(store.revision().unwrap(), revision + i64::from(second), "Stop graph committed once");
+    }
+
+    // A listener resets the graph to the original value. A previously published snapshot still carries writeMemory.
+    for (preview, remember) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (_directory, mut store, intent) = effects_fixture(json!({
+            "root":{"useStreaming":true}, "conversation":{"scriptstate":{"$graphmem_graph":"[]"}}
+        }));
+        let (owner, _) = issued(&mut store, &intent);
+        let mut closing = graph_stream_closing(preview, remember, false);
+        let graph = Arc::make_mut(closing.variables.as_mut().unwrap());
+        graph.original.insert("$graphmem_graph".into(), Some(json!("[]")));
+        let mut listener = graph.clone();
+        listener.assignments.push(("graphmem_graph".into(), json!("[]")));
+        assert!(matches!(store.generation_commit_listener(&owner, &listener, None, closing.records(), &[]).unwrap(),
+            ListenerCommit::Applied(None)));
+        let revision = store.revision().unwrap();
+        store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing.clone()))).unwrap();
+        let settled = store.generation_settle_stream_tool_effects(&owner, TerminalDecision::Cancelled { reason: CancelReason::User },
+            closing.output.as_ref(), closing.records(), closing.variables.as_deref()).unwrap();
+        let saved = effects_conversation(&store);
+        assert_eq!(saved["scriptstate"]["$graphmem_graph"], "[]", "listener reset, preview={preview}, remember={remember}");
+        assert_eq!(saved["toolCalls"].get("write_a"), closing.records().first().map(|(_, call)| call));
+        assert_eq!((settled.phase, settled.checkpoint.0, store.revision().unwrap()), (Phase::Cancelled, u64::from(preview), revision + i64::from(preview)));
+    }
+}
+
 #[test]
 fn streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process() {
     const TEST: &str = "streamed_closing_acknowledged_stop_recovers_cancelled_in_a_fresh_process";
+    // Preview, whether to remember the GraphMem call (None for plain text), and plugin stream opening.
+    let cases = [
+        (true, None, false), (false, None, false), (false, None, true),
+        (true, Some(true), false), (false, Some(true), false),
+        (true, Some(false), false), (false, Some(false), false),
+    ];
     if let Some(root) = restart_root(TEST) {
         let mut store = PersistentStore::open(&root).unwrap();
         let revision = store.revision().unwrap();
         let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
-        assert_eq!(journal.records.len(), 2);
+        assert_eq!(journal.records.len(), cases.len());
         let with_output = effects_conversation(&store);
         assert_eq!(with_output["message"].as_array().unwrap().last().unwrap()["data"], "Saved before restart.");
-        for (index, (sequence, record)) in journal.records.into_iter().enumerate() {
+        for ((sequence, record), (preview, remember, _)) in journal.records.into_iter().zip(cases) {
             let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
             assert_ne!(record.session.as_deref(), Some(runtime_session_id()));
             let issued = record.execution.unwrap().dispatch_id.expect("the provider request was already issued");
             let status = store.generation_recover(&ticket).unwrap();
-            assert_eq!((status.phase, status.checkpoint.0), (Phase::Cancelled, u64::from(index == 0)));
+            assert_eq!((status.phase, status.checkpoint.0), (Phase::Cancelled, u64::from(preview)));
             let recovered = execution(&store, &ticket);
             assert_eq!((recovered.dispatch_id, recovered.dispatch_attempts, recovered.cancel),
                 (Some(issued), 1, Some(CancelReason::User)));
-            assert_eq!(recovered.output_receipt.is_some(), index == 0);
+            assert_eq!(recovered.output_receipt.is_some(), preview);
+            let chat = store.read_conversation(&record.target.character_id, &record.target.conversation_id, None).unwrap().unwrap().value;
+            if preview {
+                assert_eq!(chat["message"].as_array().unwrap().last().unwrap()["data"], "Saved before restart.");
+            }
+            if let Some(remember) = remember {
+                assert_eq!(chat["scriptstate"]["$graphmem_graph"], FIRST_GRAPH, "recovered Stop graph, preview={preview}");
+                let evidence = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+                let keys = send_effect_unit_keys(&record.target).unwrap();
+                if let Some(receipt) = recovered.output_receipt {
+                    assert_eq!(Some(receipt.receipt_revision), status.committed_revision);
+                } else {
+                    assert!(evidence.receipts.iter().any(|receipt| Some(receipt.revision) == status.committed_revision));
+                }
+                if remember || !preview {
+                    assert!(evidence.affected_unit_keys.contains(&keys.variables.as_str().to_owned()));
+                }
+                if remember {
+                    assert_eq!(chat["toolCalls"]["write_a"], graph_stream_closing(false, true, false).records()[0].1);
+                    assert!(evidence.affected_unit_keys.contains(&keys.tool_calls.as_str().to_owned()));
+                } else {
+                    assert!(chat["toolCalls"].get("write_a").is_none());
+                }
+            }
         }
         assert_eq!(store.revision().unwrap(), revision);
         return;
     }
-    let (directory, mut store, intents) = owned_fixture(2);
-    let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
-        max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
-    for (index, intent) in intents.iter().enumerate() {
-        let (owner, _) = issued(&mut store, intent);
+    let (directory, mut store, intents) = owned_fixture_with(cases.len(), &json!({"root":{"useStreaming":true}}));
+    for (intent, (preview, remember, plugin)) in intents.iter().zip(cases) {
+        let (owner, lifecycle) = ready_owned(&mut store, intent);
+        // Only the GraphMem cases start with a recorded stream. A plugin chooses delivery when it replies.
+        let DispatchClaim::Issued { dispatch_id: dispatch, .. } =
+            store.generation_claim_target(&owner, &lifecycle, None, remember.is_some(), false).unwrap() else { panic!("dispatch not issued") };
         let revision = store.revision().unwrap();
-        let output = (index == 0).then(|| ClosingOutput { text: "Saved before restart.".into(), info: info.clone() });
-        let status = store.generation_cancel_with_output(&owner.ticket, CancelReason::User,
-            Some(&(owner.clone(), StreamClosing { output }))).unwrap();
-        assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, u64::from(index == 0)));
-        assert_eq!(store.revision().unwrap(), revision + i64::from(index == 0));
+        let status = if plugin {
+            // Stop after the plugin opened a stream but before the owner installed its live output.
+            assert!(store.generation_mark_stream(&owner, &lifecycle, &dispatch).unwrap());
+            store.generation_cancel(&owner.ticket).unwrap()
+        } else {
+            let closing = match remember {
+                Some(remember) => graph_stream_closing(preview, remember, false),
+                None => StreamClosing { output: preview.then(|| partial_output("Saved before restart.")), tool_calls: Vec::new(), variables: None },
+            };
+            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing))).unwrap()
+        };
+        assert_eq!((status.phase, status.checkpoint.0), (Phase::Running, u64::from(preview)));
+        assert_eq!(store.revision().unwrap(), revision + i64::from(preview || remember.is_some()));
     }
     drop(store);
     run_in_restarted_process(TEST, directory.path());
 }
 
 fn partial_output(text: &str) -> ClosingOutput {
-    ClosingOutput { text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
+    ClosingOutput { prepared_inlays: None, text: text.into(), info: OutputInfo { model: "Synthetic stream model".into(),
         input_tokens: 3.into(), output_tokens: 2.into(), max_context: 200.into(), stage3: 13, stage4_started: None,
         prompt_info: Some(partial_prompt_info()), tool_calls: Vec::new() } }
 }
@@ -3987,25 +5107,141 @@ fn partial_output(text: &str) -> ClosingOutput {
 fn partial_prompt_info() -> Value { json!({"promptName":"Synthetic preset","promptToggles":[{"key":"Flag","value":"ON"}]}) }
 
 #[test]
+fn streamed_continue_reopens_each_paid_round_and_accepts_one_child_per_request() {
+    let mut rows = json!([
+        {"role":"user","data":"Question.","chatId":"question"},
+        {"role":"char","data":"First","chatId":"reply","time":123,"future":{"keep":true},
+            "promptInfo":{"promptName":"Original"},"generationInfo":{"generationId":"original","model":"Earlier",
+                "stageTiming":{"stage1":3,"stage2":5,"stage3":7,"stage4":9}}}
+    ]);
+    let database = super::preparation_tests::database(&json!({
+        "root":{"useStreaming":true,"autoContinueMinTokens":100},"messages":rows
+    }));
+    let (directory, mut store, mut intent) = super::preparation_tests::stored(&database);
+    intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+    let (mut owner, _) = issued(&mut store, &intent);
+    let mut requests = std::collections::HashSet::new();
+    for (text, carry) in [("First one", Some(2)), ("First one two", Some(4)), ("First one two three.", None)] {
+        let previous = rows[1]["generationInfo"]["stageTiming"]["stage4"].as_u64().unwrap();
+        let start = std::time::Instant::now() - std::time::Duration::from_millis(previous + 100);
+        let info = OutputInfo { stage4_started: Some(start), ..partial_output(text).info };
+        let hash = text_hash(text);
+        assert!(matches!(store.generation_offer_stream_output(&owner, &checkpoint(1, text), &hash,
+            &PreparedVariablePlan::default(), &info, CheckpointRows::Reply { role: MessageRole::Char, variants: Vec::new() }, &[]).unwrap(),
+            Some(OutputResolution::Committed(_))));
+        let follow_up = carry.map(|used_continue_tokens| FollowUp::Continue { used_continue_tokens, unfinished: false });
+        let settled = store.generation_settle_stream_owned(&owner, TerminalDecision::Normal {
+            sequence: 1, output_hash: hash, follow_up, resend_chat: false,
+        }, None).unwrap();
+        assert_eq!((settled.phase.clone(), settled.follow_up), (Phase::Completed, follow_up));
+        assert_eq!(settled.continued_message_id.as_deref(), Some("reply"));
+        assert!(canonical_uuid(&settled.message_id) && requests.insert(settled.message_id.clone()));
+        drop(store);
+        store = PersistentStore::open(directory.path()).unwrap();
+        assert_eq!(store.generation_status(&owner.ticket).unwrap(), settled);
+        rows[1]["data"] = json!(text);
+        rows[1]["generationInfo"]["stageTiming"]["stage3"] = json!(13);
+        let saved = effects_conversation(&store);
+        let elapsed = saved["message"][1]["generationInfo"]["stageTiming"]["stage4"].as_u64().unwrap();
+        assert!((previous + 100..=u64::try_from(start.elapsed().as_millis()).unwrap()).contains(&elapsed));
+        rows[1]["generationInfo"]["stageTiming"]["stage4"] = json!(elapsed);
+        assert_eq!(saved["message"], rows);
+
+        let Some(used_continue_tokens) = carry else { break };
+        intent.target.expected_revision = store.revision().unwrap();
+        intent.mode = SendMode::Continue { used_continue_tokens };
+        let (ticket, ..) = store.generation_reserve_ollama(&intent, Some(&owner.ticket)).unwrap();
+        assert!(matches!(store.generation_reserve_ollama(&intent, Some(&owner.ticket)),
+            Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
+        let (child, lifecycle) = ready_owned_ticket(&mut store, &ticket);
+        assert!(matches!(store.generation_claim_dispatch(&child, &lifecycle).unwrap(), DispatchClaim::Issued { .. }));
+        owner = child;
+    }
+}
+
+#[test]
+fn streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_before_data() {
+    const TEST: &str = "streamed_continue_recovers_only_the_current_user_tail_and_keeps_the_prefix_before_data";
+    let mut rows = json!([{"role":"user","data":"Start","chatId":"prior","time":321,"future":{"keep":true},
+        "generationInfo":{"generationId":"earlier","stageTiming":{"stage1":1,"stage2":2,"stage3":3,"stage4":4}}}]);
+    if let Some(root) = restart_root(TEST) {
+        let mut store = PersistentStore::open(&root).unwrap();
+        let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
+        assert_eq!(journal.records.len(), 4);
+        for (sequence, record) in journal.records {
+            let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
+            let conversation = &record.target.conversation_id;
+            let (phase, checkpoint, text) = match conversation.as_str() {
+                "conversation" => (Phase::Stale, 0, "Edited"),
+                "conversation-1" => (Phase::Interrupted, 1, "Start partial"),
+                "conversation-2" => (Phase::Cancelled, 1, "Start stopped"),
+                "conversation-3" => (Phase::Interrupted, 0, "Start"),
+                _ => panic!("unexpected conversation"),
+            };
+            let recovered = store.generation_recover(&ticket).unwrap();
+            assert_eq!((recovered.phase, recovered.checkpoint.0), (phase, checkpoint));
+            assert_eq!(recovered.continued_message_id.as_deref(), Some("prior"));
+            assert!(store.generation_stream_partial(&ticket).unwrap().is_none());
+            rows[0]["data"] = json!(text);
+            assert_eq!(store.read_conversation("character", conversation, None).unwrap().unwrap().value["message"], rows);
+        }
+        return;
+    }
+    let (directory, mut store, intents) = owned_fixture_with(4, &json!({"root":{"useStreaming":true},"messages":rows}));
+    for (index, mut intent) in intents.into_iter().enumerate() {
+        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+        let (owner, lifecycle) = issued(&mut store, &intent);
+        let partial = partial_output("Start partial");
+        if index == 3 {
+            assert!(!store.generation_begin_batch_stream(&owner, &lifecycle, &partial.info).unwrap());
+            assert!(store.generation_stream_partial(&owner.ticket).unwrap().is_none());
+            continue;
+        }
+        assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
+        if index == 0 {
+            let mut edited = rows[0].clone();
+            edited["data"] = json!("Edited");
+            edit_effect_history(&mut store, 0, 1, vec![edited]);
+            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("Start late"), None).unwrap());
+        } else if index == 2 {
+            let closing = StreamClosing { output: Some(partial_output("Start stopped")), tool_calls: Vec::new(), variables: None };
+            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), closing))).unwrap();
+        }
+    }
+    drop(store);
+    run_in_restarted_process(TEST, directory.path());
+}
+
+#[test]
 fn stream_partial_recovers_only_the_fenced_foreign_output() {
     const TEST: &str = "stream_partial_recovers_only_the_fenced_foreign_output";
-    const LATEST: &str = "Latest processed reply ✨\n안녕하세요";
+    const LATEST: &str = "Latest processed reply ✨\n안녕하세요\n<tool_call>roll\u{f100}dice</tool_call>";
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum GraphCase { Remember, Forget, Sibling, Delete, Replay }
+    use GraphCase::*;
+    let cases = [
+        (Phase::Interrupted, Some(LATEST), None),
+        (Phase::Interrupted, Some(""), None),
+        (Phase::Interrupted, None, None),
+        (Phase::Stale, None, None),
+        (Phase::Interrupted, Some("already committed"), None),
+        (Phase::Cancelled, None, None),
+        (Phase::Interrupted, Some("Parsed reply."), None),
+        (Phase::Interrupted, Some("Saved before restart."), Some(Remember)),
+        (Phase::Interrupted, Some("Saved before restart."), Some(Forget)),
+        (Phase::Stale, None, Some(Remember)),
+        (Phase::Interrupted, Some("Saved before restart."), Some(Sibling)),
+        (Phase::Interrupted, Some("Saved before restart."), Some(Delete)),
+        (Phase::Interrupted, Some("Saved before restart."), Some(Replay)),
+    ];
     let long_model = "x".repeat(64 * 1024 + 1);
     if let Some(root) = restart_root(TEST) {
         let mut store = PersistentStore::open(&root).unwrap();
         let revision = store.revision().unwrap();
         let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
         let mut recovered = Vec::new();
-        let expected = [
-            (Phase::Interrupted, Some(LATEST)),
-            (Phase::Interrupted, Some("")),
-            (Phase::Interrupted, None),
-            (Phase::Stale, None),
-            (Phase::Interrupted, Some("already committed")),
-            (Phase::Cancelled, None),
-        ];
-        assert_eq!(journal.records.len(), expected.len());
-        for ((sequence, record), (phase, text)) in journal.records.into_iter().zip(expected) {
+        assert_eq!(journal.records.len(), cases.len());
+        for ((sequence, record), (phase, text, case)) in journal.records.into_iter().zip(cases) {
             let ticket = Ticket { epoch: journal.epoch.clone(), sequence: sequence.into() };
             assert_ne!(record.session.as_deref(), Some(runtime_session_id()));
             let dispatch = record.execution.as_ref().unwrap().dispatch_id.clone();
@@ -4014,13 +5250,44 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             } else {
                 store.generation_recover(&ticket).unwrap()
             };
-            assert_eq!((status.phase.clone(), status.checkpoint.0), (phase, u64::from(text.is_some())));
+            assert_eq!((status.phase.clone(), status.checkpoint.0), (phase, u64::from(text.is_some())), "graph={case:?}");
             assert!(!status.pending_commit);
             assert!(store.generation_stream_partial(&ticket).unwrap().is_none());
             let execution = execution(&store, &ticket);
             assert_eq!((execution.dispatch_id, execution.dispatch_attempts), (dispatch, 1));
             assert_eq!(execution.terminal, record.execution.unwrap().terminal);
             let rows = store.read_conversation(&record.target.character_id, &record.target.conversation_id, None).unwrap().unwrap().value;
+            if text == Some(LATEST) {
+                assert_eq!(rows["toolCalls"]["roll"], tool_output_info().tool_calls[1].1, "interrupted marker record");
+            } else if text == Some("Parsed reply.") {
+                assert_eq!(rows["scriptstate"]["$listener"], "true");
+                assert_eq!(rows["scriptstate"]["$parsed"], "true");
+                assert_eq!(rows["toolCalls"]["roll"], tool_output_info().tool_calls[1].1);
+                let receipt = execution.output_receipt.unwrap();
+                assert_eq!((receipt.source_sequence, receipt.output_hash), (1, text_hash("Parsed reply.")));
+                assert_eq!(Some(receipt.receipt_revision), status.committed_revision);
+            }
+            if let Some(case) = case {
+                let remember = case != Forget;
+                let graph = &rows["scriptstate"]["$graphmem_graph"];
+                if matches!(case, Sibling | Delete | Replay) {
+                    assert_eq!(rows["scriptstate"]["$plugin"], true);
+                }
+                if text.is_none() {
+                    assert_eq!(graph, "[]", "concurrent edit survives restart");
+                } else if case == Delete {
+                    assert!(rows["scriptstate"].get("$graphmem_graph").is_none(), "plugin deletion survives restart");
+                } else {
+                    assert_eq!(graph, SECOND_GRAPH, "recovered stream graph, case={case:?}");
+                }
+                if remember && text.is_some() {
+                    for (key, call) in graph_stream_closing(false, true, true).records() {
+                        assert_eq!(&rows["toolCalls"][key.as_str()], call, "recovered {key}");
+                    }
+                } else {
+                    assert!(rows["toolCalls"].get("write_a").is_none() && rows["toolCalls"].get("write_b").is_none());
+                }
+            }
             let rows = rows["message"].as_array().unwrap();
             assert_eq!(rows.len() as i64, record.fence.count + i64::from(record.checkpoint == 0 && text.is_some()));
             if let Some(text) = text {
@@ -4039,21 +5306,29 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             }
             recovered.push((ticket, status));
         }
-        assert_eq!(store.revision().unwrap(), revision + 2);
+        assert_eq!(store.revision().unwrap(), revision + 7);
         drop(store);
         let mut reopened = PersistentStore::open(&root).unwrap();
         for (ticket, status) in recovered {
             assert_eq!(reopened.generation_recover(&ticket).unwrap(), status);
         }
-        assert_eq!(reopened.revision().unwrap(), revision + 2);
+        assert_eq!(reopened.revision().unwrap(), revision + 7);
         return;
     }
 
-    let (directory, mut store, intents) = owned_fixture_with(6, &json!({"root":{"useStreaming":true}}));
-    for (index, intent) in intents.iter().enumerate() {
+    let (directory, mut store, intents) = owned_fixture_with(cases.len(), &json!({"root":{"useStreaming":true}}));
+    for (index, (intent, (_, text, case))) in intents.iter().zip(cases).enumerate() {
+        let set_graph = |store: &mut PersistentStore, value: Value| {
+            let key = send_effect_unit_keys(&intent.target).unwrap().variables;
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+                unit_mutations: Some(vec![UnitMutation::Set { key, value: json!({"$graphmem_graph":value}) }]), ..Default::default() }).unwrap();
+        };
+        let remember = case.map(|case| case != Forget);
+        let original = if matches!(case, Some(Sibling | Delete | Replay)) { json!("[]") } else { Value::Null };
+        if remember == Some(true) { set_graph(&mut store, original.clone()); }
         let (owner, lifecycle) = ready_owned(&mut store, intent);
         let revision = store.revision().unwrap();
-        assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial_output("before dispatch")).unwrap());
+        assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial_output("before dispatch"), None).unwrap());
         let DispatchClaim::Issued { .. } = store.generation_claim_dispatch(&owner, &lifecycle).unwrap() else { panic!("dispatch refused") };
         if index != 2 {
             let before_outbox = store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries;
@@ -4061,21 +5336,34 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             let before_chat = store.read_conversation(&intent.target.character_id, &intent.target.conversation_id, None).unwrap().unwrap().value;
             let partial = partial_output(if index == 1 { "" } else { "earlier preview" });
             let wrong_owner = Owner { token: uuid::Uuid::new_v4().to_string(), ..owner.clone() };
-            assert!(!store.generation_save_stream_partial(&wrong_owner, &lifecycle, 1, &partial).unwrap());
-            assert!(!store.generation_save_stream_partial(&owner, &uuid::Uuid::new_v4().to_string(), 1, &partial).unwrap());
-            assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial).unwrap());
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial).unwrap());
+            assert!(!store.generation_save_stream_partial(&wrong_owner, &lifecycle, 1, &partial, None).unwrap());
+            assert!(!store.generation_save_stream_partial(&owner, &uuid::Uuid::new_v4().to_string(), 1, &partial, None).unwrap());
+            assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
+            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial, None).unwrap());
             if index == 0 {
                 let mut latest = partial_output(LATEST);
                 latest.info.model = long_model.clone();
-                assert!(store.generation_save_stream_partial(&owner, &lifecycle, 3, &latest).unwrap());
-                assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial).unwrap());
+                latest.info.tool_calls = tool_output_info().tool_calls;
+                assert!(store.generation_save_stream_partial(&owner, &lifecycle, 3, &latest, None).unwrap());
+                assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial, None).unwrap());
                 assert_eq!(store.generation_stream_partial(&owner.ticket).unwrap(), Some((3, LATEST.into())));
                 let scratch = tempfile::tempdir().unwrap();
                 let sections = store.device_store_mut().unwrap().capture_backup_sections(
                     &[risunest_external_storage_format::section::SectionKind::LocalSettings], scratch.path(),
                 ).unwrap();
                 assert_eq!(sections[0].len(), before_device.len() as u64);
+            } else if let Some(remember) = remember {
+                // With tool history disabled, only the graph changes between the two checkpoints.
+                for (sequence, second) in [(3, false), (4, true)] {
+                    let mut snapshot = graph_stream_closing(true, remember, second);
+                    if remember {
+                        let plan = Arc::make_mut(snapshot.variables.as_mut().unwrap());
+                        plan.original.insert("$graphmem_graph".into(), Some(original.clone()));
+                    }
+                    assert!(store.generation_save_stream_partial(&owner, &lifecycle, sequence,
+                        snapshot.output.as_ref().unwrap(), snapshot.variables.as_deref()).unwrap());
+                    if case == Some(Replay) { break; }
+                }
             }
             assert_eq!(store.revision().unwrap(), revision);
             assert_eq!(store.lww_read_outbox(store.lww_binding_authority().unwrap(), 1000).unwrap().entries, before_outbox);
@@ -4086,7 +5374,29 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
             assert_eq!((in_progress.phase, in_progress.checkpoint.0, peer.revision().unwrap()), (Phase::Running, 0, revision));
             assert_eq!(peer.read_conversation(&intent.target.character_id, &intent.target.conversation_id, None).unwrap().unwrap().value, before_chat);
         }
-        if index == 3 {
+        if remember.is_some() && text.is_none() {
+            set_graph(&mut store, json!("[]"));
+        } else if let Some(edit @ (Sibling | Delete | Replay)) = case {
+            let mut value = json!({"$plugin":true});
+            if edit == Sibling { value["$graphmem_graph"] = original; }
+            if edit == Replay { value["$graphmem_graph"] = json!(FIRST_GRAPH); }
+            let patch = GenerationRequestPatch {
+                request_id: uuid::Uuid::new_v4().to_string(), expected_revision: revision,
+                character_id: intent.target.character_id.clone(), conversation_id: intent.target.conversation_id.clone(),
+                unit_mutations: vec![UnitMutation::Set { key: send_effect_unit_keys(&intent.target).unwrap().variables, value }],
+                conversations: vec![],
+            };
+            assert_eq!(store.generation_request_patch(&owner, patch.clone()).unwrap(), revision + 1);
+            if edit == Replay {
+                // A replay of the first receipt must not retire a later writeMemory checkpoint.
+                let mut newer = graph_stream_closing(true, true, true);
+                let plan = Arc::make_mut(newer.variables.as_mut().unwrap());
+                plan.original.insert("$graphmem_graph".into(), Some(json!(FIRST_GRAPH)));
+                assert!(store.generation_save_stream_partial(&owner, &lifecycle, 4,
+                    newer.output.as_ref().unwrap(), newer.variables.as_deref()).unwrap());
+                assert_eq!(store.generation_request_patch(&owner, patch).unwrap(), revision + 1);
+            }
+        } else if index == 3 {
             let target = &intent.target;
             let mut row = store.read_conversation(&target.character_id, &target.conversation_id, None).unwrap().unwrap().value["message"][0].clone();
             row["data"] = json!("edited before restart");
@@ -4095,13 +5405,29 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
                     character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
                     start: 0, delete_count: 1, messages: vec![row], conversation: None, configured_index: None,
                 }]), ..Default::default() }).unwrap();
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after edit")).unwrap());
+            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after edit"), None).unwrap());
         } else if index == 4 {
             store.generation_checkpoint(&owner, &checkpoint(1, "already committed")).unwrap();
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after output")).unwrap());
+            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after output"), None).unwrap());
+            let receipt = execution(&store, &owner.ticket).output_receipt.unwrap();
+            let plan = PreparedVariablePlan::default();
+            assert_error(store.generation_commit_listener(&owner, &plan, None, &[], &[]), "checkpoint-sequence");
+            assert_error(store.generation_commit_listener(&owner, &plan, Some((&receipt, "late")), &[], &[]), "checkpoint-sequence");
         } else if index == 5 {
-            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), StreamClosing { output: None }))).unwrap();
-            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after stop")).unwrap());
+            store.generation_cancel_with_output(&owner.ticket, CancelReason::User, Some(&(owner.clone(), StreamClosing { variables: None, output: None, tool_calls: Vec::new() }))).unwrap();
+            assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial_output("after stop"), None).unwrap());
+            assert!(matches!(store.generation_commit_listener(&owner, &PreparedVariablePlan::default(), None, &[], &[]).unwrap(),
+                ListenerCommit::Closed));
+        } else if index == 6 {
+            let snapshot = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+            let listener = variables_from_snapshot(&snapshot, &["listener"]);
+            let info = tool_output_info();
+            assert!(matches!(store.generation_commit_listener(&owner, &listener, None, &info.tool_calls, &[]).unwrap(), ListenerCommit::Applied(None)));
+            let plan = variables_from_snapshot(&snapshot, &["parsed"]);
+            let parsed = checkpoint(1, "Parsed reply.");
+            let rows = CheckpointRows::FirstChoice { first: None, role: MessageRole::Char, variants: Vec::new() };
+            let offered = store.generation_offer_stream_output(&owner, &parsed, &text_hash(&parsed.text), &plan, &info, rows, &[]).unwrap();
+            assert!(matches!(offered, Some(OutputResolution::Committed(_))));
         }
     }
     drop(store);
@@ -4110,10 +5436,33 @@ fn stream_partial_recovers_only_the_fenced_foreign_output() {
 
 #[test]
 fn stream_partial_is_pruned_with_its_ticket_and_after_live_settlement() {
-    let (_directory, mut store, intents) = owned_fixture_with(2, &json!({"root":{"useStreaming":true}}));
+    let (_directory, mut store, intents) = owned_fixture_with(2, &json!({
+        "root":{"useStreaming":true,"mistralKey":"synthetic-mistral-key"},
+        "preset":{"fallbackModels":{"model":["","mistral-small-latest","ollama-hosted"]}}
+    }));
     let (owner, lifecycle) = issued(&mut store, &intents[0]);
     let partial = partial_output("preview");
-    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial).unwrap());
+    let first = execution(&store, &owner.ticket).dispatch_id.unwrap();
+    let has_new_trigger = |card: &Value| card["triggerscript"][0]["comment"] == "Fallback";
+    let (DispatchClaim::Issued { dispatch_id: buffered, .. }, active) =
+        store.generation_claim_target_with_card(&owner, &lifecycle, Some(&first), false, false, has_new_trigger).unwrap()
+        else { panic!("buffered fallback refused") };
+    assert!(!active);
+    assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
+    assert_error(store.generation_claim_target(&owner, &lifecycle, Some(&first), true, false), "stale-dispatch");
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+        unit_mutations: Some(vec![UnitMutation::Set {
+            key: UnitKey::new(&["character", "character", "triggerscript"]).unwrap(),
+            value: json!([{"type":"request","comment":"Fallback","conditions":[],"effect":[
+                {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Updated","valueType":"value","indent":0}
+            ]}]),
+        }]), ..Default::default() }).unwrap();
+    let (DispatchClaim::Issued { dispatch_id: streamed, .. }, active) =
+        store.generation_claim_target_with_card(&owner, &lifecycle, Some(&buffered), true, false, has_new_trigger).unwrap()
+        else { panic!("streamed fallback refused") };
+    assert!(active, "the switch must see the request trigger added after the preceding dispatch");
+    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 1, &partial, None).unwrap());
+    assert_error(store.generation_claim_target(&owner, &lifecycle, Some(&streamed), false, false), "retry-output-offered");
     let orphan = Ticket { epoch: uuid::Uuid::new_v4().to_string(), sequence: owner.ticket.sequence };
     store.device_store().unwrap().connection().execute(
         "INSERT INTO device_settings(key,value) SELECT ?1,value FROM device_settings WHERE key=?2",
@@ -4130,12 +5479,12 @@ fn stream_partial_is_pruned_with_its_ticket_and_after_live_settlement() {
     let settled = store.generation_settle_stream_owned(&owner, normal(1, "completed stream"), None).unwrap();
     assert_eq!((settled.phase, store.revision().unwrap()), (Phase::Completed, revision + 1));
     assert!(store.generation_stream_partial(&owner.ticket).unwrap().is_none());
-    assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial).unwrap());
+    assert!(!store.generation_save_stream_partial(&owner, &lifecycle, 2, &partial, None).unwrap());
     assert_eq!(stored_rows(&store).last().unwrap()["data"], "completed stream");
 
     let (abandoned, lifecycle) = issued(&mut store, &intents[1]);
     let revision = store.revision().unwrap();
-    assert!(store.generation_save_stream_partial(&abandoned, &lifecycle, 1, &partial).unwrap());
+    assert!(store.generation_save_stream_partial(&abandoned, &lifecycle, 1, &partial, None).unwrap());
     let interrupted = store.generation_settle_lost(&abandoned).unwrap();
     assert_eq!((interrupted.phase, interrupted.checkpoint.0, store.revision().unwrap()), (Phase::Interrupted, 0, revision));
     assert!(store.generation_stream_partial(&abandoned.ticket).unwrap().is_none());
@@ -4144,14 +5493,18 @@ fn stream_partial_is_pruned_with_its_ticket_and_after_live_settlement() {
 #[test]
 fn stream_partial_foreign_recovery_reuses_the_output_receipt_after_lost_acknowledgment() {
     const TEST: &str = "stream_partial_foreign_recovery_reuses_the_output_receipt_after_lost_acknowledgment";
-    const TEXT: &str = "Saved while the first child process recovered";
+    const DELETED: &str = "b69c6121-4756-4469-aab1-31b3c0728c45";
+    const KEPT: &str = "b69c6121-4756-4469-aab1-31b3c0728c46";
+    let preview = format!("Paid {{{{inlay::{DELETED}}}}}reply {{{{inlay::{KEPT}}}}} {{{{inlay::legacy}}}}");
+    let expected = format!("Paid reply {{{{inlay::{KEPT}}}}} {{{{inlay::legacy}}}}");
     if let Some(root) = restart_root(TEST) {
         let mut store = PersistentStore::open(&root).unwrap();
         let journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
         let (&sequence, record) = journal.records.iter().next().unwrap();
         let ticket = Ticket { epoch: journal.epoch, sequence: sequence.into() };
         let revision = store.revision().unwrap();
-        assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, TEXT.into())));
+        let receipts = receipt_count(&store);
+        assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, preview.clone())));
         if record.attempt.is_none() {
             let field = format!("$.journal.records.\"{sequence}\"");
             store.device_store().unwrap().connection().execute_batch(&format!(
@@ -4163,17 +5516,22 @@ fn stream_partial_foreign_recovery_reuses_the_output_receipt_after_lost_acknowle
             let uncommitted = store.generation_status(&ticket).unwrap();
             assert_eq!((uncommitted.phase, uncommitted.checkpoint.0, uncommitted.pending_commit), (Phase::Running, 0, false));
             assert_eq!(store.revision().unwrap(), revision);
-            assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, TEXT.into())));
+            assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, preview.clone())));
             store.device_store().unwrap().connection().execute_batch("DROP TRIGGER synthetic_stream_partial_admission").unwrap();
             store.device_store().unwrap().connection().execute_batch(&format!(
                 "CREATE TEMP TRIGGER synthetic_stream_partial_ack BEFORE UPDATE ON device_settings
                  WHEN OLD.key='{JOURNAL_KEY}' AND json_extract(NEW.value,'{field}.checkpoint')=1
                  BEGIN SELECT RAISE(ABORT,'synthetic lost stream recovery acknowledgement'); END;"
             )).unwrap();
+            // Gallery wins the first revision after recovery has already checked both images.
+            let mut gallery = store.open_native_job_store().unwrap();
+            BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                gallery.delete_asset_alias("inlay", DELETED, gallery.revision().unwrap()).unwrap();
+            })));
             assert!(store.generation_recover(&ticket).is_err());
-            assert_eq!(store.revision().unwrap(), revision + 1);
+            assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision + 2, receipts + 2));
             assert!(store.generation_status(&ticket).unwrap().pending_commit);
-            assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, TEXT.into())));
+            assert_eq!(store.generation_stream_partial(&ticket).unwrap(), Some((15, preview.clone())));
             drop(store);
             run_in_restarted_process(TEST, &root);
         } else {
@@ -4182,17 +5540,45 @@ fn stream_partial_foreign_recovery_reuses_the_output_receipt_after_lost_acknowle
                 (Phase::Interrupted, 1, Some(revision), false));
             let rows = stored_rows(&store);
             assert_eq!(rows.len() as i64, record.fence.count + 1);
-            assert_eq!(rows.last().unwrap()["data"], TEXT);
+            assert_eq!(rows.last().unwrap()["data"], expected);
+            let receipt = execution(&store, &ticket).output_receipt.unwrap();
+            assert_eq!(receipt.request_id, record.attempt.as_ref().unwrap().request_id);
+            assert_eq!((receipt.source_sequence, receipt.receipt_revision, receipt.output_hash), (1, revision, text_hash(&expected)));
             assert_eq!(rows.last().unwrap()["chatId"], status.message_id);
+            let saved = effects_conversation(&store);
+            assert_eq!(saved["scriptstate"]["$seen"], "true");
+            assert_eq!(saved["toolCalls"]["roll"], tool_output_info().tool_calls[1].1);
+            let proof = store.generation_effects_evidence(&ticket).unwrap().unwrap();
+            let keys = send_effect_unit_keys(&record.target).unwrap();
+            for key in [keys.variables, keys.tool_calls] {
+                assert!(proof.affected_unit_keys.iter().any(|affected| affected == key.as_str()));
+            }
+            assert_eq!(proof.receipts.iter().filter(|receipt| receipt.revision == revision - 2).count(), 1);
             assert!(store.generation_stream_partial(&ticket).unwrap().is_none());
             assert_eq!(store.generation_recover(&ticket).unwrap(), status);
-            assert_eq!(store.revision().unwrap(), revision);
+            assert_eq!((store.revision().unwrap(), receipt_count(&store)), (revision, receipts));
         }
         return;
     }
     let (directory, mut store, intents) = owned_fixture_with(1, &json!({"root":{"useStreaming":true}}));
     let (owner, lifecycle) = issued(&mut store, &intents[0]);
-    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 15, &partial_output(TEXT)).unwrap());
+    for key in [DELETED, KEPT] {
+        let mut image = prepared_inlay(store.repository_root(), key);
+        image.job.seal(&mut store, image.created_at).unwrap();
+        store.commit_asset_alias(&image.alias, store.revision().unwrap()).unwrap();
+        image.outcome = CasReleaseOutcome::Committed;
+    }
+    let mut partial = partial_output(&preview);
+    partial.prepared_inlays = Some(Arc::from([DELETED.to_owned(), KEPT.to_owned()]));
+    assert!(store.generation_save_stream_partial(&owner, &lifecycle, 15, &partial, None).unwrap());
+    let plan = variables_from_snapshot(&store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap(), &["seen"]);
+    let records = tool_output_info().tool_calls;
+    let wrong_owner = Owner { token: uuid::Uuid::new_v4().to_string(), ..owner.clone() };
+    assert_error(store.generation_commit_listener(&wrong_owner, &plan, None, &records, &[]), "stale-owner");
+    let revision = store.revision().unwrap();
+    assert!(matches!(store.generation_commit_listener(&owner, &plan, None, &records, &[]).unwrap(), ListenerCommit::Applied(None)));
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    assert_eq!(execution(&store, &owner.ticket).output_receipt, None);
     drop(store);
     run_in_restarted_process(TEST, directory.path());
 }
@@ -4900,7 +6286,7 @@ fn normal_send_persists_raw_history_identity_and_writes_into_malformed_container
             "promptTemplate":[{"type":"plain","type2":"main","role":"system","text":"Stay in character."},
                 {"type":"chat","rangeStart":"0","rangeEnd":"end"}]},
         "messages":[false,["stored array"],null,{"role":"char","disabled":"allBefore","chatId":"reset","data":"Earlier."},
-            {"role":7,"chatId":9,"data":42},{"role":"user","chatId":"question","data":"Continue."}]
+            {"role":7,"chatId":9,"data":42},{"role":"user","chatId":0,"data":"Continue."}]
     });
     let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
     let original = effects_conversation(&store);
@@ -6916,6 +8302,147 @@ fn message_edits_commit_with_the_variables_in_one_revision_and_the_output_follow
 }
 
 #[test]
+fn output_records_reject_preparation_only_journal_keys() {
+    let (_directory, mut store, intent) = effects_fixture(json!({"character":{"triggerscript":[
+        {"comment":"","type":"start","conditions":[],"effect":[
+            {"type":"v2SetCharacterDesc","valueType":"value","value":"d","indent":0},
+            {"type":"v2SetPersonaDesc","valueType":"value","value":"p","indent":0}]}
+    ]}}));
+    let owner = effects_owner(&mut store, &intent);
+    let desc = UnitKey::new(&["character", "character", "desc"]).unwrap();
+    let persona = UnitKey::new(&["persona", "persona-a", "personaPrompt"]).unwrap();
+    assert_eq!(store.generation_record_units(&owner.ticket).unwrap(), [desc.as_str(), persona.as_str()]);
+    assert!(store.generation_output_record_units(&owner.ticket).unwrap().is_empty());
+    let mut body: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
+    let key = owner.ticket.sequence.0.to_string();
+    let name = UnitKey::new(&["character", "character", "name"]).unwrap();
+    for invalid in [json!([name.as_str()]), json!([desc.as_str(), desc.as_str()])] {
+        body["journal"]["records"][&key]["preparation"]["output_record_units"] = invalid;
+        let encoded = serde_json::to_string(&body).unwrap();
+        store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?2 WHERE key=?1", params![JOURNAL_KEY, encoded]).unwrap();
+        assert_error(protected(&store, NativeGenerationTarget::Character { character_id: "character" }), "protection-preparation");
+    }
+}
+
+#[test]
+fn output_records_survive_a_choice_refresh_and_stop_without_reopening_retry() {
+    use crate::native_generation::preparation_effects::buffered_response_variables;
+    use risunest_ir::{stage::Effect, Text};
+    use risunest_prompt::response::ResponseEffect;
+    crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    let (directory, mut store, intent) = effects_fixture(json!({
+        "root":{"useStreaming":false},
+        "character":{"triggerscript":[{"comment":"","type":"manual","conditions":[],"effect":[
+            {"type":"triggerlua","code":"listenEdit('editOutput', function(id, s) if s == 'A' then setDescription(id, 'First') else setName(id, 'Next') end return s end)"}
+        ]}]}
+    }));
+    let (owner, lifecycle) = issued(&mut store, &intent);
+    let dispatch = execution(&store, &owner.ticket).dispatch_id.unwrap();
+    let snapshot = store.generation_owned_response_snapshot(&owner).unwrap().unwrap().0;
+    let budget = plan_budget();
+    let text = |value| Text::from_str(value, &budget).unwrap();
+    let edit = |field, value| buffered_response_variables(&snapshot, vec![
+        ResponseEffect::Conversation(Effect::CharacterField { field: text(field), value: text(value) }),
+    ], None).unwrap();
+    let listener = with_lagging_journal(&mut store, &owner, |store| {
+        assert!(matches!(store.generation_commit_listener(&owner, &edit("desc", "First"), None, &[], &[]).unwrap(), ListenerCommit::Applied(None)));
+        store.generation_status(&owner.ticket).unwrap()
+    });
+    assert_eq!(store.generation_recover(&owner.ticket).unwrap(), listener);
+    assert_error(store.generation_claim_retry(&owner, &lifecycle, &dispatch), "retry-output-offered");
+    let first = commit_first_choice(&mut store, &owner, &partial_output("").info);
+    let ListenerCommit::Applied(Some(refresh)) = store.generation_commit_listener(&owner, &edit("name", "Next"),
+        Some((&first, "A!")), &[], &[]).unwrap() else { panic!("missing refresh") };
+    assert!(refresh.receipt_revision > first.receipt_revision);
+    assert_eq!(store.generation_settle_owned(&owner, TerminalDecision::Cancelled { reason: CancelReason::User }).unwrap().phase, Phase::Cancelled);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    let character = reopened.read_character("character", None).unwrap().unwrap().value;
+    assert_eq!(character["desc"], "First");
+    assert_eq!(character["name"], "Next");
+    assert_eq!(stored_rows(&reopened).last().unwrap()["data"], "A!");
+    let proof = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    for field in ["desc", "name"] {
+        let key = UnitKey::new(&["character", "character", field]).unwrap();
+        assert!(proof.affected_unit_keys.iter().any(|unit| unit == key.as_str()));
+    }
+    assert!(proof.receipts.iter().any(|receipt| Some(receipt.revision) == listener.committed_revision));
+}
+
+#[test]
+fn output_records_survive_lost_ack_and_later_checkpoint() {
+    check_output_records(false);
+}
+
+#[test]
+fn output_records_skip_reselected_persona() {
+    check_output_records(true);
+}
+
+fn check_output_records(switch_persona: bool) {
+    use crate::native_generation::inputs::HistoryWindowRequest;
+    use crate::native_generation::preparation_effects::buffered_response_variables;
+    use risunest_ir::{stage::Effect, Text, Value as Ir};
+    use risunest_prompt::response::ResponseEffect;
+    let (directory, mut store, mut intent) = effects_fixture(json!({
+        "root":{"selectedPersona":"persona-a","personas":[
+            {"id":"persona-a","name":"Original","personaPrompt":"Original persona"},
+            {"id":"persona-b","name":"Other","personaPrompt":"Other persona"}]},
+        "character":{"triggerscript":[
+            {"comment":"","type":"output","conditions":[],"effect":[
+                {"type":"v2SetCharacterDesc","valueType":"value","value":"Reply description","indent":0},
+                {"type":"v2SetPersonaDesc","valueType":"value","value":"Reply persona","indent":0}]}
+        ]}}));
+    intent.history_window = switch_persona.then_some(HistoryWindowRequest { multiplier: 1.0 });
+    let (owner, _) = issued(&mut store, &intent);
+    let desc = UnitKey::new(&["character", "character", "desc"]).unwrap();
+    let persona = UnitKey::new(&["persona", "persona-a", "personaPrompt"]).unwrap();
+    assert_eq!(store.generation_output_record_units(&owner.ticket).unwrap(), [desc.as_str(), persona.as_str()]);
+    let snapshot = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    let budget = plan_budget();
+    let text = |value| Text::from_str(value, &budget).unwrap();
+    let plan = buffered_response_variables(&snapshot, vec![
+        ResponseEffect::Conversation(Effect::CharacterValue { field: text("desc"), value: Ir::Text(text("Reply description")) }),
+        ResponseEffect::Conversation(Effect::PersonaPrompt { value: Ir::Text(text("Reply persona")) }),
+    ], Some(snapshot.history.total())).unwrap();
+    store.generation_checkpoint(&owner, &checkpoint(1, "Reply")).unwrap();
+    let page_edit = if switch_persona {
+        UnitMutation::Set { key: UnitKey::new(&["root", "selectedPersona"]).unwrap(), value: json!("persona-b") }
+    } else {
+        UnitMutation::Set { key: desc.clone(), value: json!("Page description") }
+    };
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![page_edit]),
+        ..Default::default() }).unwrap();
+    // The final text matches the provisional row, but the output effects still need a receipt.
+    let revision = store.revision().unwrap();
+    let output = checkpoint(2, "Reply");
+    let committed = with_lagging_journal(&mut store, &owner, |store| {
+        store.generation_write_checkpoint(&owner, &output, Some(&plan), None).unwrap()
+    });
+    assert_eq!(committed.committed_revision, Some(revision + 1));
+    let OutputResolution::Committed(receipt) = store.generation_resolve_output(&owner, 2, &text_hash("Reply")).unwrap()
+        else { panic!("lost output acknowledgement") };
+    assert_eq!(receipt.source_sequence, 2);
+    assert_eq!(store.generation_write_checkpoint(&owner, &output, Some(&plan), None).unwrap(), committed);
+    assert_eq!(store.revision().unwrap(), revision + 1);
+    store.generation_checkpoint(&owner, &checkpoint(3, "Updated reply")).unwrap();
+    assert_eq!(store.generation_settle_owned(&owner, normal(3, "Updated reply")).unwrap().phase, Phase::Completed);
+    drop(store);
+    let reopened = PersistentStore::open(directory.path()).unwrap();
+    let root = reopened.read_root(None).unwrap().value;
+    assert_eq!(root["personas"][0]["personaPrompt"], if switch_persona { "Original persona" } else { "Reply persona" });
+    assert_eq!(root["personas"][1]["personaPrompt"], "Other persona");
+    assert_eq!(root["selectedPersona"], if switch_persona { "persona-b" } else { "persona-a" });
+    assert_eq!(reopened.read_character("character", None).unwrap().unwrap().value["desc"],
+        if switch_persona { "Reply description" } else { "Page description" });
+    let evidence = reopened.generation_effects_evidence(&owner.ticket).unwrap().unwrap();
+    assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == persona.as_str()), !switch_persona);
+    assert_eq!(evidence.affected_unit_keys.iter().any(|key| key == desc.as_str()), switch_persona);
+    let expected = EffectReceipt { request_id: receipt.request_id, digest: receipt.intent_digest, revision: revision + 1, request_digest: None };
+    assert_eq!(evidence.receipts.iter().filter(|entry| **entry == expected).count(), 1);
+}
+
+#[test]
 fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
     use crate::native_generation::preparation_effects::buffered_response_variables;
     use risunest_ir::{stage::{Effect, MessageEdit}, Text, Value as Ir};
@@ -6942,7 +8469,7 @@ fn buffered_output_rewrites_older_rows_and_variables_under_one_receipt() {
                 index: (before.len() - 1) as f64, data: Ir::Text(text("Visible reply.")),
             })));
         }
-        let plan = buffered_response_variables(&snapshot, effects).unwrap();
+        let plan = buffered_response_variables(&snapshot, effects, Some(before.len() - usize::from(continuing))).unwrap();
         let mut concurrent = store.open_native_job_store().unwrap();
         BEFORE_CHECKPOINT_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
             let variables = json!({"$mood": if conflict { "foreign" } else { "old" }, "$unrelated": "concurrent"});

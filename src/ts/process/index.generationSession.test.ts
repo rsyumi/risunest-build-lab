@@ -109,6 +109,7 @@ vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarn
         ? mocks.modelResponse()
         : mocks.modelResponse
 })))
+vi.mock('./nativeImage', async () => (await import('./tests/sendChatTestHarness')).nativeImageModule())
 vi.mock('./stableDiff', async () => (await import('./tests/sendChatTestHarness')).stableDiffModule())
 vi.mock('./scripts', async () => (await import('./tests/sendChatTestHarness')).scriptsModule({
     processScriptFull: mocks.processScriptFull,

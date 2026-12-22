@@ -1,7 +1,10 @@
 import type { LocalModel } from '../process/memory/localModels'
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import { jsonByteLength, MAX_NATIVE_REQUEST_BYTES, PayloadTooLargeError, prepareNativePersistenceValue } from './nativePersistenceValue'
+import { RevisionConflictError, type WorkingSetCommit } from './persistentDataStore'
 import { language } from '../../lang'
 import { isTauri } from '../platform'
+import { rendererDocument } from './rendererDocument'
 import type { OpenAIChat } from '../process/index.svelte'
 import type { LLMModel } from '../model/types'
 import type { PluginV2ProviderArgument } from '../plugins/plugins.svelte'
@@ -14,6 +17,17 @@ export interface NativeGenerationTicket {
     epoch: NativeGenerationDecimal
     sequence: NativeGenerationDecimal
 }
+
+export interface NativeGenerationFinishRerollRequest {
+    ticket: NativeGenerationTicket
+    action: 'commit' | 'release' | 'recover'
+}
+
+export type NativeGenerationFinishRerollResult =
+    | { kind: 'pending' }
+    | { kind: 'released' }
+    | { kind: 'projected'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
+    | { kind: 'retained'; revision: number; characterId: string; conversationId: string; affectedUnitKeys: string[] }
 
 export type NativeGenerationPhase =
     | 'reserved' | 'running' | 'completed' | 'cancelled' | 'stale' | 'interrupted' | 'failed'
@@ -44,6 +58,7 @@ export interface NativeGenerationHost {
         appVersion: string
         language: string
         browserLanguage: string
+        triggerId?: string
     }
     /** The offsets `Date`'s local getters add: each `[start, offset]` holds from its start until the next, in milliseconds, up to `end`. */
     timeZone: { transitions: [number, number][]; end: number }
@@ -55,15 +70,28 @@ export interface NativeGenerationHost {
     hanuraiContextLimitError?: string
     httpErrorPrefix?: string
     plugins?: NativePluginParticipation
+    /** Whole conversation count only when the selected window can use summary-aware history. */
+    summaryAwareTotal?: number
+    /** V3 sendChat prevents recursive pluginmodel requests, including fallbacks. */
+    blockPlugins?: boolean
     localMiniLM?: true
+    localDistilBart?: true
+    /** The page serves local embeddings for emotion classification after adoption. */
+    emotionMiniLM?: true
+    /** The initiating page can display the image requested for an adopted reply. */
+    imageView?: true
     /** The page serves media reads, and trigger calls during a Send. */
     pageCalls?: true
     lowSpec?: true
 }
 
-interface NativeProviderCapture {
+interface NativeProviderReference {
     name: string
     registered: boolean
+    model?: Pick<LLMModel, 'id' | 'flags'>
+}
+
+interface NativeProviderCapture extends NativeProviderReference {
     model?: LLMModel
 }
 
@@ -83,21 +111,29 @@ export interface NativePluginParticipation {
         tokenizerFunction: boolean
     }
     requestProvider?: NativeProviderCapture
-    auxProviders?: { name: string; registered: boolean; model?: Pick<LLMModel, 'id' | 'flags'> }[]
+    fallbackProviders?: NativeProviderReference[]
+    auxProviders?: NativeProviderReference[]
+    scriptProviders?: NativeProviderReference[]
 }
 
-/** A summary can invoke the same request callbacks as the main response, before adoption. */
+/** Triggers and summaries can invoke the same request callbacks as the main response, before adoption. */
 export type NativeHostCall = { preparing?: true } & (
-    | { kind: 'provider'; name: string; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
+    | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
+    | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
+    | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
     | { kind: 'igpPrimary'; messageId: string; outputHash: string }
-    | { kind: 'replacerBeforeRequest'; mode: string; messages: OpenAIChat[] }
-    | { kind: 'replacerAfterRequest'; mode: string; text: string }
+    | { kind: 'replacerBeforeRequest'; mainRequest?: true; mode: string; messages: OpenAIChat[] }
+    | { kind: 'replacerAfterRequest'; mainRequest?: true; mode: string; text: string }
+    | { kind: 'previewBody'; body: string; processEmotions?: string[] }
+    | { kind: 'localSummary'; text: string; finishOnStop: true }
     | { kind: 'embed'; model: LocalModel; texts: string[]; finishOnStop?: true }
-    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string }
+    | { kind: 'script'; mode: 'editprocess' | 'editoutput' | 'editinput'; text: string; processedChoice?: string; listenerCommitted?: true
+        transient?: { index: number; replaceTail?: true; chatId: string; saying: string; time: number; data: string } }
     | { kind: 'bodyIntercepter'; label: string; body: unknown }
     | { kind: 'toolRoundIntercepter'; label: string; body: unknown }
     | { kind: 'inlayImage' | 'inlayCaption'; key: string }
     | { kind: 'inlayPublished' }
+    | { kind: 'luaAvatar'; avatar: 'character' | 'persona'; characterId: string }
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
@@ -122,10 +158,11 @@ export interface NativeHostAnswerPart {
 export type NativeHostExchange =
     | { state: 'call'; id: NativeGenerationDecimal; call: NativeHostCall }
     | { state: 'cancelled'; id: NativeGenerationDecimal }
+    | { state: 'detached'; id: NativeGenerationDecimal }
     | { state: 'more' | 'idle' | 'closed' }
 
 export type NativeGenerationReservation =
-    | { ticket: NativeGenerationTicket; localEmbedding?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[];
+    | { ticket: NativeGenerationTicket; localEmbedding?: true; localSummary?: true; finishLocalEmbeddingOnStop?: true; pageCalls?: true; remoteMcp?: true; recordKeys?: string[];
         banCharacterset?: string[]; preparationOnlyBans?: true }
     | { unsupported: string }
 
@@ -150,19 +187,29 @@ export interface NativeGenerationStatus {
     /** The target the operation was reserved for, so a reload can reinstall its guard. */
     characterId: string
     conversationId: string
+    /** The active list includes preparation record keys until dispatch. */
+    outputRecordKeys?: string[]
     phase: NativeGenerationPhase
     messageId: string
-    /** The source row of an issued Continue, before its ID is replaced. */
+    /** The source row of a Continue. Streamed replies keep this ID as messageId. */
     continuedMessageId?: string
     /** The reserved timestamp shared by the preview and the stored reply. */
     messageTime?: number
     checkpoint: NativeGenerationDecimal
     committedRevision: number | null
     pendingCommit: boolean
+    /** The candidate decision is separate from the output commit. */
+    rerollPending?: true
+    /** Only the active list identifies an abandoned renderer. */
+    rerollDetached?: true
     streaming: boolean
+    /** Only the active list returns a running ticket's buffered retry rules. */
+    banCharacterset?: string[]
     /** An issued stream keeps the deferral setting captured at reservation. */
     deferStreamingDisplay?: boolean
     preparationReady: boolean
+    /** The last five editprocess matches for the initiating page, in order. */
+    processEmotions?: string[]
     preparationError: { kind: string; field?: string } | null
     /** The start trigger's `stopSending` ended the send; a status without it was not stopped. */
     stopped?: boolean
@@ -173,6 +220,16 @@ export interface NativeGenerationStatus {
     resendChat?: boolean
     cancelDecision: NativeGenerationCancelReason | null
     failure: NativeGenerationFailure | null
+    errorInfo?: {
+        /** The request UUID, even when a streamed Continue keeps the original row ID. */
+        generationId: string
+        model: string
+        inputTokens: number
+        outputTokens: number
+        maxContext: number
+        stage1: number
+        returnedFailure: boolean
+    }
     diagnosticsAvailable: boolean
     /** A transient notice for the Send that issued the ticket. */
     luaRequestNotice?: { kind: 'error' | 'timeout' }
@@ -184,6 +241,11 @@ export interface NativeGenerationStatus {
     regexTimeoutNotice?: boolean
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
     emotions?: string[]
+    streamEmotions?: NativeStreamEmotions
+    /** The initiating page finishes the view after speech, output listeners and the Continue decision. */
+    emotionPending?: true
+    imageView?: true
+    emotionLocalEmbedding?: true
     /** The `alertError` texts of the Send's tool rounds, in order. */
     toolAlerts?: string[]
     /** Buffered results in order, or the final first-choice snapshot of a stream, once the reply is committed. */
@@ -211,7 +273,16 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
     }
 }
 
+export interface NativeStreamEmotions {
+    /** Total matches and the last five names, in execution order. */
+    count: number
+    names: string[]
+}
+
+export type NativeStreamEmotionHandler = (emotions: NativeStreamEmotions, isCurrent: () => boolean) => Promise<void>
+
 export interface NativeGenerationStreamUpdate {
+    streamEmotions?: NativeStreamEmotions
     sequence: NativeGenerationDecimal
     keep: number
     append: string
@@ -237,6 +308,7 @@ export interface NativeGenerationProof {
     at: 'issued' | Exclude<NativeGenerationPhase, 'reserved' | 'running'>
     /** JSON-encoded unit keys, the encoding the unit projection consumes. */
     affectedUnitKeys: string[]
+    outputRecordKeys?: string[]
     outputMessageId: string | null
     receipts: { normalization: unknown | null; effects: unknown[]; output: unknown | null }
     idDeltas: unknown[] | null
@@ -267,16 +339,75 @@ export async function nativeGenerationHostExchange(request: {
     releasePreparation?: true
     banCharacterset?: string[]
     releaseBanUpdates?: true
+    emotion?: true
 }): Promise<NativeHostExchange> {
     requireTauri()
     const { ticket, consumer, serve, holding, answer, waitMs, preparation, releasePreparation, banCharacterset, releaseBanUpdates } = request
     return invoke<NativeHostExchange>('native_generation_host_exchange', {
         ticket, consumer, serve, holding: holding ?? null, answer: answer ?? null, waitMs: waitMs ?? null,
         ...(preparation && { preparation }),
+        ...(request.emotion && { emotion: true }),
         ...(releasePreparation && { releasePreparation }),
         ...(banCharacterset && { banCharacterset }),
         ...(releaseBanUpdates && { releaseBanUpdates }),
     })
+}
+
+export interface NativeGenerationPatchScope {
+    ticket: NativeGenerationTicket
+    consumer: string
+    holding: NativeGenerationDecimal
+    characterId: string
+    conversationId: string
+    assertCurrent: () => void
+}
+
+export class NativeGenerationPatchAmbiguousError extends Error {
+    constructor(cause: unknown) {
+        super('Native generation patch acknowledgement unavailable', { cause })
+        this.name = 'NativeGenerationPatchAmbiguousError'
+    }
+}
+
+export async function nativeGenerationRequestPatch(
+    scope: NativeGenerationPatchScope, input: WorkingSetCommit,
+): Promise<{ revision: number }> {
+    requireTauri()
+    const { ticket, consumer, holding, characterId, conversationId } = scope
+    const { expectedRevision, unitMutations = [], conversations = [], ...other } = input
+    if (Object.values(other).some(value => value !== undefined)) throw new Error('Unexpected generation patch fields')
+    const args = prepareNativePersistenceValue({
+        ticket, consumer, holding,
+        patch: { requestId: crypto.randomUUID(), expectedRevision, characterId, conversationId, unitMutations, conversations },
+    }, 'commit')
+    const bytes = jsonByteLength(args)
+    if (bytes > MAX_NATIVE_REQUEST_BYTES) throw new PayloadTooLargeError('commit', bytes)
+
+    const send = async () => {
+        const revision = await invoke<number>('native_generation_request_patch', args)
+        if (!Number.isSafeInteger(revision) || revision !== expectedRevision + 1) throw new Error('Invalid patch acknowledgement')
+        return { revision }
+    }
+    scope.assertCurrent()
+    try {
+        return await send()
+    } catch (error) {
+        const { restoreStoreError } = await import('./sqlitePersistentDataStore').catch(cause => {
+            throw new NativeGenerationPatchAmbiguousError(cause)
+        })
+        const failure = restoreStoreError(error)
+        if (failure instanceof RevisionConflictError) throw failure
+        if (failure && typeof failure === 'object' && 'code' in failure &&
+            (failure.code === 'validation' || failure.code === 'schema-mismatch' || failure.code === 'commit-decode')) throw failure
+    }
+
+    // A lost reply can hide a durable commit. Only the same request can resolve it.
+    try {
+        scope.assertCurrent()
+        return await send()
+    } catch (error) {
+        throw new NativeGenerationPatchAmbiguousError(error)
+    }
 }
 
 export async function retryNativeGenerationRead<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -300,7 +431,9 @@ export async function nativeGenerationReserveOllama(
     request: NativeGenerationReserveRequest,
 ): Promise<NativeGenerationReservation> {
     requireTauri()
-    return invoke<NativeGenerationReservation>('native_generation_reserve_ollama', { request })
+    return invoke<NativeGenerationReservation>('native_generation_reserve_ollama', {
+        request: { ...request, document: rendererDocument() },
+    })
 }
 
 export type NativeGenerationPreviewRequest = Omit<NativeGenerationReserveRequest, 'historyWindow'> & {
@@ -309,32 +442,55 @@ export type NativeGenerationPreviewRequest = Omit<NativeGenerationReserveRequest
 }
 
 /** `prompt` is the formatted prompt, `body` the provider's preview string, which holds its key as the TS preview does. */
-export type NativeGenerationPreview =
+export type NativeGenerationPreview = (
     | { prompt: OpenAIChat[] }
     | { body: string }
     | { stopped: true }
     | { failure: NativeGenerationFailure }
     | { unsupported: string }
+) & { processEmotions?: string[] }
+
+/** A nonblank edited candidate stays on the initiating page until the command confirms it. */
+export type NativeGenerationPreviewReply = NativeGenerationPreview | { bodyHandled: true; processEmotions?: never }
 
 /** Prepares the send a reservation would make, without a ticket or a store write. */
-export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreview> {
+export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreviewReply> {
     requireTauri()
-    return invoke<NativeGenerationPreview>('native_generation_preview', { request })
+    return invoke<NativeGenerationPreviewReply>('native_generation_preview', { request })
 }
+
+export type NativeHypaProgress = { summary: number } | { similarity: number } | null
 
 export async function nativeGenerationExecute(
     ticket: NativeGenerationTicket,
+    onHypaProgress?: (update: NativeHypaProgress) => void,
 ): Promise<NativeGenerationStatus> {
     requireTauri()
-    return invoke<NativeGenerationStatus>('native_generation_execute', { ticket })
+    const hypaProgress = onHypaProgress && new Channel(onHypaProgress)
+    try {
+        return await invoke<NativeGenerationStatus>('native_generation_execute', { ticket, ...(hypaProgress && { hypaProgress }) })
+    } finally {
+        // The owner may outlive preparation. Detach the route even if its execute reply was lost.
+        if (hypaProgress) hypaProgress.onmessage = () => {}
+    }
+}
+
+/** Consumes the ticket's pending view once. A null history releases it without a request. */
+export async function nativeGenerationEmotion(
+    ticket: NativeGenerationTicket,
+    recentEmotions: string[] | null,
+): Promise<{ name?: string; image?: { prompt: string; negative: string }; error?: string; thrown?: true; cancelled?: true }> {
+    requireTauri()
+    return invoke('native_generation_emotion', { ticket, recentEmotions })
 }
 
 export async function nativeGenerationCancel(
     ticket: NativeGenerationTicket,
     reason: NativeGenerationCancelReason,
+    beforeReply?: true,
 ): Promise<NativeGenerationStatus> {
     requireTauri()
-    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason })
+    return invoke<NativeGenerationStatus>('native_generation_cancel', { ticket, reason, ...(beforeReply && { beforeReply }) })
 }
 
 /** Resolves after a phase or dispatch change, or once the wait (capped at 25 s) ends. */
@@ -354,15 +510,29 @@ export async function nativeGenerationStream(
     ticket: NativeGenerationTicket,
     have: NativeGenerationDecimal | undefined,
     waitMs: number,
+    seenEmotions?: number,
 ): Promise<NativeGenerationStreamUpdate> {
     requireTauri()
     const wait = Math.min(Math.max(Math.trunc(waitMs), 0), NATIVE_GENERATION_STATUS_WAIT_CAP_MS)
-    return invoke<NativeGenerationStreamUpdate>('native_generation_stream', { ticket, waitMs: wait, ...(have === undefined ? {} : { have }) })
+    return invoke<NativeGenerationStreamUpdate>('native_generation_stream', {
+        ticket, waitMs: wait,
+        ...(have === undefined ? {} : { have }),
+        ...(seenEmotions === undefined ? {} : { seenEmotions }),
+    })
 }
 
 export async function nativeGenerationActive(): Promise<NativeGenerationStatus[]> {
     requireTauri()
     return invoke<NativeGenerationStatus[]>('native_generation_active')
+}
+
+export async function nativeGenerationFinishReroll(
+    request: NativeGenerationFinishRerollRequest,
+): Promise<NativeGenerationFinishRerollResult> {
+    requireTauri()
+    return invoke<NativeGenerationFinishRerollResult>('native_generation_finish_reroll', {
+        request: { ...request, document: rendererDocument() },
+    })
 }
 
 export async function nativeGenerationCaptureWitness(
@@ -427,7 +597,7 @@ export function createNativeGenerationPort(
     const key = (ticket: NativeGenerationTicket) => JSON.stringify([ticket.epoch, ticket.sequence])
     const remember = (status: NativeGenerationStatus) => {
         const id = key(status.ticket)
-        const value = JSON.stringify(status)
+        const value = JSON.stringify({ ...status, streamEmotions: undefined })
         const previous = observed.get(id)
         observed.delete(id)
         observed.set(id, value)
@@ -463,11 +633,12 @@ export function createNativeGenerationPort(
             remember(next)
             return next
         },
-        stream: (ticket, have, waitMs) => result(nativeGenerationStream(ticket, have, waitMs)),
+        stream: (ticket, have, waitMs, seenEmotions) => result(nativeGenerationStream(ticket, have, waitMs, seenEmotions)),
         proof: (ticket) => result(nativeGenerationProof(ticket)),
-        async cancel(ticket, reason) {
-            const status = await result(nativeGenerationCancel(ticket, reason))
-            remember(status)
+        finishReroll: (request) => result(nativeGenerationFinishReroll(request)),
+        async cancel(ticket, reason, beforeReply) {
+            const status = await result(nativeGenerationCancel(ticket, reason, beforeReply))
+            if (!beforeReply) remember(status)
             return status
         },
     }

@@ -1,4 +1,5 @@
 use super::{
+    aux_request::SchemaDeferral,
     inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     cbs::{HostCapture, PluginProvider},
     plugin_transport::{self, PluginConfig},
@@ -7,9 +8,10 @@ use super::{
     cohere_transport::CohereConfig,
     gemini_transport::GeminiConfig,
     mistral_transport::MistralConfig,
-    openai_transport::{OpenAiConfig, ToolLoopSettings},
+    openai_transport::OpenAiConfig,
     owner::CompatibleProvider,
     prepare::{ir_value, PREPARATION_LIMITS},
+    tool_driver::ToolLoopSettings,
     tool_records::ToolRecords,
     text_template_transport::{Family, TextTemplateConfig},
     echo_transport::{self, EchoConfig},
@@ -49,6 +51,54 @@ pub(super) struct CapturedProvider {
     pub(super) first_system: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SendTarget<'a> {
+    pub(super) id: &'a str,
+    pub(super) explicit: bool,
+    pub(super) blocked_plugin: bool,
+    pub(super) profile: Profile,
+    pub(super) streaming: bool,
+    pub(super) batch: bool,
+    pub(super) gemini_image_output: bool,
+    pub(super) multi_gen: bool,
+}
+
+/// Only the first empty entry uses the mode's default. The trailing sentinel in requestChatData
+/// supplies that entry for an empty list, but never adds an attempt after a named model.
+pub(super) fn ordered_targets<'a>(fallback: &'a [Value], single: Option<&'a str>) -> impl Iterator<Item = Option<&'a str>> {
+    let fallback = if single.is_some() { &[] } else { fallback };
+    let mut ids = fallback.iter().map(|value| value.as_str().filter(|id| !id.is_empty()));
+    std::iter::once(single.or_else(|| ids.next().flatten())).chain(ids.filter(Option::is_some))
+}
+
+pub(super) fn send_targets(snapshot: &PreparationSnapshot) -> Result<Vec<SendTarget<'_>>, PreparationError> {
+    targets_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref(), snapshot.mode, snapshot.raw_streaming())
+}
+
+pub(super) fn targets_for<'a>(preset: &'a Value, root: &'a Value, host: Option<&HostCapture>, mode: SendMode, stream: bool)
+    -> Result<Vec<SendTarget<'a>>, PreparationError> {
+    let block_plugins = host.is_some_and(|host| host.block_plugins);
+    let request = super::inputs::request_model(preset, root).as_str();
+    // A bound V3 send rejects a plugin selection even if the first named fallback would bypass it.
+    if block_plugins && [preset["aiModel"].as_str(), request].into_iter().flatten().any(|id| id.starts_with("pluginmodel:::")) {
+        return Err(PreparationError::Invalid("plugin-model".into()));
+    }
+    let fallback = super::inputs::fallback_models(preset, root);
+    if fallback.iter().any(|value| truth(value) && !value.is_string()) { return Err(unsupported("model")); }
+    ordered_targets(fallback, None).map(|named| {
+        let id = named.or(request).ok_or_else(|| unsupported("model"))?;
+        let blocked_plugin = block_plugins && id.starts_with("pluginmodel:::");
+        let profile = if blocked_plugin { Profile::Plugin } else { Profile::select_target(id, preset, root, host)? };
+        let bedrock = catalog::is_bedrock_claude(id);
+        let batch = profile == Profile::Anthropic && !bedrock && truth(&root["claudeBatching"]);
+        let gemini_image_output = profile == Profile::Gemini && (truth(&preset["outputImageModal"])
+            || (!truth(&preset["enableCustomFlags"]) && catalog::is_gemini_image_model(id)));
+        let streaming = profile.check_streaming(mode, root, !bedrock && !gemini_image_output && (stream || batch))?;
+        Ok(SendTarget { id, explicit: named.is_some(), blocked_plugin, profile, streaming, batch, gemini_image_output,
+            multi_gen: multi_gen(id, root, mode) })
+    }).collect()
+}
+
 /// The model of a [`Profile::TextTemplate`] send.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum TextModel { Kobold, Ooba, Mancer, Horde }
@@ -70,22 +120,24 @@ pub(super) fn uses_responses(id: &str, preset: &Value, root: &Value) -> bool {
 }
 
 impl Profile {
-    pub(super) fn select(preset: &Value, root: &Value) -> Result<Self, PreparationError> {
+    #[cfg(test)]
+    fn select(preset: &Value, root: &Value) -> Result<Self, PreparationError> {
         Self::select_for(preset, root, None)
     }
 
-    pub(super) fn select_for(preset: &Value, root: &Value, host: Option<&HostCapture>) -> Result<Self, PreparationError> {
-        let model = super::inputs::request_model(preset, root).as_str();
-        if let Some(id) = model.filter(|id| is_plugin_model(id)) {
-            let provider = host.and_then(HostCapture::request_provider).ok_or_else(|| unsupported("model"))?;
-            if !provider.matches_model(id, preset, root) {
-                // An unregistered V3 id falls through to an OpenAI-compatible request in TypeScript.
-                return Err(unsupported("model"));
-            }
+    #[cfg(test)]
+    fn select_for(preset: &Value, root: &Value, host: Option<&HostCapture>) -> Result<Self, PreparationError> {
+        targets_for(preset, root, host, SendMode::Ordinary, false).map(|targets| targets[0].profile)
+    }
+
+    fn select_target(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> Result<Self, PreparationError> {
+        if is_plugin_model(id) {
+            // An unregistered V3 id falls through to an OpenAI-compatible request in TypeScript.
+            let provider = host.and_then(|host| host.provider_for(id, preset, root)).ok_or_else(|| unsupported("model"))?;
             if provider.tokenizer_function { return Err(unsupported("tokenizer")); }
             return Ok(Self::Plugin);
         }
-        Self::select_model(model, preset, root)
+        Self::select_model(Some(id), preset, root)
     }
 
     /// The profile of `model` read with the effective preset's format and routing settings.
@@ -108,11 +160,7 @@ impl Profile {
                     _ => Err(unsupported("model")),
                 }
             }
-            Some("openrouter") => {
-                if truth(&preset["useInstructPrompt"]) { return Err(unsupported("openrouter-instruct-prompt")); }
-                Ok(Self::OpenAiCompatible)
-            }
-            Some("nanogpt") => Ok(Self::OpenAiCompatible),
+            Some("openrouter" | "nanogpt") => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_openai_chat(id) || catalog::is_direct_openai_responses(id)
                 || catalog::is_direct_deepseek(id) || catalog::is_direct_deepinfra(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) || catalog::is_bedrock_claude(id) => Ok(Self::Anthropic),
@@ -153,26 +201,26 @@ impl Profile {
         }
     }
 
-    /// `requested` is `PreparationSnapshot::requested_streaming`.
-    pub(super) fn check_streaming(self, mode: SendMode, _root: &Value, requested: bool) -> Result<bool, PreparationError> {
-        if matches!(self, Self::OllamaCloud | Self::Gemini) && !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-        // The Mistral branch sends the buffered request whatever `useStreaming` says.
-        if self == Self::Mistral { return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) }; }
-        // So do NovelAI, NovelList, legacy instruct and Echo.
-        if matches!(self, Self::NovelAi | Self::NovelList | Self::LegacyInstruct | Self::Echo) {
-            return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
+    /// Check the delivery mode for a single request target.
+    pub(super) fn check_streaming(self, _mode: SendMode, _root: &Value, requested: bool) -> Result<bool, PreparationError> {
+        match self {
+            Self::TextTemplate(TextModel::Mancer) => Ok(requested),
+            // Plugin delivery is determined by the provider's return value.
+            Self::Plugin | Self::TextTemplate(_) | Self::Mistral | Self::NovelAi | Self::NovelList
+            | Self::LegacyInstruct | Self::Echo | Self::Cohere => Ok(false),
+            _ => Ok(requested),
         }
-        // Cohere is buffered. A plugin starts buffered and its reply decides whether to stream.
-        if matches!(self, Self::Cohere | Self::Plugin) {
-            return if mode.is_ordinary() { Ok(false) } else { Err(unsupported("sendMode.continue")) };
-        }
-        // Horde, Kobold and Ooba send a buffered request whatever `useStreaming` says; a streamed Mancer reply arrives over a
-        // WebSocket.
-        if let Self::TextTemplate(model) = self {
-            if !mode.is_ordinary() { return Err(unsupported("sendMode.continue")); }
-            return if model == TextModel::Mancer && requested { Err(unsupported("useStreaming")) } else { Ok(false) };
-        }
-        if mode.is_ordinary() || !requested { Ok(requested) } else { Err(unsupported("useStreaming")) }
+    }
+}
+
+impl SendTarget<'_> {
+    pub(super) fn is_bedrock_claude(self) -> bool { catalog::is_bedrock_claude(self.id) }
+
+    pub(super) fn can_stream(self) -> bool { self.streaming || (self.profile == Profile::Plugin && !self.blocked_plugin) }
+
+    pub(super) fn uses_chat(self, snapshot: &PreparationSnapshot) -> bool {
+        self.profile.transport(&snapshot.root) == Profile::OpenAiCompatible
+            && !uses_responses(self.id, &snapshot.preset, &snapshot.root)
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
@@ -181,29 +229,21 @@ impl Profile {
             let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(|_| unsupported("requestBudget"))?;
             google_count(snapshot, db, &budget)?;
         }
-        let transport = self.transport(&snapshot.root);
-        if self == Self::NovelList && super::lua_admission::has_output_listener(&snapshot.history.character) {
-            return Err(unsupported("lua-output"));
-        }
-        if transport != Self::OpenAiCompatible { return Ok(()); }
-        let model = snapshot.request_model().as_str().ok_or_else(|| unsupported("model"))?;
-        let responses = uses_responses(model, &snapshot.preset, &snapshot.root);
-        if model != "reverse_proxy" && !responses && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
-        // The stage commits a card's `editOutput` listener edits only for a single reply.
-        if multi_gen(snapshot) && super::lua_admission::has_output_listener(&snapshot.history.character) {
-            return Err(unsupported("lua-output"));
-        }
-        if !responses && (!array(&db["bias"]).is_empty() || !array(&snapshot.history.character["bias"]).is_empty()) {
-            return Err(unsupported("logitBias"));
-        }
+        if self.id != "reverse_proxy" && self.uses_chat(snapshot) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
         Ok(())
     }
 
-    pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot) -> Result<Option<CapturedProvider>, PreparationError> {
+    pub(super) fn capture_provider(self, snapshot: &PreparationSnapshot, shared: &mut Option<ToolRecords>)
+        -> Result<Option<CapturedProvider>, PreparationError> {
+        if self.blocked_plugin {
+            // Keep this attempt in order, including its request hooks, without requiring a registered provider.
+            let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
+            return Ok(Some(CapturedProvider { provider: CompatibleProvider::BlockedPlugin(retries), base_label: None, first_system: false }));
+        }
         let provider_fields;
-        let fields = match self {
-            Self::Ollama => return Ok(None),
-            Self::OllamaCloud => match cloud_format(&snapshot.root) {
+        let fields = match self.profile {
+            Profile::Ollama => return Ok(None),
+            Profile::OllamaCloud => match cloud_format(&snapshot.root) {
                 CloudFormat::Ollama => return Ok(None),
                 CloudFormat::Anthropic => anthropic::OLLAMA_CLOUD_FIELDS,
                 CloudFormat::OpenAi | CloudFormat::Responses => {
@@ -211,28 +251,25 @@ impl Profile {
                     &provider_fields
                 }
             },
-            Self::OpenAiCompatible => {
+            Profile::OpenAiCompatible => {
                 provider_fields = [openai::FIELDS, &["localNetworkMode", "localNetworkTimeoutSec"]].concat();
                 &provider_fields
             }
-            Self::Anthropic => anthropic::FIELDS,
-            Self::Gemini => gemini::FIELDS,
-            Self::Mistral => mistral::FIELDS,
-            Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => {
-                provider_fields = text_fields(self);
+            Profile::Anthropic => anthropic::FIELDS,
+            Profile::Gemini => gemini::FIELDS,
+            Profile::Mistral => mistral::FIELDS,
+            Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {
+                provider_fields = text_fields(self.profile);
                 &provider_fields
             }
-            Self::NovelList => novellist::FIELDS,
-            Self::Plugin => plugin_transport::FIELDS,
+            Profile::NovelList => novellist::FIELDS,
+            Profile::Plugin => plugin_transport::FIELDS,
         };
-        let id = snapshot.request_model().as_str().ok_or_else(|| unsupported("model"))?;
-        let base = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
+        let id = self.id;
+        let instruct = uses_instruct(Some(id), &snapshot.preset);
         let mut selected = request_fields(snapshot, id, fields);
-        // Plugin replies name the answering model, as do native Ollama replies on their own transport.
-        let keep_base_label = base != id && self != Self::Plugin;
-        if keep_base_label {
-            selected.extend(openai::LABEL_FIELDS.iter().filter(|name| !fields.contains(name)).copied());
-        }
+        if instruct { selected.extend_from_slice(&chat_template::FIELDS); }
+        if uses_responses(id, &snapshot.preset, &snapshot.root) { selected.extend_from_slice(openai::RESPONSES_FIELDS); }
         let fields = selected.as_slice();
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -240,58 +277,67 @@ impl Profile {
         let settings = records.settings(&budget)?;
         let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
             .with_main_plugin(snapshot).with_defaults(&budget).map_err(capture_error)?;
-        let base_label = if keep_base_label {
-            let model = Text::from_str(base, &budget).map_err(capture_error)?;
-            Some(super::preparation_effects::saved_text(&openai::generation_label(&model, &source, &budget).map_err(capture_error)?))
+        // A named fallback overrides the response model. Cloud's compatible transports normally
+        // return no model, so their default label describes local Ollama instead.
+        let base_label = if self.explicit && self.profile == Profile::OllamaCloud {
+            let name = snapshot.root["ollamaCloudModelName"].as_str().filter(|name| !name.is_empty())
+                .or_else(|| snapshot.root["ollamaCloudModel"].as_str()).unwrap_or_default();
+            Some(format!("Ollama Cloud {name}"))
+        } else if !self.explicit && self.profile != Profile::Plugin && snapshot.preset["aiModel"] != id {
+            Some(base_label(snapshot)?)
         } else { None };
-        let source = source.for_target(self.transport(&snapshot.root), id, None, &budget).map_err(capture_error)?;
-        let streaming = self.check_streaming(snapshot.mode, &snapshot.root, snapshot.requested_streaming())?;
-        let provider = match self {
-            Self::Ollama => unreachable!("Ollama has its own transport"),
-            Self::OllamaCloud if cloud_format(&snapshot.root) == CloudFormat::Anthropic => {
+        let source = source.for_target(self.profile.transport(&snapshot.root), id, None, &budget).map_err(capture_error)?;
+        let streaming = self.streaming;
+        let mut records = || shared.get_or_insert_with(|| ToolRecords::capture(&snapshot.history.conversation)).clone();
+        let provider = match self.profile {
+            Profile::Ollama => unreachable!("Ollama has its own transport"),
+            Profile::OllamaCloud if cloud_format(&snapshot.root) == CloudFormat::Anthropic => {
                 // `requestClaude` registers the Cloud request for retrieval caching as it does a direct one.
                 let config = anthropic_config(&source, &budget)?.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
-                let records = ToolRecords::capture(&snapshot.history.conversation);
-                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records())
+                    .with_tool_loop(tool_loop_settings(&snapshot.root))))
             }
-            Self::OllamaCloud => {
+            Profile::OllamaCloud => {
                 let config = openai_config("ollama-cloud", &source, &snapshot.root, &budget)?
-                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation));
+                    .with_tool_records(records());
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, None)))
             }
-            Self::OpenAiCompatible => {
-                let config = openai_config(id, &source, &snapshot.root, &budget)?
-                    .with_tool_records(ToolRecords::capture(&snapshot.history.conversation)).with_continue(snapshot.mode.is_continue());
+            Profile::OpenAiCompatible => {
+                let mut config = openai_config(id, &source, &snapshot.root, &budget)?
+                    .with_tool_records(records()).with_continue(snapshot.mode.is_continue());
+                if instruct {
+                    config.instruct_template = Some(ChatTemplate::capture(&source, snapshot.host.as_ref(), &budget).map_err(build_error)?);
+                }
                 let idle_timeout = openai_stream_timeout(id, &source);
                 CompatibleProvider::OpenAiCompatible(Box::new(config.with_streaming(streaming, idle_timeout)))
             },
-            Self::Anthropic => {
+            Profile::Anthropic => {
                 let config = anthropic_config(&source, &budget)?;
                 // A body preview returns before batch creation removes the wire stream flag.
-                let streaming = if config.is_batch() { snapshot.request_stream_flag() } else { streaming };
+                let streaming = if self.batch { snapshot.raw_streaming() } else { streaming };
                 let config = config.with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"]));
-                let records = ToolRecords::capture(&snapshot.history.conversation);
-                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records)))
+                CompatibleProvider::Anthropic(Box::new(config.with_streaming(streaming).with_tool_records(records())
+                    .with_tool_loop(tool_loop_settings(&snapshot.root))))
             }
-            Self::Gemini => {
+            Profile::Gemini => {
                 let projected = gemini::project(&source, &budget).map_err(build_error)?;
-                let records = ToolRecords::capture(&snapshot.history.conversation);
-                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records)))
+                CompatibleProvider::Gemini(Box::new(GeminiConfig::new(projected, streaming).with_tool_records(records())
+                    .with_tool_loop(tool_loop_settings(&snapshot.root))))
             }
-            Self::Mistral => {
+            Profile::Mistral => {
                 let projected = mistral::project(&source, &budget).map_err(build_error)?;
                 let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
-                let records = ToolRecords::capture(&snapshot.history.conversation);
-                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records)))
+                CompatibleProvider::Mistral(Box::new(MistralConfig::new(projected, retry_count).with_tool_records(records())))
             }
-            Self::TextTemplate(_) | Self::NovelAi | Self::LegacyInstruct | Self::Echo | Self::Cohere => {
-                let names = if self == Self::NovelAi { Some(text_names(snapshot, &budget)?) } else { None };
-                let options = TextOptions { mode: "model", max_tokens: None, temperature: None };
-                text_config(self, &source, snapshot, options, names, &budget).map_err(build_error)?
+            Profile::TextTemplate(_) | Profile::NovelAi | Profile::LegacyInstruct | Profile::Echo | Profile::Cohere => {
+                let names = if self.profile == Profile::NovelAi { Some(text_names(snapshot, &budget)?) } else { None };
+                let options = TextOptions { mode: "model", max_tokens: None, temperature: None, continuing: snapshot.mode.is_continue(), streaming };
+                text_config(self.profile, &source, snapshot, options, names, &budget).map_err(build_error)?
             }
-            Self::NovelList => novellist_config(&source, snapshot, &budget)?,
-            Self::Plugin => {
-                let provider = snapshot.host.as_ref().and_then(HostCapture::request_provider).ok_or_else(|| unsupported("model"))?;
+            Profile::NovelList => novellist_config_for(&source, snapshot, snapshot.mode.is_continue(), &budget)?,
+            Profile::Plugin => {
+                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root))
+                    .ok_or_else(|| unsupported("model"))?;
                 CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, id, "model", provider)?))
             }
         };
@@ -302,6 +348,18 @@ impl Profile {
         let first_system = first_system_only(id, &source, plugin, &budget)?;
         Ok(Some(CapturedProvider { provider, base_label, first_system }))
     }
+}
+
+/// Initial generation metadata, also used when a final blank or exhausted failure names no model.
+pub(super) fn base_label(snapshot: &PreparationSnapshot) -> Result<String, PreparationError> {
+    let base = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
+    let limit = |_| unsupported("requestBudget");
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(limit)?;
+    let records = ProviderRecords::capture(snapshot, openai::LABEL_FIELDS, &budget)?;
+    let settings = records.settings(&budget)?;
+    let source = ProviderSource::new(&settings, openai::LABEL_FIELDS, &budget).map_err(|_| unsupported("requestBudget"))?;
+    let model = Text::from_str(base, &budget).map_err(limit)?;
+    Ok(super::preparation_effects::saved_text(&openai::generation_label(&model, &source, &budget).map_err(limit)?))
 }
 
 pub(super) fn text_fields(profile: Profile) -> Vec<&'static str> {
@@ -325,19 +383,28 @@ pub(super) struct TextOptions {
     pub(super) mode: &'static str,
     pub(super) max_tokens: Option<f64>,
     pub(super) temperature: Option<f64>,
+    pub(super) continuing: bool,
+    pub(super) streaming: bool,
 }
 
-fn text_names(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<super::prepare::Names, PreparationError> {
-    super::prepare::names(snapshot, &super::inputs::effective_settings(snapshot)?, budget)
+pub(super) fn text_names(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<super::prepare::Names, PreparationError> {
+    let (selected, _) = super::inputs::selected_persona(&snapshot.root, &snapshot.history.conversation);
+    let username = selected.map_or(&snapshot.root["username"], |persona| &persona["name"]);
+    super::prepare::names(snapshot, &serde_json::json!({"username": username}), budget)
 }
 
 pub(super) fn novellist_config(source: &dyn Source, snapshot: &PreparationSnapshot, budget: &Budget)
+    -> Result<CompatibleProvider, PreparationError> {
+    novellist_config_for(source, snapshot, false, budget)
+}
+
+fn novellist_config_for(source: &dyn Source, snapshot: &PreparationSnapshot, continuing: bool, budget: &Budget)
     -> Result<CompatibleProvider, PreparationError> {
     let projected = novellist::project(source, budget).map_err(build_error)?;
     let retry_count = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
     // requestNovelList uses the selected character and persona even when the caller supplies no currentChar.
     let names = text_names(snapshot, budget)?;
-    let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name);
+    let config = NovelListConfig::new(projected, retry_count, names.character_name, names.user_name, continuing);
     config.check(budget).map_err(build_error)?;
     Ok(CompatibleProvider::NovelList(Box::new(config)))
 }
@@ -348,7 +415,7 @@ pub(super) fn text_config_in_mode(profile: Profile, source: &dyn Source, snapsho
     let names = if matches!(profile, Profile::NovelAi | Profile::TextTemplate(_)) {
         Some(text_names(snapshot, budget).map_err(|_| BuildError::Unsupported("requestBudget"))?)
     } else { None };
-    text_config(profile, source, snapshot, TextOptions { mode, max_tokens, temperature }, names, budget)
+    text_config(profile, source, snapshot, TextOptions { mode, max_tokens, temperature, continuing: false, streaming: false }, names, budget)
 }
 
 fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnapshot, options: TextOptions,
@@ -422,20 +489,43 @@ fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvide
     }
 }
 
+pub(super) fn snapshot_tokenizer(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<TokenizerId, PreparationError> {
+    let provider = snapshot.host.as_ref().and_then(HostCapture::provider);
+    select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, budget)
+}
+
+pub(super) fn resolve_counter(id: TokenizerId) -> Result<crate::native_tokenizer::GenerationCounter, PreparationError> {
+    crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
+}
+
 pub(super) fn snapshot_counter(snapshot: &PreparationSnapshot, budget: &Budget)
     -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
 {
+    resolve_counter(snapshot_tokenizer(snapshot, budget)?)
+}
+
+// Output uses refreshed settings, but only the captured base provider carries tokenizer options.
+pub(super) fn script_tokenizer_provider(snapshot: &PreparationSnapshot) -> Result<Option<&PluginProvider>, PreparationError> {
     let provider = snapshot.host.as_ref().and_then(HostCapture::provider);
+    if snapshot.preset["aiModel"] != "custom" { return Ok(provider); }
+    let name = PluginProvider::current_name(&snapshot.preset, &snapshot.root);
+    if name.is_empty() { return Ok(None); }
+    let selected = provider.filter(|provider| provider.name == name).ok_or_else(|| unsupported("tokenizer"))?;
+    Ok(selected.registered.then_some(selected))
+}
+
+pub(super) fn counter_with_provider(snapshot: &PreparationSnapshot, provider: Option<&PluginProvider>, budget: &Budget)
+    -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
+{
     let id = select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, budget)?;
-    crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
+    resolve_counter(id)
 }
 
 #[cfg(test)]
 pub(super) fn route_counter(model: &Value, root: &Value, budget: &Budget)
     -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
 {
-    let id = route_tokenizer(model, root, budget)?;
-    crate::native_tokenizer::GenerationCounter::resolve(id).map_err(|_| unsupported("tokenizerModel"))
+    resolve_counter(route_tokenizer(model, root, budget)?)
 }
 
 // `db.google?.accessToken`: absent when `google` is not an object or has no key.
@@ -506,23 +596,15 @@ fn the_google_catalog_capture_selects_stock_models_and_the_custom_gemini_format(
     let result = &catalog["cases"][0]["result"];
     let entries = result["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 49);
-    let mut vertex_count = 0;
     for entry in entries {
         let base = entry["record"]["id"].as_str().unwrap();
-        let image = entry["record"]["flags"].as_array().unwrap().contains(&serde_json::json!(1)); // LLMFlags.hasImageOutput
-        for (id, vertex) in [(base.to_owned(), false), (format!("{base}-vertex"), true)] {
+        for id in [base.to_owned(), format!("{base}-vertex")] {
             let preset = serde_json::json!({"aiModel":id});
             let selected = Profile::select(&preset, &Value::Null);
-            if vertex && image {
-                assert!(matches!(selected, Err(error) if error == unsupported("model")), "{id}");
-                continue;
-            }
             assert!(matches!(selected, Ok(Profile::Gemini)), "{id}");
             assert_eq!(route_tokenizer(&preset["aiModel"], &Value::Null, &budget).unwrap(), TokenizerId::Gemma, "{id}");
-            if vertex { vertex_count += 1; }
         }
     }
-    assert_eq!(vertex_count, 43);
     for base in result["refused"].as_array().unwrap().iter().map(|id| id.as_str().unwrap()) {
         for id in [base.to_owned(), format!("{base}-vertex")] {
             assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(error) if error == unsupported("model")), "{id}");
@@ -606,8 +688,9 @@ fn separate_plugin_request_uses_the_reply_label_and_base_counts() {
         })).unwrap());
         intent.host = Some(host);
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let profile = Profile::select_for(&snapshot.preset, &snapshot.root, snapshot.host.as_ref()).unwrap();
-        let CapturedProvider { provider: CompatibleProvider::Plugin(config), base_label: label, .. } = profile.capture_provider(&snapshot).unwrap().unwrap()
+        let selected = send_targets(&snapshot).unwrap()[0];
+        let CapturedProvider { provider: CompatibleProvider::Plugin(config), base_label: label, .. } =
+            selected.capture_provider(&snapshot, &mut None).unwrap().unwrap()
             else { panic!("{base}: expected a plugin request") };
         assert_eq!(config.model_label(), target);
         assert!(label.is_none(), "{base}: plugin reply must select its own model");
@@ -656,23 +739,56 @@ fn plugin_profile_legacy_tokenizer_options_count_custom_without_a_callback() {
 
 #[cfg(test)]
 #[test]
-fn plugin_profile_checks_streamed_memory_before_reserving_even_when_streaming_is_off() {
-    use super::service::{self, GenerationError};
+fn automatic_continue_checks_the_base_plugin_even_with_a_request_override() {
     use crate::persistent_store::generation::preparation_tests::{database, stored};
     use serde_json::json;
 
-    for hanurai in [true, false] {
-        let card = database(&json!({"root":{"useStreaming":false,"hypaModel":"MiniLM","hanuraiEnable":hanurai,"hypav2":!hanurai},
-            "character":{"supaMemory":true},"preset":{"aiModel":"custom","currentPluginProvider":"fixture","subModel":"ollama-hosted"}}));
+    let card = database(&json!({"root":{"autoContinueMinTokens":12},
+        "preset":{"aiModel":"custom","currentPluginProvider":"fixture","seperateModelsForAxModels":true,
+            "seperateModels":{"model":"ollama-hosted"}}}));
+    let (_directory, mut store, mut intent) = stored(&card);
+    let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+    let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false,
+        tokenizer: Some("cl100k_base".into()), model: None };
+    host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
+    intent.host = Some(host);
+    let issued = store.generation_preparation_snapshot(&intent).unwrap();
+    let mut current = store.generation_preparation_snapshot(&intent).unwrap();
+    assert!(super::prepare::admit_response(&current, &issued).is_ok());
+    current.preset["currentPluginProvider"] = json!("another");
+    assert!(matches!(super::prepare::admit_response(&current, &issued),
+        Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "tokenizer"));
+    current.host = None;
+    assert!(matches!(super::prepare::admit_ollama(&current), Err(error) if error == unsupported("tokenizer")));
+}
+
+#[cfg(test)]
+#[test]
+fn plugin_profile_checks_streaming_limits_before_reserving_even_when_streaming_is_off() {
+    use super::inputs::LocalEmbedding;
+    use crate::persistent_store::generation::preparation_tests::{database, stored};
+    use serde_json::json;
+
+    for (mode, hanurai, hypav2) in [
+        (SendMode::Ordinary, true, false),
+        (SendMode::Ordinary, false, true),
+        (SendMode::Ordinary, false, false),
+        (SendMode::Continue { used_continue_tokens: 0 }, false, false),
+    ] {
+        let card = database(&json!({"root":{"useStreaming":false,"autoContinueChat":true,"hypaModel":"MiniLM","hanuraiEnable":hanurai,"hypav2":hypav2},
+            "character":{"supaMemory":hanurai || hypav2},"preset":{"aiModel":"custom","currentPluginProvider":"fixture","subModel":"ollama-hosted"}}));
         let (_directory, mut store, mut intent) = stored(&card);
+        intent.mode = mode;
         let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
         host.local_mini_lm = true;
         let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false, tokenizer: None, model: None };
         host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
         intent.host = Some(host);
-        assert!(matches!(service::reserve_ollama(&mut store, &intent),
-            Err(GenerationError::Preparation(error)) if error == unsupported("memory-local-embedding")), "Hanurai: {hanurai}");
-        assert!(service::active_generations(&store).unwrap().is_empty());
+        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        assert!(super::prepare::admit_ollama(&snapshot).unwrap().streaming, "{mode:?}");
+        let (_, all_streaming, inference, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
+        assert!(!all_streaming, "{mode:?}");
+        assert_eq!(inference.local_embedding, (hanurai || hypav2).then_some(LocalEmbedding::FinishOnStop));
     }
 }
 
@@ -805,13 +921,12 @@ fn mistral_routes_send_buffered_whatever_the_streaming_setting() {
     assert!(matches!(Profile::select(&serde_json::json!({"aiModel":"mistral-tiny"}), &Value::Null), Err(_)));
     let streamed = serde_json::json!({"useStreaming": true});
     assert_eq!(Profile::Mistral.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
-    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, false),
-        Err(unsupported("sendMode.continue")));
+    assert_eq!(Profile::Mistral.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true), Ok(false));
 }
 
 #[cfg(test)]
 #[test]
-fn novelai_novellist_legacy_instruct_and_echo_send_buffered_without_continue() {
+fn novelai_novellist_legacy_instruct_and_echo_send_buffered() {
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let streamed = serde_json::json!({"useStreaming": true});
     for (id, profile, tokenizer) in [("novelai", Profile::NovelAi, TokenizerId::NovelAi), ("novelai_kayra", Profile::NovelAi, TokenizerId::NovelAi),
@@ -821,8 +936,7 @@ fn novelai_novellist_legacy_instruct_and_echo_send_buffered_without_continue() {
         assert_eq!(route_tokenizer(&serde_json::json!(id), &serde_json::json!({"customTokenizer":"tik"}), &budget), Ok(tokenizer), "{id}");
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false), "{id}");
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false), "{id}");
-        assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
-            Err(unsupported("sendMode.continue")), "{id}");
+        assert_eq!(profile.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true), Ok(false), "{id}");
     }
     for id in ["novelai_clio", "novellist_unknown", "instructgpt35-response-api", "echo"] {
         assert!(matches!(Profile::select(&serde_json::json!({"aiModel":id}), &Value::Null), Err(_)), "{id}");
@@ -879,8 +993,7 @@ fn cohere_routes_send_buffered_whatever_the_streaming_setting() {
     let streamed = serde_json::json!({"useStreaming": true});
     assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, true), Ok(false));
     assert_eq!(Profile::Cohere.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false));
-    assert_eq!(Profile::Cohere.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true),
-        Err(unsupported("sendMode.continue")));
+    assert_eq!(Profile::Cohere.check_streaming(SendMode::Continue { used_continue_tokens: 0 }, &streamed, true), Ok(false));
 }
 
 #[cfg(test)]
@@ -1022,11 +1135,15 @@ pub(super) fn first_system_only(id: &str, source: &dyn Source, plugin: Option<&P
     Ok(risunest_providers::common::reformat::first_system_only(&model.flags))
 }
 
+pub(super) fn uses_instruct(model: Option<&str>, preset: &Value) -> bool {
+    model == Some("openrouter") && truth(&preset["useInstructPrompt"])
+}
+
 fn openai_config(id: &str, source: &ProviderSource<'_>, raw_root: &Value, budget: &Budget) -> Result<OpenAiConfig, PreparationError> {
     Ok(openai_config_in_mode(id, source, raw_root, "model", false, budget).map_err(build_error)?.with_tool_loop(tool_loop_settings(raw_root)))
 }
 
-/// Chat Completions reads these settings after database loading applies the nullish defaults.
+/// The send reads these settings after database loading applies the nullish defaults.
 fn tool_loop_settings(raw_root: &Value) -> ToolLoopSettings {
     let remember = &raw_root["rememberToolUsage"];
     ToolLoopSettings { remember_tool_usage: remember.is_null() || truth(remember), simplified_tool_use: truth(&raw_root["simplifiedToolUse"]),
@@ -1063,43 +1180,43 @@ fn cloud_format(root: &Value) -> CloudFormat {
 
 /// `arg.multiGen` of a direct Chat Completions send (`db.genTime > 1 && aiModel.startsWith('gpt') && !continue`), with
 /// `genTime` read as the request build reads it.
-pub(super) fn multi_gen(snapshot: &PreparationSnapshot) -> bool {
-    if !snapshot.request_model().as_str().is_some_and(|model| catalog::is_direct_openai_chat(model) && model.starts_with("gpt")) { return false; }
-    let count = match &snapshot.root["genTime"] {
+fn multi_gen(model: &str, root: &Value, mode: SendMode) -> bool {
+    if !catalog::is_direct_openai_chat(model) || !model.starts_with("gpt") { return false; }
+    let count = match &root["genTime"] {
         Value::Number(count) => count.as_f64(),
         Value::Bool(flag) => Some(f64::from(u8::from(*flag))),
         Value::String(count) => Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).ok()
             .and_then(|budget| Some(risunest_ir::num::to_number(&Text::from_str(count, &budget).ok()?, &budget).ok()?)),
         _ => None,
     };
-    snapshot.mode.is_ordinary() && count.is_some_and(|count| count > 1.0)
+    mode.is_ordinary() && count.is_some_and(|count| count > 1.0)
 }
 
 #[cfg(test)]
 #[test]
-fn ordinary_compatible_providers_respect_the_reserved_streaming_mode() {
+fn streaming_providers_honor_both_delivery_modes_for_continue() {
     let root = serde_json::json!({});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
-    for profile in [Profile::OpenAiCompatible, Profile::Anthropic] {
+    for profile in [Profile::Ollama, Profile::OllamaCloud, Profile::OpenAiCompatible, Profile::Anthropic, Profile::Gemini] {
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, true), Ok(true));
         assert_eq!(profile.check_streaming(SendMode::Ordinary, &root, false), Ok(false));
         assert_eq!(profile.check_streaming(continuing, &root, false), Ok(false));
-        assert_eq!(profile.check_streaming(continuing, &root, true), Err(unsupported("useStreaming")));
+        assert_eq!(profile.check_streaming(continuing, &root, true), Ok(true));
     }
 }
 
 #[cfg(test)]
 #[test]
-fn chat_template_models_send_one_buffered_ordinary_request() {
+fn chat_template_models_stream_only_requested_mancer() {
     let streamed = serde_json::json!({"useStreaming": true});
     let continuing = SendMode::Continue { used_continue_tokens: 0 };
     for (id, model) in [("kobold", TextModel::Kobold), ("ooba", TextModel::Ooba), ("mancer", TextModel::Mancer), ("horde:::auto", TextModel::Horde)] {
         let profile = Profile::select(&serde_json::json!({"aiModel": id}), &Value::Null).unwrap();
         assert!(profile == Profile::TextTemplate(model), "{id}");
-        assert_eq!(profile.check_streaming(continuing, &serde_json::json!({}), false), Err(unsupported("sendMode.continue")), "{id}");
-        let streaming = profile.check_streaming(SendMode::Ordinary, &streamed, true);
-        assert_eq!(streaming, if model == TextModel::Mancer { Err(unsupported("useStreaming")) } else { Ok(false) }, "{id}");
-        assert_eq!(profile.check_streaming(SendMode::Ordinary, &streamed, false), Ok(false), "{id}");
+        for mode in [SendMode::Ordinary, continuing] {
+            assert_eq!(profile.check_streaming(mode, &streamed, true), Ok(model == TextModel::Mancer), "{id} {mode:?}");
+            assert_eq!(profile.check_streaming(mode, &streamed, false), Ok(false), "{id} {mode:?}");
+        }
     }
 }
 
@@ -1127,18 +1244,20 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 }
 
 /// The Messages request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
-pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget) -> Result<AnthropicConfig, BuildError> {
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut SchemaDeferral<'_>>)
+    -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
-    // Auxiliary requests have no prompt processor to render a dynamic extraction key.
+    // Only preparation can lend a prompt processor to render a dynamic auxiliary extraction key.
     let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
         && source.get("extractJson").is_some_and(Ir::truthy) {
         let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
             .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
         let units: Vec<_> = format.units().collect();
         if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
-            return Err(BuildError::Unsupported("jsonSchema"));
-        }
-        Some(format)
+            let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
+            defer.render(&format)?;
+            None
+        } else { Some(format) }
     } else { None };
     Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }

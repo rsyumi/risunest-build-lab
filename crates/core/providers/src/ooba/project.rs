@@ -15,7 +15,7 @@ use risunest_ir::{Budget, Error, Text, Value};
 /// The database fields [`project`] and [`catalog::describe`] read, by their TS names. `username` is the selected
 /// persona's name, which the caller resolves.
 pub const FIELDS: &[&str] = &[
-    "aiModel", "enableCustomFlags", "customFlags", "textgenWebUIBlockingURL", "ooba", "username", "top_p", "PresensePenalty",
+    "aiModel", "enableCustomFlags", "customFlags", "textgenWebUIBlockingURL", "textgenWebUIStreamURL", "ooba", "username", "top_p", "PresensePenalty",
     "frequencyPenalty", "maxResponse", "temperature", "reverseProxyOobaArgs", "mancerHeader", "additionalParams",
     "applyAdditionalParamsToAll", "systemContentReplacement", "systemRoleReplacement",
 ];
@@ -105,6 +105,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let ooba_args = match reader.get("reverseProxyOobaArgs") { Some(value) => stored::copy(value, 0, budget)?, None => Value::Undefined };
     let settings = OobaSettings {
         blocking_url: reader.text("textgenWebUIBlockingURL")?,
+        stream_url: reader.text("textgenWebUIStreamURL")?,
         ooba,
         user_prefix,
         username: template_text(reader.get("username"), budget)?,

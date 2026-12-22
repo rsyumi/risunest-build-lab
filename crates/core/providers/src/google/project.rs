@@ -126,9 +126,6 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         (target.key, target.custom_url, model.copy(budget)?)
     } else { (None, None, model.copy(budget)?) };
     let image_response = reader.flag("outputImageModal");
-    if image_response && descriptor.format == LlmFormat::VertexAIGemini {
-        return Err(BuildError::Unsupported("outputImageModal"));
-    }
     // Only the preset and stock model capabilities can select image output.
     if descriptor.flags.contains(&LlmFlag::HasAudioOutput)
         || (descriptor.flags.contains(&LlmFlag::HasImageOutput) && (custom || reader.flag("enableCustomFlags"))) {

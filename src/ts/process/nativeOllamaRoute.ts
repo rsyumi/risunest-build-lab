@@ -2,10 +2,11 @@ import { get, toStore } from 'svelte/store'
 import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
-import { CharEmotion } from '../stores.svelte'
+import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
 import { isDisplayRecoveryMarked } from '../displayRecovery.svelte'
-import { getDatabase } from '../storage/database.svelte'
+import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
+import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { acquireCurrentRevisionWithRetry, releasePersistentRevisionLease } from '../storage/persistentRecordIterator'
@@ -14,14 +15,15 @@ import {
     nativeGenerationHostInit, nativeGenerationReserveOllama, nativeGenerationExecute,
     nativeGenerationStatus, nativeGenerationCancel, nativeGenerationCaptureWitness,
     nativeGenerationProof, nativeGenerationFailureMessage, retryNativeGenerationRead, observeNativeGenerationStatus,
-    nativeGenerationPreview, nativeGenerationHostExchange,
+    nativeGenerationPreview, nativeGenerationHostExchange, isUnknownNativeGenerationTicket, nativeGenerationEmotion,
     type NativeGenerationTicket, type NativeGenerationStatus, type NativeGenerationLease, type NativeGenerationFailure,
     type NativeGenerationWitness, type NativeSendIntent, type NativeGenerationReserveRequest,
-    type NativeGenerationPreview,
+    type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
+import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost, templateMonthNames } from './nativeHostCapture'
-import type { startNativeEmbeddingHost, startNativePluginHost } from './nativePluginHost'
+import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 
 let hostInitialization: Promise<void> | undefined
@@ -99,19 +101,19 @@ function reservationFailureMessage(code: string): string | null {
     return unsupportedMessage(category, field ?? null, 'preparation')
 }
 
-/** Records the reply's `@@emo` names in `CharEmotion` as the TS output scripts do, from the stored character. */
-async function recordEmotions(runtime: PersistentDataRuntime, characterId: string, names: readonly string[]) {
+/** Resolve script `@@emo` names against the stored character for this page's `CharEmotion` history. */
+async function readEmotionImages(runtime: PersistentDataRuntime, characterId: string): Promise<[string, string][]> {
     let character: { type?: string; emotionImages?: [string, string][] } | undefined
     try { character = (await runtime.store.readCharacter(characterId))?.value }
-    catch (error) {
-        console.error(error)
-        return
-    }
-    if (!character || character.type === 'simple') return
+    catch (error) { console.error(error) }
+    return character?.type === 'simple' ? [] : character?.emotionImages ?? []
+}
+
+function recordEmotions(characterId: string, images: [string, string][], names: readonly string[]) {
     const emotions = get(CharEmotion)
     let changed = false
     for (const name of names) {
-        const image = character.emotionImages?.find(entry => entry[0] === name)
+        const image = images.find(entry => entry[0] === name)
         if (!image) continue
         const history = emotions[characterId] ??= []
         if (history.length > 4) history.shift()
@@ -121,22 +123,82 @@ async function recordEmotions(runtime: PersistentDataRuntime, characterId: strin
     if (changed) CharEmotion.set(emotions)
 }
 
+type ViewResult = Awaited<ReturnType<typeof nativeGenerationEmotion>>
+export type FinishNativeEmotion = (run: boolean, signal?: AbortSignal) => Promise<string | ViewResult['image']>
+
+async function finishNativeEmotion(options: NativeOllamaRouteOptions, ticket: NativeGenerationTicket,
+    local: boolean, imageView: boolean, run: boolean, signal = options.signal): Promise<string | ViewResult['image']> {
+    const { runtime, target, authorityEpoch } = options
+    const current = () => runtime.getStorageAuthorityEpoch() === authorityEpoch
+    const cancel = (reason: 'user' | 'lifecycle' | 'authority') => {
+        void nativeGenerationCancel(ticket, reason).catch(error => console.error(error))
+    }
+    const stop = () => cancel('user')
+    let hidden = false
+    let host: ReturnType<typeof startNativePluginHost> | undefined
+    const hide = () => { hidden = true; host?.stop(); cancel('lifecycle') }
+    let result: ViewResult
+    window.addEventListener('pagehide', hide, { once: true })
+    try {
+        const start = run && local ? (await import('./nativePluginHost')).startNativeEmotionHost : undefined
+        if (!run || hidden || signal?.aborted || !current()) {
+            await nativeGenerationEmotion(ticket, null)
+            return
+        }
+        signal?.addEventListener('abort', stop, { once: true })
+        const history = imageView ? [] : get(CharEmotion)[target.characterId] ?? []
+        const names = history.map(([name]) => name)
+        // The view evicts the oldest entry before classification, including a miss.
+        if (history.length > 4) history.shift()
+        const reply = nativeGenerationEmotion(ticket, names)
+        if (start) {
+            host = start(ticket, () => runtime.assertPersistentMutationAllowed(authorityEpoch))
+            void host.finished.catch(() => cancel('authority'))
+        }
+        result = await reply
+        if (result.cancelled || hidden || !current()) return
+        if (result.name !== undefined) {
+            const images = await readEmotionImages(runtime, target.characterId)
+            if (hidden || !current()) return
+            recordEmotions(target.characterId, images, [result.name])
+        }
+    } catch (error) {
+        // A lost response may already have consumed the ticket. Never reissue the request.
+        cancel('authority')
+        if (run && !hidden && !signal?.aborted && current()) return error instanceof Error ? error.message : String(error)
+        return
+    } finally {
+        host?.stop()
+        signal?.removeEventListener('abort', stop)
+        window.removeEventListener('pagehide', hide)
+    }
+    if (result.thrown) throw new Error(result.error)
+    if (signal?.aborted) return
+    return imageView ? result.image ?? result.error : result.error
+}
+
 export interface NativeOllamaRouteOptions {
+    onEmotionPending(finish: FinishNativeEmotion, imageView: boolean): void
     runtime: PersistentDataRuntime
     target: { characterId: string; conversationId: string }
     effectivePresetId: string
     intent: NativeSendIntent
     historyWindow?: NativeGenerationReserveRequest['historyWindow']
+    captureSummaryAwareTotal?(revision: number): number | undefined
+    blockPlugins?: boolean
     continuedMessageId?: string
     authorityEpoch: number
     signal?: AbortSignal
-    /** Rechecked only before dispatch; navigation never revokes an executing owner. */
+    /** Navigation after dispatch ends patch admission without revoking the executing owner. */
     isPreparationTargetCurrent(): boolean
     /** Reads resident rows only and never materializes history. */
     residentNullishIndices(): readonly number[]
     onProgress?(completed: number): void
+    rerollDeparture?: AbortSignal
+    /** A new reservation consumes the previous ticket. Only a pending terminal reply can replace it. */
+    onRerollOwner?(pending: NativeGenerationTicket | undefined): void
     onIgpPrimary?(messageId: string, speech: NativeGenerationStatus['speech'], chatOutputSampled: boolean,
-        hostSignal: AbortSignal, ownsOutput: () => boolean): Promise<void>
+        hostSignal: AbortSignal, ownsOutput: () => boolean, continuedIndex?: number): Promise<void>
     onPrepared?(ticket: NativeGenerationTicket, status: NativeGenerationStatus): {
         releaseNavigation(): void
         releaseMessageEdit(): void
@@ -205,9 +267,7 @@ function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOll
             return
         }
         if (!accepted.length) return
-        return toStore(scriptBans).subscribe(current => {
-            if (current.length !== accepted.length || accepted.some((set, i) => set !== current[i])) abort()
-        })
+        return watchNativeGenerationBans(accepted, getDatabase, abort)
     }
     return { stop, release, ready: publishing, watchBuffered, get live() { return live } }
 }
@@ -219,15 +279,16 @@ function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOll
  * adopted; `errorResponse` marks one it reports through its error response.
  */
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
-    | { completed: true; message: string; messageId?: string; chatOutputSampled: boolean; resendChat?: boolean;
-        ownsEmptyChoices?: () => Promise<boolean>;
+    | { completed: true; message: string; messageId?: string; continuedIndex?: number; chatOutputSampled: boolean; resendChat?: boolean;
+        ownsEmptyChoices?: () => Promise<boolean>; viewRow?: Message | null;
         followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
         speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
-    | { completed: false; error: string; errorResponse: boolean }
+    | { completed: false; error: string; errorResponse: boolean; generationInfo?: MessageGenerationInfo }
     | { refused: string }
 > {
-    const { runtime, target, signal } = options
+    const { runtime, signal } = options
+    const target = Object.freeze({ characterId: options.target.characterId, conversationId: options.target.conversationId })
     const store = runtime.store
     let refused: string | undefined
     let ticket: NativeGenerationTicket | undefined
@@ -237,15 +298,15 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let original: PersistentRevisionLease | undefined
     let witness: NativeGenerationWitness | undefined
     let cancellation: Promise<NativeGenerationStatus> | undefined
-    let userCancellation = false
     let unwatchBans: (() => void) | undefined
     let preparationOnlyBans = false
+    let cancelReason: 'user' | 'authority' | undefined
     let serveBeforeRequest = false
     let serveAfterRequest = false
     let serveEditProcess = false
     let serveEditOutput = false
     let servePageCalls = false
-    let serveProvider = false
+    let providerPins: ReturnType<typeof pinNativeProviders>
     let shownToolAlerts = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
@@ -253,41 +314,71 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let chatOutputSampled = false
     const reportedLuaNotices = new Set<'editRequest' | 'editOutput' | 'onOutput'>()
     let reportedRegexTimeout = false
+    let preparingProviders: ReturnType<typeof capturePreparingProviders> | undefined
     let pluginHost: ReturnType<typeof startNativePluginHost> | undefined
-    let embeddingHost: ReturnType<typeof startNativeEmbeddingHost> | undefined
+    let inferenceHost: ReturnType<typeof startNativeInferenceHost> | undefined
     let bans: ReturnType<typeof watchPreparationBans> | undefined
     let pageLost = false
+    let progress: { open: boolean; miniMsg: string; msg: string; subMsg: string } | undefined
+    let progressClosed = false
+    const closeProgress = () => {
+        progressClosed = true
+        if (progress && get(hypaV3ProgressStore) === progress) {
+            hypaV3ProgressStore.set({ open: false, miniMsg: '', msg: '', subMsg: '' })
+        }
+        progress = undefined
+    }
+    const showProgress = (update: NativeHypaProgress) => {
+        if (progressClosed) return
+        const current = get(hypaV3ProgressStore)
+        if (update === null || signal?.aborted || !hasAuthority() || !ownsOutput()
+            || !options.isPreparationTargetCurrent() || (progress ? current !== progress : current.open)) return closeProgress()
+        const queued = 'summary' in update ? update.summary : update.similarity
+        const msg = 'summary' in update ? '[HypaV3] Summarizing...' : '[HypaV3] Similarity searching...'
+        progress = { open: true, miniMsg: String(queued), msg, subMsg: `${queued} queued` }
+        hypaV3ProgressStore.set(progress)
+    }
     const losePage = () => {
         pageLost = true
+        closeProgress()
         bans?.release()
     }
     const stopBans = () => {
-        window.removeEventListener('pagehide', losePage)
         const preparation = bans
         bans?.stop()
         bans = undefined
         return preparation
     }
-    const cancel = (reason: 'user' | 'authority') => {
+    const cancel = (requested: 'user' | 'authority') => {
+        stopWatchingBans()
+        closeProgress()
         prepared?.releaseMessageEdit()
         if (!ticket) return undefined
-        // A user Stop may still await a script. A later hard cancellation must reach the owner.
-        if (!cancellation || (userCancellation && reason === 'authority')) {
-            userCancellation = reason === 'user'
-            cancellation = nativeGenerationCancel(ticket, reason)
-        }
+        // A user Stop may still await a script or tool. A later hard cancellation must reach the owner.
+        const reason = cancelReason === 'authority' ? 'authority' : requested
+        if (cancellation && cancelReason === reason) return cancellation
+        cancelReason = reason
+        const ownedTicket = ticket
+        // The page can stop serving an image while the status read is still asleep.
+        cancellation = nativeGenerationCancel(ownedTicket, reason).catch(error => {
+            if (cancelReason !== reason || isUnknownNativeGenerationTicket(error)) throw error
+            return nativeGenerationCancel(ownedTicket, reason)
+        }).catch(error => {
+            if (cancelReason === reason && !isUnknownNativeGenerationTicket(error)) cancellation = undefined
+            throw error
+        })
         return cancellation
     }
     const abort = () => { void cancel('user')?.catch(() => {}) }
-    const stopEmbedding = () => {
-        if (!embeddingHost) return
-        embeddingHost.stop()
-        embeddingHost = undefined
-        window.removeEventListener('pagehide', loseEmbedding)
+    const stopInference = () => {
+        if (!inferenceHost) return
+        inferenceHost.stop()
+        inferenceHost = undefined
+        window.removeEventListener('pagehide', loseInference)
     }
-    const loseEmbedding = () => {
-        const host = embeddingHost
-        stopEmbedding()
+    const loseInference = () => {
+        const host = inferenceHost
+        stopInference()
         void host?.release().catch(() => {})
     }
     signal?.addEventListener('abort', abort, { once: true })
@@ -297,23 +388,54 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         unwatchBans?.()
         unwatchBans = undefined
     }
-    let onBanEdit = abort
+    const cancelBeforeReply = () => {
+        stopWatchingBans()
+        // Native may have accepted a reply already. Leave editing and an explicit Stop available.
+        if (ticket && !cancellation) void nativeGenerationCancel(ticket, 'user', true).catch(() => {})
+    }
+    let onBanEdit = cancelBeforeReply
     const onProviderStart = () => {
         // Only the provider's reply tells us whether this attempt uses the bans.
         let edited = false
         onBanEdit = () => { edited = true }
         return (streaming: boolean) => {
-            onBanEdit = abort
+            onBanEdit = cancelBeforeReply
             if (streaming) stopWatchingBans()
             else if (edited) {
-                abort()
+                cancelBeforeReply()
                 pluginHost?.stop()
             }
         }
     }
-    const receiveStatus = (current: NativeGenerationStatus) => {
-        if (unwatchBans && (current.streaming || terminal(current) || current.output === 'committed')) stopWatchingBans()
-        if (runtime.getStorageAuthorityEpoch() !== options.authorityEpoch) return current
+    const awaitingReply = (current: NativeGenerationStatus) => !current.streaming && !terminal(current)
+        && current.output === 'none' && current.cancelDecision == null
+    const hasAuthority = () => runtime.getStorageAuthorityEpoch() === options.authorityEpoch
+    let emotionImages: Promise<[string, string][]> | undefined
+    const getEmotionImages = () => emotionImages ??= readEmotionImages(runtime, target.characterId)
+    let seenEmotions = 0
+    const receiveStreamEmotions = async ({ count, names }: NativeStreamEmotions, isCurrent: () => boolean) => {
+        if (count <= seenEmotions || !hasAuthority() || !ownsOutput()) return
+        const images = await getEmotionImages()
+        // A status read can overtake the live reader, or its view can unmount during the lookup.
+        if (count <= seenEmotions || !isCurrent() || !hasAuthority() || !ownsOutput()) return
+        recordEmotions(target.characterId, images, names.slice(seenEmotions - count))
+        seenEmotions = count
+    }
+    let processEmotions: Promise<void> | undefined
+    const receiveStatus = async (current: NativeGenerationStatus, hostSignal?: AbortSignal) => {
+        if (unwatchBans && !awaitingReply(current)) stopWatchingBans()
+        if (!hasAuthority()) return current
+        // Status reads can overlap. Even Stop keeps matches from preparation, before any reply effects.
+        const names = current.processEmotions
+        if (names?.length) {
+            processEmotions ??= getEmotionImages().then(images => {
+                assertAuthority()
+                recordEmotions(target.characterId, images, names)
+            })
+            await processEmotions
+        }
+        if (current.streamEmotions) await receiveStreamEmotions(current.streamEmotions, () => !hostSignal?.aborted)
+        if (!hasAuthority()) return current
         const alerts = current.toolAlerts ?? []
         while (shownToolAlerts < alerts.length) alertError(alerts[shownToolAlerts++])
         if (signal?.aborted) return current
@@ -344,13 +466,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     }
     const readStatus = async () => {
         assertAuthority()
-        if (signal?.aborted) abort()
+        if (signal?.aborted || (cancelReason && !cancellation)) abort()
         const previous = status
         return receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!, previous ? 25_000 : undefined,
             previous ? observeNativeGenerationStatus(previous) : undefined)))
     }
-    const proof = async () => {
-        if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!))
+    const proof = async (live?: AbortSignal) => {
+        live?.throwIfAborted()
+        if (!original || !witness) return retryNativeGenerationRead(() => nativeGenerationProof(ticket!), live)
         const current = await acquireCurrentRevisionWithRetry(
             revision => store.acquireRevision(revision),
             () => store.readRevision ? store.readRevision() : store.readRoot().then(value => value.revision),
@@ -358,26 +481,66 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         try {
             return await retryNativeGenerationRead(() => nativeGenerationProof(ticket!, {
                 witness: witness!, original: leaseDto(original!), current: leaseDto(current),
-            }))
+            }), live)
         } finally { await releasePersistentRevisionLease(current) }
     }
+    // Status, the next editoutput listener and IGP can all observe the same issued reply.
+    let projected: { revision: number; done: Promise<void> } | undefined
+    const adopt = (checkpoint: NativeGenerationProof, beforeNewerReply?: () => Promise<void>) => {
+        if (checkpoint.at !== 'issued' || checkpoint.outputMessageId === null) {
+            return runtime.adoptNativeGenerationCommit(checkpoint, beforeNewerReply)
+        }
+        if (!projected || checkpoint.revision > projected.revision) {
+            projected = { revision: checkpoint.revision, done: runtime.adoptNativeGenerationCommit(checkpoint, beforeNewerReply) }
+        }
+        return projected.done
+    }
     let consumedChoices = 0
-    let primary: { message: string; messageId: string } | undefined
+    let primary: { message: string; messageId: string; continuedIndex?: number } | undefined
     // An edit can cancel this ticket before either the page or the host sees the cancellation.
     const ownsOutput = () => runtime.getNativeGenerationGuards().some(entry =>
         entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence
+        && entry.characterId === target.characterId && entry.conversationId === target.conversationId
         && entry.state === 'holding' && !entry.cancelled)
+    const avatarTarget = {
+        characterId: target.characterId,
+        assertCurrent(preparing: boolean) {
+            assertAuthority()
+            if (pageLost || !ownsOutput() || (preparing && !options.isPreparationTargetCurrent())) throw new PersistentMutationFencedError()
+        },
+    }
+    const requestPatch = {
+        ...target,
+        assertCurrent() {
+            signal?.throwIfAborted()
+            assertAuthority()
+            if (pageLost || !ownsOutput() || !options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+        },
+        assertProjected() {
+            // A plugin can catch a failed publication. Do not continue with an obsolete working set.
+            if (!hasAuthority() || runtime.pendingWorkingSetRefreshRevision !== null) throw new PersistentMutationFencedError()
+        },
+    }
+    // A streamed Continue retains an imported ID that can occur earlier in the conversation.
+    const readOutput = async ({ messageId, continuedMessageId, imageView }: NativeGenerationStatus) => {
+        const replaced = messageId === continuedMessageId
+        const output = await store.readConversationWindow(replaced ? { ...target, limit: 1 }
+            : { ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+                ...(imageView && { anchorOccurrence: 'last' as const }) })
+        const row = output?.value.messages.find(row => row.chatId === messageId)
+        return { row, continuedIndex: replaced && row ? output?.value.startIndex : undefined }
+    }
     const igpPrimary = async (messageId: string, outputHash: string, hostSignal: AbortSignal) => {
         assertAuthority()
-        const current = receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal))
+        const current = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!), hostSignal), hostSignal)
         if (primary || current.messageId !== messageId || current.output !== 'committed' || current.phase !== 'running') {
             throw new PersistentMutationFencedError()
         }
-        const committed = await proof()
+        const committed = await proof(hostSignal)
+        hostSignal.throwIfAborted()
         if (committed.at !== 'issued' || committed.outputMessageId !== messageId) throw new PersistentMutationFencedError()
-        await runtime.adoptNativeGenerationCommit(committed)
-        const output = await store.readConversationWindow({ ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1 })
-        const row = output?.value.messages.find(row => row.chatId === messageId)
+        await adopt(committed)
+        const { row, continuedIndex } = await readOutput(current)
         if (!row) throw new PersistentMutationFencedError()
         const hash = new Sha256()
         hash.update(row.data)
@@ -387,27 +550,31 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         hostSignal.throwIfAborted()
         signal?.throwIfAborted()
         // The last spoken result precedes any output trigger. Listeners see the committed row.
-        primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data }
+        primary = { messageId, message: current.speech?.at(-1)?.text ?? row.data, continuedIndex }
         if (!ownsOutput()) throw new PersistentMutationFencedError()
-        await options.onIgpPrimary?.(messageId, current.speech?.slice(consumedChoices), chatOutputSampled, hostSignal, ownsOutput)
+        options.rerollDeparture?.throwIfAborted()
+        await options.onIgpPrimary?.(messageId, current.speech?.slice(consumedChoices), chatOutputSampled, hostSignal, ownsOutput, continuedIndex)
+        options.rerollDeparture?.throwIfAborted()
     }
     let choiceFailure: { error: unknown } | undefined
-    const beforeNextChoice = async (text: string, live: AbortSignal) => {
+    const beforeNextChoice = async (text: string | undefined, live: AbortSignal, listenerCommitted: boolean) => {
         try {
-            if (consumedChoices === 0) {
-                const checkpoint = await proof()
+            if (listenerCommitted || consumedChoices === 0) {
+                const checkpoint = await proof(live)
                 signal?.throwIfAborted()
                 live.throwIfAborted()
-                if (checkpoint.at !== 'issued' || checkpoint.outputMessageId === null) throw new Error('Missing native generation checkpoint')
-                await runtime.adoptNativeGenerationCommit(checkpoint)
+                if (checkpoint.at !== 'issued' || (text !== undefined && checkpoint.outputMessageId === null)) {
+                    throw new Error('Missing native generation checkpoint')
+                }
+                await adopt(checkpoint)
             }
             signal?.throwIfAborted()
             live.throwIfAborted()
             assertAuthority()
-            if (!ownsOutput()) return ownsOutput
+            if (!ownsOutput() || text === undefined) return ownsOutput
             // A disabled or offscreen utterance is also final. A later setting change affects only later choices.
             consumedChoices++
-            await options.speakBufferedOutput?.([{ text, streamed: false }])
+            if (!options.rerollDeparture?.aborted) await options.speakBufferedOutput?.([{ text, streamed: false }])
             signal?.throwIfAborted()
             return ownsOutput
         } catch (error) {
@@ -416,7 +583,10 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             throw error
         }
     }
-    const settle = (final: NativeGenerationStatus) => runtime.settleNativeGeneration(final)
+    const settle = (final: NativeGenerationStatus) => {
+        if (final.rerollPending) options.onRerollOwner?.(ticket)
+        return runtime.settleNativeGeneration(final)
+    }
     try {
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
@@ -436,21 +606,30 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (signal?.aborted) return
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
+            const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
+                ? options.captureSummaryAwareTotal?.(token.revision) : undefined
             const host = {
-                ...captureNativeHost(undefined, 'send'),
+                ...captureNativeHost(undefined, 'send', options.intent.kind === 'ordinary'),
+                ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
+                ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
                 displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                 hanuraiContextLimitError: language.errors.toomuchtoken,
                 httpErrorPrefix: language.errors.httpError,
-                ...(options.intent.kind === 'ordinary' && { localMiniLM: true as const }),
+                localMiniLM: true as const,
+                localDistilBart: true as const,
+                emotionMiniLM: true as const,
+                imageView: true as const,
                 pageCalls: true as const,
             }
+            preparingProviders = capturePreparingProviders(host.plugins)
             serveBeforeRequest = (host.plugins?.replacerBeforeRequest ?? 0) > 0
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
+            providerPins = pinNativeProviders(host.plugins)
             const reservation = await nativeGenerationReserveOllama({
                 ...target, expectedRevision: token.revision, libraryIdentity,
                 bindingAuthority: binding.targetAuthority, effectivePresetId: options.effectivePresetId,
@@ -462,8 +641,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 return
             }
             ticket = reservation.ticket
+            options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
-            serveProvider = !!(host.plugins?.requestProvider || host.plugins?.provider)
             // Even a Send with no tools replaces the previous page selection.
             if (pageStdio.size && !signal?.aborted) {
                 const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
@@ -471,22 +650,12 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
-            const effectKeys = [
-                ['root', 'statics'], ['character', target.characterId, 'lastInteraction'],
-                ['conversation', target.characterId, target.conversationId, 'lastMemory'],
-                ['conversation', target.characterId, target.conversationId, 'supaMemoryData'],
-            ].map(key => JSON.stringify(key))
-            // The character, persona and local lorebook units the send's triggers and Lua can write. A persona write goes to
-            // the persona selected when the send started, so a change of the selection is held too.
-            const recordKeys = reservation.recordKeys ?? []
-            effectKeys.push(...recordKeys)
-            if (recordKeys.some(key => JSON.parse(key)[0] === 'persona')) effectKeys.push(JSON.stringify(['root', 'selectedPersona']))
-            runtime.installNativeGenerationGuard(ticket, target, effectKeys)
+            runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
             guarded = true
             original = await store.acquireRevision(token.revision)
             witness = await nativeGenerationCaptureWitness(ticket, leaseDto(original), options.residentNullishIndices().slice(0, 128))
-            const startEmbedding = reservation.localEmbedding
-                ? (await import('./nativePluginHost')).startNativeEmbeddingHost : undefined
+            const startInference = reservation.localEmbedding || reservation.localSummary
+                ? (await import('./nativePluginHost')).startNativeInferenceHost : undefined
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (pageLost || !options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             preparationOnlyBans = reservation.preparationOnlyBans === true
@@ -499,16 +668,20 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (signal?.aborted || cancellation) {
                 status = await cancel('user')!
             } else {
+                // A new selection can drop the directory grant even when no page host will run.
+                releaseUnselectedFileMCP()
                 // A lost execute reply is recovered by status, never by executing again. The preparation runs after
                 // the pause ends, so a plugin it calls can read and write through the save queue.
                 if (reservation.remoteMcp) serveNativeMcpPage()
-                executing = nativeGenerationExecute(ticket)
+                executing = nativeGenerationExecute(ticket, showProgress).finally(closeProgress)
                 void executing.catch(() => {})
-                if (startEmbedding) {
+                if (startInference) {
                     const ownedTicket = ticket
                     // Native still receives Stop. Hanurai keeps serving preparation until memory finishes.
                     const preparationSignal = reservation.finishLocalEmbeddingOnStop ? undefined : signal
-                    const preparationHost = startEmbedding(ownedTicket, {
+                    const preparationHost = startInference(ownedTicket, {
+                        localSummary: reservation.localSummary,
+                        localEmbedding: reservation.localEmbedding,
                         assertCurrent() {
                             assertAuthority()
                             const preparing = status?.dispatch !== 'issued'
@@ -520,24 +693,39 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                             }
                         },
                     }, preparationSignal)
-                    embeddingHost = preparationHost
-                    window.addEventListener('pagehide', loseEmbedding, { once: true })
+                    inferenceHost = preparationHost
+                    window.addEventListener('pagehide', loseInference, { once: true })
                     void preparationHost.finished.catch(() => {
-                        if (embeddingHost === preparationHost) loseEmbedding()
+                        if (inferenceHost === preparationHost) loseInference()
                     })
                 }
             }
         })
         if (refused !== undefined) return { refused }
         if (!ticket) return { completed: false }
+        const outputTicket = ticket
+        const outputTarget = serveEditOutput ? {
+            ...target,
+            isCurrent(messageId: string, replaceTail?: true) {
+                if (pageLost || signal?.aborted || !status || !hasAuthority() || !ownsOutput() || !options.isPreparationTargetCurrent()) return false
+                if (!replaceTail) return options.intent.kind === 'ordinary' && status.messageId === messageId
+                // A plugin provider can open its stream before the page observes the new delivery mode.
+                return options.intent.kind === 'continue' && status.phase === 'running' && status.dispatch === 'issued'
+                    && status.cancelDecision === null && status.ticket.epoch === outputTicket.epoch && status.ticket.sequence === outputTicket.sequence
+                    && status.characterId === target.characterId && status.conversationId === target.conversationId
+                    && status.continuedMessageId === messageId && (!status.streaming || status.messageId === messageId)
+                    && (options.continuedMessageId === undefined || options.continuedMessageId === messageId)
+            },
+        } : undefined
         if (executing) {
             if ((serveEditProcess && !signal?.aborted) || servePageCalls) {
                 const { startNativePluginHost } = await import('./nativePluginHost')
-                // Summary callbacks run during preparation. The main request waits for commit adoption.
+                // Trigger and summary callbacks run during preparation. The main request waits for commit adoption.
                 const requestPhase = new Promise<void>(resolve => { openRequestPhase = resolve })
-                // Stop leaves a trigger's dialog open, as TS keeps awaiting it; native cancels the other calls on Stop.
+                // A trigger dialog or running tool can still finish after Stop.
                 pluginHost = startNativePluginHost(ticket, servePageCalls ? undefined : signal, {
-                    requestPhase, beforeNextChoice, igpPrimary, onProviderStart,
+                    requestPhase, requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary,
+                    providerPins, preparingProviders, onProviderStart, target, pageLost, callStop: signal,
                 })
                 void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
             }
@@ -545,7 +733,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             const session = serveEditProcess ? runtime.getActiveConversationSession() : null
             const pin = session?.isActive && session.characterId === target.characterId
                 && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
-            try { status = receiveStatus(await executing) }
+            try { status = await receiveStatus(await executing) }
             catch (error) {
                 status = await readStatus()
                 if (status.phase === 'reserved') throw error
@@ -555,23 +743,25 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         if (!status) status = await readStatus()
         while (status.dispatch !== 'issued' && !terminal(status)) status = await readStatus()
         const preparation = stopBans()
-        if (preparation && !preparationOnlyBans && !status.streaming && !terminal(status) && status.output !== 'committed') {
+        if (preparation && !preparationOnlyBans && !cancellation && awaitingReply(status)) {
             unwatchBans = await preparation.watchBuffered(() => onBanEdit())
         }
         // Native closes the embedding port after preparation unless output scripts can still use it.
         const initialProof = await proof()
         // A fast tool round may have already committed a reply since the dispatch status.
         const refreshStatus = async () => {
-            status = receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
+            status = await receiveStatus(await retryNativeGenerationRead(() => nativeGenerationStatus(ticket!)))
         }
         if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
-        await runtime.adoptNativeGenerationCommit(initialProof, terminal(status) ? undefined : refreshStatus)
+        await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
         openRequestPhase?.()
         options.onProgress?.(1)
-        runtime.followNativeGenerationStream(status)
-        if (!pluginHost && (serveProvider || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
+        runtime.followNativeGenerationStream(status, receiveStreamEmotions)
+        if (!pluginHost && (providerPins || serveBeforeRequest || serveBodyIntercepters || (serveAfterRequest && !status.streaming) || serveEditOutput) && !terminal(status) && !signal?.aborted) {
             const { startNativePluginHost } = await import('./nativePluginHost')
-            pluginHost = startNativePluginHost(ticket, signal, { beforeNextChoice, igpPrimary, onProviderStart })
+            pluginHost = startNativePluginHost(ticket, signal, {
+                requestPatch, outputTarget, avatarTarget, beforeNextChoice, igpPrimary, providerPins, onProviderStart, pageLost,
+            })
             // A transport error must end the owner's wait as well.
             void pluginHost.finished.catch(() => cancel('authority')).catch(() => {})
         }
@@ -582,35 +772,66 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             && session.conversationId === target.conversationId ? session.acquirePin('compatibility') : null
         try {
             while (!terminal(status)) {
+                // A trigger can wait on the page while the same first choice gains a newer receipt.
+                if (status.phase === 'running' && status.dispatch === 'issued' && !status.pendingCommit
+                    && status.output === 'committed' && status.checkpoint === '1' && status.committedRevision !== null
+                    && (!projected || status.committedRevision > projected.revision)
+                    && (status.cancelDecision === null || status.cancelDecision === 'user') && ownsOutput()) {
+                    const saved = await proof()
+                    // The owner may have settled or begun another write since the status read.
+                    if (saved.at === 'issued' && saved.outputMessageId === status.messageId
+                        && saved.revision >= status.committedRevision && ownsOutput()) {
+                        await adopt(saved)
+                    }
+                }
                 status = await readStatus()
-                runtime.followNativeGenerationStream(status)
+                runtime.followNativeGenerationStream(status, receiveStreamEmotions)
                 if (status.phase !== 'running' || status.dispatch !== 'issued' || status.pendingCommit || status.cancelDecision !== null) {
                     prepared?.releaseMessageEdit()
                 }
             }
         } finally { outputPin?.release() }
-        stopEmbedding()
+        stopInference()
         prepared?.releaseMessageEdit()
+        if (status.emotionPending) {
+            const owner = ticket
+            const local = status.emotionLocalEmbedding === true
+            const imageView = status.imageView === true
+            options.onEmotionPending((run, signal) => finishNativeEmotion(options, owner, local, imageView, run, signal), imageView)
+        }
         assertAuthority()
         const settlement = await settle(status)
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
-        if (status.output === 'committed' && status.emotions?.length) await recordEmotions(runtime, target.characterId, status.emotions)
+        if (status.output === 'committed' && status.emotions?.length) {
+            const images = await readEmotionImages(runtime, target.characterId)
+            assertAuthority()
+            recordEmotions(target.characterId, images, status.emotions)
+        }
         options.onProgress?.(2)
         const speech = status.speech?.slice(consumedChoices)
-        if (!primary && status.phase === 'failed' && status.output === 'committed' && speech?.some(item => !item.streamed)) {
+        if (!primary && !options.rerollDeparture?.aborted && status.phase === 'failed'
+            && status.output === 'committed' && speech?.some(item => !item.streamed)) {
             await options.speakBufferedOutput?.(speech)
         }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
+        const info = status.phase === 'failed' ? status.errorInfo : undefined
         if (!signal?.aborted && (status.phase === 'stale'
-            || (status.phase === 'failed' && status.failure && reportsFailure(status.failure, status.streaming, options)))) {
-            return { completed: false, error: failureMessage(status), errorResponse: status.phase === 'failed' }
+            || (status.phase === 'failed' && status.failure && (info?.returnedFailure ?? reportsFailure(status.failure, status.streaming, options))))) {
+            return {
+                completed: false, error: failureMessage(status), errorResponse: status.phase === 'failed',
+                ...(info && { generationInfo: {
+                    generationId: info.generationId, model: info.model, inputTokens: info.inputTokens,
+                    outputTokens: info.outputTokens, maxContext: info.maxContext,
+                    stageTiming: { stage1: info.stage1, stage2: 0, stage3: 0, stage4: 0 },
+                } }),
+            }
         }
         if (status.phase === 'failed' || status.phase === 'interrupted' || status.phase === 'stale') throw new Error(failureMessage(status))
         if (status.phase !== 'completed' || signal?.aborted) return { completed: false, stopped: status.stopped === true }
         if (status.output === 'emptyChoices') {
-            if (!status.resendChat) return { completed: true, message: '', chatOutputSampled }
+            if (!status.resendChat && !status.emotionPending) return { completed: true, message: '', chatOutputSampled }
             // With no generated row, the output trigger owns the existing tail or the still-empty conversation.
             const readTail = async () => (await store.readConversationWindow({ ...target, limit: 1 }).catch(() => null))?.value
             const originalTail = await readTail()
@@ -623,13 +844,18 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                 const tail = current.messages[0]
                 return !!tail && tail.chatId === previous.chatId && tail.role === previous.role && tail.data === previous.data
             }
-            return { completed: true, message: '', chatOutputSampled, resendChat: true, ownsEmptyChoices }
+            return { completed: true, message: '', chatOutputSampled, ownsEmptyChoices,
+                ...(status.resendChat && { resendChat: true }),
+                ...(status.emotionPending && { viewRow: originalTail.messages[0] ?? null }) }
         }
         if (status.output !== 'committed') throw new Error('Native generation completed without an attached output')
-        if (primary && !status.resendChat && !status.followUp) return { completed: true, ...primary, chatOutputSampled: false }
-        const output = await store.readConversationWindow({ ...target, anchorMessageId: status.messageId, before: 0, after: 0, limit: 1 })
-        const row = output?.value.messages.find(row => row.chatId === status!.messageId)
-        return { completed: true, message: row?.data ?? '', messageId: row?.chatId, chatOutputSampled: !primary && chatOutputSampled,
+        // The notification uses the spoken reply, but the view belongs to the final stored row after IGP.
+        const presented = primary && !status.resendChat && !status.followUp ? primary : undefined
+        if (presented && !status.emotionPending) return { completed: true, ...presented, chatOutputSampled: false }
+        const { row, continuedIndex } = await readOutput(status)
+        return { completed: true, message: presented?.message ?? row?.data ?? '', messageId: row?.chatId, continuedIndex,
+            chatOutputSampled: !primary && chatOutputSampled,
+            ...(status.emotionPending && { viewRow: row }),
             ...(status.resendChat && { resendChat: true }),
             ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
             ...(!primary && speech && { speech }) }
@@ -637,7 +863,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         prepared?.releaseMessageEdit()
         if (ticket && (!status || !terminal(status))) {
             // This failure tears down the pumps that a live script can still need after Stop.
-            const abandoningHost = (servePageCalls && !!executing) || !!embeddingHost
+            const abandoningHost = (servePageCalls && !!executing) || !!inferenceHost
             try { status = await cancel(signal?.aborted && !abandoningHost ? 'user' : 'authority')! } catch {}
         }
         if (guarded && runtime.getNativeGenerationGuards().some(entry => entry.ticket.epoch === ticket!.epoch && entry.ticket.sequence === ticket!.sequence)) {
@@ -665,9 +891,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         throw error
     } finally {
+        window.removeEventListener('pagehide', losePage)
+        closeProgress()
         stopBans()
         stopWatchingBans()
-        stopEmbedding()
+        stopInference()
         pluginHost?.stop()
         prepared?.releaseMessageEdit()
         prepared?.releaseNavigation()
@@ -739,15 +967,23 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             monthNames: templateMonthNames(),
                             displayRecovery: isDisplayRecoveryMarked(target) || undefined,
                             hanuraiContextLimitError: language.errors.toomuchtoken,
+                            localMiniLM: true,
                             pageCalls: true,
                         },
-                    }), { ...hooks, target, assertTarget, assertCurrent, afterHook })
+                    }), {
+                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true,
+                        recordProcessEmotions: async (names, assertLive) => {
+                            const images = await readEmotionImages(runtime, target.characterId)
+                            assertLive()
+                            recordEmotions(target.characterId, images, names)
+                        },
+                    })
                     assertCurrent()
                     return result
                 } finally { pin?.release() }
             }
             // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
-            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest ? run : run()
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.summary ? run : run()
         })
         reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {

@@ -219,36 +219,46 @@ const MISSING_ROLE: &str = "Cannot read properties of undefined (reading 'role')
 
 /// The stream's character slot is visible to scripts before the response is committed.
 pub fn preview_repeat_back_source(conversation: &Value, character: &Value, budget: &Budget) -> Result<HostReply, StageError> {
+    Ok(preview_repeat_back_row(conversation, character, false, budget)?.1)
+}
+
+/// Return the window position as well so a preview can overlay the current listener's writes.
+pub fn preview_repeat_back_row(conversation: &Value, character: &Value, continuing: bool, budget: &Budget)
+    -> Result<(Option<usize>, HostReply), StageError> {
     let rows = messages(conversation, budget)?;
+    if let (true, Some((target, earlier))) = (continuing, rows.split_last()) {
+        let role = property(target, "role", budget)?.unwrap_or(&Value::Undefined);
+        return previous_source(conversation, character, earlier, role, budget);
+    }
     let role = Value::Text(Text::from_str("char", budget)?);
     previous_source(conversation, character, rows, &role, budget)
 }
 
 /// The selected greeting belongs to the original conversation even when a start trigger has replaced its rows.
 pub(crate) fn repeat_back_source(conversation: &Value, character: &Value, adopted: Option<&Value>, chat_index: i64, budget: &Budget)
-    -> Result<HostReply, StageError> {
+    -> Result<(Option<usize>, HostReply), StageError> {
     let rows = messages(adopted.unwrap_or(conversation), budget)?;
     // TS reads the target's role only inside the walk. A buffered first pass has no target yet.
-    if chat_index <= 0 { return greeting_source(conversation, character, budget); }
+    if chat_index <= 0 { return Ok((None, greeting_source(conversation, character, budget)?)); }
     let index = chat_index as usize;
     let Some(target) = rows.get(index).filter(|row| !nullish(Some(*row))) else {
-        return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? });
+        return Ok((None, HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }));
     };
     let role = property(target, "role", budget)?.unwrap_or(&Value::Undefined);
     previous_source(conversation, character, &rows[..index], role, budget)
 }
 
 fn previous_source(conversation: &Value, character: &Value, earlier: &[Value], target_role: &Value, budget: &Budget)
-    -> Result<HostReply, StageError> {
-    for current in earlier.iter().rev() {
+    -> Result<(Option<usize>, HostReply), StageError> {
+    for (index, current) in earlier.iter().enumerate().rev() {
         budget.work(1)?;
-        if nullish(Some(current)) { return Ok(HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? }); }
+        if nullish(Some(current)) { return Ok((None, HostReply::Failed { message: Text::from_str(MISSING_ROLE, budget)? })); }
         let current_role = property(current, "role", budget)?.unwrap_or(&Value::Undefined);
         if strict_equals(current_role, target_role) {
-            return repeat_back_text(property(current, "data", budget)?, budget);
+            return Ok((Some(index), repeat_back_text(property(current, "data", budget)?, budget)?));
         }
     }
-    greeting_source(conversation, character, budget)
+    Ok((None, greeting_source(conversation, character, budget)?))
 }
 
 fn greeting_source(conversation: &Value, character: &Value, budget: &Budget) -> Result<HostReply, StageError> {
@@ -281,11 +291,11 @@ mod tests {
         let budget = crate::machine::tests::budget();
         let chat = risunest_ir::parse_json(r#"{"fmIndex":"1","message":[{"role":"char","data":"current"}]}"#, &budget).unwrap();
         let character = risunest_ir::parse_json(r#"{"alternateGreetings":["first",27]}"#, &budget).unwrap();
-        let reply = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
+        let (_, reply) = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
         assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.equals_ascii(b"27")));
 
         let character = risunest_ir::parse_json(r#"{"alternateGreetings":{"1":"not an alternate"}}"#, &budget).unwrap();
-        let reply = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
+        let (_, reply) = repeat_back_source(&chat, &character, None, 0, &budget).unwrap();
         assert!(matches!(reply, HostReply::Value(Value::Text(text)) if text.len_units() == 0));
     }
 

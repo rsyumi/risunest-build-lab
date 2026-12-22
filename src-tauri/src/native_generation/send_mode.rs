@@ -40,24 +40,14 @@ pub(crate) fn generating_reroll(conversation: &Value) -> Option<&str> {
         && recovery["outputs"].is_object()).then_some(attempt)
 }
 
-pub(super) fn compatible_continue(snapshot: &PreparationSnapshot) -> bool {
-    snapshot.mode.is_continue() && snapshot.request_model() == "reverse_proxy"
-        && !super::profile::uses_responses("reverse_proxy", &snapshot.preset, &snapshot.root)
-        && super::profile::Profile::select(&snapshot.preset, &snapshot.root).ok() == Some(super::profile::Profile::OpenAiCompatible)
-}
-
 pub(crate) fn admit(snapshot: &PreparationSnapshot, mode: SendMode, automatic: bool) -> Result<Option<&str>, PreparationError> {
     let conversation = &snapshot.history.conversation;
-    if compatible_continue(snapshot) && (automatic || !snapshot.history.messages.last().is_some_and(|row|
-        row["role"] == "char" && row["data"].as_str().is_some_and(|text| !text.is_empty()))) {
-        return Err(unsupported("sendMode.continue"));
-    }
     if !conversation["rerollRecovery"].is_null() {
         if mode.is_ordinary() || automatic && mode.is_continue() {
             if let Some(attempt) = generating_reroll(conversation) { return Ok(Some(attempt)); }
+            // A Send and its verified automatic rounds leave a prepared record untouched.
+            if conversation["rerollRecovery"]["phase"] == "prepared" { return Ok(None); }
         }
-        // TypeScript tracks outputs only for a generating record, so a Send leaves a prepared one as it is.
-        if mode.is_ordinary() && conversation["rerollRecovery"]["phase"] == "prepared" { return Ok(None); }
         return Err(unsupported("sendMode.reroll"));
     }
     if mode.is_continue() {
@@ -67,6 +57,24 @@ pub(crate) fn admit(snapshot: &PreparationSnapshot, mode: SendMode, automatic: b
         if !target.is_object() { return Err(PreparationError::Invalid("continue-target".into())); }
     }
     Ok(None)
+}
+
+pub(super) fn can_start_reroll_round(snapshot: &PreparationSnapshot) -> bool {
+    let history = &snapshot.history;
+    let recovery = &history.conversation["rerollRecovery"];
+    if recovery.is_null() || recovery["phase"] == "prepared" { return true; }
+    if generating_reroll(&history.conversation).is_none() { return false; }
+    let first = &recovery["firstOutput"];
+    if first.is_null() { return recovery["outputs"].as_object().is_some_and(serde_json::Map::is_empty); }
+
+    // A trigger resend appends after the last tracked output. The first may be outside the loaded suffix.
+    let (Some(id), Some(start), Some(offset), Some(tail)) = (first["id"].as_str(), recovery["startIndex"].as_u64(),
+        first["offset"].as_u64(), history.messages.last()) else { return false; };
+    let Some(index) = start.checked_add(offset).and_then(|index| usize::try_from(index).ok()) else { return false; };
+    let Some(original) = recovery["outputs"].get(id) else { return false; };
+    !id.is_empty() && original["chatId"].as_str() == Some(id) && index < history.total()
+        && (index < history.offset() || history.messages.get(index - history.offset()) == Some(original))
+        && tracked_reroll_predecessor(recovery, tail, (history.total() - 1) as i64)
 }
 
 /// An automatic replacement is the exact owned candidate at its original absolute position.

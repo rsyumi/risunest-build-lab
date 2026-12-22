@@ -4915,6 +4915,69 @@
       }
     },
     {
+      "id": "separator-regex-captured-headings",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "summaryChunkSeparator": "/\\n+(chapter|scene)\\s*:\\s*/gi"
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "Dawn.\nChapter: A visit.\n\nSCENE: Return.",
+                "chatMemos": [
+                  "c0"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 30,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          }
+        ]
+      }
+    },
+    {
       "id": "separator-empty-splits-units",
       "input": {
         "settings": {
@@ -5764,6 +5827,321 @@
             "role": "assistant",
             "content": "c message 11",
             "memo": "c11"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-empty-at-budget",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1
+        },
+        "maxResponse": 5,
+        "room": {},
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 55,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-all-skipped",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 36,
+            "maxContextTokens": 35
+          }
+        ],
+        "chats": [
+          {
+            "role": "assistant",
+            "content": "greeting",
+            "memo": "NewChat"
+          },
+          {
+            "role": "user",
+            "content": "   ",
+            "memo": "w0"
+          },
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-impossible-before-requests",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 4
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 51,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-mixed-batches-and-metrics",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1,
+          "doNotSummarizeUserMessage": true,
+          "summarizationRequestsPerMinute": 2
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "Important.",
+                "chatMemos": [
+                  "c0"
+                ],
+                "isImportant": true
+              },
+              {
+                "text": "Orphan.",
+                "chatMemos": [
+                  "gone"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "First."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Second."
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 110,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "assistant",
+            "content": "stored",
+            "memo": "c0"
+          },
+          {
+            "role": "user",
+            "content": "omitted",
+            "memo": "u0"
+          },
+          {
+            "role": "assistant",
+            "content": "example",
+            "memo": "NewChatExample"
+          },
+          {
+            "role": "assistant",
+            "content": "first",
+            "memo": "a1"
+          },
+          {
+            "role": "assistant",
+            "content": "   ",
+            "memo": "w0"
+          },
+          {
+            "role": "assistant",
+            "content": "second",
+            "memo": "a2"
+          },
+          {
+            "role": "user",
+            "content": "r message 0",
+            "memo": "r0"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-failure-cancels-queue",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Kept."
+            }
+          },
+          {
+            "reply": {
+              "type": "fail",
+              "result": "synthetic failure"
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 55,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-abort-cancels-queue",
+      "input": {
+        "settings": {
+          "recentMemoryRatio": 1,
+          "similarMemoryRatio": 0,
+          "useExperimentalImpl": true,
+          "maxChatsPerSummary": 1,
+          "queryChatCount": 1
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Kept."
+            }
+          },
+          {
+            "abort": true
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 55,
+            "maxContextTokens": 50
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
           }
         ]
       }

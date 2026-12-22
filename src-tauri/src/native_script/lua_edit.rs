@@ -9,6 +9,7 @@ use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, L
 use risunest_ir::{json, Budget, Charge, Error as IrError, Limits as IrLimits, OwnedVec, Text, TextBuilder, Value};
 use risunest_native_lua_experimental::{diagnostic, js_string_units, AsyncText, Cancellation, GateArgument, Gated, Interaction, InteractionReply, Limits, LuaError, LuaResult, Runtime,
     Scalar, ScalarReturn, Step, Terminal, TimerCall, VariableValue, VariableReturn, ValueLimits, ValueVisitor, ValueEvent, PropertyKeyVisitor, Waited};
+use sha2::{Digest, Sha256};
 use std::{borrow::Cow, cell::{Cell, RefCell}, collections::HashMap, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc,
     sync::{atomic::AtomicBool, mpsc, Arc}, time::{Duration, Instant}};
 #[cfg(test)]
@@ -152,6 +153,8 @@ impl EditFailure {
 pub(super) struct SavedEdits {
     pub effects: Vec<Effect>,
     pub variables: Vec<RawOperation>,
+    // Follow the journal across listener VMs, including writes before a later listener's first wait.
+    records_sent: usize,
     charges: Vec<Charge>,
 }
 
@@ -249,9 +252,9 @@ fn record_edit(journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>, prepared
 /// What a host name of `scriptings.ts` does here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gate {
-    /// Served by `host`, the history readers and `restructure`.
+    /// Served locally by the registered host functions.
     Served,
-    /// Declined on every call.
+    /// Declined on every call unless the owner serves it, without a permission key.
     Always,
     /// Declined when the first argument is a `ScriptingSafeIds` key, otherwise refused as TS refuses it.
     Safe,
@@ -280,35 +283,32 @@ pub(crate) const HOST_API: [(&str, bool, Gate); 54] = [
     ("setChatRole", false, Gate::Served), ("cutChat", false, Gate::Served), ("removeChat", false, Gate::Served),
     ("addChat", false, Gate::Served), ("insertChat", false, Gate::Served), ("getTokens", true, Gate::Safe),
     ("getChatLength", false, Gate::Served), ("getFullChatMain", false, Gate::Served), ("sleep", false, Gate::Safe),
-    ("cbs", false, Gate::Always), ("setFullChatMain", false, Gate::Served), ("logMain", false, Gate::Log),
+    ("cbs", false, Gate::Served), ("setFullChatMain", false, Gate::Served), ("logMain", false, Gate::Log),
     ("reloadDisplay", false, Gate::Safe), ("reloadChat", false, Gate::Safe), ("similarity", true, Gate::LowLevel),
     ("request", true, Gate::LowLevel), ("generateImage", true, Gate::LowLevel), ("getCharacterImageMain", true, Gate::Always),
-    ("getPersonaImageMain", true, Gate::Always), ("hash", true, Gate::Always), ("LLMMain", true, Gate::ParsedPrompt),
+    ("getPersonaImageMain", true, Gate::Always), ("hash", true, Gate::Served), ("LLMMain", true, Gate::ParsedPrompt),
     ("simpleLLM", true, Gate::LowLevel), ("getName", false, Gate::Served), ("setName", false, Gate::Record),
     ("getDescription", false, Gate::Served), ("setDescription", false, Gate::Record), ("getCharacterFirstMessage", false, Gate::Served),
     ("setCharacterFirstMessage", false, Gate::Record), ("getPersonaName", false, Gate::Served),
     ("getPersonaDescription", false, Gate::Served), ("getAuthorsNote", false, Gate::Served),
-    ("getBackgroundEmbedding", false, Gate::Safe), ("setBackgroundEmbedding", false, Gate::Record),
-    ("getLoreBooksMain", false, Gate::Always), ("upsertLocalLoreBook", false, Gate::Record), ("loadLoreBooksMain", true, Gate::LowLevel),
+    ("getBackgroundEmbedding", false, Gate::Served), ("setBackgroundEmbedding", false, Gate::Record),
+    ("getLoreBooksMain", false, Gate::Served), ("upsertLocalLoreBook", false, Gate::Record), ("loadLoreBooksMain", true, Gate::LowLevel),
     ("axLLMMain", true, Gate::ParsedPrompt), ("getCharacterLastMessage", false, Gate::Served), ("getUserLastMessage", false, Gate::Served),
 ];
 
 /// The history writes `restructure` serves beside `SCALAR_API`.
 pub(super) const EDIT_API: [&str; 5] = ["cutChat", "addChat", "removeChat", "insertChat", "setFullChatMain"];
-pub(super) const RECORD_API: [&str; 9] = ["getGlobalVar", "getName", "getDescription", "getCharacterFirstMessage", "getPersonaName",
-    "getPersonaDescription", "getAuthorsNote", "getCharacterLastMessage", "getUserLastMessage"];
+pub(super) const RECORD_API: [&str; 12] = ["cbs", "getLoreBooksMain", "getGlobalVar", "getName", "getDescription", "getCharacterFirstMessage", "getPersonaName",
+    "getPersonaDescription", "getAuthorsNote", "getCharacterLastMessage", "getUserLastMessage", "getBackgroundEmbedding"];
 
 /// The [`Gate::Record`] writes, each with the character field it writes; `upsertLocalLoreBook` writes the chat's
 /// `localLore`.
 pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("setDescription", "desc"),
     ("setCharacterFirstMessage", "firstMessage"), ("setBackgroundEmbedding", "backgroundHTML"), ("upsertLocalLoreBook", "localLore")];
 
-/// The record reads that need `LuaJob::processor`; without one they fail as `lua-host-error:<name>`.
-pub(crate) const PROCESSOR_API: [&str; 1] = ["getPersonaDescription"];
-
-/// Calls served by the owner. Without a channel or the required capability a valid key declines as `lua-host:<name>`.
-pub(crate) const OWNER_API: [&str; 8] = ["sleep", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
-    "alertConfirm", "similarity"];
+/// Calls served by the owner. Without a channel or the required capability an authorized call declines as `lua-host:<name>`.
+pub(crate) const OWNER_API: [&str; 13] = ["sleep", "request", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
+    "alertConfirm", "similarity", "getTokens", "loadLoreBooksMain", "getCharacterImageMain", "getPersonaImageMain"];
 
 /// A call the running Lua makes of the request's owner.
 #[derive(Debug)]
@@ -317,6 +317,11 @@ pub(crate) enum HostCall {
     Sleep { due: Instant },
     Page(PageCall),
     Similarity { source: Text, values: Vec<Text> },
+    /// A missing or non-string URL still consumes a request attempt.
+    Request(Option<Text>),
+    Tokens(Text),
+    /// Commit these writes before dispatch. None acknowledges a timer the VM already owns.
+    OutputWait(Option<Box<HostCall>>, Vec<Effect>),
 }
 
 /// The owner's answer to a [`HostCall`].
@@ -327,12 +332,17 @@ pub(crate) enum HostAnswer {
     Page(HostReply),
     Similarity(HostReply),
     SimilarityError(Text),
+    Request(Text),
+    Tokens(u32),
+    TokensError(Text),
 }
 
 /// A host call with where its one answer goes.
 pub(crate) struct NestedCall {
     pub call: HostCall,
     pub answer: mpsc::Sender<HostAnswer>,
+    /// The job channel spans multiple listeners. Only the current handler owns its bridge.
+    pub handler: std::sync::Weak<()>,
 }
 
 /// Bound both the job's queue of detached calls across listeners and the handler's outstanding promises.
@@ -345,26 +355,50 @@ const WAIT_POLL: Duration = Duration::from_millis(20);
 /// What a run's waits for the owner need: the channel, the shutdown and the send's budget, whose hard stop ends them.
 struct Bridge {
     calls: HostCalls,
+    handler: Arc<()>,
     interactions: bool,
     shutdown: Cancellation,
     budget: Budget,
     pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
+    output: Option<OutputWrites>,
+}
+
+struct OutputWrites {
+    // None for editOutput, whose chat edits (including local lore) stay in the batch until completion.
+    trigger_prior: Option<Vec<Effect>>,
+    journal: Rc<RefCell<Journal>>,
+    sent: usize,
+    timer_end: usize,
+    timer_records_end: usize,
+    limit: bool,
+}
+
+impl OutputWrites {
+    fn new(journal: &Rc<RefCell<Journal>>, trigger_prior: Option<Vec<Effect>>) -> Self {
+        Self { trigger_prior, journal: journal.clone(), sent: 0, timer_end: 0, timer_records_end: 0, limit: false }
+    }
 }
 
 fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|(calls, interactions)| Bridge {
-        calls, interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(),
+        calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
     })
 }
 
 /// The owner's answer to `call`, which the Lua thread waits for; a hard stop of the send, a shutdown or an owner that
 /// stopped waiting ends the wait as cancelled.
 fn ask_owner(bridge: &Rc<RefCell<Option<Bridge>>>, call: HostCall) -> Option<HostAnswer> {
-    let current = bridge.try_borrow().ok()?;
-    let Bridge { calls, shutdown, budget, .. } = current.as_ref()?;
+    let mut current = bridge.try_borrow_mut().ok()?;
+    let current = current.as_mut()?;
+    let call = current.output_wait(call).ok()?;
+    send_and_wait(current, call)
+}
+
+fn send_and_wait(current: &Bridge, call: HostCall) -> Option<HostAnswer> {
+    let Bridge { calls, handler, shutdown, budget, .. } = current;
     let (answer, answered) = mpsc::channel();
     // Detached notices can fill the queue even when no promise is pending. Preserve shutdown while waiting for room.
-    let mut request = NestedCall { call, answer };
+    let mut request = NestedCall { call, answer, handler: Arc::downgrade(handler) };
     loop {
         if shutdown.is_cancelled() || budget.check().is_err() { return None; }
         match calls.try_send(request) {
@@ -396,6 +430,45 @@ fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
 }
 
 impl Bridge {
+    fn output_effects(&mut self, timer: bool) -> Result<Vec<Effect>, IrError> {
+        let Some(output) = &mut self.output else { return Ok(Vec::new()); };
+        // The normal Lua reply still carries these edits for subsequent trigger reads.
+        let mut journal = output.journal.borrow_mut();
+        let mut effects = Vec::new();
+        if let Some(prior) = &mut output.trigger_prior {
+            let variables = &journal.saved.variables;
+            let end = if timer { output.timer_end.max(output.sent) } else { variables.len() };
+            effects = std::mem::take(prior);
+            for operation in &variables[output.sent..end] {
+                if operation.local { continue; }
+                effects.push(operation.copy_effect(&self.budget).inspect_err(|error| {
+                    // The VM's timer callback can only report a cancelled wait.
+                    output.limit = *error != IrError::Cancelled;
+                })?);
+            }
+            output.sent = end;
+        }
+        let records = &journal.saved.effects;
+        let start = journal.saved.records_sent;
+        let end = if timer { output.timer_records_end.max(start) } else { records.len() };
+        for effect in &records[start..end] {
+            if matches!(effect, Effect::CharacterField { .. })
+                || (output.trigger_prior.is_some() && matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"localLore"))) {
+                effects.push(effect.copy(&self.budget).inspect_err(|error| {
+                    output.limit = *error != IrError::Cancelled;
+                })?);
+            }
+        }
+        journal.saved.records_sent = end;
+        Ok(effects)
+    }
+
+    fn output_wait(&mut self, call: HostCall) -> Result<HostCall, IrError> {
+        let effects = self.output_effects(matches!(call, HostCall::Sleep { .. }))?;
+        if effects.is_empty() { return Ok(call); }
+        Ok(HostCall::OutputWait(Some(Box::new(call)), effects))
+    }
+
     fn interaction(&mut self, name: &str, args: &[GateArgument], list: Option<&[GateArgument]>, sequence: &Cell<u32>)
         -> Result<Interaction, IrError> {
         if !self.interactions { return Ok(Interaction::Declined); }
@@ -415,14 +488,27 @@ impl Bridge {
                 let options = list.iter().map(|arg| text(arg).map(Value::Text)).collect::<Result<_, _>>()?;
                 HostCall::Page(PageCall::Select { options, display: Value::Undefined })
             }
+            "getCharacterImageMain" | "getPersonaImageMain" =>
+                HostCall::Page(PageCall::GetMainImage { persona: name == "getPersonaImageMain" }),
+            "request" => HostCall::Request(match &args[1] {
+                url @ GateArgument::String(_) => Some(text(url)?),
+                _ => None,
+            }),
+            "getTokens" => HostCall::Tokens(text(&args[1])?),
             "similarity" => {
                 let Some(list) = list else { return Ok(Interaction::Rejected(utf16("Expected a list of texts"))); };
                 HostCall::Similarity { source: text(&args[1])?, values: list.iter().map(text).collect::<Result<_, _>>()? }
             }
             _ => return Ok(Interaction::Declined),
         };
+        let call = match call {
+            HostCall::Tokens(_) if self.output.as_ref().is_some_and(|output| output.trigger_prior.is_none()) => self.output_wait(call)?,
+            HostCall::Request(_) | HostCall::Similarity { .. } | HostCall::Page(PageCall::Input(_) | PageCall::Select { .. }
+                | PageCall::Confirm(_) | PageCall::GetMainImage { .. }) => self.output_wait(call)?,
+            other => other,
+        };
         let (answer, answered) = mpsc::channel();
-        match self.calls.try_send(NestedCall { call, answer }) {
+        match self.calls.try_send(NestedCall { call, answer, handler: Arc::downgrade(&self.handler) }) {
             Err(mpsc::TrySendError::Full(_)) => return Ok(Interaction::Limit),
             Err(mpsc::TrySendError::Disconnected(_)) => return Ok(Interaction::Cancelled),
             Ok(()) if notice => return Ok(Interaction::Done),
@@ -436,6 +522,13 @@ impl Bridge {
 
     // The owner may still be answering an earlier dialog when a timer is due. Wake for either.
     fn wait(&mut self, due: Option<Instant>) -> InteractionReply {
+        // With another promise pending, the VM waits here instead of using the owner's timer.
+        if due.is_some() {
+            let Ok(effects) = self.output_effects(true) else { return InteractionReply::Cancelled; };
+            if !effects.is_empty() && !matches!(send_and_wait(self, HostCall::OutputWait(None, effects)), Some(HostAnswer::Elapsed)) {
+                return InteractionReply::Cancelled;
+            }
+        }
         loop {
             if self.shutdown.is_cancelled() || matches!(self.budget.check(), Err(IrError::Cancelled)) {
                 return InteractionReply::Cancelled;
@@ -460,7 +553,8 @@ impl Bridge {
             };
             let (id, _) = self.pending.remove(index);
             return match reply {
-                HostAnswer::Page(HostReply::Value(Value::Text(value))) => InteractionReply::Text(id, units(&value)),
+                HostAnswer::Request(value) | HostAnswer::Page(HostReply::Value(Value::Text(value))) =>
+                    InteractionReply::Text(id, units(&value)),
                 HostAnswer::Page(HostReply::Value(Value::Bool(value))) => InteractionReply::Boolean(id, value),
                 HostAnswer::Similarity(HostReply::Value(Value::Array(values))) => {
                     let mut texts = Vec::with_capacity(values.as_slice().len());
@@ -470,13 +564,45 @@ impl Bridge {
                     }
                     InteractionReply::List(id, texts)
                 }
-                HostAnswer::SimilarityError(message) => InteractionReply::Error(id, units(&message)),
+                HostAnswer::Tokens(count) => InteractionReply::Integer(id, i64::from(count)),
+                HostAnswer::SimilarityError(message) | HostAnswer::TokensError(message) => InteractionReply::Error(id, units(&message)),
                 HostAnswer::Page(HostReply::Failed { message }) | HostAnswer::Similarity(HostReply::Failed { message }) =>
                     InteractionReply::Rejected(id, units(&message)),
                 _ => InteractionReply::Cancelled,
             };
         }
     }
+}
+
+// The selector uses the invocation's live CBS overlay. Only token counts cross the owner channel.
+fn load_lore(current: &Binding, reserve: &GateArgument, bridge: &Rc<RefCell<Option<Bridge>>>,
+    journal: &ActiveJournal, edits: &Rc<RefCell<Vec<Edit>>>) -> Result<Text, String> {
+    let budget = &current.budget;
+    let source = &current.source;
+    let ir = |error: IrError| format!("ir: {error:?}");
+    let reserve = match reserve {
+        GateArgument::Nil | GateArgument::Other => None,
+        GateArgument::Number(value) => Some(*value),
+        GateArgument::Boolean(value) => Some(f64::from(u8::from(*value))),
+        value => Some(risunest_ir::num::to_number(&host_text(value, budget).map_err(ir)?, budget).map_err(ir)?),
+    };
+    let (input, max_context, rng, _rows) = source.lore_input(budget)?;
+    crate::native_generation::lua_lore::load((input, max_context, rng), reserve, budget,
+        |input| source.expand_lore_count(input, budget),
+        |input| source.expand_cbs(input, budget),
+        |effect| {
+            let mut prepared = None;
+            source.apply_lore(effect, &mut |operation| {
+                prepared = Some(prepare_raw(journal, operation)?);
+                Ok(())
+            })?;
+            record_edit(journal, edits, prepared.ok_or("lua-host-journal")?)
+        },
+        |text| match ask_owner(bridge, HostCall::Tokens(text.copy(budget).map_err(ir)?)) {
+            Some(HostAnswer::Tokens(count)) => Ok(count),
+            Some(HostAnswer::TokensError(message)) => Err(format!("lua-script-error:{}", String::from_utf16_lossy(&units(&message)))),
+            _ => Err("lua-host-cancelled".into()),
+        })
 }
 
 fn image_call(args: &[GateArgument], bridge: &Rc<RefCell<Option<Bridge>>>) -> Result<AsyncText, IrError> {
@@ -567,7 +693,7 @@ fn holds_key(binding: &Rc<RefCell<Option<Binding>>>, arguments: &[GateArgument],
 }
 
 // TS order: the access key check, then the arguments the native source models.
-fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str, args: Vec<Scalar>,
+fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>, journal: &ActiveJournal, name: &str, mut args: Vec<Scalar>,
     max_bytes: usize) -> Result<ScalarOutput, String> {
     let mut ir = None;
     let mut utf8 = None;
@@ -578,6 +704,15 @@ fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>,
         let current = current.as_ref().ok_or("Lua invocation ended")?;
         (matches!(args.first(), Some(Scalar::String(id)) if *id == current.key), current.permissions.safe())
     };
+    if matches!(name, "setChat" | "setChatRole") && !(holds_key && safe) {
+        return Ok(ScalarReturn::NoValues);
+    }
+    if matches!(name, "getChatData" | "getChatRole" | "setChat" | "setChatRole") {
+        if let Some(index @ Scalar::String(_)) = args.get_mut(1) {
+            let Some(value) = numeric(Some(index)) else { return unsupported("args") };
+            *index = Scalar::Number(value);
+        }
+    }
     let text = |index: usize| match args.get(index) { Some(Scalar::String(value)) => Some(value.clone()), _ => None };
     let number = |index: usize| match args.get(index) { Some(Scalar::Number(value)) => Some(*value), _ => None };
     let edit = match name {
@@ -606,7 +741,6 @@ fn serve(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<Edit>>>,
             },
             None => return unsupported("args"),
         },
-        "setChat" | "setChatRole" if !(holds_key && safe) => return Ok(ScalarReturn::NoValues),
         "setChat" => match (number(1), args.get(2)) {
             (Some(index), None | Some(Scalar::Nil)) => Some(Edit::MessageData { index, data: String::new() }),
             (Some(index), Some(Scalar::String(data))) => Some(Edit::MessageData { index, data: data.clone() }),
@@ -716,21 +850,62 @@ fn serve_variable(binding:&Rc<RefCell<Option<Binding>>>,edits:&Rc<RefCell<Vec<Ed
         else { VariableReturn::NoValues })
 }
 
+// The getter returns matching records, including inactive entries and duplicates, in source order.
+fn lore_books(source: &dyn Conversation, search: Option<&[u16]>, budget: &Budget) -> Result<Value, String> {
+    let ir = |error: IrError| format!("ir: {error:?}");
+    let mut found = OwnedVec::new(budget).map_err(ir)?;
+    if let Some(search) = search {
+        let mut collect = |rows: &[Value]| -> Result<(), String> {
+            for row in rows {
+                let Some(Value::Text(comment)) = row.get(b"comment", budget).map_err(ir)? else { continue };
+                if comment.len_units() != search.len() { continue; }
+                budget.work(search.len()).map_err(ir)?;
+                if !comment.units().eq(search.iter().copied()) { continue; }
+                let content = row.get(b"content", budget).map_err(ir)?.unwrap_or(&Value::Undefined);
+                let expanded = match content.stored_text(budget).map_err(ir)? {
+                    Some(input) => source.expand_cbs(&input, budget)?,
+                    None => Text::from_str("", budget).map_err(ir)?,
+                };
+                let mut entry = copy_value(row, budget).map_err(ir)?;
+                entry.define(Text::from_str("content", budget).map_err(ir)?, Value::Text(expanded), budget).map_err(ir)?;
+                found.push(entry).map_err(ir)?;
+            }
+            Ok(())
+        };
+        for (record, field) in [("conversation", "localLore"), ("character", "globalLore")] {
+            if let Some(rows) = record_value(source, record, field, budget)? {
+                collect(rows.stored_list())?;
+            }
+        }
+        collect(source.module_lore())?;
+    }
+    Ok(Value::Text(json::stringify(&Value::Array(found), budget).map_err(ir)?.ok_or("lore has no JSON text")?))
+}
+
 fn record(binding: &Rc<RefCell<Option<Binding>>>, journal: &ActiveJournal, name: &str, args: &[VariableValue], limits: ValueLimits) -> Result<VariableReturn, String> {
     let current = binding.borrow().as_ref().cloned().ok_or("Lua invocation ended")?;
-    if name == "getDescription" && (!current.permissions.safe()
+    if matches!(name, "getDescription" | "getBackgroundEmbedding") && (!current.permissions.safe()
         || !matches!(args.first().and_then(VariableValue::as_scalar), Some(Scalar::String(key)) if key == current.key)) { return Ok(VariableReturn::NoValues); }
     let source = &current.source;
+    if matches!(name, "cbs" | "getLoreBooksMain") && !source.has_processor() {
+        return Ok(VariableReturn::Unsupported(format!("lua-host:{name}")));
+    }
     let active=journal.borrow().as_ref().cloned().ok_or("lua-host-journal")?;
     let budget=active.borrow().budget.clone();
     let result = (|| -> Result<Option<VariableValue>, String> {
         let value = match name {
             "getName" => record_value(&**source, "character", "name", &budget)?,
             "getDescription" => record_value(&**source, "character", "desc", &budget)?,
+            "getBackgroundEmbedding" => record_value(&**source, "character", "backgroundHTML", &budget)?,
             "getCharacterFirstMessage" => record_value(&**source, "character", "firstMessage", &budget)?,
             "getPersonaName" => persona_field(&**source, "name", "User", &budget)?,
-            "getPersonaDescription" => return source.persona_description(&active.borrow().saved.effects)
-                .and_then(|value| value.map(|value| variable_input(&value, limits, &budget)).transpose()),
+            "cbs" => {
+                let units = args.first().and_then(VariableValue::text_units).ok_or("lua-script-error:cbs expects text")?;
+                let input = Text::from_units(units, &budget).map_err(|error| format!("ir: {error:?}"))?;
+                Some(Value::Text(source.expand_cbs(&input, &budget)?))
+            }
+            "getLoreBooksMain" => Some(lore_books(&**source, args.get(1).and_then(VariableValue::text_units), &budget)?),
+            "getPersonaDescription" => source.persona_description(&budget)?,
             "getAuthorsNote" => Some(author_note(&**source, &budget)?),
             "getGlobalVar" => {
                 let key = property_key(args.get(1), &budget)?;
@@ -808,7 +983,8 @@ fn write_record(binding: &Rc<RefCell<Option<Binding>>>, edits: &Rc<RefCell<Vec<E
             }
         };
         let prepared = match prepare(journal, edit) { Ok(prepared) => prepared, Err(label) => return Ok(VariableReturn::Unsupported(label)) };
-        current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value)?;
+        current.source.set_record_field(if field == "localLore" { "conversation" } else { "character" }, field, value,
+            prepared.effect.as_ref().ok_or("lua-host-journal")?)?;
         record_edit(journal, edits, prepared)?;
         Ok(match name {
             "setCharacterFirstMessage" | "setBackgroundEmbedding" => VariableReturn::One(VariableValue::scalar(Scalar::Boolean(true), limits)),
@@ -882,8 +1058,9 @@ fn upserted_lore(source: &dyn Conversation, name: &str, args: &[VariableValue]) 
         Ok(match option(key)? { None => Some(String::new()), Some(Some(Scalar::String(value))) => Some(value), _ => None })
     };
     let order = match option("insertOrder")? {
-        None => Some(100.0),
-        Some(Some(Scalar::Number(value))) if value.is_finite() => Some(value),
+        None => Some(json!(100.0)),
+        Some(Some(Scalar::Number(value))) if value.is_finite() => Some(json!(value)),
+        Some(Some(Scalar::String(value))) => Some(Json::String(value)),
         _ => None,
     };
     let (Some(always_active), Some(order), Some(key), Some(regex), Some(second_key)) =
@@ -1128,7 +1305,14 @@ impl Engine {
         let (sleep_binding, sleep_bridge, wait_bridge) = (binding.clone(), bridge.clone(), bridge.clone());
         runtime.register_timer("sleep", move |arguments| {
             if !holds_key(&sleep_binding, arguments, false) { return TimerCall::Refused; }
-            if !sleep_bridge.try_borrow().is_ok_and(|bridge| bridge.is_some()) { return TimerCall::Declined; }
+            let Ok(mut bridge) = sleep_bridge.try_borrow_mut() else { return TimerCall::Declined; };
+            let Some(current) = bridge.as_mut() else { return TimerCall::Declined; };
+            // Only publish when the VM waits, and only through the writes preceding sleep().
+            if let Some(output) = &mut current.output {
+                let journal = output.journal.borrow();
+                output.timer_end = journal.saved.variables.len();
+                output.timer_records_end = journal.saved.effects.len();
+            }
             TimerCall::Start(sleep_timeout(arguments.get(1)))
         }, move |due| match ask_owner(&wait_bridge, HostCall::Sleep { due }) {
             Some(HostAnswer::Elapsed) => Waited::Elapsed,
@@ -1136,12 +1320,12 @@ impl Engine {
         }).map_err(failure)?;
         let sequence = Rc::new(Cell::new(0u32));
         for (name, asynchronous, gate) in HOST_API {
-            if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage") { continue; }
+            if !OWNER_API.contains(&name) || matches!(name, "sleep" | "generateImage" | "loadLoreBooksMain") { continue; }
             let (key, call_bridge, sequence) = (binding.clone(), bridge.clone(), sequence.clone());
             let list = matches!(name, "alertSelect" | "similarity");
-            let positional = if name == "alertSelect" { 1 } else { 2 };
+            let positional = if gate == Gate::Always || name == "alertSelect" { 1 } else { 2 };
             runtime.register_interaction(name, asynchronous, positional, list,
-                move |args| holds_key(&key, args, gate == Gate::LowLevel),
+                move |args| gate == Gate::Always || holds_key(&key, args, gate == Gate::LowLevel),
                 move |args, values| {
                     let mut bridge = call_bridge.borrow_mut();
                     let Some(current) = bridge.as_mut() else { return Interaction::Declined; };
@@ -1154,6 +1338,42 @@ impl Engine {
         let pending = bridge.clone();
         runtime.register_interaction_wait(move |due| {
             pending.borrow_mut().as_mut().map_or(InteractionReply::Cancelled, |current| current.wait(due))
+        }).map_err(failure)?;
+        let hash_journal = journal.clone();
+        runtime.register_interaction("hash", true, 2, false, |_| true, move |args, _| {
+            let active = hash_journal.borrow();
+            let Some(current) = active.as_ref() else { return Interaction::Declined; };
+            let text = match host_text(&args[1], &current.borrow().budget) {
+                Ok(text) => text,
+                Err(IrError::Cancelled) => return Interaction::Cancelled,
+                Err(_) => return Interaction::Limit,
+            };
+            let value = match text.as_unicode() {
+                Some(value) => Cow::Borrowed(value),
+                None => Cow::Owned(String::from_utf16_lossy(&text.units().collect::<Vec<_>>())),
+            };
+            Interaction::Resolved(utf16(&hex::encode(Sha256::digest(value.as_bytes()))))
+        }).map_err(failure)?;
+        let (lore_binding, lore_bridge, lore_journal, lore_edits) = (binding.clone(), bridge.clone(), journal.clone(), edits.clone());
+        runtime.register_async_text("loadLoreBooksMain", 2, "", move |arguments| {
+            if !holds_key(&lore_binding, arguments, true) { return AsyncText::Refused; }
+            let binding = lore_binding.borrow();
+            let Some(current) = binding.as_ref() else { return AsyncText::Refused; };
+            if !current.source.has_processor() { return AsyncText::Declined; }
+            {
+                let bridge = lore_bridge.borrow();
+                let Some(owner) = bridge.as_ref().filter(|owner| owner.interactions) else { return AsyncText::Declined; };
+                if owner.shutdown.is_cancelled() { return AsyncText::Cancelled; }
+                if owner.pending.len() >= MAX_PENDING { return AsyncText::Declined; }
+            }
+            match load_lore(current, &arguments[1], &lore_bridge, &lore_journal, &lore_edits) {
+                Ok(text) => AsyncText::Resolved(units(&text)),
+                Err(error) if error == "lua-host-cancelled" => AsyncText::Cancelled,
+                Err(error) => match error.strip_prefix("lua-script-error:") {
+                    Some(message) => AsyncText::Rejected(utf16(message)),
+                    None => AsyncText::Declined,
+                },
+            }
         }).map_err(failure)?;
         let (image_binding, image_bridge) = (binding.clone(), bridge.clone());
         runtime.register_async_text("generateImage", 3, "orientation", move |arguments| {
@@ -1241,12 +1461,15 @@ impl Engine {
         let run = match run { Ok(run) if !self.runtime.panicked() => run, _ => Run::Panicked };
         self.binding.borrow_mut().take();
         self.journal.borrow_mut().take();
-        self.bridge.borrow_mut().take();
+        let output = self.bridge.borrow_mut().take().and_then(|current| current.output);
         #[cfg(test)]
         self.held_budget.borrow_mut().take();
         source.end()?;
         if !matches!(&run, Run::Panicked) && matches!(budget.check(), Err(IrError::Cancelled)) {
             return Ok(Run::Terminal(Terminal::Cancelled));
+        }
+        if matches!(&run, Run::Terminal(Terminal::Cancelled)) && output.is_some_and(|output| output.limit) {
+            return Ok(Run::Declined("lua-host-limit".into()));
         }
         Ok(run)
     }
@@ -1465,18 +1688,19 @@ impl LuaHost {
 
     #[cfg(test)]
     pub(super) fn run(&mut self, batch: Batch<'_>) -> Result<EditOutcome, EditFailure> {
-        self.run_with_notice(batch, None)
+        self.run_with_notice(batch, None, false)
     }
 
-    fn run_with_notice(&mut self, batch: Batch<'_>, notice: Option<&RequestListenerNoticeSink>) -> Result<EditOutcome, EditFailure> {
+    fn run_with_notice(&mut self, batch: Batch<'_>, notice: Option<&RequestListenerNoticeSink>, output_waits: bool)
+        -> Result<EditOutcome, EditFailure> {
         let mut listeners = Listeners::default();
-        let status = self.run_listeners(&batch, notice, &mut listeners);
+        let status = self.run_listeners(&batch, notice, output_waits, &mut listeners);
         listeners.finish(batch.content, status)
     }
 
     /// None means that all supplied listeners ran and the batch can continue on another engine.
     pub(super) fn run_listeners(&mut self, batch: &Batch<'_>, notice: Option<&RequestListenerNoticeSink>,
-        listeners: &mut Listeners) -> Result<Option<Status>, String> {
+        output_waits: bool, listeners: &mut Listeners) -> Result<Option<Status>, String> {
         let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
         journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);
@@ -1518,7 +1742,10 @@ impl LuaHost {
                 };
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
-                let bridge = bridge(&self.calls, batch.cancellation, budget);
+                let mut bridge = bridge(&self.calls, batch.cancellation, budget);
+                if let Some(current) = bridge.as_mut().filter(|_| output_waits && batch.mode == EditMode::Output) {
+                    current.output = Some(OutputWrites::new(&journal, None));
+                }
                 let engine = self.engine(&key)?;
                 let run = engine.run(batch.source, permissions, &journal, |runtime, access_key| {
                     runtime.start_listener([&mode, &utf16(access_key), &value, &meta], timeout, cancellation)
@@ -1566,11 +1793,12 @@ impl LuaHost {
 
     #[cfg(test)]
     pub(super) fn call(&mut self, call: Call<'_>) -> Result<CallOutcome, EditFailure> {
-        self.call_with_notice(call, None)
+        self.call_with_notice(call, None, None)
     }
 
     /// The `runScripted` call of one `triggerlua` effect.
-    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>) -> Result<CallOutcome, EditFailure> {
+    fn call_with_notice(&mut self, call: Call<'_>, notice: Option<&RequestListenerNoticeSink>, prior: Option<Vec<Effect>>)
+        -> Result<CallOutcome, EditFailure> {
         let mut edits = Vec::new();
         let journal = Journal::new(call.budget);
         let mut stop = false;
@@ -1592,7 +1820,10 @@ impl LuaHost {
             let display = matches!(entry, Entry::Listener { display: true, .. });
             let permissions = if display { Permissions::EditDisplay } else if call.low_level { Permissions::LowLevel } else { Permissions::Safe };
             let (duration, cancellation) = (self.deadlines.of(call.deadline), call.cancellation.clone());
-            let bridge = bridge(&self.calls, call.cancellation, budget);
+            let mut bridge = bridge(&self.calls, call.cancellation, budget);
+            if let (Some(current), Some(prior)) = (&mut bridge, prior) {
+                current.output = Some(OutputWrites::new(&journal, Some(prior)));
+            }
             let engine = self.engine(&key)?;
             let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
                 let access_key = utf16(access_key);
@@ -1724,28 +1955,28 @@ fn unsupported(label: Cow<'static, str>) -> HostReply { HostReply::Unsupported(l
 /// The one seam from this host's types to the IR host protocol.
 #[cfg(test)]
 pub(super) fn answer(host: &mut LuaHost, request: HostRequest, context: Context<'_>) -> Result<HostReply, EditFailure> {
-    answer_with_notice(host, request, context, None)
+    answer_with_notice(host, request, context, None, false)
 }
 
 pub(super) fn answer_with_notice(host: &mut LuaHost, request: HostRequest, context: Context<'_>,
-    notice: Option<&RequestListenerNoticeSink>) -> Result<HostReply, EditFailure> {
-    answer_boundary(host, request, context, None, notice)
+    notice: Option<&RequestListenerNoticeSink>, output_waits: bool) -> Result<HostReply, EditFailure> {
+    answer_boundary(host, request, context, None, notice, output_waits)
 }
 
 pub(super) fn answer_owned(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: VariableFinish)
     -> Result<HostReply, EditFailure> {
-    answer_boundary(host, request, context, Some(finish), None)
+    answer_boundary(host, request, context, Some(finish), None, false)
 }
 
 fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_>, finish: Option<VariableFinish>,
-    notice: Option<&RequestListenerNoticeSink>)
+    notice: Option<&RequestListenerNoticeSink>, output_waits: bool)
     -> Result<HostReply, EditFailure> {
     let HostRequest::Lua { trigger, mode, payload, view } = request else { return Ok(unsupported(Cow::Borrowed("lua-request"))) };
     let index = match trigger {
         LuaTrigger::Edit { index } => index,
         LuaTrigger::Effect { call, .. } => {
             let notice = notice.filter(|_| matches!(mode, LuaMode::Trigger(TriggerMode::Output | TriggerMode::Input | TriggerMode::Manual)));
-            return trigger_reply(host, call, &view, &context, finish, notice);
+            return trigger_reply(host, call, view, &context, finish, notice, output_waits);
         }
     };
     // `runLuaEditTrigger` returns the content for `editprocess` without running Lua.
@@ -1760,7 +1991,7 @@ fn answer_boundary(host: &mut LuaHost, request: HostRequest, context: Context<'_
     let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _) | Records::Preparation(_, _));
     let batch = Batch { owner: context.owner, mode, content: payload, index, triggers: context.triggers, source: &source,
         cancellation: context.cancellation, budget: context.budget };
-    let result = host.run_with_notice(batch, notice);
+    let result = host.run_with_notice(batch, notice, output_waits);
     edit_reply(result, &*source, finish, raw, matches!(context.records, Records::Live(_)))
 }
 
@@ -1804,18 +2035,22 @@ pub(super) fn edit_reply(result: Result<EditOutcome, EditFailure>, source: &dyn 
     Ok(HostReply::Lua(LuaReply { value: outcome.value, effects: outcome.saved.effects, stop_sending: false }))
 }
 
-fn trigger_reply(host: &mut LuaHost, call: LuaCall, view: &LuaView, context: &Context<'_>, finish: Option<VariableFinish>,
-    notice: Option<&RequestListenerNoticeSink>) -> Result<HostReply, EditFailure> {
+fn trigger_reply(host: &mut LuaHost, call: LuaCall, mut view: LuaView, context: &Context<'_>, finish: Option<VariableFinish>,
+    notice: Option<&RequestListenerNoticeSink>, output_waits: bool) -> Result<HostReply, EditFailure> {
     let (Some(code), Some(entry)) = (call.code.as_unicode(), call.entry.as_unicode()) else {
         return Ok(unsupported(Cow::Borrowed("lua-call-text")));
     };
-    let source = match context.records.source(view, true, context.budget) {
+    let source = match context.records.source(&view, true, context.budget) {
         Ok(source) => source,
         Err(label) => return Ok(unsupported(Cow::Owned(label))),
     };
     let raw = matches!(context.records, Records::Snapshot(_) | Records::ProcessedSnapshot(_, _) | Records::Preparation(_, _));
+    let prior = output_waits.then(|| {
+        view.effects.retain(|effect| matches!(effect, Effect::ChatVariable { .. }));
+        view.effects
+    });
     let result = host.call_with_notice(Call { owner: context.owner, code, entry, low_level: call.low_level, deadline: call.deadline, source: &source,
-        cancellation: context.cancellation, budget: context.budget }, notice);
+        cancellation: context.cancellation, budget: context.budget }, notice, prior);
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(mut failure) => {

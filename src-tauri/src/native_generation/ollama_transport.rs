@@ -225,6 +225,8 @@ pub(super) fn redact_output(value: Value, secrets: &DiagnosticSecrets, budget: &
 }
 
 pub(crate) struct Snapshot { pub sequence: u64, pub value: Value, pub terminal: bool, pub(super) buffered: bool, _charge: Charge,
+    /// EOF after a delivered preview, without another provider update.
+    pub(super) terminal_repeat: bool,
     /// For a `multiline` result, `value` is the array of texts and the first speaker owns the row.
     pub(super) multiline_role: Option<MessageRole> }
 impl std::fmt::Debug for Snapshot {
@@ -237,6 +239,8 @@ pub(crate) enum OfferResult { Observed, Accepted, Rejected(ConsumerStop), Unknow
 pub(crate) type StreamReady = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 #[async_trait]
 pub(crate) trait OutputSink: Send {
+    // A successful stream start is final even when the body fails before its first snapshot.
+    fn stream_opened(&mut self) {}
     async fn batch_created(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
     // A paced sink takes whole-read batches. The default keeps frame-by-frame transport clients.
     fn stream_ready_at(&self) -> Option<tokio::time::Instant> { None }
@@ -285,9 +289,12 @@ fn output_value_units(value: &Value, maximum: usize, budget: &Budget) -> Result<
     visit(value, 0, &mut total, maximum, budget)?;
     Ok(total)
 }
+// Stream progress spans all tool rounds, including updates waiting for a paced sink.
+enum StreamProgress { Silent, Updated, Previewed }
+
 pub(super) struct Delivery<'a> {
     sink: &'a mut dyn OutputSink, cancel: &'a Cancellation, budget: &'a Budget,
-    cloud: bool, output_secrets: Option<DiagnosticSecrets>,
+    cloud: bool, output_secrets: Option<DiagnosticSecrets>, progress: StreamProgress,
     last: Option<Arc<Snapshot>>, in_flight: Option<Arc<Snapshot>>, next: u64,
 }
 impl<'a> Delivery<'a> {
@@ -296,7 +303,7 @@ impl<'a> Delivery<'a> {
     }
 
     fn with_budget(cancel: &'a Cancellation, budget: &'a Budget, sink: &'a mut dyn OutputSink) -> Self {
-        Self { sink, cancel, budget, cloud: false, output_secrets: None, last: None, in_flight: None, next: 1 }
+        Self { sink, cancel, budget, cloud: false, output_secrets: None, progress: StreamProgress::Silent, last: None, in_flight: None, next: 1 }
     }
 
     fn configure_response(&mut self, cloud: Option<&CloudRequest>, secrets: Option<RequestSecrets>) -> Option<DiagnosticSecrets> {
@@ -326,12 +333,19 @@ impl<'a> Delivery<'a> {
         self.publish_snapshot(value, limits, true, true).await
     }
 
+    pub(super) fn stream_opened(&mut self) { self.sink.stream_opened(); }
+
     pub(super) async fn batch_created(&mut self) -> Result<(), Failure> {
         self.sink.batch_created().await.map_err(|error| match error {
             ConsumerStop::Cancelled => Failure::ConsumerCancelled,
             ConsumerStop::Failed => Failure::Consumer { stage: Stage::Offer },
         })
     }
+
+    // Even an empty delta is a new update. Observed previews share a sequence number.
+    pub(super) fn stream_updated(&mut self) { self.progress = StreamProgress::Updated; }
+
+    pub(super) fn has_stream_update(&self) -> bool { !matches!(self.progress, StreamProgress::Silent) }
 
     pub(super) fn stream_ready_at(&self) -> Option<tokio::time::Instant> { self.sink.stream_ready_at() }
 
@@ -365,7 +379,8 @@ impl<'a> Delivery<'a> {
             }
         }
         let charge = self.budget.reserve_owned(size_of::<Snapshot>() + 2 * size_of::<usize>()).map_err(|error| at(Stage::Credit, error))?;
-        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, _charge: charge, multiline_role });
+        let terminal_repeat = terminal && !buffered && matches!(self.progress, StreamProgress::Previewed);
+        let candidate = Arc::new(Snapshot { sequence: self.next, value, buffered, terminal, terminal_repeat, _charge: charge, multiline_role });
         tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             result = self.sink.credit() => match result {
@@ -379,6 +394,9 @@ impl<'a> Delivery<'a> {
             _ = self.cancel.cancelled() => return Err(Failure::Cancelled),
             value = self.sink.offer(candidate) => value,
         };
+        if !terminal && matches!(accepted, OfferResult::Observed | OfferResult::Accepted) {
+            self.progress = StreamProgress::Previewed;
+        }
         match accepted {
             OfferResult::Observed => {
                 self.in_flight = None;
@@ -842,7 +860,7 @@ fn buffered_value<'a>(mut response: Value, prepared: impl Into<ReplyNames<'a>>, 
 const THINKING_OPEN: &str = "<Thoughts>\n";
 const THINKING_CLOSE: &str = "\n</Thoughts>\n\n";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct StreamPrefix { thinking: usize, content: usize }
 
 struct StreamState {
@@ -869,6 +887,14 @@ impl StreamState {
 
     fn prefix(&self) -> StreamPrefix {
         StreamPrefix { thinking: self.thinking.len_units(), content: self.content.len_units() }
+    }
+
+    fn advance_stream(&mut self, limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<Option<bool>, Failure> {
+        let before = self.prefix();
+        let Some(terminal) = self.advance(limits, delivery.budget)? else { return Ok(None) };
+        // A done frame can carry the final delta or just end the stream.
+        if !terminal || self.prefix() != before { delivery.stream_updated(); }
+        Ok(Some(terminal))
     }
 
     fn advance(&mut self, limits: TransportLimits, budget: &Budget) -> Result<Option<bool>, Failure> {
@@ -1006,7 +1032,7 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
                 remaining = rest;
                 state.append_line(frame.strip_suffix('\n').unwrap_or(frame), limits, delivery.budget)?;
                 if boundary.is_some() {
-                    if let Some(terminal) = state.advance(limits, delivery.budget)? {
+                    if let Some(terminal) = state.advance_stream(limits, delivery)? {
                         if terminal { return Ok(true); }
                         let prefix = state.prefix();
                         if paced {
@@ -1020,7 +1046,7 @@ async fn stream(mut body: Pipeline, delivery: &mut Delivery<'_>, limits: Transpo
             }
             if eof {
                 if state.line_bytes != 0 {
-                    if let Some(terminal) = state.advance(limits, delivery.budget)? {
+                    if let Some(terminal) = state.advance_stream(limits, delivery)? {
                         if terminal { return Ok(true); }
                         pending = Some(state.prefix());
                     }
@@ -1204,8 +1230,8 @@ pub(super) async fn buffered(request: BufferedOllamaRequest<'_>, config: &Captur
 }
 
 pub(super) async fn streamed_sub_request(body: &Value, config: &CapturedOllamaConfig<'_>, cloud: Option<&CloudRequest>,
-    limits: TransportLimits, delivery: &mut Delivery<'_>) -> Result<(), Failure> {
-    let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, None).await?;
+    limits: TransportLimits, delivery: &mut Delivery<'_>, context: &TransportContext) -> Result<(), Failure> {
+    let response = response_body(RequestPayload::Memory(body), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
     let diagnostics = delivery.configure_response(cloud, response.secrets);
     stream(response.body, delivery, limits).await
         .map_err(|failure| redact_failure(failure, diagnostics.as_ref(), delivery.budget))
@@ -1216,6 +1242,7 @@ async fn execute(prepared: &PreparedOllamaTurn, config: &CapturedOllamaConfig<'_
     let response = response_body(RequestPayload::Main(prepared), config, cloud, limits, delivery.budget, delivery.cancel, Some(context)).await?;
     let diagnostics = delivery.configure_response(cloud, response.secrets);
     if config.streaming {
+        delivery.stream_opened();
         return stream(response.body, delivery, limits).await
             .map_err(|failure| redact_failure(failure, diagnostics.as_ref(), delivery.budget));
     }
@@ -1266,8 +1293,8 @@ mod tests {
         assert!(!exposes_cloud_credential(&[first, foreign], &url("http://synthetic.invalid:443/plain")));
     }
     fn prepared() -> PreparedOllamaTurn {
-        PreparedOllamaTurn { messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
-            input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
+        PreparedOllamaTurn { lua_edit_output: false, request_triggers: false, messages: Vec::new(), before_request: None, buffered_messages: None, ollama_format: None, bias: Vec::new(), bias_tokens: Default::default(),
+            chat_bias: Vec::new(), deferred_chat_bias_error: None, deferred_novelai_bias_error: None, input_tokens: 0.into(), output_tokens: 1.into(), max_context: 4096.into(), last_memory: None,
             character_name: "Synthetic".into(), user_name: "Earlier".into(), prompt_info: None, stop_strings: None, schema: None, tools: Default::default(), banned: Default::default() }
     }
     fn parse(input: &str, budget: &Budget) -> Value { ir::parse_json(input, budget).unwrap() }

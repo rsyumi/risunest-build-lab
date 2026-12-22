@@ -8,13 +8,14 @@ fn request(text: Value, mode: &str) -> RenderDisplayRequest {
 }
 
 fn request_with_character(text: Value, mode: &str, character: Value) -> RenderDisplayRequest {
-    serde_json::from_value(json!({
+    let mut request = json!({
         "text": text, "mode": mode, "character": character, "hideAllImages": false, "firstSlot": 0, "imageReservation": false,
         "thoughtMode": "off", "cot": "Thoughts", "toolCalled": "Tool {{tool}}", "error": "Error",
         "quotes": { "customQuotes": false, "customQuotesData": null, "unformatQuotes": false, "blockquoteStyling": false },
         "js": { "caseUnicode": "unicode16", "segmenter": "unicode16" },
-    }))
-    .expect("request")
+    });
+    if text.is_null() { request.as_object_mut().unwrap().remove("text"); }
+    serde_json::from_value(request).expect("request")
 }
 
 fn reply(value: Value) -> RenderDisplayReply {
@@ -53,9 +54,13 @@ fn stored_request(sessions: &RenderDisplaySessions, case: &Value, mut context: V
     request
 }
 
-fn run_scripts(expected: &Value, case: &Value, live: bool) -> RenderDisplayReply {
+fn display_host(expected: &Value) -> Value {
     let sample = expected["cases"].as_array().unwrap().iter().find(|row| row["result"]["kind"] == "bounded").unwrap();
-    let mut host = sample["result"]["host"].clone();
+    sample["result"]["host"].clone()
+}
+
+fn run_scripts(expected: &Value, case: &Value, live: bool) -> RenderDisplayReply {
+    let mut host = display_host(expected);
     if let Some(time) = case.get("messageTime") { host["messageTime"] = time.clone(); }
     reply(json!({
         "kind": "runScripts", "live": live, "host": host,
@@ -230,6 +235,83 @@ fn begin_stored_pass(sessions: &RenderDisplaySessions, case: &Value, context: Va
     assert_eq!(start["step"]["kind"], "scripts", "stored script handoff: {start}");
     let session = start["session"].as_u64().unwrap() as u32;
     (session, wire(&sessions.resume(session, run_scripts(&expected(), case, live))))
+}
+
+fn delivery_request(sessions: &RenderDisplaySessions, context: &Value, oracle: &Value) -> RenderDisplayPrepareRequest {
+    serde_json::from_value(json!({
+        "epoch":sessions.epoch(), "context":context, "host":display_host(oracle),
+    })).unwrap()
+}
+
+// The owner test supplies a real stream and the sequence that the reader delivered.
+pub(crate) fn prepare_delivery(store: &mut crate::persistent_store::PersistentStore, context: &Value) -> Value {
+    let sessions = RenderDisplaySessions::default();
+    let request = delivery_request(&sessions, context, &expected());
+    wire(&sessions.prepare_with(request, |context, budget| context.read(store, budget)))
+}
+
+pub(crate) fn check_live_render(store: &mut crate::persistent_store::PersistentStore, context: &Value) {
+    let sessions = RenderDisplaySessions::default();
+    let oracle = expected();
+    let request = |text| {
+        let mut request = request_with_character(text, "notrim", json!({
+            "assetWidth":100, "chatId":context["index"], "chaId":context["characterId"], "sourcesThrow":false,
+        }));
+        request.context = Some(serde_json::from_value(context.clone()).unwrap());
+        request.epoch = Some(sessions.epoch());
+        request
+    };
+    let continuing = context["live"]["replaceTail"] == true;
+    let (source, translated) = if continuing { ("Start Hello", "Translated from Start Hello at 2") }
+        else { ("Hello", "Translated from Hello at 3") };
+    let case = if continuing { json!({"messageTime":{"timestamp":1768488840000_i64, "time":"15:54", "date":"15.01.2026"}}) }
+        else { json!({}) };
+    let css = r#".tail::after{content:"{{previouschatlog::1}}|{{lastmessage}}|{{lastmessageid}}|{{messagetime}}"}"#;
+    let style = format!(" <risu-style>{}</risu-style>", hex::encode(css));
+    let mut renders = vec![(None, source, ""), (Some("Translated"), translated, "")];
+    if continuing { renders.push((Some("Translated"), translated, style.as_str())); }
+    for (input, rendered, suffix) in renders {
+        let raw = input.is_none();
+        let input = format!("{}{suffix}", input.unwrap_or(source));
+        let rendered = format!("{rendered}{suffix}");
+        let text = if raw { Value::Null } else { json!(input) };
+        let start = wire(&sessions.start_stored(request(text), store));
+        assert_eq!(start["step"], json!({"kind":"scripts","text":input}), "delivered source: {start}");
+        let id = start["session"].as_u64().unwrap() as u32;
+        let response = wire(&sessions.resume(id, run_scripts(&oracle, &case, false)));
+        let output = &response["step"]["value"];
+        assert_eq!(output["text"], rendered, "raw transient in history: {response}");
+        assert_eq!(output["edits"], json!([]));
+        let scripts = if raw { json!({"kind":"scripts"}) } else { json!({"kind":"scripts","text":output["text"]}) };
+        let done = wire(&sessions.resume(id, reply(scripts)));
+        assert_eq!(done["step"]["html"], format!("<p>{rendered}</p>\n"), "{done}");
+        if suffix.is_empty() {
+            assert_eq!(done["session"], Value::Null, "{done}");
+        } else {
+            // A surviving style asks for the missing middle row after the translated render.
+            assert_eq!(done["session"], id, "{done}");
+            let html = done["step"]["html"].as_str().unwrap();
+            let payload = html.split_once("<risu-style>").unwrap().1.split_once("</risu-style>").unwrap().0;
+            let batch = sessions.session_styles_with(id, &[WireText::Text(payload.into())], true, |target, budget| {
+                target.read(store, Some(vec![1,2]), vec![], budget)
+            });
+            assert_eq!(serde_json::to_value(batch).unwrap()["styles"], json!([
+                {"css":r#".chattext .x-risu-tail::after{content:"Middle|Start Hello|2|15:54";}"#},
+            ]));
+        }
+    }
+
+    let queued = delivery_request(&sessions, context, &oracle);
+    sessions.reset_renderer_session();
+    assert_eq!(wire(&sessions.prepare_with(queued, |_, _| panic!("stale page read the store"))),
+        json!({"declined":"display-session"}), "queued preparation after reload");
+    let active = delivery_request(&sessions, context, &oracle);
+    let stopped = sessions.prepare_with(active, |context, budget| {
+        let result = context.read(store, budget);
+        sessions.reset_renderer_session();
+        result
+    });
+    assert_eq!(wire(&stopped), json!({"failed":"budget"}), "in-flight preparation after reload");
 }
 
 #[test]

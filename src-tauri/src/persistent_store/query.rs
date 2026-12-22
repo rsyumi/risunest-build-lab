@@ -1054,8 +1054,14 @@ pub(super) fn read_conversation_message_metadata_window(
         "COALESCE(json_type(value, '$.data') = 'text'
                 AND instr(json_extract(value, '$.data'), '{{') = 0
                 AND instr(json_extract(value, '$.data'), '}}') = 0
-                AND instr(json_extract(value, '$.data'), '<Thoughts>') = 0
-                AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0, 0)"
+                AND instr(json_extract(value, '$.data'), '{#') = 0
+                AND CASE WHEN instr(json_extract(value, '$.data'), '<') = 0 THEN 1
+                    ELSE instr(json_extract(value, '$.data'), '<Thoughts>') = 0
+                     AND instr(json_extract(value, '$.data'), '</Thoughts>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<user>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<char>') = 0
+                     AND instr(lower(json_extract(value, '$.data')), '<bot>') = 0
+                END, 0)"
     };
     let mut statement = connection.prepare(&format!(
         "SELECT message_id, json_extract(value, '$.role'), value -> '$.disabled', {parser_inert}

@@ -332,6 +332,7 @@ it.each([
     { error: 'invalid-device-token', text: languageEnglish.lwwSync.registrationRevoked },
     { error: 'device-credential-unavailable', text: languageEnglish.risuNest.serverSync.credentialUnavailable },
     { error: 'previous-files-download-failed', text: languageEnglish.lwwSync.downloadFailedNotConnected },
+    { error: 'server-disconnect-required', text: languageEnglish.lwwSync.disconnectServerFirst },
     { error: 'previous-storage-unavailable', text: languageEnglish.lwwSync.previousStorageUnavailable },
     { error: 'library-format-switch-required', text: languageEnglish.lwwSync.formatSwitchRequiredHelp },
     { error: 'app-update-required', text: languageEnglish.lwwSync.appUpdateRequiredHelp },

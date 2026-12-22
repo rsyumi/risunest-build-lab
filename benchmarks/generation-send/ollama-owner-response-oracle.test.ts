@@ -94,7 +94,7 @@ vi.mock('../../src/ts/process/generationResponseApplication', async original => 
     } } satisfies typeof actual
 })
 
-import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Database, type Message } from '../../src/ts/storage/database.svelte'
+import { deriveEffectivePresetMirrors, normalizeDatabaseDefaults, setDatabase, getDatabase, type Chat, type Database, type Message } from '../../src/ts/storage/database.svelte'
 import { deriveEffectivePersonaMirrors } from '../../src/ts/storage/effectiveIdentityState'
 import { get } from 'svelte/store'
 import { CharEmotion, selectedCharID } from '../../src/ts/stores.svelte'
@@ -130,6 +130,7 @@ type ResponseCase = {
     adapterOutput?: string
     output?: string | null
     postParserLua?: { editedChatId: string; crossMode?: boolean; error?: string }
+    records?: Awaited<ReturnType<typeof outputRecords>>
     moduleOutput?: 'listener' | 'trigger' | 'deselected'
     nativeOutput?: string
     earlyOutput?: string
@@ -165,7 +166,7 @@ const sourcePaths = [
     'src/ts/process/index.svelte.ts', 'src/ts/process/request/request.ts',
     'src/ts/process/stringlize.ts', 'src/ts/process/generationResponseApplication.ts',
     'src/ts/process/generationState.ts', 'src/ts/process/selectedChatVariables.ts', 'src/ts/process/scripts.ts', 'src/ts/parser/parser.svelte.ts',
-    'src/ts/alertQueue.ts',
+    'src/ts/alertQueue.ts', 'src/ts/alert.ts', 'src/ts/process/stableDiff.ts', 'src/ts/globalApi.svelte.ts',
     'src/ts/process/scriptings.ts', 'src/ts/process/triggers.ts', 'src/ts/process/luaRuntime.ts', 'src/ts/process/luaCodeWrapper.ts',
     'benchmarks/generation-send/happyDomLuaRuntime.ts', 'src/ts/process/lua/worker.wasm', 'public/lua/json.lua',
     'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts',
@@ -186,10 +187,13 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-dynamic-pattern',
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
     'script-emo', 'output-escaped-reply', 'output-incomplete-trim',
-    'output-trigger-parsed-reply', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
+    'output-trigger-conditional-replacement',
+    'output-trigger-parsed-reply', 'output-trigger-select-image', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
+    'output-trigger-v2-regex-tokens', 'output-trigger-v2-regex-errors',
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
     'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
     'output-lua-module-listener-selected', 'output-lua-module-trigger-selected', 'output-lua-module-deselected',
+    'output-records-failure-prefix', 'output-records-order',
     'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
@@ -260,6 +264,12 @@ function databaseFor(entry: ResponseCase): Database {
     }) as unknown as Database
 }
 
+async function outputRecords(store: ReturnType<typeof createPersistentDataStore>, chat: Chat) {
+    const { desc, firstMessage } = (await store.readCharacter('character'))!.value
+    const { personas } = (await store.readRoot()).value
+    return { desc, firstMessage, personas: personas.map(({ id, personaPrompt }) => ({ id, personaPrompt })), localLore: chat.localLore }
+}
+
 async function nativeSubmission(rows: Message[], expectedText: string | null) {
     const input: CommitEnvelope = { commit: { expectedRevision: 1, conversations: [{
         type: 'replace-range', characterId: 'character', conversationId: 'conversation',
@@ -314,6 +324,12 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             const wasm = readFileSync(luaRuntimeWasmFile)
             return new Response(new Uint8Array(wasm), { headers: { 'Content-Type': 'application/wasm' } })
         }
+        if (active?.id === 'output-trigger-select-image' && url === 'https://synthetic-image.invalid/sdapi/v1/txt2img'
+            && init?.method === 'POST' && typeof init.body === 'string') {
+            const { prompt, negative_prompt: negative } = JSON.parse(init.body)
+            observation.capture('trigger:image', { prompt, negative })
+            return new Response('{"error":"Synthetic image unavailable"}', { status: 503, headers: { 'Content-Type': 'application/json' } })
+        }
         if (!active || url !== 'http://synthetic-ollama.invalid:80/api/chat' || init?.method !== 'POST'
             || requestCount !== 0 || typeof init.body !== 'string') {
             observation.fault(active?.id ?? 'outside-case', 'unexpected-request')
@@ -331,10 +347,11 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             await responseReleased
         }
         if (active.id === 'output-windowed-presend-history' || active.id === 'output-trigger-parsed-reply'
-            || active.id.startsWith('output-lua-listener-') || active.postParserLua || active.moduleOutput) {
+            || active.id.startsWith('output-lua-listener-') || active.postParserLua || active.moduleOutput || active.records) {
             await getPersistentDataRuntime().flushPendingDataLocally('synthetic-owner-before-provider-reply')
             const chat = (await store.readConversation('character', 'conversation'))!.value
-            observation.capture('provider:flushed-before-reply', { messages: chat.message, scriptstate: chat.scriptstate })
+            observation.capture('provider:flushed-before-reply', { messages: chat.message, scriptstate: chat.scriptstate,
+                ...(active.records ? { records: await outputRecords(store, chat) } : {}) })
         }
         return new Response(JSON.stringify({ model: 'synthetic-model', done: true,
             message: { role: 'assistant', content: active.content, thinking: active.thinking ?? '' } }), {
@@ -419,6 +436,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 requestRetrys: effective.requestRetrys, fallbackModels: copyValue(effective.fallbackModels),
                 historyLimit: false, continue: entry.continue === true }
             const postParserLua = entry.postParserLua
+            const pageTrigger = entry.id === 'output-trigger-select-image'
             const original = (await store.readConversation('character', 'conversation'))!.value
             result.observations.nativeUnsupported = entry.nativeUnsupported ?? null
             result.observations.before = copyValue(original.message)
@@ -449,6 +467,13 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             let sendError: unknown
             let returned: boolean | undefined
             const historySettings = entry.historyWindow ? getDeviceSettings() : undefined
+            const unsubscribe = pageTrigger ? alertStore.subscribe(({ type, msg }) => {
+                if (type === 'select') {
+                    const answer = '1'
+                    observation.capture('trigger:select', { msg, answer })
+                    alertStore.set({ type: 'none', msg: answer })
+                } else if (type === 'error') alertStore.set({ type: 'none', msg: '' })
+            }) : undefined
             try {
                 if (historySettings) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
                 const assignments = entry.observeLore ? [] as { name: string; value: string }[] : undefined
@@ -518,15 +543,37 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 const settled = (await store.readConversation('character', 'conversation'))!
                 result.observations.sendSettled = { returned, error: sendError === undefined ? null : errorObservation(sendError),
                     inMemory: memory, durable: copyValue(settled.value.message), revision: settled.revision,
-                    reservationStillCurrent: reservation.isCurrent() }
+                    reservationStillCurrent: reservation.isCurrent(),
+                    ...(entry.records ? { records: await outputRecords(store, settled.value) } : {}) }
                 await runtime.flushPendingDataLocally('synthetic-owner-response-explicit-after')
                 const flushed = (await store.readConversation('character', 'conversation'))!
-                result.observations.afterExplicitFlush = { messages: copyValue(flushed.value.message), revision: flushed.revision }
+                const afterExplicitFlush: Data = { messages: copyValue(flushed.value.message), revision: flushed.revision }
+                result.observations.afterExplicitFlush = afterExplicitFlush
+                if (entry.records) {
+                    const held = events('provider:flushed-before-reply')[0].value
+                    expect(held, entry.id).toEqual({ messages: original.message, scriptstate: original.scriptstate, records: {
+                        desc: entry.id === 'output-records-order' ? 'Prepared description.' : 'Synthetic description.',
+                        firstMessage: 'Synthetic greeting.', localLore: [],
+                        personas: [{ id: 'persona-a', personaPrompt: 'Synthetic persona.' }, { id: 'persona-b', personaPrompt: 'Bound persona.' }],
+                    } })
+                    result.observations.beforeProviderReply = held
+                    const reopened = createPersistentDataStore()
+                    await reopened.open()
+                    const saved = (await reopened.readConversation('character', 'conversation'))!.value
+                    const records = await outputRecords(reopened, saved)
+                    afterExplicitFlush.records = records
+                    expect(records, entry.id).toEqual(entry.records)
+                    expect(saved.message, entry.id).toEqual(flushed.value.message)
+                    expect(saved.scriptstate, entry.id).toEqual(flushed.value.scriptstate)
+                    expect(saved.scriptstate, entry.id).toEqual(entry.id === 'output-records-order' ? { ...original.scriptstate,
+                        $listenerSaw: 'Prepared description.', $nextSaw: 'Listener description.', $triggerSaw: 'Second description.',
+                    } : original.scriptstate)
+                }
                 result.observations.scriptstate = { before: copyValue(original.scriptstate), after: copyValue(flushed.value.scriptstate) }
                 result.observations.request = { count: requestCount, body: copyValue(wire) }
                 // New post-parser cases use the public TS result for native replay. Existing rows keep their exact pins.
-                if (!postParserLua) expect(entry.output, entry.id).not.toBeUndefined()
-                const storedOutput = postParserLua ? flushed.value.message.at(-1)!.data : entry.output!
+                if (!postParserLua && !pageTrigger) expect(entry.output, entry.id).not.toBeUndefined()
+                const storedOutput = postParserLua || pageTrigger ? flushed.value.message.at(-1)!.data : entry.output!
                 result.observations.nativeSubmission = await nativeSubmission(flushed.value.message,
                     storedOutput === null ? null : entry.nativeOutput ?? storedOutput)
                 assertCleanLedger()
@@ -615,7 +662,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         expect(returned).toBe(true)
                         expect(events('consumer:return')).toHaveLength(1)
                         const outputs = events('process-output:return').map(event => (event.value as { data: string }).data)
-                        const earlyOutput = postParserLua ? outputs.at(-1) : entry.earlyOutput ?? entry.output
+                        const earlyOutput = postParserLua ? outputs.at(-1) : pageTrigger ? entry.content : entry.earlyOutput ?? entry.output
                         expect(events('consumer:return')[0].value).toBe(earlyOutput)
                         expect(outputs.at(-1)).toBe(entry.scriptOutput ?? earlyOutput)
                         expect(outputs).toHaveLength(entry.continue ? 2 : 1)
@@ -708,6 +755,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     expect((events('current-chat:return')[0].value as Message[]).at(-1)!.data).toBe(parsed)
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate,
                         $cardPreSaw: seed, $moduleParsed: 'yes', $cardPostSaw: parsed,
+                        ...(entry.moduleOutput === 'deselected' ? {
+                            $preContext: 'Synthetic composer question. / Synthetic character answers Bound user',
+                            $postContext: parsed + ' / yes / Bound user is bright.',
+                        } : {}),
                         ...(listener ? { $modulePreSaw: seed + ' [card-pre]' } : {}),
                         ...(trigger ? { $modulePostSaw: parsed + ' [card-post]', $modulePostPrivilege: 'nil' } : {}),
                     })
@@ -755,13 +806,44 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         parsed, absoluteIndex, earlierIndex, notice: notices.length ? { kind: 'error' } : null,
                     }
                 }
+                if (pageTrigger) {
+                    expect(events('trigger:select')).toHaveLength(1)
+                    expect(events('trigger:image')).toHaveLength(1)
+                    expect(first('current-chat:return')).toBeLessThan(first('trigger:select'))
+                    expect(first('trigger:select')).toBeLessThan(first('trigger:image'))
+                    const selection = events('trigger:select')[0].value as { msg: string; answer: string }
+                    expect(selection.msg).toBe('__DISPLAY__Paint the lake.||Dawn||Dusk')
+                    const [display, ...msg] = selection.msg.slice('__DISPLAY__'.length).split('||')
+                    const { prompt, negative } = events('trigger:image')[0].value as Data
+                    expect({ prompt, negative }).toEqual({ prompt: 'Paint the lake. Light 1', negative: 'fog' })
+                    const reopened = createPersistentDataStore()
+                    await reopened.open()
+                    const saved = (await reopened.readConversation('character', 'conversation'))!.value
+                    expect(saved.message).toEqual(flushed.value.message)
+                    expect(saved.scriptstate).toEqual({ ...original.scriptstate, $scene: entry.content, $light: selection.answer, $picture: 'null' })
+                    expect(flushed.value.scriptstate).toEqual(saved.scriptstate)
+                    expect(storedOutput).toBe('Paint the lake. Light 1, picture null.')
+                    const { chaId, image } = effective.characters[0]
+                    result.observations.outputHosts = [
+                        { call: { kind: 'dialog', type: 'select', display, msg }, value: selection.answer },
+                        { call: { kind: 'image', prompt, negative, v2: true, character: { chaId, image } }, value: saved.scriptstate?.$picture },
+                    ]
+                }
                 if (entry.id === 'output-trigger-unavailable-effect') {
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $uiSaw: 'Synthetic trigger reply.' })
                 }
-                if (entry.id === 'output-trigger-failure-prefix') {
+                if (entry.id === 'output-trigger-v2-regex-tokens') {
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $rawReply: entry.content,
+                        $title: 'Hello world', $matched: '1', $edited: 'Hello friend', $tokens: '2' })
+                }
+                if (entry.id === 'output-trigger-v2-regex-errors') {
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $absent: 'No match: ',
+                        $invalid: '0', $unchanged: entry.content })
+                }
+                if (entry.id === 'output-trigger-conditional-replacement' || entry.id === 'output-trigger-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $triggerSaw: entry.output })
                 }
-                if (entry.id === 'output-trigger-windowed-failure-prefix') {
+                if (entry.id === 'output-trigger-windowed-failure-prefix' || entry.id === 'output-records-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual(original.scriptstate)
                     expect((events('current-chat:enter')[0].value as Message[])[0].chatId).toBe('trigger-reset')
                     const request = wire as { messages: { role: string; content: string }[] }
@@ -770,6 +852,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                     ])
                 }
             } finally {
+                unsubscribe?.()
                 result.observations.random = { supplied: entry.random ?? [], consumed: draws, responseDraws: draws.slice(responseDrawStart), preparationDraws: draws.slice(0, responseDrawStart) }
                 releaseResponse?.()
                 requestEntered = undefined

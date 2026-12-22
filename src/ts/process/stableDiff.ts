@@ -63,19 +63,25 @@ export async function stableDiff(currentChar:character,prompt:string){
     return await generateAIImage(genPrompt, currentChar, neg, '')
 }
 
-export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string, options?:ImageGenerationOptions, signal?: AbortSignal):Promise<string|false>{
+export async function generateAIImage(genPrompt:string, currentChar:Pick<character, 'chaId' | 'image'>, neg:string, returnSdData:string,
+    options?:ImageGenerationOptions, signal?: AbortSignal,
+    view?: { ownsReply: () => Promise<boolean>, onAccountRestored: () => void }):Promise<string|false>{
     const db = getDatabase()
+    const { ownsReply, onAccountRestored } = view ?? {}
     // Restore the account before either route sends. A later login must survive a slow generation.
     let fallbackToken: string | null = null
     if(db.sdProvider === 'kei' && !db.account?.token){
         fallbackToken = localStorage.getItem("fallbackRisuToken")
         db.account = JSON.parse(fallbackToken)
+        onAccountRestored?.()
     }
     if(nativeImageRoute()){
-        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal)
+        const result = await nativeGenerateImage(db, genPrompt, currentChar, neg, returnSdData, options?.orientation, fallbackToken, signal, ownsReply)
         signal?.throwIfAborted()
         if(result !== undefined) return result
     }
+    // A one-shot reply view cannot fall back to a provider call without its ownership checks.
+    if(ownsReply) return false
     console.log(db.sdProvider)
     if(db.sdProvider === 'webui'){
 

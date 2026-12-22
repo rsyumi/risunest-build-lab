@@ -80,7 +80,7 @@ fn send_chat(source: &Stored, messages: &[Jv], stream: bool, b: &Budget) -> Resu
     };
     let mut decode = |_: &Text| -> Result<Option<DecodedToolCall>, Error> { Ok(None) };
     let multi_gen = projected.multi_gen(false, false);
-    let built = openai_build_request(&call, &projected.inputs(&[], multi_gen), &mut decode, b)?;
+    let built = openai_build_request(&call, projected.inputs(&[], multi_gen), &mut decode, b)?;
     let preview = s(&built.preview(b)?);
     let spec = built.spec;
     Ok(Sent {

@@ -1,12 +1,13 @@
 <script lang="ts">
     import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { mapSelectedFiles } from "src/ts/util"
+    import { getPersonaPrompt, mapSelectedFiles } from "src/ts/util"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
     import { tokenizeAccurateList } from "../../ts/tokenizer";
+    import { hasCbsSyntax } from "../../ts/parser/cbsSyntax";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { untrack } from 'svelte';
@@ -48,52 +49,45 @@
     import AuthorNoteInput from "./AuthorNoteInput.svelte";
     import { effectiveAuthorNote } from "src/ts/authorNotePresets";
     import { mutatePersistentCharacterDetail } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { missingCharacterTtsConfig } from "src/ts/storage/characterTtsConfig";
+    import { characterTtsConfigReady, windowedEditorNeedsHistory } from "./characterEditor";
+    import SelectedConversationEditor from "./SelectedConversationEditor.svelte";
 
     let iconRemoveMode = $state(false)
     let viewSubMenu = $state(0)
     let emos:[string, string][] = $state([])
     let iconButtonSize = window.innerWidth > 360 ? 24 as const : 20 as const
-    let tokens = $state({
-        desc: 0,
-        firstMsg: 0,
-        localNote: 0,
-        charaNote: 0
-    })
+    const tokenFields = ['desc', 'firstMsg', 'localNote'] as const
+    type TokenCount = { text: string, count: number | null }
+    let tokens = $state<Partial<Record<typeof tokenFields[number], TokenCount>>>({})
+    let tokenChatId: string | undefined
 
-    let lasttokens = {
-        desc: '',
-        firstMsg: '',
-        localNote: '',
-        charaNote: ''
-    }
-
-    async function loadTokenize(
-        desc: string | null,
-        firstMsg: string | null,
-        localNote: string
-    ) {
-        const fields: ('desc' | 'firstMsg' | 'localNote')[] = []
-        if (desc !== null && lasttokens.desc !== desc) {
-            lasttokens.desc = desc
-            fields.push('desc')
-        }
-        if (firstMsg !== null && lasttokens.firstMsg !== firstMsg) {
-            lasttokens.firstMsg = firstMsg
-            fields.push('firstMsg')
-        }
-        if (lasttokens.localNote !== localNote) {
-            lasttokens.localNote = localNote
-            fields.push('localNote')
-        }
-        if (fields.length === 0) return
-        const texts = fields.map((field) => lasttokens[field])
-        const counts = await tokenizeAccurateList(texts)
-        // A count that resolves after a newer text for the same field is dropped.
-        fields.forEach((field, index) => {
-            if (lasttokens[field] === texts[index]) tokens[field] = counts[index]
+    async function loadTokenize(chatId: string | undefined, texts: readonly string[]) {
+        const pending: TokenCount[] = []
+        const inputs: string[] = []
+        untrack(() => {
+            if (tokenChatId !== chatId) {
+                tokenChatId = chatId
+                tokens = {}
+            }
+            tokenFields.forEach((field, index) => {
+                const text = texts[index] ?? ''
+                const cached = tokens[field]
+                if (cached && cached.text === text && !hasCbsSyntax(text)) return
+                const initiallyEmpty = !cached && !text
+                tokens[field] = { text, count: initiallyEmpty ? 0 : null }
+                if (!initiallyEmpty) {
+                    inputs.push(text)
+                    pending.push(tokens[field])
+                }
+            })
         })
+        if (!pending.length) return
+        // CBS expands synchronously, so the effect tracks the fields and messages it reads.
+        const counts = await tokenizeAccurateList(inputs)
+        // Each result belongs to its original entry, even if an edit or promotion replaced it.
+        pending.forEach((entry, index) => entry.count = counts[index])
     }
-
 
     let assetFileExtensions:string[] = $state([])
     let assetFilePath:string[] = $state([])
@@ -103,15 +97,23 @@
         emos = DBState.db.characters[$selectedCharID].emotionImages
     });
 
-    $effect.pre(() => {
+    const tokenTexts = $derived.by(() => {
         const chara = DBState.db.characters[$selectedCharID]
         const desc = (chara as character).desc
         const firstMsg = chara.firstMessage
         const localNote = effectiveAuthorNote(DBState.db.authorNotePresets, chara.chats[chara.chatPage])
+        return [desc, firstMsg, localNote] as const
+    })
+    const waitingForTokenHistory = $derived(windowedEditorNeedsHistory(DBState.db, $selectedCharID, tokenTexts, getPersonaPrompt, 'editor-count'))
 
-        untrack(() => {
-            loadTokenize(desc, firstMsg, localNote)
-        })
+    $effect.pre(() => {
+        if (waitingForTokenHistory) {
+            tokens = {}
+            return
+        }
+        const chara = DBState.db.characters[$selectedCharID]
+        const chat = chara.chats[chara.chatPage]
+        void loadTokenize(chat?.id, tokenTexts)
     });
 
     $effect(() => {
@@ -135,79 +137,14 @@
         licensed = (DBState.db.characters[$selectedCharID] as character).license
     });
     $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'novelai' && (DBState.db.characters[$selectedCharID] as character).naittsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).naittsConfig = {
-                customvoice: false,
-                voice: 'Aini',
-                version: 'v2'
-            };
-        }
-    });
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'gptsovits' && (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig = {
-                url: '',
-                use_auto_path: false,
-                ref_audio_path: '',
-                use_long_audio: false,
-                ref_audio_data: {
-                    fileName: '',
-                    assetId: ''  
-                },
-                volume: 1.0,
-                text_lang: 'auto',
-                text: 'en',
-                use_prompt: false,
-                prompt_lang: 'en',
-                top_p: 1,
-                temperature: 0.7,
-                speed: 1,
-                top_k: 5,
-                text_split_method: 'cut0',
-            };
-        }
-    });
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig = {
-                model: {
-                    _id: '',
-                    title: '',
-                    description: ''
-                },
-                chunk_length: 200,
-                normalize: false,
-            };
-        }
-    });
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'openai' && (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig = {
-                enabled: false,
-                format: 'mp3',
-            };
-        }
-    });
-
-    $effect.pre(() => {
-
-
+        const chara = DBState.db.characters[$selectedCharID]
+        const config = missingCharacterTtsConfig(chara)
+        if (config) Object.assign(chara, { [config.field]: config.value })
     });
 
     // The forms bind directly to these configs, and blocks can update before
-    // $effect.pre runs, so hold a form back until the effects above have created its config.
-    const ttsConfigReady = $derived.by(() => {
-        const chara = DBState.db.characters[$selectedCharID] as character
-        switch (chara.ttsMode) {
-            case 'novelai': return chara.naittsConfig !== undefined
-            case 'gptsovits': return chara.gptSoVitsConfig !== undefined
-            case 'fishspeech': return chara.fishSpeechConfig !== undefined
-            case 'openai': return chara.oaiTTSConfig !== undefined
-            default: return true
-        }
-    })
+    // $effect.pre runs, so hold a form back until the effect above has created its config.
+    const ttsConfigReady = $derived(characterTtsConfigReady(DBState.db.characters[$selectedCharID]))
 
 
     function moveAlternateGreetingUp(index: number) {
@@ -229,6 +166,10 @@
     }
 
 </script>
+
+{#snippet tokenCount(count: number | null | undefined)}
+    <span class="text-textcolor2 mb-6 text-sm min-h-[1lh]">{#if count != null}{count} {language.tokens}{/if}</span>
+{/snippet}
 
 {#if licensed !== 'private' && !$MobileGUI}
     <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
@@ -258,18 +199,21 @@
 
 
 {#if $CharConfigSubMenu === 0}
+    {#if waitingForTokenHistory}
+        <SelectedConversationEditor />
+    {/if}
     {#if licensed !== 'private'}
         <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={(DBState.db.characters[$selectedCharID] as character).desc}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+        {@render tokenCount(tokens.desc?.count)}
         <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={DBState.db.characters[$selectedCharID].firstMessage}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
+        {@render tokenCount(tokens.firstMsg?.count)}
     {/if}
     <span class="text-textcolor">{language.authorNote} <Help key="chatNote"/></span>
     <AuthorNoteInput />
-    <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+    {@render tokenCount(tokens.localNote?.count)}
 
     {#if !$MobileGUI}
         <Toggles bind:chara={DBState.db.characters[$selectedCharID]} noContainer />

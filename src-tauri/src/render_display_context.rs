@@ -1,17 +1,28 @@
 //! A display reads one pinned conversation revision. The page supplies the absolute indices of its prepared
 //! history, plus any variables that are newer than the store.
+use crate::native_generation::{commands::{delivered_reply, DeliveredReply}, operation::Ticket};
 use crate::persistent_store::PersistentStore;
 use crate::render_display_cbs::{read_display_messages, read_display_window, record, DisplayPrepared, DisplayReadError, DisplayRecords,
     DisplaySearch, DisplayTarget};
 use crate::render_display_regex::DisplayScriptRow;
 use risunest_ir::budget::Charge;
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, Text, Value};
+use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::{preset::Preset, root::Root, settings::Settings};
 use risunest_render::{AssetLookup, AssetPath, AssetTag};
+use risunest_sync_wire::stamp::DecimalU64;
 use serde::Deserialize;
 use std::collections::HashMap;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LiveDelivery {
+    ticket: Ticket,
+    sequence: DecimalU64,
+    #[serde(default)]
+    replace_tail: bool,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -24,6 +35,7 @@ pub(crate) struct DisplayContext {
     index: i64,
     chat_id: Option<String>,
     transient: Option<serde_json::Value>,
+    live: Option<LiveDelivery>,
     scriptstate: Option<serde_json::Value>,
     asset_max_difference: Option<f64>,
     legacy_media_findings: Option<bool>,
@@ -36,6 +48,7 @@ pub(crate) enum DisplayRow {
     Stored(usize),
     Greeting,
     Transient(Value),
+    Delivered(Value),
 }
 
 impl DisplayRow {
@@ -43,8 +56,13 @@ impl DisplayRow {
         match self {
             Self::Stored(index) => DisplayScriptRow::Stored(*index),
             Self::Greeting => DisplayScriptRow::Greeting,
-            Self::Transient(row) => DisplayScriptRow::Transient(row),
+            Self::Transient(row) | Self::Delivered(row) => DisplayScriptRow::Transient(row),
         }
+    }
+
+    pub(crate) fn delivery_text(&self, budget: &Budget) -> Result<Option<Text>, risunest_ir::Error> {
+        let Self::Delivered(message) = self else { return Ok(None) };
+        message.get(b"data", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)
     }
 }
 
@@ -89,6 +107,16 @@ fn prepared_searches(keys: &[String], budget: &Budget) -> Result<Vec<DisplaySear
     }).collect()
 }
 
+// Both display passes append the detached row, so the stored prefix must end just before it.
+fn detach_tail(messages: &mut Vec<Value>, prepared: Option<&mut DisplayPrepared>) -> Result<Value, DisplayReadError> {
+    if let Some(window) = prepared {
+        let index = window.indices.pop().ok_or(DisplayReadError::Missing("index"))?;
+        if window.total.checked_sub(1) != Some(index) { return Err(DisplayReadError::Missing("index")); }
+        window.total = index;
+    }
+    messages.pop().ok_or(DisplayReadError::Missing("message"))
+}
+
 /// A surviving style can ask for rows outside the original projection. Only the message window changes.
 pub(crate) struct StyleTarget {
     character_id: String,
@@ -96,6 +124,7 @@ pub(crate) struct StyleTarget {
     revision: i64,
     total: usize,
     index: i64,
+    replace_tail: bool,
 }
 
 impl StyleTarget {
@@ -105,11 +134,13 @@ impl StyleTarget {
         let target = DisplayTarget { character_id: &self.character_id, conversation_id: &self.conversation_id, preset_id: None };
         let indices = prepared.map(|indices| prepared_indices(indices, self.index, self.total, budget)).transpose()?;
         let searches = prepared_searches(&searches, budget)?;
-        let messages = at_revision(store, self.revision, |store, lease| {
+        let mut messages = at_revision(store, self.revision, |store, lease| {
             read_display_messages(store, &target, Some(lease), self.total, indices.as_deref(), budget)
         })?;
         let indices = indices.unwrap_or_else(|| (0..self.total).collect());
-        Ok((messages, DisplayPrepared { indices, total: self.total, searches }))
+        let mut prepared = DisplayPrepared { indices, total: self.total, searches };
+        if self.replace_tail { detach_tail(&mut messages, Some(&mut prepared))?; }
+        Ok((messages, prepared))
     }
 }
 
@@ -132,15 +163,43 @@ impl DisplayContext {
             conversation_id: self.conversation_id.clone(),
             total: self.total_messages,
             index: self.index,
+            replace_tail: self.live.as_ref().is_some_and(|live| live.replace_tail),
         })
+    }
+
+    fn appended(&self, chat_id: &str, reply: &DeliveredReply, budget: &Budget) -> Result<DisplayRow, DisplayReadError> {
+        // The raw transient belongs in history even when the page supplies a translation as the display text.
+        let mut message = Value::Object(OwnedVec::new(budget)?);
+        for (key, text) in [("role", "char"), ("data", reply.text.as_ref()), ("chatId", chat_id), ("saying", self.character_id.as_str())] {
+            message.define(Text::from_str(key, budget)?, Value::Text(Text::from_str(text, budget)?), budget)?;
+        }
+        message.define(Text::from_str("time", budget)?, Value::Number(reply.time as f64), budget)?;
+        Ok(DisplayRow::Delivered(message))
     }
 
     pub(crate) fn read(&self, store: &mut PersistentStore, budget: &Budget) -> Result<(DisplayRecords, DisplayRow), DisplayReadError> {
         budget.check()?;
-        let row = match (&self.transient, self.index) {
-            (None, -1) => DisplayRow::Greeting,
-            (None, i) if usize::try_from(i).is_ok_and(|index| index < self.total_messages) => DisplayRow::Stored(i as usize),
-            (Some(message), i) if usize::try_from(i) == Ok(self.total_messages) && message.is_object() =>
+        let mut replacement = None;
+        let mut row = match (&self.live, &self.transient, self.index) {
+            (Some(live), None, i) => {
+                let index = usize::try_from(i).map_err(|_| DisplayReadError::Missing("display-live"))?;
+                let chat_id = self.chat_id.as_deref().ok_or(DisplayReadError::Missing("display-live"))?;
+                // An expired ticket cannot be retried against a different stream or the page's stale copy.
+                let Ok(Some(reply)) = delivered_reply(store, &live.ticket, live.sequence, &self.character_id, &self.conversation_id, chat_id)
+                    else { return Err(DisplayReadError::Missing("display-live")) };
+                match (live.replace_tail, reply.replace_tail) {
+                    (false, false) if index == self.total_messages => self.appended(chat_id, &reply, budget)?,
+                    (true, true) if self.total_messages.checked_sub(1) == Some(index) => {
+                        replacement = Some(reply.text);
+                        DisplayRow::Stored(index)
+                    }
+                    _ => return Err(DisplayReadError::Missing("display-live")),
+                }
+            }
+            (Some(_), _, _) => return Err(DisplayReadError::Missing("display-live")),
+            (None, None, -1) => DisplayRow::Greeting,
+            (None, None, i) if usize::try_from(i).is_ok_and(|index| index < self.total_messages) => DisplayRow::Stored(i as usize),
+            (None, Some(message), i) if usize::try_from(i) == Ok(self.total_messages) && message.is_object() =>
                 DisplayRow::Transient(record(message, budget)?),
             _ => return Err(DisplayReadError::Missing("index")),
         };
@@ -166,12 +225,17 @@ impl DisplayContext {
                     records.messages.get(offset).ok_or(DisplayReadError::Missing("message"))?
                 }
                 DisplayRow::Greeting => return Err(DisplayReadError::Missing("message")),
-                DisplayRow::Transient(message) => message,
+                DisplayRow::Transient(message) | DisplayRow::Delivered(message) => message,
             };
             let actual = message.get(b"chatId", budget)?.unwrap_or(&Value::Undefined).stored_text(budget)?;
             if !actual.is_some_and(|id| id.units().eq(expected.encode_utf16())) {
                 return Err(DisplayReadError::Missing("message"));
             }
+        }
+        if let Some(text) = replacement {
+            let mut message = detach_tail(&mut records.messages, records.prepared.as_mut())?;
+            message.define(Text::from_str("data", budget)?, Value::Text(Text::from_str(&text, budget)?), budget)?;
+            row = DisplayRow::Delivered(message);
         }
         if let Some(state) = &self.scriptstate { records.override_scriptstate(state, budget)?; }
         Ok((records, row))

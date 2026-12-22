@@ -195,6 +195,12 @@ fn lua_reply(call: &Value, view: &LuaView, written: &[&Effect], database: &Value
         return (HostReply::Failed { message: Text::from_str(&init, budget).unwrap() }, serde_json::json!([]));
     }
     let (mut effects, mut own, mut reads, mut stop, mut failed) = (Vec::new(), Vec::<(String, serde_json::Value)>::new(), Vec::new(), false, false);
+    if let Some(record) = field(call, "character", budget) {
+        for key in ["name", "desc"] {
+            let value = text_field(record, key, budget).expect("a Lua character write is text");
+            effects.push(Effect::CharacterField { field: Text::from_str(key, budget).unwrap(), value: Text::from_str(&value, budget).unwrap() });
+        }
+    }
     for op in field(call, "ops", budget).and_then(Value::array).unwrap_or(&[]) {
         let op = op.array().expect("an op is an array");
         match text(&op[0]).as_str() {
@@ -368,7 +374,7 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
                 messages = replaced.array().expect("a replaced array").iter().map(&row).collect();
             }
             // The stored records, which `records` folds.
-            Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => {}
+            Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => {}
             other => return Err(format!("unexpected effect {other:?}")),
         }
     }
@@ -379,8 +385,7 @@ fn apply(chat: &Value, history_start: usize, earlier: &[Effect], effects: &[Effe
     Ok(Conversation { messages, note, scriptstate, writes })
 }
 
-/// The records as the oracle's `records()` reads them (`JSON.stringify` of the trigger character's `globalLore`, `desc`
-/// and `replaceGlobalNote`, the root `personaPrompt` and the selected persona's), with the delivered writes stored.
+/// The records as the oracle's `records()` reads them, including the character name for Lua character writes.
 fn records(database: &Value, effects: &[Effect], budget: &risunest_ir::budget::Budget) -> serde_json::Value {
     let stored = |value: &Value| risunest_ir::json::stringify(value, budget).unwrap()
         .map(|text| serde_json::from_str::<serde_json::Value>(&isolated_surrogates(&string(&text))).unwrap());
@@ -399,6 +404,7 @@ fn records(database: &Value, effects: &[Effect], budget: &risunest_ir::budget::B
     set(&mut fields, "persona", selected.and_then(|persona| field(persona, "personaPrompt", budget)));
     for effect in effects {
         match effect {
+            Effect::CharacterField { field, value } => { fields.insert(string(field), string(value).into()); }
             Effect::CharacterValue { field, value } => set(&mut fields, &string(field), Some(value)),
             Effect::PersonaPrompt { value } => {
                 set(&mut fields, "personaPrompt", Some(value));
@@ -490,7 +496,9 @@ fn replays_the_typescript_trigger_oracle() {
         let (mut calls, mut lua_reads) = (lua.unwrap_or(&[]).iter(), Vec::new());
         // Each dialog takes the case's next scripted answer; a notice and a wait answer once made.
         let mut images = field(case, "images", &budget).and_then(Value::array).unwrap_or(&[]).iter();
-        let mut dialogs = field(case, "dialog", &budget).and_then(Value::array).unwrap_or(&[]).iter();
+        // A statically declined command may ask for input on the TypeScript route only.
+        let mut dialogs = field(case, "dialog", &budget).filter(|_| native.is_none() || running)
+            .and_then(Value::array).unwrap_or(&[]).iter();
         let driven = drive_with(&mut run, request, &mut |host: &HostRequest, delivered: &[Effect]| match host {
             HostRequest::Page(PageCall::Image { v2, .. }) => {
                 let answer = match images.next() {
@@ -531,8 +539,9 @@ fn replays_the_typescript_trigger_oracle() {
             }
             // A decline while running may follow `v2Tokenize` counts, which TS makes again without a visible effect; the
             // owner drops what it took before them. Admission declines before any.
-            if !running && (!driven.tokenizer.is_empty() || !driven.effects.is_empty()) {
-                differ("native", format!("declined after {} host requests and {} effects", driven.tokenizer.len(), driven.effects.len()));
+            if !running && (!driven.hosts.is_empty() || !driven.tokenizer.is_empty() || !driven.effects.is_empty()) {
+                differ("native", format!("declined after {} host requests, {} token counts and {} effects",
+                    driven.hosts.len(), driven.tokenizer.len(), driven.effects.len()));
             }
             if driven.after_error != 0 { differ("native", format!("{} effects after the decline", driven.after_error)); }
             continue;

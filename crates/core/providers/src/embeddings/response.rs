@@ -4,7 +4,7 @@ use risunest_ir::{json, Budget, Error, OwnedVec, Text, Utf8Decoder, Value};
 fn malformed(category: &'static str, budget: &Budget) -> Result<Failure, Failure> {
     Ok(Failure::Decode { diagnostic: Text::from_str(category, budget)? })
 }
-pub(super) fn decode(status: u16, body: Vec<u8>, groups: Option<usize>, budget: &Budget) -> Result<Output, Failure> {
+pub(super) fn decode(status: u16, body: Vec<u8>, groups: Option<&[usize]>, budget: &Budget) -> Result<Output, Failure> {
     let _received = budget.reserve_owned(body.capacity())?;
     if groups.is_some() && !(200..300).contains(&status) {
         return Err(Failure::Remote { status, diagnostic: Text::from_str("voyage-http", budget)? });
@@ -23,20 +23,15 @@ pub(super) fn decode(status: u16, body: Vec<u8>, groups: Option<usize>, budget: 
     vectors(&parsed, groups, budget)
 }
 
-fn vectors(parsed: &Value, groups: Option<usize>, budget: &Budget) -> Result<Output, Failure> {
+fn vectors(parsed: &Value, groups: Option<&[usize]>, budget: &Budget) -> Result<Output, Failure> {
     let Some(Value::Array(rows)) = parsed.get(b"data", budget)? else { return Err(malformed("embedding-response-data", budget)?); };
-    if let Some(count) = groups {
-        if rows.as_slice().len() != count { return Err(malformed("voyage-response-count", budget)?); }
+    if let Some(lengths) = groups {
+        if rows.as_slice().len() != lengths.len() { return Err(malformed("voyage-response-count", budget)?); }
     }
     let mut output = OwnedVec::new(budget)?;
     let mut dimension = None;
-    for row in rows.as_slice() {
+    let mut append = |row: &Value| -> Result<(), Failure> {
         budget.work(1)?;
-        let row = if groups.is_some() {
-            let Some(Value::Array(items)) = row.get(b"data", budget)? else { return Err(malformed("voyage-response-group", budget)?); };
-            let [item] = items.as_slice() else { return Err(malformed("voyage-response-group", budget)?); };
-            item
-        } else { row };
         if !matches!(row, Value::Object(_)) { return Err(malformed("embedding-response-row", budget)?); }
         let vector = match row.get(b"embedding", budget)? {
             None | Some(Value::Null) if groups.is_none() => None,
@@ -57,6 +52,16 @@ fn vectors(parsed: &Value, groups: Option<usize>, budget: &Budget) -> Result<Out
             _ => return Err(malformed("embedding-response-vector", budget)?),
         };
         output.push(vector)?;
+        Ok(())
+    };
+    for (index, row) in rows.as_slice().iter().enumerate() {
+        if let Some(lengths) = groups {
+            let Some(Value::Array(items)) = row.get(b"data", budget)? else { return Err(malformed("voyage-response-group", budget)?); };
+            if items.as_slice().len() != lengths[index] { return Err(malformed("voyage-response-group", budget)?); }
+            for item in items.as_slice() { append(item)?; }
+        } else {
+            append(row)?;
+        }
     }
     budget.check()?;
     Ok(output)

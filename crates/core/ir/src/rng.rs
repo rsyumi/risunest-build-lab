@@ -1,6 +1,7 @@
-//! `Math.random()` sources.
+//! Random numbers and message IDs.
 
-use crate::budget::Error;
+use crate::budget::{Budget, Error};
+use crate::text::Text;
 
 /// A `Math.random()` source: each call yields a double in `[0, 1)`.
 pub trait Rng {
@@ -32,4 +33,17 @@ impl Rng for OsEntropy {
         let bits = getrandom::u64().map_err(|_| Error::Invariant("rng-os-entropy"))?;
         Ok((bits >> 11) as f64 / (1u64 << 53) as f64)
     }
+}
+
+/// UUID v4 for a chat message. Use a source independent of the script's `Math.random` sequence.
+pub fn uuid_v4(rng: &mut impl Rng, budget: &Budget) -> Result<Text, Error> {
+    // Each draw carries 53 uniform bits.
+    let mut bits: u128 = 0;
+    for _ in 0..3 { bits = (bits << 53) | (rng.random()? * (1u64 << 53) as f64) as u128; }
+    let mut bytes = bits.to_be_bytes();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let id = format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32]);
+    Text::from_str(&id, budget)
 }

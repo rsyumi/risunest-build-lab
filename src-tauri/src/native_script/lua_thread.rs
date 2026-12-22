@@ -5,7 +5,7 @@ pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, MAX
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
-pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, PROCESSOR_API, RECORD_WRITE_API, WRAPPER};
+pub(crate) use super::lua_edit::{Gate, HOST_API, MODULES, OWNER_API, RECORD_WRITE_API, WRAPPER};
 #[cfg(test)]
 pub(crate) use super::lua_edit::{test_hold, TEST_HOLD};
 pub(crate) use super::lua_view::{history_projection, ConversationSnapshot};
@@ -45,8 +45,10 @@ pub(crate) struct LuaJob {
     pub request_listener_notice: Option<RequestListenerNoticeSink>,
     /// A send's preparation, which stores the Lua character and local lorebook writes; elsewhere they decline.
     pub record_writes: bool,
-    /// The owner can serve page calls and similarity requests in addition to timers.
+    /// The owner can serve page calls, similarity requests and token counts in addition to timers.
     pub interactions: bool,
+    /// Buffered output listeners publish character writes at a wait. Output triggers also publish chat writes.
+    pub output_waits: bool,
     /// Drops when the request ends, before the thread sends its response.
     pub calls: Option<HostCalls>,
 }
@@ -271,7 +273,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
             }
         }
     }
-    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, calls } = turn.job;
+    let LuaJob { request, owner, triggers, snapshot, processor, budget, request_listener_notice, record_writes, interactions, output_waits, calls } = turn.job;
     let processor = processor.map(|processor| Rc::new(RefCell::new(processor)));
     let records = match &processor {
         _ if record_writes => Records::Preparation(&snapshot, processor.as_ref()),
@@ -280,7 +282,7 @@ fn handle(config: &LuaThreadConfig, host: &mut Option<LuaHost>, turn: Box<Turn>,
     };
     let context = Context { owner: &owner, triggers: &triggers, records, cancellation: shutdown, budget: &budget };
     host.calls = calls.map(|calls| (calls, interactions));
-    let response = answer_with_notice(host, request, context, request_listener_notice.as_ref()).map_err(LuaFailure::from_edit);
+    let response = answer_with_notice(host, request, context, request_listener_notice.as_ref(), output_waits).map_err(LuaFailure::from_edit);
     host.calls = None;
     ControlFlow::Break(response)
 }
@@ -308,7 +310,7 @@ fn listener(host: &mut LuaHost, mode: EditMode, index: Option<i64>, mut turn: Bo
     let batch = Batch { owner: &job.owner, mode, content: std::mem::replace(payload, Value::Undefined), index,
         triggers: &job.triggers[turn.index..=turn.index], source: &source, cancellation: shutdown, budget: &job.budget };
     host.calls = job.calls.take().map(|calls| (calls, job.interactions));
-    let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), &mut turn.listeners);
+    let status = host.run_listeners(&batch, job.request_listener_notice.as_ref(), job.output_waits, &mut turn.listeners);
     job.calls = host.calls.take().map(|(calls, _)| calls);
     turn.index += 1;
     if !matches!(status, Ok(None)) || turn.index == job.triggers.len() {
@@ -385,7 +387,7 @@ mod tests {
     fn job(code: &str, deadline: LuaDeadline, budget: &Budget) -> LuaJob {
         LuaJob { request: request(code, deadline, budget), owner: "char-b".into(), triggers: Vec::new(),
             snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(), request_listener_notice: None,
-            record_writes: false, interactions: false, calls: None }
+            record_writes: false, interactions: false, output_waits: false, calls: None }
     }
 
     fn config() -> LuaThreadConfig { LuaThreadConfig { limits: Limits::default(), deadlines: Deadlines::default(), capacity: 4 } }
@@ -451,7 +453,7 @@ mod tests {
                     owner: "listener-notice".into(), triggers: vec![code, continuation.clone()],
                     snapshot: Arc::new(ConversationSnapshot::default()), processor: None, budget: budget.clone(),
                     request_listener_notice: Some(Arc::new(move |notice| observed.lock().unwrap().push(notice))),
-                    record_writes: false, interactions: false, calls: None,
+                    record_writes: false, interactions: false, output_waits: false, calls: None,
                 };
                 let reply = response_once(thread.submit(job).ok().unwrap());
                 assert_eq!(text(&reply), Some(expected), "{registration}: {reply:?}");
@@ -537,6 +539,39 @@ mod tests {
     }
 
     const WAIT: &str = "onStart = async(function(id) sleep(id, 600000):await() end)";
+
+    #[test]
+    fn output_questions_release_prior_trigger_and_lua_writes_once() {
+        let thread = LuaThread::spawn(config()).unwrap();
+        let budget = budget();
+        let text = |value: &str| Text::from_str(value, &budget).unwrap();
+        let mut job = job("onOutput = async(function(id)
+            setChatVar(id, 'first', getChatVar(id, 'seed'))
+            local answer = alertInput(id, 'first?'):await()
+            setChatVar(id, 'answer', answer)
+            return alertInput(id, 'second?'):await()
+        end)", LuaDeadline::Listener, &budget);
+        let HostRequest::Lua { mode, trigger: LuaTrigger::Effect { call, .. }, view, .. } = &mut job.request else { unreachable!() };
+        *mode = LuaMode::Trigger(TriggerMode::Output);
+        call.entry = text("output");
+        view.effects.push(Effect::ChatVariable { name: text("seed"), value: Value::Text(text("one")) });
+        job.interactions = true;
+        job.output_waits = true;
+        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        job.calls = Some(calls);
+        let response = thread.submit(job).ok().unwrap();
+        for expected in [&["seed", "first"][..], &["answer"][..]] {
+            let question = nested.recv_timeout(Duration::from_secs(10)).unwrap();
+            let HostCall::OutputWait(_, effects) = question.call else { panic!("missing output question variables") };
+            let names: Vec<_> = effects.iter().map(|effect| match effect {
+                Effect::ChatVariable { name, .. } => name.as_unicode().unwrap(),
+                other => panic!("unexpected output effect {other:?}"),
+            }).collect();
+            assert_eq!(names, expected, "output question variables");
+            question.answer.send(HostAnswer::Page(HostReply::Value(Value::Text(text("two"))))).unwrap();
+        }
+        assert!(matches!(response_once(response), Ok(HostReply::Lua(_))));
+    }
 
     #[test]
     fn ready_similarity_resumes_before_zero_timer_while_dialog_waits() {

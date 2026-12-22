@@ -1,7 +1,7 @@
 //! `runTrigger` (`src/ts/process/triggers.ts:1135-3073`) for the start, input, output and manual events, and the
-//! display event with `displayMode` (`src/ts/process/scripts.ts:671-690`).
+//! display and request events with `displayMode` (`src/ts/process/scripts.ts:671-690`, `request/request.ts:283-310`).
 //!
-//! A display run executes only the effects of `displayAllowList` and edits `displayData`, which the request carries in
+//! A display-mode run executes only the effects in its event's allowlist and edits `displayData`, which the request carries in
 //! and the output carries out. Its `setVar` writes only `tempVars`, so it emits no effect and changes no message, its CBS
 //! reads the conversation's chat variables and the trigger ID it found, and it makes no host request. The live streaming
 //! row's run reads the detached conversation [`crate::input::TriggerInput::detach_display`] builds.
@@ -48,9 +48,9 @@ use crate::js::{
     number_index, number_of, own_entries, parse, parse_float, property, relative, same_value_zero, split, strict, stringify,
     text, text_array, to_string, units, unsupported, Property,
 };
-use crate::script::{self, bracketed, Alert, Body, Condition, Left, Location, Op, Program, Selector, Src, VarType};
+use crate::script::{self, bracketed, Alert, Body, Command, CommandKind, Condition, Left, Location, Op, Program, Selector, Src, VarType};
 use crate::vars::{identical, Locals, Var, Variables};
-use risunest_cbs_experimental::cbs::{self, calc_string, js_string};
+use risunest_cbs_experimental::cbs::{self, processor::Calculator};
 use risunest_ir::budget::{Budget, Error, OwnedVec};
 use risunest_ir::chat::{MessageRole, PromptMessage, Role};
 use risunest_ir::chat_ml::parse_chat_ml;
@@ -68,12 +68,7 @@ use risunest_records::edits::{window_at_index, window_index, window_slice, windo
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// `new HypaProcesser()`, `addText(documents)` and `similaritySearch(query)` (`src/ts/process/memory/hypamemory.ts`) as
-/// the owner configures them: the documents ordered by their similarity to `query`. Its embedding requests commit.
-pub trait SimilaritySearch {
-    fn search(&mut self, documents: Vec<Text>, query: Text, budget: &Budget) -> Result<Step<Vec<Text>>, StageError>;
-    fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<Vec<Text>>, StageError>;
-}
+pub use risunest_ir::stage::SimilaritySearch;
 
 /// What a run's dependencies decide before it starts: the counter's own decline ([`TokenCounter::decline`]), whether
 /// a [`SimilaritySearch`] is wired, whether the owner answers [`HostRequest::Llm`] and [`HostRequest::Lua`], and
@@ -202,7 +197,7 @@ struct State {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Phase { Ready, Host, Done, Declined, Failed }
+enum Phase { Ready, Host { flush_variables: bool }, Done, Declined, Failed }
 
 struct Tokens {
     /// The system prompt texts in the order TS tokenizes them: each nested invocation's, then the run's own.
@@ -215,7 +210,7 @@ struct Tokens {
 }
 
 impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
-where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
+where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
@@ -255,7 +250,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
 
     /// The buffered Send owner has already issued its provider request. Keep completed variable writes
     /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save.
-    /// A windowed trigger keeps its writes in a draft and commits it only on success.
+    /// A failed window drops its pending chat draft. Character and persona writes survive in either mode.
     pub fn for_buffered_output(mut self, keep_failed_variables: bool) -> Self {
         self.committed = true;
         self.buffered_output = true;
@@ -291,7 +286,9 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         if !matches!(result, Ok(Step::NeedsHost(_))) { self.running = None; }
         match result {
             Ok(Step::NeedsHost(request)) => {
-                self.phase = Phase::Host;
+                let flush_variables = matches!(&request, HostRequest::Wait { .. }
+                    | HostRequest::Page(PageCall::Input(_) | PageCall::Select { .. } | PageCall::Image { .. }));
+                self.phase = Phase::Host { flush_variables };
                 self.committed |= request.kind().commits();
                 Ok(Step::NeedsHost(request))
             }
@@ -339,11 +336,12 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             Some(text) => Var::text(text),
             None => Var { value: Value::Undefined, id: 0 },
         });
-        let own = Records::new(&self.input, reachable(&program, records), budget)?;
+        let commands = reachable(&program, |op| matches!(op, Op::Command { .. }));
+        let own = Records::new(&self.input, reachable(&program, records), commands, budget)?;
         let state = State { stack: vec![Invocation::new(Target::Top, 0, false, own)], chat, vars, system: [empty()?, empty()?, empty()?],
             current_id, queue: Vec::new(), shown };
         self.running = Some(Running { mode, manual_name: request.manual_name, program, top, temp_vars: request.temp_vars,
-            state: Some(state), waiting: None, stored: Stored::new(&self.input, budget)? });
+            state: Some(state), waiting: None, stored: Stored::new(&self.input, commands, budget)? });
         self.interpret(None, budget)
     }
 
@@ -359,7 +357,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
             console: &mut self.console, current_id, queue, budget, called: false, site: None, waiting: None,
-            buffered_output: self.buffered_output, shown, returned: false, stored,
+            buffered_output: self.buffered_output, record_writes: self.records, shown, returned: false, stored,
         };
         if let Some(answer) = answer {
             let waited = waiting.take().ok_or_else(|| invalid("trigger-waiting"))?;
@@ -370,6 +368,13 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         let Interp { chat, vars, system, current_id, queue, shown, returned, .. } = run;
         let invoked = match flow {
             Flow::Waiting { waiting: next, request } => {
+                if self.buffered_output && self.lua && self.records {
+                    // Draining must be infallible, even after cancellation. Only take_effects confirms delivery.
+                    stored.publishing.clear();
+                    for effect in self.effects.iter().filter(|effect| output_record(effect, self.keep_failed_variables)) {
+                        stored.publishing.push(effect.copy(budget)?);
+                    }
+                }
                 *state = Some(State { stack, chat, vars, system, current_id, queue, shown });
                 *waiting = Some(next);
                 return Ok(Step::NeedsHost(request));
@@ -385,13 +390,12 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         }
         // Only a manual run keeps the ID it set (`:1216-1220`, `:3062`).
         let current_trigger_id = if mode == "manual" { current_id } else { copy_text(self.input.previous_trigger_id.as_ref(), budget)? };
-        // A display run returns `arg.displayData` (`src/ts/process/scripts.ts:684`) when it is text, and the `tempVars`
-        // object it wrote in place. One that returned early, or whose data is nullish or not text, returns no display,
-        // so the caller keeps its data.
+        // Request edits stay private until the entire run succeeds. An early return keeps the caller's original data.
         let (display, temp_vars) = match shown {
             Some(shown) => {
                 let display = match shown.value {
                     Value::Text(text) if !returned => Some(text),
+                    rows @ Value::Array(_) if mode == "request" && !returned => Some(stringify(&rows, budget)?),
                     _ => None,
                 };
                 (display, vars.temp_object(budget)?)
@@ -439,18 +443,17 @@ struct Compiled { mode: &'static str, display: bool, program: Program, top: Sele
 // The declines the request and the stored triggers decide; `None` when no trigger is stored.
 fn compile(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Option<Compiled>, StageError> {
     budget.check()?;
-    // The display trigger is `runTrigger(char, 'display', { displayMode: true, ... })` (`src/ts/process/scripts.ts:676-682`);
-    // no caller passes `displayMode` with another event or the display event without it.
+    // Only the display and request callers pass `displayMode`.
     let (mode, display) = match (request.mode, request.display_mode) {
         (TriggerMode::Start, false) => ("start", false),
         (TriggerMode::Manual, false) => ("manual", false),
         (TriggerMode::Output, false) => ("output", false),
         (TriggerMode::Input, false) => ("input", false),
         (TriggerMode::Display, true) => ("display", true),
-        (TriggerMode::Request, _) => return Err(unsupported("trigger-request-mode")),
+        (TriggerMode::Request, true) => ("request", true),
         _ => return Err(invalid("trigger-display-flag")),
     };
-    if input.transient_display && !display { return Err(invalid("trigger-transient-display")); }
+    if input.transient_display && request.mode != TriggerMode::Display { return Err(invalid("trigger-transient-display")); }
     // A display run has no conversation access, so its CBS reads the conversation without the trigger's variables
     // (`:1435-1438`); every other run here has one.
     match (request.cbs_variables, display) {
@@ -462,11 +465,11 @@ fn compile(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> R
         Some(name) => Selector::Name(name.copy(budget)?),
         None => Selector::Mode(mode),
     };
-    Ok(script::admit(input, top, display, budget)?.map(|(program, top)| Compiled { mode, display, program, top }))
+    Ok(script::admit(input, top, request.mode, budget)?.map(|(program, top)| Compiled { mode, display, program, top }))
 }
 
 /// Whether an effect of a trigger the run can reach matches; only reached triggers are compiled.
-fn reachable(program: &Program, matches: fn(&Op) -> bool) -> bool {
+fn reachable(program: &Program, matches: impl Fn(&Op) -> bool) -> bool {
     program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).any(|body| body.effects.iter().any(|effect| matches(&effect.op)))
 }
 
@@ -507,11 +510,13 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
         let dynamic_condition = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
             .any(|body| body.conditions.iter().any(|condition| matches!(condition,
                 Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
-        if mode != "output" || dynamic_condition || reaches(|op| !matches!(op,
+        if mode != "output" || dynamic_condition || reachable(&program, |op| !(dependencies.records && records(op)) && !matches!(op,
             Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
             Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } | Op::LastMessage { .. } |
             Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
-            Op::GetNote { .. } | Op::Concat { .. } | Op::LegacyExtract { .. })) {
+            Op::GetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
+            Op::ExtractRegex { .. } | Op::RegexTest { .. } | Op::ReplaceString { .. } | Op::Tokenize { .. } |
+            Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. })) {
             return Err(unsupported("trigger-buffered-output"));
         }
     }
@@ -547,6 +552,9 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     Ok(Some(Admitted { mode, display, program, top, vars, chat }))
 }
 
+/// Whether a request trigger executes this kind of effect, for owners that screen its CBS before running.
+pub fn request_effect(kind: &Text) -> bool { script::display_mode_allows(kind, TriggerMode::Request) }
+
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
 /// [`TriggerRunner::run`] would return before its first effect or host request with `dependencies`, or `Ok` when it
 /// would start. Every trigger the request can reach is compiled, through `v2RunTrigger` and module triggers included.
@@ -566,22 +574,68 @@ pub fn visit_llm_requests(input: &TriggerInput, request: &TriggerRequest, budget
     Ok(())
 }
 
-/// Screens the output program before the buffered Send owner issues any request.
-pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, budget: &Budget)
+fn literal_pattern<'a>(regex: &'a Src, flags: &'a Src, budget: &Budget) -> Result<Option<(&'a Text, &'a Text)>, StageError> {
+    let (Src::Value(regex), Src::Value(flags)) = (regex, flags) else { return Ok(None) };
+    for field in [regex, flags] {
+        budget.work(field.len_units())?;
+        let _charge = budget.reserve_owned(field.len_units().saturating_mul(2))?;
+        if cbs::parser::has_cbs_syntax(&units(field)) { return Ok(None); }
+    }
+    Ok(Some((regex, flags)))
+}
+
+/// Screen literal patterns before any effects. Request triggers handle syntax errors during execution.
+pub fn admit_request(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
     -> Result<(), StageError> {
-    let dependencies = Dependencies { lua, stop_sending: false, ..Dependencies::default() };
-    let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(()) };
-    for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
-        for effect in &body.effects {
-            if let Op::LegacyExtract { regex, flags, .. } = &effect.op {
-                patterns.compile(regex, flags, budget).map_err(|error| match error {
-                    StageError::Invalid(_) => unsupported("trigger-buffered-output-pattern"),
-                    error => error,
-                })?;
+    let Some(admitted) = admission(input, request, Dependencies::default(), false, budget)? else { return Ok(()) };
+    for effect in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        if let Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } = &effect.op {
+            if let Some((regex, flags)) = literal_pattern(regex, flags, budget)? {
+                let _ = caught(patterns.compile(regex, flags, budget))?;
             }
         }
     }
     Ok(())
+}
+
+/// Screens the output program before the buffered Send owner issues any request.
+/// Returns whether a reachable dialog or image needs the page.
+pub fn admit_buffered_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool,
+    page: bool, budget: &Budget) -> Result<bool, StageError> {
+    screen_output(input, request, patterns, lua, page, false, budget)
+}
+
+/// Screens the output program for an owner that also stores its record writes with [`TriggerRun::with_records`].
+pub fn admit_buffered_output_with_records(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool,
+    page: bool, budget: &Budget) -> Result<bool, StageError> {
+    screen_output(input, request, patterns, lua, page, true, budget)
+}
+
+fn screen_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, lua: bool, page: bool,
+    records: bool, budget: &Budget) -> Result<bool, StageError> {
+    let dependencies = Dependencies { lua, page, records, stop_sending: false, ..Dependencies::default() };
+    let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(false) };
+    let mut needs_page = false;
+    for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
+        for effect in &body.effects {
+            needs_page |= page_call(&effect.op).is_some();
+            // A variable or CBS expansion can produce a pattern the engine cannot run after the request.
+            let (regex, flags, catches_syntax) = match &effect.op {
+                Op::LegacyExtract { regex, flags, .. } => (regex, flags, false),
+                Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } => {
+                    let Some((regex, flags)) = literal_pattern(regex, flags, budget)? else {
+                        return Err(unsupported("trigger-buffered-output-pattern"));
+                    };
+                    (regex, flags, !matches!(&effect.op, Op::ExtractRegex { .. }))
+                }
+                _ => continue,
+            };
+            if caught(patterns.compile(regex, flags, budget))?.is_none() && !catches_syntax {
+                return Err(unsupported("trigger-buffered-output-pattern"));
+            }
+        }
+    }
+    Ok(needs_page)
 }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can count tokens: a trigger it can reach, through `v2RunTrigger`
@@ -642,6 +696,7 @@ fn page_call(op: &Op) -> Option<&'static str> {
         Op::Image { v2: true, .. } => Some("trigger-effect-v2ImgGen"),
         Op::Image { v2: false, .. } => Some("trigger-effect-runImgGen"),
         Op::Notice { .. } => Some("trigger-effect-v2ShowAlert"),
+        Op::Command { commands, reason } if commands.iter().any(|cmd| matches!(cmd.kind, CommandKind::Notice)) => Some(*reason),
         Op::AlertInput { .. } => Some("trigger-effect-v2GetAlertInput"),
         Op::AlertSelect { .. } => Some("trigger-effect-v2GetAlertSelect"),
         _ => None,
@@ -663,7 +718,7 @@ pub fn reaches_tokenize(input: &TriggerInput, request: &TriggerRequest, budget: 
 }
 
 impl<P, C, E, R, I> TriggerRunner for TriggerRun<P, C, E, R, I>
-where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
+where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn admit(&self, request: &TriggerRequest, budget: &Budget) -> Result<(), StageError> {
         admission(&self.input, request, self.dependencies(), self.buffered_output, budget).map(|_| ())
     }
@@ -683,7 +738,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<TriggerOutput>, StageError> {
-        if !matches!(self.phase, Phase::Host) { return Err(StageError::Invalid(Cow::Borrowed("resume"))); }
+        if !matches!(self.phase, Phase::Host { .. }) { return Err(StageError::Invalid(Cow::Borrowed("resume"))); }
         let wait = self.running.as_ref().and_then(|running| running.waiting.as_ref()).map(Waiting::wait);
         let result = match wait {
             Some(Wait::Count) => self.counter.resume(reply, budget).and_then(|step| match step {
@@ -714,20 +769,32 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         self.settle(result)
     }
 
-    /// Before a host request, variable and note writes leave the prompt run. A buffered output run holds its draft
-    /// across Lua calls. After failure retain only the variable and note writes allowed by the history policy.
+    /// Release record writes before the host can interrupt the trigger. Chat variables wait for a dialog,
+    /// image or timer, while a windowed local lorebook stays in the chat draft until success.
     fn take_effects(&mut self) -> Vec<Effect> {
         match self.phase {
-            Phase::Host if !self.buffered_output => kept(&mut self.effects),
-            Phase::Host => Vec::new(),
+            Phase::Host { .. } if !self.buffered_output => kept(&mut self.effects),
+            Phase::Host { flush_variables } => {
+                if let Some(run) = &mut self.running {
+                    run.stored.published.append(&mut run.stored.publishing);
+                }
+                let whole = self.keep_failed_variables;
+                self.effects.extract_if(.., |effect| output_record(effect, whole)
+                    || flush_variables && matches!(effect, Effect::ChatVariable { .. })).collect()
+            }
             Phase::Failed => {
-                let kept = if self.keep_failed_variables { kept(&mut self.effects) } else { Vec::new() };
-                self.effects.clear();
-                kept
+                self.effects.retain(|effect| output_record(effect, self.keep_failed_variables)
+                    || self.keep_failed_variables && !matches!(effect, Effect::Message(_)));
+                std::mem::take(&mut self.effects)
             }
             Phase::Ready | Phase::Done | Phase::Declined => Vec::new(),
         }
     }
+}
+
+fn output_record(effect: &Effect, whole: bool) -> bool {
+    matches!(effect, Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. })
+        || whole && matches!(effect, Effect::ChatField { field, .. } if field.equals_ascii(b"localLore"))
 }
 
 fn kept(effects: &mut Vec<Effect>) -> Vec<Effect> {
@@ -858,11 +925,15 @@ impl Chat {
 
 // Interpretation.
 
-struct Frame { locals: Locals, indent: u32, recursive: u32, stop: bool, send_ai: bool, records: Records }
+struct Frame {
+    locals: Locals, indent: u32, recursive: u32, stop: bool, send_ai: bool, records: Records,
+    /// Next command and incoming pipe when a notice suspended this effect.
+    pipeline: Option<(usize, Text)>,
+}
 
 /// An invocation's `char`, the structured clone `runTrigger` makes of its caller's (`cloneTriggerCharacter`,
-/// `src/ts/process/triggers.ts:1089-1098`, `:1197-1199`): the fields the record effects read and write. A run that
-/// reaches no record effect copies none of them.
+/// `src/ts/process/triggers.ts:1089-1098`, `:1197-1199`). Commands also need the invocation's description to restore
+/// after parsing their arguments against the stored character.
 struct Records {
     lore: Value,
     desc: Value,
@@ -874,9 +945,10 @@ struct Records {
 }
 
 impl Records {
-    fn new(input: &TriggerInput, copy: bool, budget: &Budget) -> Result<Self, StageError> {
-        if !copy { return Ok(Self { lore: Value::Undefined, desc: Value::Undefined, note: Value::Undefined, id: 0, wrote: false }); }
-        Ok(Self { lore: copy_value(&input.global_lore, budget)?, desc: copy_value(&input.desc, budget)?,
+    fn new(input: &TriggerInput, copy: bool, commands: bool, budget: &Budget) -> Result<Self, StageError> {
+        let desc = if copy || commands { copy_value(&input.desc, budget)? } else { Value::Undefined };
+        if !copy { return Ok(Self { lore: Value::Undefined, desc, note: Value::Undefined, id: 0, wrote: false }); }
+        Ok(Self { lore: copy_value(&input.global_lore, budget)?, desc,
             note: copy_value(&input.replace_global_note, budget)?, id: 0, wrote: false })
     }
 
@@ -896,14 +968,20 @@ struct Stored {
     /// The stored character holds the array of this invocation's last lorebook write itself, so a later change of that
     /// array in place reaches it without a write, as a `v2ModifyLorebookByIndex` that throws partway does.
     lore_owner: Option<u64>,
+    commands: bool,
+    /// A live description that can differ from the trigger's clone, even after the owner drains effects.
+    command_desc: Option<Effect>,
+    /// The output Lua host uses a fixed base. Keep the records drained by the owner in later Lua views.
+    published: Vec<Effect>,
+    publishing: Vec<Effect>,
     invocations: u64,
 }
 
 impl Stored {
-    fn new(input: &TriggerInput, budget: &Budget) -> Result<Self, StageError> {
+    fn new(input: &TriggerInput, commands: bool, budget: &Budget) -> Result<Self, StageError> {
         let selected = match &input.selected_persona { Some(prompt) => Some(copy_value(prompt, budget)?), None => None };
         Ok(Self { persona: copy_value(&input.persona_prompt, budget)?, selected, bound_elsewhere: input.persona_bound_elsewhere,
-            lore_owner: None, invocations: 0 })
+            lore_owner: None, commands, command_desc: None, published: Vec::new(), publishing: Vec::new(), invocations: 0 })
     }
 }
 
@@ -931,7 +1009,8 @@ struct Invocation { target: Target, frame: Frame, trigger: usize, active: Option
 
 impl Invocation {
     fn new(target: Target, recursive: u32, stop: bool, records: Records) -> Self {
-        Self { target, frame: Frame { locals: Locals::default(), indent: 0, recursive, stop, send_ai: false, records }, trigger: 0, active: None }
+        let frame = Frame { locals: Locals::default(), indent: 0, recursive, stop, send_ai: false, records, pipeline: None };
+        Self { target, frame, trigger: 0, active: None }
     }
 }
 
@@ -964,6 +1043,7 @@ struct Interp<'a, P, C, E, R, I> {
     queue: Vec<Text>,
     budget: &'a Budget,
     buffered_output: bool,
+    record_writes: bool,
     /// The last effect is a `v2RunTrigger` that calls its target.
     called: bool,
     /// The trigger the running effect belongs to, by its index in the program, and the invocation running it.
@@ -997,8 +1077,13 @@ fn write_var(vars: &mut Variables, frame: &mut Frame, effects: &mut Vec<Effect>,
         frame.locals.set(&units, value, frame.indent, budget)?;
         return Ok(());
     }
+    write_chat_var(vars, effects, key, &units, value, budget)
+}
+
+fn write_chat_var(vars: &mut Variables, effects: &mut Vec<Effect>, key: &Text, units: &[u16], value: Var, budget: &Budget)
+    -> Result<(), StageError> {
     let effect = copy_value(&value.value, budget)?;
-    if vars.set(&units, value, budget)? { effects.push(Effect::ChatVariable { name: key.copy(budget)?, value: effect }); }
+    if vars.set(units, value, budget)? { effects.push(Effect::ChatVariable { name: key.copy(budget)?, value: effect }); }
     Ok(())
 }
 
@@ -1024,8 +1109,8 @@ impl TextVariables for Scope<'_> {
     }
 }
 
-/// The chat variables a display run's CBS reads: without a conversation access the parser reads the conversation's
-/// own, without the trigger's locals or `tempVars` (`:1287-1302`, `:1435-1438`). Trigger CBS never runs `setvar`
+/// Display CBS and command arguments read the conversation without trigger locals or `tempVars`
+/// (`:1287-1302`, `:1435-1438`, `command.ts:131-140`). Trigger CBS never runs `setvar`
 /// (`runVar` is off), so nothing writes through it.
 struct ConversationScope<'s> { vars: &'s Variables }
 
@@ -1109,7 +1194,7 @@ fn add(left: Var, right: Var, budget: &Budget) -> Result<Var, StageError> {
 enum Tried<T> { Value(T), Before, After }
 
 impl<'a, P, C, E, R, I> Interp<'a, P, C, E, R, I>
-where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
+where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     fn sync(&mut self) -> Result<(), StageError> {
         while self.applied < self.effects.len() {
             self.processor.apply(&self.effects[self.applied], self.budget)?;
@@ -1306,7 +1391,10 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 let value = self.src(frame, value)?.value;
                 frame.records.desc = copy_value(&value, budget)?;
                 frame.records.wrote = true;
-                self.emit(Effect::CharacterValue { field: literal("desc", budget)?, value })?;
+                let effect = Effect::CharacterValue { field: literal("desc", budget)?, value };
+                // A nested invocation changes the stored description but leaves its caller's clone alone.
+                self.stored.command_desc = if self.stored.commands && frame.records.id != 0 { Some(effect.copy(budget)?) } else { None };
+                self.emit(effect)?;
             }
             Op::GetPersona { output } => {
                 // `(db.personaPrompt ?? '') || (db.personas[db.selectedPersona]?.personaPrompt ?? '')`.
@@ -1389,9 +1477,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
     /// `risuChatParser(text, { chara: char })` against the trigger variables, or in a display run the conversation's.
     fn parse(&mut self, frame: &mut Frame, input: &Text) -> Result<Text, StageError> {
         let output = if self.vars.is_display() {
-            let mut scope = ConversationScope { vars: &self.vars };
-            self.processor.process_scoped(input, &TextContext::default(),
-                TextScope { variables: &mut scope, trigger_id: self.current_id.as_ref() }, self.budget)?
+            self.parse_conversation(input)?
         } else {
             let mut scope = Scope { vars: &mut self.vars, frame, effects: &mut *self.effects };
             self.processor.process_scoped(input, &TextContext::default(),
@@ -1399,6 +1485,64 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         };
         self.sync()?;
         Ok(output)
+    }
+
+    fn parse_conversation(&mut self, input: &Text) -> Result<Text, StageError> {
+        let mut scope = ConversationScope { vars: &self.vars };
+        self.processor.process_scoped(input, &TextContext::default(),
+            TextScope { variables: &mut scope, trigger_id: self.current_id.as_ref() }, self.budget)
+    }
+
+    /// `processMultiCommand` parses arguments after substituting the previous result. The selected chat
+    /// already includes this run's writes, and a command never reads or assigns the trigger's locals.
+    fn commands(&mut self, frame: &mut Frame, commands: &[Command]) -> Result<(), StageError> {
+        let budget = self.budget;
+        let (start, mut pipe) = match frame.pipeline.take() {
+            Some(saved) => saved,
+            None => {
+                self.vars.flush_variables(budget)?;
+                (0, literal("", budget)?)
+            }
+        };
+        for (index, cmd) in commands.iter().enumerate().skip(start) {
+            budget.work(1)?;
+            let arg = self.parse_conversation(&cmd.argument(&pipe, budget)?)?;
+            let key = cmd.key.as_ref().map(|key| self.parse_conversation(key)).transpose()?;
+            match cmd.kind {
+                CommandKind::Pass => pipe = arg,
+                CommandKind::Len => {
+                    if let Some(Value::Array(values)) = parse(&arg, budget)? {
+                        pipe = count_text(values.as_slice().len(), budget)?;
+                    }
+                }
+                CommandKind::Notice => {
+                    if index + 1 < commands.len() { frame.pipeline = Some((index + 1, pipe)); }
+                    self.waiting = Some((Waiting::Page, HostRequest::Page(PageCall::Normal(Value::Text(arg)))));
+                    break;
+                }
+                CommandKind::GetVar | CommandKind::SetVar | CommandKind::AddVar => {
+                    let key = match key { Some(key) => key, None => literal("undefined", budget)? };
+                    let name = units(&key);
+                    if matches!(cmd.kind, CommandKind::GetVar) {
+                        let value = self.vars.command_value(&name, budget)?;
+                        pipe = match value {
+                            Value::Undefined | Value::Null => literal("null", budget)?,
+                            value => value.to_text(budget)?,
+                        };
+                        continue;
+                    }
+                    let value = if matches!(cmd.kind, CommandKind::AddVar) {
+                        let current = number_of(self.vars.command_value(&name, budget)?, budget)?;
+                        let amount = to_number(&arg, budget)?;
+                        number_to_text(current + amount, budget)?
+                    } else { arg };
+                    write_chat_var(&mut self.vars, self.effects, &key, &name, Var::text(value), budget)?;
+                    self.sync()?;
+                    pipe = literal("", budget)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn get_var(&mut self, frame: &mut Frame, key: &Text) -> Result<Var, StageError> { read_var(&self.vars, frame, key, self.budget) }
@@ -1469,7 +1613,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         };
         let deadline = if mode == TriggerMode::Manual { LuaDeadline::UserStarted } else { LuaDeadline::Listener };
         let mut effects = Vec::new();
-        for effect in self.effects.iter() {
+        for effect in self.stored.published.iter().chain(self.effects.iter()) {
             if self.buffered_output || matches!(effect, Effect::Message(_)) { effects.push(effect.copy(budget)?); }
         }
         let mut locals = Vec::new();
@@ -1518,12 +1662,16 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                     self.edit_chat(&edit)?;
                     self.emit(Effect::Message(edit))?;
                 }
-                // Lua's character setters write the stored character and `upsertLocalLoreBook` the chat's local lorebook,
-                // not this invocation's copy of the character, which the trigger's CBS reads (`cloneTriggerCharacter`).
-                effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if !self.buffered_output && lua_record(&effect) => {
-                    self.sync()?;
-                    self.effects.push(effect);
-                    self.applied += 1;
+                effect @ (Effect::CharacterField { .. } | Effect::ChatField { .. }) if (!self.buffered_output || self.record_writes) && lua_record(&effect) => {
+                    // CBS reads the selected name and greeting directly. Only description reads the invocation's clone.
+                    if matches!(&effect, Effect::CharacterField { field, .. } if field.equals_ascii(b"desc")) {
+                        self.sync()?;
+                        if self.stored.commands { self.stored.command_desc = Some(effect.copy(self.budget)?); }
+                        self.effects.push(effect);
+                        self.applied += 1;
+                    } else {
+                        self.emit(effect)?;
+                    }
                 }
                 _ => return Err(unsupported("trigger-lua-effect")),
             }
@@ -1785,8 +1933,8 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 if (active.index as usize) < body.effects.len() {
                     self.budget.work(1)?;
                     let at = active.index as usize;
-                    // A display run passes over an effect outside `displayAllowList` before `currentIndent` changes
-                    // (`:1541-1543`); the indent and the local scopes carry into the next trigger's conditions.
+                    // Display and request skip disallowed effects before `currentIndent` changes (`:1541-1546`).
+                    // The indent and the local scopes carry into the next trigger's conditions.
                     if body.effects[at].skip {
                         active.index += 1;
                         continue;
@@ -1968,6 +2116,16 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
         let here = index as i64;
         match &effects[index].op {
             Op::Noop => {}
+            Op::Command { commands, .. } => {
+                // command.ts parses piped arguments with currentChar, even inside a cloned trigger invocation.
+                if let Some(desc) = &self.stored.command_desc { self.processor.apply(desc, budget)?; }
+                self.commands(frame, commands)?;
+                if self.stored.command_desc.is_some() {
+                    let restore = Effect::CharacterValue { field: literal("desc", budget)?, value: copy_value(&frame.records.desc, budget)? };
+                    self.processor.apply(&restore, budget)?;
+                }
+                if frame.pipeline.is_some() { return Ok(here - 1); }
+            }
             Op::SetVar { var, value, operator, modulo } => {
                 let value = self.src(frame, value)?;
                 let key = self.parse(frame, var)?;
@@ -2073,7 +2231,8 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 // `parseChatML` trims the value, which only a string has.
                 let Value::Text(value) = value.value else { return Err(unsupported("trigger-llm-value")) };
                 let messages = self.chat_ml(frame, &value)?;
-                let request = SubRequest { mode: model.copy(budget)?, messages, options: llm_options(*streaming, budget)? };
+                let request = SubRequest { mode: model.copy(budget)?, messages, options: llm_options(*streaming, budget)?,
+                    collect_plugin_stream: !*legacy };
                 self.waiting = Some((Waiting::Llm { output: output.copy(budget)?, legacy: *legacy }, HostRequest::Llm(request)));
             }
             // `addText(value.split('§'))` and `similaritySearch(source)` on a new `HypaProcesser` (`:2077-2088`); v1
@@ -2256,7 +2415,7 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             Op::MakeArray { var } => {
                 let name = self.parse(frame, var)?;
                 if bracketed(&name, b'[', b']') {
-                    // `runTrigger` returns undefined, which only the display caller reads as keeping its data.
+                    // `runTrigger` returns undefined, so a display-mode caller keeps its data.
                     if self.shown.is_none() { return Err(unsupported("trigger-early-return")); }
                     self.returned = true;
                     return Ok(here);
@@ -2276,6 +2435,38 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 let value = self.src(frame, value)?;
                 if self.shown.is_none() { return Err(invalid("trigger-display")); }
                 self.shown = Some(value);
+            }
+            Op::GetRequest { index, field, output } => {
+                let at = number_index(self.number(frame, index)?);
+                let rows = self.request_rows()?;
+                let found = match at.and_then(|at| rows.get(at)) {
+                    Some(row) => row.get(field.as_bytes(), budget)?,
+                    None => None,
+                };
+                let value = match found {
+                    None | Some(Value::Null | Value::Undefined) => Value::Text(literal("null", budget)?),
+                    Some(value) => copy_value(value, budget)?,
+                };
+                let value = self.vars.fresh(value);
+                self.output(frame, output, value)?;
+            }
+            Op::SetRequest { index, field, value } => {
+                let at = number_index(self.number(frame, index)?);
+                let value = self.src(frame, value)?.value;
+                let rows = self.request_rows()?;
+                if *field == "role" && !matches!(&value, Value::Text(role)
+                    if equals(role, "user") || equals(role, "assistant") || equals(role, "system")) {
+                    return Ok(here);
+                }
+                match at.and_then(|at| rows.get_mut(at)) {
+                    Some(row @ Value::Object(_)) => row.define(literal(field, budget)?, value, budget)?,
+                    Some(Value::Array(_)) => {} // JSON.stringify omits named properties of an array.
+                    _ => return Err(type_error("trigger-request-write")),
+                }
+            }
+            Op::RequestLength { output } => {
+                let length = self.request_rows()?.len();
+                self.output_text(frame, output, count_text(length, budget)?)?;
             }
             Op::ArrayLength { var, output } => {
                 let length = before(self.array_length(frame, var))?;
@@ -2491,6 +2682,18 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
             },
             _ => Tried::After,
         })
+    }
+
+    /// Only request-state operations can see this array, so keep it parsed across effects and preserve every field.
+    fn request_rows(&mut self) -> Result<&mut [Value], StageError> {
+        let data = &mut self.shown.as_mut().ok_or_else(|| invalid("trigger-request-data"))?.value;
+        if let Value::Text(source) = data {
+            *data = parse(source, self.budget)?.ok_or_else(|| invalid("trigger-request-data"))?;
+        }
+        match data {
+            Value::Array(rows) => Ok(rows.as_mut_slice()),
+            _ => Err(invalid("trigger-request-data")),
+        }
     }
 
     /// `arr.length.toString()` in `v2GetArrayVarLength`.
@@ -2712,10 +2915,10 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
                 at += 1;
             }
         }
-        match calc_string(&replaced, &mut cbs::Budget::shared(budget)) {
-            Ok(Some(result)) => Ok(Tried::Value(Var::text(text(&js_string(result), budget)?))),
-            Ok(None) => Ok(Tried::After),
-            Err(reason) => Err(calc_error(reason)),
+        // Like calcString, resolve @name when each parenthesized expression is evaluated.
+        match self.processor.calc_string(&replaced, budget)? {
+            Some(result) => Ok(Tried::Value(Var::text(result))),
+            None => Ok(Tried::After),
         }
     }
 
@@ -2832,19 +3035,6 @@ where P: ScopedTextProcessor, C: TokenCounter, E: PatternEngine, R: Rng, I: Mess
 /// `__proto__`, the key a plain object assignment does not define as an own property.
 fn proto_key(key: &[u16]) -> bool { key.iter().copied().eq("__proto__".encode_utf16()) }
 
-/// The calc engine's reason: limits and cancellation keep their meaning, and any other reason, such as
-/// `calc-variable` for an `@name` the engine would read from the chat, declines.
-fn calc_error(reason: String) -> StageError {
-    match reason.as_str() {
-        "cancelled" => StageError::Cancelled,
-        "budget" => StageError::Limit(Cow::Borrowed("work")),
-        _ => match reason.strip_prefix("limit:") {
-            Some(name) => StageError::Limit(Cow::Owned(name.to_owned())),
-            None => StageError::Unsupported(Cow::Owned(reason)),
-        },
-    }
-}
-
 /// `message?.data ?? 'null'`, as written.
 fn stored_data(message: Option<&Message>, budget: &Budget) -> Result<Var, StageError> {
     Ok(match message {
@@ -2939,7 +3129,7 @@ fn piece(groups: &[Option<Vec<u16>>], format: &Var, replacement: &Var, budget: &
 }
 
 /// `GetSubstitution` without captures: `$$`, `$&`, `` $` `` and `$'` expand, and any other `$` stays.
-fn substitute(template: &[u16], matched: &[u16], string: &[u16], position: usize, budget: &Budget) -> Result<Vec<u16>, StageError> {
+pub(crate) fn substitute(template: &[u16], matched: &[u16], string: &[u16], position: usize, budget: &Budget) -> Result<Vec<u16>, StageError> {
     let dollar = u16::from(b'$');
     let mut output = Vec::with_capacity(template.len());
     let mut at = 0;

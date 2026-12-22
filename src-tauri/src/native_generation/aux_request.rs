@@ -1,6 +1,7 @@
 use super::{
     anthropic_transport,
-    cbs::HostCapture,
+    cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
+    chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
     host_port::HostPort,
     inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
@@ -35,16 +36,24 @@ use risunest_providers::{
     mistral::project as mistral,
     openai_compatible::{project as openai, BuildError},
 };
+use risunest_prompt::templates::json_schema::{convert_interface_to_schema, is_interface};
 use risunest_records::modules::{select_conversation_modules, ModuleSources};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    future::Future,
     mem::{size_of, size_of_val},
+    pin::Pin,
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
 };
+
+#[path = "aux_context.rs"]
+mod aux_context;
+
+pub(super) const BLOCKED_PLUGIN_MESSAGE: &str = "Plugin calls are blocked by the caller.";
 
 /// The buffered retry rules `requestChatData` applies around one provider call.
 pub(super) enum BufferedAttempts {
@@ -74,7 +83,7 @@ impl BufferedAttempts {
     }
 
     // Anthropic's retry rule includes the delay when retrying the same model.
-    fn fallback_wait_ms(&self, overloaded: bool) -> u32 {
+    pub(super) fn fallback_wait_ms(&self, overloaded: bool) -> u32 {
         if overloaded && matches!(self, Self::Anthropic { .. }) { 1000 } else { 0 }
     }
 
@@ -126,6 +135,7 @@ pub(super) struct Overrides {
     pub(super) ban_characterset: Vec<String>,
     pub(super) has_tools: bool,
     pub(super) has_schema: bool,
+    pub(super) schema: Option<String>,
 }
 
 impl Overrides {
@@ -178,8 +188,19 @@ impl BannedScripts {
 // None keeps the snapshot until the first edit. An explicit empty list clears even a nonempty snapshot.
 pub(super) type BanUpdates = tokio::sync::watch::Receiver<Option<Arc<BannedScripts>>>;
 
+/// A deferred view must still own the turn before any new provider attempt, including a retry.
+pub(super) type AttemptGuard = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+
+async fn check_attempt(guard: Option<&AttemptGuard>, cancel: &Cancellation) -> Result<(), StageError> {
+    if let Some(current) = guard {
+        if cancel.is_cancelled() || !current().await || cancel.is_cancelled() { return Err(StageError::Cancelled); }
+    }
+    Ok(())
+}
+
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
+    pub(super) guard: Option<AttemptGuard>,
     mode: &'static str,
     direct: bool,
     http_error_prefix: String,
@@ -193,13 +214,29 @@ pub(super) struct AuxPlan {
 
 struct Target {
     explicit: Option<String>,
+    deferred_schema: bool,
     first_system: bool,
     attempt: Attempt,
 }
 
+/// Postpones rendering a stored schema to dispatch, for a caller that holds the conversation state it reads.
+pub(super) struct SchemaDeferral<'a> { host: Option<&'a HostCapture>, used: bool }
+
+impl<'a> SchemaDeferral<'a> {
+    fn new(snapshot: &'a PreparationSnapshot) -> Self { Self { host: snapshot.host.as_ref(), used: false } }
+
+    /// Every source the target renders goes through here. One the parser cannot serve would otherwise fail only at
+    /// dispatch, after hooks and earlier paid attempts.
+    pub(super) fn render(&mut self, source: &Text) -> Result<(), BuildError> {
+        if uses_unavailable_registration(&saved_text(source), self.host) { return Err(BuildError::Unsupported("cbs")); }
+        self.used = true;
+        Ok(())
+    }
+}
+
 impl Target {
     fn new(attempt: Attempt, first_system: bool) -> Self {
-        Self { explicit: None, first_system, attempt }
+        Self { explicit: None, deferred_schema: false, first_system, attempt }
     }
 }
 
@@ -245,6 +282,33 @@ impl Attempt {
 }
 
 impl AuxPlan {
+    pub(super) fn set_template_names(&mut self, character: &str, user: &str) {
+        for target in &mut self.targets {
+            match &mut target.attempt {
+                Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => {
+                    if let Some(template) = &mut config.instruct_template {
+                        template.set_names(Some(character.to_owned()), user.to_owned());
+                    }
+                }
+                Attempt::Compatible(CompatibleProvider::TextTemplate(config)) =>
+                    config.set_names(Some(character.to_owned()), user.to_owned()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Emotion token IDs depend on the main tokenizer and the history at the end of the primary turn.
+    pub(super) fn set_bias(&mut self, bias: &BTreeMap<u32, f64>, budget: &Budget) -> Result<(), Error> {
+        for target in &mut self.targets {
+            if let Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) = &mut target.attempt {
+                let pairs = bias.iter().map(|(id, value)| Ok((Text::from_str(&id.to_string(), budget)?, *value)))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                config.set_chat_bias(pairs);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn needs_plugin_port(&self) -> bool {
         self.before_request || self.after_request || self.body_intercepters
             || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
@@ -257,7 +321,11 @@ impl AuxPlan {
                 Attempt::Ollama(target) => target.host.len() + target.model.len() + target.user_agent.len()
                     + target.cloud.as_ref().map_or(0, CloudRequest::retained_bytes)
                     + target.format.as_ref().map_or(0, |format| format.flag_bytes()),
-                Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => size_of_val(config.as_ref()),
+                Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) => size_of_val(config.as_ref())
+                    + config.instruct_template.as_ref().map_or(0, |template| {
+                        let (character, user) = template.names();
+                        character.len() + user.len() + template.retained_host_bytes()
+                    }),
                 Attempt::Compatible(CompatibleProvider::Anthropic(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Gemini(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Mistral(config)) => size_of_val(config.as_ref()),
@@ -268,7 +336,7 @@ impl AuxPlan {
                 Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
                 Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()) + config.retained_bytes(),
-                Attempt::BlockedPlugin(_) => 0,
+                Attempt::BlockedPlugin(_) | Attempt::Compatible(CompatibleProvider::BlockedPlugin(_)) => 0,
                 Attempt::Thrown(message) => message.len() * size_of::<u16>(),
             };
             size_of::<Target>() + target.explicit.as_ref().map_or(0, String::len) + bytes
@@ -279,7 +347,7 @@ impl AuxPlan {
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
-        Self { mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
+        Self { guard: None, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
             blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
     }
 
@@ -318,24 +386,68 @@ fn budget_refusal<E>(_: E) -> PreparationError { unsupported("requestBudget") }
 pub(super) fn resolve(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
     if overrides.streaming(db) { return Err(unsupported("useStreaming")); }
-    resolve_script(mode, overrides, snapshot, db, host, user_agent)
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, Caller::Auxiliary)
 }
 
-/// Script callers can also consume a stream, collected into one final text.
+/// Post-commit views run after the preparation plugin port closes.
+pub(super) fn resolve_view(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
+    user_agent: &str, budget: &Budget) -> Result<AuxPlan, PreparationError> {
+    screen_request(snapshot, db, budget)?;
+    let plan = resolve(mode, overrides, snapshot, db, snapshot.host.as_ref(), user_agent)?;
+    if plan.needs_plugin_port() { return Err(unsupported("plugins")); }
+    Ok(plan)
+}
+
+/// Declarative Start triggers can also consume a stream, collected into one final text.
 pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value,
     host: Option<&HostCapture>, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    if overrides.has_schema { return Err(unsupported("jsonSchema")); }
+    resolve_targets(mode, &overrides, snapshot, db, host, user_agent, Caller::Script)
+}
+
+// A memory stage needs complete history to render a summary against the live prompt.
+pub(super) fn resolve_summary(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str) -> Result<AuxPlan, PreparationError> {
+    let full = snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none();
+    summary_plan(snapshot, db, user_agent, full)
+}
+
+// Reopening a proposed suffix must still consider the full-history plan.
+pub(super) fn summary_uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value) -> bool {
+    summary_plan(snapshot, db, "", true).is_ok_and(|plan| plan.targets.iter().any(|target| target.deferred_schema))
+}
+
+fn summary_plan(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, full: bool) -> Result<AuxPlan, PreparationError> {
+    let overrides = Overrides { no_multi_gen: true, ..Default::default() };
+    resolve_targets("memory", &overrides, snapshot, db, snapshot.host.as_ref(), user_agent, Caller::Summary { full })
+}
+
+enum Caller { Standalone, Auxiliary, Script, Summary { full: bool } }
+
+fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
+    host: Option<&HostCapture>, user_agent: &str, caller: Caller) -> Result<AuxPlan, PreparationError> {
+    if overrides.has_schema != overrides.schema.is_some()
+        || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
+        return Err(unsupported("jsonSchema"));
+    }
     if overrides.has_tools { return Err(unsupported("tools")); }
     let banned = BannedScripts::compile(db)?;
+    let schema_cbs = match caller {
+        Caller::Standalone => true,
+        Caller::Script => snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(),
+        Caller::Summary { full } => full,
+        Caller::Auxiliary => false,
+    };
+    let providers = host.and_then(|host| host.plugins.as_ref()).filter(|report| report.settled)
+        .map(|report| if matches!(caller, Caller::Script) { report.script_providers.as_slice() } else { report.aux_providers.as_slice() })
+        .unwrap_or_default();
     // The empty sentinel appended by requestChatData selects the mode model only at index zero.
     let fallback = array(&db["fallbackModels"][mode]);
     let single = overrides.static_model.as_deref().filter(|id| !id.is_empty());
     let mut targets = Vec::new();
-    for index in 0..if single.is_some() { 1 } else { fallback.len().max(1) } {
-        let explicit = single.or_else(|| fallback.get(index).and_then(Value::as_str).filter(|id| !id.is_empty()));
-        if index != 0 && explicit.is_none() { continue; }
+    for explicit in profile::ordered_targets(fallback, single) {
         let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).ok_or_else(|| model_refusal(mode))?;
-        let mut target = resolve_attempt(mode, id, &overrides, snapshot, db, host, user_agent)?;
+        let mut defer = SchemaDeferral::new(snapshot);
+        let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut defer))?;
+        target.deferred_schema = defer.used;
         // Only runLLMModel returns the provider's buffered choices directly to the caller.
         if target.attempt.openai().and_then(|config| config.multi_gen_count()).is_some() { return Err(unsupported("multiGen")); }
         target.explicit = explicit.map(str::to_owned);
@@ -345,12 +457,12 @@ pub(super) fn resolve_script(mode: &'static str, overrides: Overrides, snapshot:
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
     let after_request = host.is_some_and(|host| host.has_after_request(false)) && targets.iter().any(|target| target.attempt.can_replace_after());
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
-    Ok(AuxPlan { mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
+    Ok(AuxPlan { guard: None, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
         before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters })
 }
 
 fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
-    host: Option<&HostCapture>, user_agent: &str) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
     if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
@@ -365,6 +477,10 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
         })?
     };
     let transport = profile.transport(&snapshot.root);
+    if overrides.schema.is_some() && !matches!(transport,
+        Profile::OpenAiCompatible | Profile::Gemini | Profile::Anthropic | Profile::Mistral) {
+        return Err(unsupported("jsonSchema"));
+    }
     let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db))?;
     if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
     let format = if transport.is_ollama() {
@@ -382,7 +498,7 @@ fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot
             OllamaTarget { host: config.host, model: config.model, streaming, think: config.think,
                 user_agent: user_agent.into(), cloud: config.cloud, additional: config.additional, format }
         }
-        _ => return compatible(transport, id, mode, overrides, snapshot, host, streaming),
+        _ => return compatible(transport, id, mode, overrides, snapshot, providers, streaming, defer_schema),
     };
     // Ollama applies its full MessageFormat here in the dispatcher, before either transport.
     Ok(Target::new(Attempt::Ollama(ollama), false))
@@ -412,14 +528,34 @@ fn screen(profile: Profile, id: &str, snapshot: &PreparationSnapshot, db: &Value
     Ok(())
 }
 
-// Auxiliary requests have no CBS processor. Literal JSON bypasses rendering, even inside descriptions.
-fn stored_schema(source: &dyn catalog::Source, send_schema: bool, budget: &Budget) -> Result<(Option<Ir>, Option<Text>), BuildError> {
-    if !source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) { return Ok((None, None)); }
+fn request_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget,
+    defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<(Option<Ir>, Option<Text>), BuildError> {
+    match (static_schema(source, explicit, send_schema, budget), defer_schema) {
+        (Err(BuildError::Unsupported("jsonSchema")), Some(defer)) if explicit.is_none() => {
+            let text = |name: &str| source.get(name).unwrap_or(&Ir::Undefined).stored_text(budget);
+            if send_schema {
+                if let Some(schema) = text("jsonSchema")?.filter(is_interface) { defer.render(&schema)?; }
+            }
+            if let Some(extract) = text("extractJson")? { defer.render(&extract)?; }
+            // Validate all other provider settings now. The live schema replaces this value before dispatch.
+            Ok((send_schema.then_some(Ir::Null), None))
+        }
+        (result, _) => result,
+    }
+}
+
+// Literal JSON bypasses rendering, even inside descriptions. A caller that names its schema reads the whole reply.
+fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget)
+    -> Result<(Option<Ir>, Option<Text>), BuildError> {
+    if explicit.is_none() && !source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) { return Ok((None, None)); }
     let text = |name: &str| source.get(name).unwrap_or(&Ir::Undefined).stored_text(budget);
     let dynamic = |value: &Text| risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&value.units().collect::<Vec<_>>());
     let schema = if send_schema {
-        let input = text("jsonSchema")?.map_or_else(|| Text::from_str("", budget), Ok)?;
-        match risunest_prompt::templates::json_schema::convert_interface_to_schema(&input, budget, |input| {
+        let input = match explicit {
+            Some(input) => Text::from_str(input, budget)?,
+            None => text("jsonSchema")?.map_or_else(|| Text::from_str("", budget), Ok)?,
+        };
+        match convert_interface_to_schema(&input, budget, |input| {
             if dynamic(input) { return Err(StageError::Unsupported("jsonSchema".into())); }
             Ok(input.copy(budget)?)
         }) {
@@ -429,19 +565,21 @@ fn stored_schema(source: &dyn catalog::Source, send_schema: bool, budget: &Budge
             Err(_) => return Err(BuildError::Unsupported("requestBudget")),
         }
     } else { None };
+    if explicit.is_some() { return Ok((schema, None)); }
     let extract = text("extractJson")?.filter(|key| key.len_units() != 0);
     if extract.as_ref().is_some_and(dynamic) { return Err(BuildError::Unsupported("jsonSchema")); }
     Ok((schema, extract))
 }
 
 fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot,
-    host: Option<&HostCapture>, streaming: bool) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], streaming: bool, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
+    let instruct = profile::uses_instruct(Some(id), &snapshot.preset);
     let mut provider_fields;
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies. Bedrock always buffers.
-            if streaming && !catalog::is_bedrock_claude(id) { fields } else {
+            // Claude extracts only buffered replies, by the stored schema. Bedrock always buffers.
+            if overrides.schema.is_some() || (streaming && !catalog::is_bedrock_claude(id)) { fields } else {
                 provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                 &provider_fields
             }
@@ -455,6 +593,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         Profile::OpenAiCompatible => {
             provider_fields = openai::FIELDS.to_vec();
             provider_fields.push("jsonSchema");
+            if instruct { provider_fields.extend_from_slice(&chat_template::FIELDS); }
             if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
@@ -479,8 +618,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         .with_defaults(&budget).map_err(budget_refusal)?
         .for_target(profile, id, max_tokens, &budget).map_err(budget_refusal)?;
     if profile == Profile::Plugin {
-        let provider = host.and_then(|host| host.plugins.as_ref()).filter(|report| report.settled)
-            .and_then(|report| report.aux_providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root)))
+        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root))
             .ok_or_else(|| model_refusal(mode))?;
         let config = PluginConfig::capture(&target, &budget, id, mode, provider)?;
         let first_system = profile::first_system_only(id, &target, Some(&config), &budget)?;
@@ -502,14 +640,14 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         Ok(match profile {
             Profile::Anthropic => {
                 // requestClaude registers Messages requests for retrieval caching in every mode, except on Bedrock.
-                let config = profile::anthropic_config_in_mode(&target, mode, &budget)?
+                let config = profile::anthropic_config_in_mode(&target, mode, &budget, defer_schema)?
                     .with_streaming(streaming).with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"])).with_tool_records(records());
                 anthropic_transport::build(messages, &config, &budget)?;
                 CompatibleProvider::Anthropic(Box::new(config))
             }
             Profile::Gemini => {
                 let mut config = GeminiConfig::new(gemini::project(&target, &budget)?, streaming).with_mode(mode).with_tool_records(records());
-                let (schema, extract) = stored_schema(&target, true, &budget)?;
+                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), true, &budget, defer_schema)?;
                 config.set_schema(schema, extract);
                 config.build(messages, &budget)?;
                 CompatibleProvider::Gemini(Box::new(config))
@@ -526,7 +664,13 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                     .collect::<Result<Vec<_>, Error>>()?;
                 let mut config = profile::openai_config_in_mode(id, &target, &snapshot.root, mode, overrides.no_multi_gen, &budget)?
                     .with_streaming(streaming, profile::openai_stream_timeout(id, &target)).with_bias(bias).with_tool_records(records());
-                let (schema, extract) = stored_schema(&target, config.sends_schema(), &budget)?;
+                if instruct {
+                    let mut template = ChatTemplate::capture(&target, snapshot.host.as_ref(), &budget)?;
+                    let names = profile::text_names(snapshot, &budget).map_err(|_| BuildError::Unsupported("requestBudget"))?;
+                    template.set_names((!snapshot.history.character["name"].is_null()).then_some(names.character_name), names.user_name);
+                    config.instruct_template = Some(template);
+                }
+                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), config.sends_schema(), &budget, defer_schema)?;
                 config.set_schema(schema, extract);
                 openai_transport::validate(messages, &mut config, &budget)?;
                 CompatibleProvider::OpenAiCompatible(Box::new(config))
@@ -564,12 +708,12 @@ pub(super) struct AuxContext<'a> {
 /// `cancel`. A throw TS observes is [`HostReply::Failed`].
 pub(super) async fn run(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation)
     -> Result<HostReply, StageError> {
-    run_preparation(plan, request, context, cancel, None).await
+    run_preparation(plan, request, context, cancel, None, None).await
 }
 
 pub(super) async fn run_preparation(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    updates: Option<BanUpdates>) -> Result<HostReply, StageError> {
-    run_targets(plan, request, context, cancel, updates).await.map(|answer| answer.reply)
+    updates: Option<BanUpdates>, schema: Option<&mut prepare::RequestSchema>) -> Result<HostReply, StageError> {
+    run_targets(plan, request, context, cancel, updates, schema, None).await.map(|answer| answer.reply)
 }
 
 #[derive(Default)]
@@ -607,16 +751,21 @@ fn replacer_error(error: super::owner::ReplacerFailure, budget: &Budget) -> Resu
 }
 
 async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
-    mut updates: Option<BanUpdates>) -> Result<Answer, StageError> {
+    mut updates: Option<BanUpdates>, mut schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
+    -> Result<Answer, StageError> {
     if !request.mode.equals_ascii(plan.mode.as_bytes()) { return Err(invalid("aux-request-mode")); }
     let budget = context.budget;
     if cancel.is_cancelled() { return Ok(Answer::terminal(aborted(budget)?)); }
+    if schema.is_none() && plan.targets.iter().any(|target| target.deferred_schema) {
+        return Err(invalid(if plan.mode == "memory" { "memory-config" } else { "trigger-llm-config" }));
+    }
     let port = context.plugin_port.as_deref();
     let interceptors = if plan.body_intercepters { context.plugin_port.clone() } else { None };
     if port.is_none() && plan.needs_plugin_port() {
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
+    let edit_request = plan.before_request || edits.is_some();
     let count = plan.targets.len();
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
@@ -627,12 +776,12 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
             Attempt::BlockedPlugin(remaining) => BufferedAttempts::OpenAi { remaining: *remaining },
             _ => BufferedAttempts::OpenAi { remaining: 0 },
         };
-        // Each fallback starts from the original prompt. Retries keep the last before-request edits.
-        let mut messages = if plan.before_request || target.first_system || matches!(target.attempt,
+        // Each fallback starts from the original prompt. Retries keep both replacer and trigger edits.
+        let mut messages = if edit_request || target.first_system || matches!(target.attempt,
             Attempt::Compatible(_) | Attempt::Ollama(OllamaTarget { format: Some(_), .. })) {
             super::owner::copy_attempt_messages(&request.messages, budget)?
         } else { Vec::new() };
-        if !plan.direct && !plan.before_request { prepare::unescape_messages(&mut messages, budget)?; }
+        if !plan.direct && !edit_request { prepare::unescape_messages(&mut messages, budget)?; }
         let mut previous = None;
         let mut first = true;
         loop {
@@ -644,10 +793,16 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
             let prompt = if wire_retry {
                 // A Google wire repeat is internal to one requestChatDataMain call.
                 Vec::new()
-            } else if plan.before_request {
-                match super::owner::buffered_hook_attempt(&mut messages, &mut previous, port, &transport, first, retain, plan.mode).await {
-                    Ok(prompt) => prompt,
+            } else if edit_request {
+                use super::owner::{begin_request_edit, EditFailure};
+                let edit = match begin_request_edit(&mut messages, &mut previous, port, &transport, first, plan.mode, plan.before_request).await {
+                    Ok(edit) => edit,
                     Err(error) => return replacer_error(error, budget),
+                };
+                match edit.finish(edits.take(), retain).await {
+                    Ok((prompt, snapshot)) => { edits = snapshot; prompt }
+                    Err(EditFailure::Replacer(error)) => return replacer_error(error, budget),
+                    Err(EditFailure::Trigger(error)) => return Err(error),
                 }
             } else if retain { super::owner::copy_attempt_messages(&messages, budget)? }
             else { std::mem::take(&mut messages) };
@@ -659,6 +814,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                 }
             }
             let mut flags = FailureFlags::default();
+            check_attempt(plan.guard.as_ref(), cancel).await?;
             let mut reply = match &mut target.attempt {
                 Attempt::Ollama(target) => {
                     let prepared = match &target.format {
@@ -669,7 +825,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                                 return Ok(Answer::terminal(HostReply::Failed { message })),
                             Err(BuildError::Unsupported(name)) => return Err(StageError::Unsupported(Cow::Borrowed(name))),
                         },
-                        None => plan.before_request.then_some(prompt),
+                        None => edit_request.then_some(prompt),
                     };
                     let config = MemoryRequestConfig {
                         user_name: context.user_name.copy(budget)?, character_name: context.character_name, direct: plan.direct,
@@ -686,16 +842,17 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                 }
                 Attempt::BlockedPlugin(_) => {
                     // requestChatDataMain rejects this model without invoking the provider or naming a response model.
-                    if plan.before_request && attempts.may_retry() {
+                    if edit_request && attempts.may_retry() {
                         attempts.count_attempt();
                         continue;
                     }
                     HostReply::Llm(Err(ProviderFailure { category: FailureCategory::Sdk, stage: None, http_status: None,
-                        sdk_message: Some(Text::from_str("Plugin calls are blocked by the caller.", budget)?), body_failure: None }))
+                        sdk_message: Some(Text::from_str(BLOCKED_PLUGIN_MESSAGE, budget)?), body_failure: None }))
                 }
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
                 Attempt::Compatible(provider) => match send(provider, prompt, &context, &plan.http_error_prefix, &transport,
-                    &mut attempts, &mut flags, plan.direct).await? {
+                    &mut attempts, &mut flags, plan.direct, request.collect_plugin_stream,
+                    schema.as_deref_mut().filter(|_| target.deferred_schema)).await? {
                     Dispatch::Retry => continue,
                     Dispatch::Done(reply) => reply,
                 },
@@ -801,7 +958,7 @@ async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, l
     let body = sub_request::body(request, config, true, budget)?;
     let mut sink = Accept;
     let mut delivery = Delivery::new(transport, &mut sink);
-    let result = ollama_transport::streamed_sub_request(&body, &config.ollama, config.cloud, limits, &mut delivery).await;
+    let result = ollama_transport::streamed_sub_request(&body, &config.ollama, config.cloud, limits, &mut delivery, transport).await;
     match result {
         Ok(()) => completed(delivery.settle(Ok(())).last_accepted, None, budget, cancel),
         Err(error) => sub_request::failure(error, Text::from_str(THROWN_ABORT, budget)?, false, budget),
@@ -814,6 +971,7 @@ fn completed(reply: Option<Arc<Snapshot>>, speakers: Option<Vec<MessageRole>>, b
     let reply = reply.ok_or_else(|| invalid("aux-delivery"))?;
     let (texts, shape) = match (&reply.value, reply.multiline_role) {
         (Ir::Text(text), None) => (vec![text.copy(budget)?], if reply.buffered { OutputShape::Text } else { OutputShape::Streamed }),
+        (Ir::Undefined, None) if !reply.buffered && reply.terminal => (vec![Text::from_str("", budget)?], OutputShape::Streamed),
         (Ir::Array(lines), Some(role)) if reply.buffered => {
             let mut texts = Vec::with_capacity(lines.as_slice().len());
             for line in lines.as_slice() {
@@ -840,7 +998,8 @@ async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
 enum Dispatch { Retry, Done(HostReply) }
 
 async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, context: &AuxContext<'_>, http_error_prefix: &str,
-    transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool) -> Result<Dispatch, StageError> {
+    transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool,
+    collect_plugin_stream: bool, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
     let budget = context.budget;
     let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
@@ -853,22 +1012,32 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, con
             Settlement::Failed(Failure::Provider { detail: Some("novellist-json"), .. }));
         (outcome, false, true)
     } else if let CompatibleProvider::Plugin(config) = provider {
-        let result = match plugin_transport::buffered(prompt, config, context.plugin_port.as_deref(), transport).await {
-            Ok(Some(text)) => Ok(text),
-            Ok(None) => {
+        use plugin_transport::Reply;
+        match Box::pin(plugin_transport::start_request(prompt, config, context.plugin_port.as_deref(), transport, collect_plugin_stream)).await {
+            Ok(Reply::Stream { .. }) if !collect_plugin_stream => {
                 if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
-                // Memory distinguishes a stream from a returned failure without reading its content.
+                // Legacy and memory callers reject streams by shape without granting a read.
                 return Ok(Dispatch::Done(HostReply::Llm(Ok(ProviderOutput {
                     texts: vec![Text::from_str("", budget)?], shape: OutputShape::Streamed,
                     thoughts: Vec::new(), tool_calls: Vec::new(), usage: None, finish: None,
                 }))));
             }
-            Err(error) => Err(error),
-        };
-        let retry = result.as_ref().is_err_and(plugin_transport::retryable);
-        (super::provider_http::deliver(result, context.limits, transport, &mut sink).await, false, retry)
+            Ok(Reply::Stream { mut reply }) => {
+                let first = Box::pin(plugin_transport::first_delta(&mut reply, transport)).await;
+                let outcome = match first {
+                    Ok(first) => Box::pin(plugin_transport::generate_streamed(reply, first, context.limits, transport, &mut sink)).await,
+                    Err(error) => Delivery::new(transport, &mut sink).settle(Err(error)),
+                };
+                (outcome, false, false)
+            }
+            result => {
+                let result = result.map(|reply| match reply { Reply::Buffered(text) => text, _ => unreachable!() });
+                let retry = result.as_ref().is_err_and(plugin_transport::retryable);
+                (super::provider_http::deliver(result, context.limits, transport, &mut sink).await, false, retry)
+            }
+        }
     } else {
-        provider.generate(prompt, context.limits, transport, &mut sink).await
+        provider.generate(prompt, schema, context.limits, transport, &mut sink).await
     };
     if !allow_retry {
         // Kobold failures and Horde poll failures return noRetry. A failed Horde fetch throws instead.
@@ -904,7 +1073,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, con
         Settlement::Cancelled(_) if gemini => Ok(HostReply::Failed { message: Text::from_str(THROWN_ABORT, budget)? }),
         Settlement::Cancelled(_) => aborted(budget),
         Settlement::ConsumerCancelled => Err(invalid("aux-delivery")),
-        Settlement::Failed(Failure::Provider { category: "type", detail: Some("cohere-request" | "chat-template" | "thrown"), message: Some(message), .. }) =>
+        Settlement::Failed(Failure::Provider { category: "type", detail: Some("cohere-request" | "chat-template" | "json-schema" | "thrown"), message: Some(message), .. }) =>
             Ok(HostReply::Failed { message: Text::from_units(&message, budget)? }),
         Settlement::Failed(Failure::Provider { detail: Some("unsupported-reply"), .. }) if matches!(provider,
             CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
@@ -1078,26 +1247,35 @@ pub(super) fn cancel(id: String) {
     }
 }
 
-fn screen_triggers(triggers: &[Value]) -> Result<(), PreparationError> {
+fn screen_triggers(triggers: &[Value], standalone: bool) -> Result<bool, PreparationError> {
+    let mut edits = false;
     for trigger in triggers {
-        if trigger["type"] == "request" { return Err(unsupported("triggers")); }
         let effects = array(&trigger["effect"]);
-        if effects.first().is_some_and(|effect| effect["type"] == "triggerlua") {
+        let lua = effects.first().is_some_and(|effect| effect["type"] == "triggerlua");
+        if trigger["type"] == "request" {
+            if !standalone || lua { return Err(unsupported("triggers")); }
+            edits |= !effects.is_empty();
+        }
+        if lua {
             if effects.len() > 1 { return Err(unsupported("triggers")); }
             if super::lua_admission::has_request_listener(effects[0]["code"].as_str().unwrap_or_default()) {
                 return Err(unsupported("lua-edit-request"));
             }
         }
     }
-    Ok(())
+    Ok(edits)
 }
 
 pub(super) fn screen_request(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
+    screen_selected(snapshot, db, budget, false).map(|_| ())
+}
+
+fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
     if snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));
     }
-    screen_triggers(array(&snapshot.history.character["triggerscript"]))?;
+    let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
     let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
     let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_refusal)?;
     let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_refusal)?;
@@ -1109,16 +1287,16 @@ pub(super) fn screen_request(snapshot: &PreparationSnapshot, db: &Value, budget:
             if mcp.get(b"url", budget).map_err(budget_refusal)?.is_some_and(Ir::truthy) { return Err(unsupported("tools")); }
         }
         if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
-            screen_triggers(array(&triggers))?;
+            edits |= screen_triggers(array(&triggers), standalone)?;
         }
     }
-    Ok(())
+    Ok(edits)
 }
 
 // runLLMModel calls requestChatDataMain directly. It selects exactly one provider and returns its own result shape.
 fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSnapshot, db: &Value, user_agent: &str)
     -> Result<AuxPlan, Response> {
-    if options.has_schema { return Err(unsupported("jsonSchema").into()); }
+    if options.has_schema || options.schema.is_some() { return Err(unsupported("jsonSchema").into()); }
     let host = snapshot.host.as_ref();
     prepare::plugin_participation(db, host, false, false)?;
     let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
@@ -1131,11 +1309,13 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
         }
     };
     if options.block_plugins && id.starts_with("pluginmodel:::") {
-        return Err(Response::fail("Plugin calls are blocked by the caller.".into(), false));
+        return Err(Response::fail(BLOCKED_PLUGIN_MESSAGE.into(), false));
     }
     // The page owns the provider permission check and can transfer a live stream back to the caller.
     if id == "custom" || id.starts_with("pluginmodel:::") { return Err(model_refusal(mode).into()); }
-    let target = resolve_attempt(mode, id, options, snapshot, db, host, user_agent)?;
+    let mut defer = SchemaDeferral::new(snapshot);
+    let mut target = resolve_attempt(mode, id, options, snapshot, db, &[], user_agent, Some(&mut defer))?;
+    target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
         // A pending settings save must not change how many choices the caller pays for.
         let gpt_chat = id.starts_with("gpt") && catalog::is_direct_openai_chat(id);
@@ -1147,7 +1327,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
-    Ok(AuxPlan { mode, direct: true, http_error_prefix, targets: vec![target],
+    Ok(AuxPlan { guard: None, mode, direct: true, http_error_prefix, targets: vec![target],
         blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters })
 }
 
@@ -1157,9 +1337,31 @@ pub(super) struct Prepared {
     budget: Budget,
     user_name: Text,
     character_name: Option<Text>,
+    schema: Option<prepare::RequestSchema>,
+    edits: Option<Box<PreparationSnapshot>>,
 }
 
 impl Request {
+    fn screen_media(&self, budget: &Budget) -> Result<(), PreparationError> {
+        let Some(schema) = self.options.schema.as_deref() else {
+            if self.messages.iter().any(|raw| !array(&raw["multimodals"]).is_empty()) { return Err(unsupported("requestBuild")); }
+            return Ok(());
+        };
+        if !matches!(risunest_ir::parse_json(schema, budget), Ok(Ir::Object(_))) { return Err(unsupported("jsonSchema")); }
+        // Playground translation supplies a canvas data URL. No asset lookup or remote fetch is needed.
+        let [message] = self.messages.as_slice() else { return Err(unsupported("requestBuild")) };
+        let [image] = array(&message["multimodals"]) else { return Err(unsupported("requestBuild")) };
+        let data = image["base64"].as_str().and_then(|url| url.strip_prefix("data:image/png;base64,"));
+        if message["role"] != "user" || image["type"] != "image" || image.as_object().is_none_or(|item| item.len() != 2)
+            || !data.is_some_and(|s| !s.is_empty() && s.len().is_multiple_of(4) && {
+                let content = s.trim_end_matches('=');
+                s.len() - content.len() <= 2 && content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            }) {
+            return Err(unsupported("requestBuild"));
+        }
+        Ok(())
+    }
+
     pub(super) fn needs_host(&self) -> bool {
         if self.options.direct { self.host.has_body_intercepters() } else { self.host.needs_aux_exchange() }
     }
@@ -1187,7 +1389,7 @@ impl Request {
             hypa_v3_window: None, mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }))
     }
 
-    pub(super) fn capture(self, store: &mut PersistentStore, user_agent: &str) -> StoreResult<Result<Prepared, Response>> {
+    pub(super) fn capture(mut self, store: &mut PersistentStore, user_agent: &str) -> StoreResult<Result<Prepared, Response>> {
         let lease = match store.acquire_revision(self.expected_revision) {
             Ok(token) => token.lease,
             Err(StoreError::RevisionConflict { .. }) => return Ok(Err(Response::refused(unsupported("requestBuild")))),
@@ -1195,37 +1397,64 @@ impl Request {
         };
         let snapshot = self.read(store, &lease);
         store.release_revision(&lease)?;
-        let Some(snapshot) = snapshot? else { return Ok(Err(Response::refused(unsupported("requestBuild")))) };
-        Ok(self.prepare(snapshot, user_agent))
+        let Some(mut snapshot) = snapshot? else { return Ok(Err(Response::refused(unsupported("requestBuild")))) };
+        let (mut prepared, edits) = match self.prepare(&snapshot, user_agent) {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let schema = prepared.plan.targets.iter().any(|target| target.deferred_schema);
+        // Only a selected request rule or a provider that reads CBS needs the conversation at this revision.
+        if edits || schema {
+            if let Err(refusal) = self.load_history(store, &mut snapshot)? { return Ok(Err(refusal)); }
+        }
+        if edits {
+            if let Err(error) = super::request_triggers::admit_selected(&snapshot, &prepared.budget) {
+                let reason = match error {
+                    StageError::Unsupported(name) => unsupported(&name),
+                    StageError::Limit(_) => unsupported("requestBudget"),
+                    _ => unsupported("triggers"),
+                };
+                return Ok(Err(reason.into()));
+            }
+        }
+        if schema {
+            prepared.schema = match aux_context::schema(&snapshot, &prepared.budget) {
+                Ok(schema) => Some(schema),
+                Err(error) => return Ok(Err(error.into())),
+            };
+        }
+        if edits { prepared.edits = Some(Box::new(snapshot)); }
+        Ok(Ok(prepared))
     }
 
-    fn prepare(self, snapshot: PreparationSnapshot, user_agent: &str) -> Result<Prepared, Response> {
+    fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
         let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
             .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
         let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
-        let db = effective_settings(&snapshot)?;
+        let db = effective_settings(snapshot)?;
+        self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
-        let plan = if self.options.direct {
-            direct_plan(mode, &self.options, &snapshot, &db, user_agent)?
+        let (plan, edits) = if self.options.direct {
+            (direct_plan(mode, &self.options, snapshot, &db, user_agent)?, false)
         } else {
-            screen_request(&snapshot, &db, &budget)?;
+            let edits = screen_selected(snapshot, &db, &budget, true)?;
             // The WebView cancels on changes to its live ban list. Never start with a different stored list.
             if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
                 return Err(unsupported("banCharacterset").into());
             }
-            resolve(mode, self.options, &snapshot, &db, snapshot.host.as_ref(), user_agent)?
+            if self.options.streaming(&db) { return Err(unsupported("useStreaming").into()); }
+            (resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, Caller::Standalone)?, edits)
         };
         let mut messages = Vec::new();
-        for raw in self.messages {
-            if !array(&raw["multimodals"]).is_empty() { return Err(unsupported("requestBuild").into()); }
+        for raw in std::mem::take(&mut self.messages) {
             let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }
-        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined };
-        let names = prepare::names(&snapshot, &db, &budget)?;
+        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined, collect_plugin_stream: false };
+        let names = prepare::names(snapshot, &db, &budget)?;
         let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_refusal)?;
         let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_refusal)?;
-        Ok(Prepared { plan, request, budget, user_name, character_name })
+        Ok((Prepared { plan, request, budget, user_name, character_name, schema: None, edits: None }, edits))
     }
 }
 
@@ -1233,7 +1462,7 @@ impl Prepared {
     pub(super) async fn execute(mut self, cancel: &Cancellation, plugin_port: Option<Arc<HostPort>>) -> Response {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &self.budget, user_name: &self.user_name,
             character_name: self.character_name.as_ref(), hypa_v3: false, plugin_port };
-        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None).await;
+        let answer = run_targets(&mut self.plan, &self.request, context, cancel, None, self.schema.as_mut(), self.edits).await;
         if cancel.is_cancelled() { return Response::aborted(); }
         // No post-dispatch error can re-enter the WebView's request loop.
         match answer {

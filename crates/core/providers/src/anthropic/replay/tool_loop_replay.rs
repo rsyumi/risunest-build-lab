@@ -62,6 +62,57 @@ fn tool_loops_match_the_typescript_loops() {
     assert_loops(&failures);
 }
 
+#[test]
+fn listed_round_keeps_parameter_overrides_and_interceptor_edits_with_mixed_results() {
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "result-mixed-parts");
+    let mut prepared = prepare(&fixture, entry, result.need("model"), &b).unwrap();
+    let tools = r#"[{"name":"synthetic_lookup","description":"Override"}]"#;
+    prepared.settings.additional_params.push((t("tools", &b), t(&format!("json::{tools}"), &b)));
+    let built = build(&prepared, &b).unwrap();
+    let mut edited = json::parse_json(std::str::from_utf8(&built.spec.body).unwrap(), &b).unwrap();
+    edited.define(t("top_k", &b), Value::Number(17.0), &b).unwrap();
+    let mut machine = machine(&fixture, entry, &prepared, built, &b);
+    machine.restrict_to_listed(&prepared.call.tools, &b).unwrap();
+    machine.retain_body(&edited, &b).unwrap();
+    let observed = drive(&mut machine, entry, &b);
+    let recorded = expected(result, &b);
+    let Event::Send { body, .. } = observed.trace.last().unwrap() else { panic!("missing follow-up") };
+    let Event::Send { body: original, .. } = recorded.trace.last().unwrap() else { panic!("missing recorded follow-up") };
+    let sent = parse(body.as_bytes(), &b);
+    assert_eq!(kit::json_text(sent.need("tools")), tools);
+    assert_eq!(sent.need("top_k").num(), 17.0);
+    assert_eq!(kit::json_text(sent.need("messages")), kit::json_text(parse(original.as_bytes(), &b).need("messages")));
+    assert_eq!(observed.stored, recorded.stored);
+    assert_eq!(observed.outcome, recorded.outcome);
+}
+
+#[test]
+fn listed_round_remembers_the_first_call_before_declining_an_unlisted_second_call() {
+    use crate::common::tool_loop::{Reply, Step, ToolLoop};
+
+    let b = budget();
+    let fixture = parse(TOOL_CASES, &b);
+    let recorded = parse(TOOL_EXPECTED, &b);
+    let (entry, result) = record_of(&fixture, &recorded, "two-calls-one-round");
+    let mut prepared = prepare(&fixture, entry, result.need("model"), &b).unwrap();
+    prepared.call.tools.truncate(1);
+    let built = build(&prepared, &b).unwrap();
+    let mut machine = machine(&fixture, entry, &prepared, built, &b);
+    machine.restrict_to_listed(&prepared.call.tools, &b).unwrap();
+    assert!(matches!(machine.start(), Ok(Step::Send)));
+    let body = kit::json_text(entry.need("replies").list()[0].need("json"));
+    let step = machine.resume(Reply::Response { status: 200, body: body.as_bytes() }, &b).unwrap();
+    assert!(matches!(step, Step::CallTool(call) if call.name.equals_ascii(b"synthetic_lookup")));
+    let parts = vec![ToolResponsePart::Text(t("Fact one.", &b))];
+    let record = machine.resume(Reply::Tool(Ok(parts)), &b).unwrap();
+    assert!(matches!(record, Step::Remember(call) if call.name.equals_ascii(b"synthetic_lookup")));
+    let next = machine.resume(Reply::Remembered(Ok(t("call_1", &b))), &b);
+    assert!(matches!(next, Err(BuildError::Unsupported("tool-use-unrequested"))));
+}
+
 /// A prompt whose last entry is not a message declines the round before its first tool runs.
 #[test]
 fn a_round_the_machine_does_not_run_declines_before_any_tool() {

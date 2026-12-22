@@ -888,6 +888,42 @@ describe('SaveCoordinator', () => {
         return { coordinator, session, persisted }
     }
 
+    it('keeps a folded reply after a discard confirmation even when its text returns to the captured value', async () => {
+        const database = makeChattyDatabase()
+        const owner = database.characters[0]
+        owner.chatPage = 1
+        const storage = await createPersistentStoreHarness(structuredClone(database))
+        const coordinator = new SaveCoordinator({
+            store: storage.store, captureRoot: () => captureRoot(database),
+            captureCharacters: () => database.characters, captureSelectedCharacter: () => owner,
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(storage.revision)
+        const capture = () => coordinator.captureReceiveConversationEdits('char-a', 'two', storage.revision)
+        expect(capture().canDiscard).toBe(false)
+        const session = new ActiveConversationSession({
+            characterId: 'char-a', conversationId: 'two', conversation: owner.chats[1], storeRevision: storage.revision,
+            onMutation: event => coordinator.recordActiveConversationMutation(event),
+        })
+        const reply = { role: 'char' as const, data: 'First draft' }
+        const appended = session.append(reply)
+        const captured = capture()
+        expect(captured.canDiscard).toBe(true)
+        const publication = captured.prepareDiscard()
+        const edited = session.edit(appended, { ...reply, data: 'Temporary edit' })
+        session.edit(edited, reply)
+        expect(() => captured.assertPrefixCurrent()).not.toThrow()
+        expect(captured.isCurrent()).toBe(false)
+        expect(() => publication.assertCurrent()).toThrow('journal-changed')
+        const fresh = capture().prepareDiscard()
+        owner.chats[0].note = 'Separate pending note'
+        expect(capture().canDiscard).toBe(false)
+        expect(() => fresh.assertCurrent()).toThrow('concurrent-conversation-list')
+        await coordinator.flushPendingDataLocally('save-newer-reply')
+        expect((await storage.store.readConversation('char-a', 'two'))!.value.message.at(-1)?.data).toBe(reply.data)
+        expect((await storage.store.readConversation('char-a', 'one'))!.value.note).toBe('Separate pending note')
+    })
+
     it('folds a reply streamed while the store is blocked into one catch-up range under the commit limit', async () => {
         const database = makeChattyDatabase()
         database.characters[0].chats[1].note = 'n'.repeat(2048)

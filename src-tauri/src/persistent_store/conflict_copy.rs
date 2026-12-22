@@ -102,7 +102,7 @@ pub(crate) enum ConflictCopyResult {
     Conflict { kind: CopyConflict },
 }
 
-fn conflict(kind: CopyConflict) -> StoreError {
+pub(super) fn conflict(kind: CopyConflict) -> StoreError {
     StoreError::Validation { message: format!("conflict-copy:{}", serde_json::to_string(&kind).expect("enum serializes")) }
 }
 
@@ -116,6 +116,23 @@ fn same_library(a: &sync_selection::CaptureIdentity, b: &sync_selection::Capture
 
 fn same_identity(a: &sync_selection::CaptureIdentity, b: &sync_selection::CaptureIdentity) -> bool {
     same_library(a, b) && a.generation == b.generation && a.selection_epoch == b.selection_epoch && a.revision <= b.revision
+}
+
+fn require_copy_admission(admission: &lww::IntentAdmissionGuard, device: &Connection, library: &Connection,
+    source: &CopySource, target_character_id: &str, target_conversation_id: &str) -> StoreResult<()> {
+    use super::generation::{has_protected_target, NativeGenerationTarget};
+
+    admission.require(device)?;
+    super::receive_batches::require_unowned_intent_admission(device, library)?;
+    for (character_id, conversation_id) in [
+        (source.character_id.as_str(), source.conversation_id.as_str()),
+        (target_character_id, target_conversation_id),
+    ] {
+        if has_protected_target(device, library, NativeGenerationTarget::Conversation { character_id, conversation_id })? {
+            return Err(StoreError::CommitBusy);
+        }
+    }
+    Ok(())
 }
 
 fn digest(request: &ConflictCopyRequest) -> StoreResult<String> {
@@ -211,6 +228,17 @@ impl PersistentStore {
             character_id: character_id.into(), conversation_id: conversation_id.into(), message_count })
     }
 
+    pub(super) fn validate_conflict_copy_hydration(&self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool) -> StoreResult<()> {
+        cancelled(check)?;
+        let device = self.device_store()?.connection().unchecked_transaction()?;
+        let authority = lww::authority(&device)?;
+        let library = self.connection.unchecked_transaction()?;
+        if authority != request.header.binding_authority || !same_identity(&request.source.identity, &sync_selection::identity(&library)?) {
+            return Err(conflict(CopyConflict::Identity));
+        }
+        Ok(())
+    }
+
     fn prepare_conflict_copy(&self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool) -> StoreResult<PreparedCopy> {
         validate_fields(&request.character_fields, true)?;
         validate_fields(&request.conversation_fields, false)?;
@@ -240,8 +268,78 @@ impl PersistentStore {
             asset_owner_heads: Some(vec![head]), ..Default::default() }, aliases: prepared_assets, manifest })
     }
 
+    pub(crate) fn verify_conflict_copy_target(&self, lease: &str, request: &ConflictCopyRequest) -> StoreResult<()> {
+        let (db, target) = self.read_view(Some(lease))?;
+        let pinned = sync_selection::identity(db)?;
+        let digest = digest(request)?;
+        let committed = request.expected_revision.checked_add(1).ok_or_else(|| conflict(CopyConflict::Identity))?;
+        if !same_identity(&request.source.identity, &pinned) || pinned.revision < committed
+            || receipt(db, request, &digest)? != Some(committed) {
+            return Err(conflict(CopyConflict::Identity));
+        }
+        for proof in continuation::proof_leases(request) { self.read_view(Some(&proof))?; }
+        let (owner, chat) = (&request.target_character_id, &request.target_conversation_id);
+        let missing = || conflict(CopyConflict::SourceHistory);
+        let character = query::read_character(db, owner, &target)?.ok_or_else(missing)?.value;
+        let conversation = query::read_conversation_metadata(db, owner, chat, &target)?.ok_or_else(missing)?.value;
+        if character.get("trashTime").is_some() || character.get("chaId").and_then(Value::as_str) != Some(owner.as_str())
+            || conversation.conversation.get("id").and_then(Value::as_str) != Some(chat.as_str()) {
+            return Err(missing());
+        }
+        // The pinned copy transaction wrote the receipt, messages and aliases atomically.
+        // On any later revision reconstruct the original copy and stream the actual rows.
+        if pinned.revision != committed {
+            let prepared = self.prepare_conflict_copy(request, &|| false)?;
+            let expected = prepared.input.add_character.as_ref().ok_or_else(missing)?;
+            let selected = expected.pointer("/chats/0").ok_or_else(missing)?;
+            continuation::compare_fields(&character, expected, &request.character_fields).map_err(|_| missing())?;
+            continuation::compare_fields(&conversation.conversation, selected, &request.conversation_fields).map_err(|_| missing())?;
+            let history = selected.get("message").and_then(Value::as_array).ok_or_else(missing)?;
+            let mut remaining = history.len() as i64;
+            if conversation.total_messages != remaining { return Err(missing()); }
+            query::visit_message_rows_reverse(db, &target.generation, owner, chat, 0..i64::MAX, |index, row| {
+                remaining -= 1;
+                if index != remaining || history.get(index as usize) != Some(&row) { return Err(missing()); }
+                Ok(true)
+            })?;
+            if remaining != 0 { return Err(missing()); }
+            for alias in &prepared.aliases {
+                if query::read_asset_alias(db, &alias.kind, &alias.key, &target)?.map(|row| row.value).as_ref() != Some(alias) {
+                    return Err(conflict(CopyConflict::AssetBinding));
+                }
+            }
+            for head in prepared.input.asset_owner_heads.iter().flatten() {
+                let removed = request.character_fields.iter().any(|field| matches!(field, CopyField::Delete { field } if field == "additionalAssets"));
+                if (head.present || removed) && query::read_asset_owner_head(db, &head.owner, &target)?.map(|row| row.value).as_ref() != Some(head) {
+                    return Err(conflict(CopyConflict::AssetBinding));
+                }
+            }
+        }
+
+        // Keep live guards short, after the work on immutable readers.
+        let device = Transaction::new_unchecked(self.device_store()?.connection(), TransactionBehavior::Immediate)?;
+        let library = self.connection.unchecked_transaction()?;
+        if lww::authority(&device)? != request.header.binding_authority || sync_selection::identity(&library)? != pinned
+            || receipt(&library, request, &digest)? != Some(committed) {
+            return Err(conflict(CopyConflict::Identity));
+        }
+        super::receive_batches::observe_unowned_intent_admission(&device, &library)?;
+        for active in super::generation::protected_conversations(&device, &library)? {
+            if (active.character_id == request.source.character_id && active.conversation_id == request.source.conversation_id)
+                || (active.character_id == *owner && active.conversation_id == *chat) {
+                return Err(StoreError::CommitBusy);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn copy_conflicted_conversation(&mut self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool) -> StoreResult<ConflictCopyResult> {
-        let result = self.copy_conflicted_conversation_inner(request, check);
+        self.copy_conflicted_conversation_checked(request, check, |_| Ok(()))
+    }
+
+    pub(super) fn copy_conflicted_conversation_checked(&mut self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool,
+        validate: impl FnOnce(&PersistentStore) -> StoreResult<()>) -> StoreResult<ConflictCopyResult> {
+        let result = self.copy_conflicted_conversation_inner(request, check, validate);
         if result.is_err() {
             // A competing invocation or a postcommit cleanup error may have produced a receipt
             // after the initial lookup. Never report that historical commit as a fresh conflict.
@@ -265,7 +363,8 @@ impl PersistentStore {
         }
     }
 
-    fn copy_conflicted_conversation_inner(&mut self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool) -> StoreResult<ConflictCopyResult> {
+    fn copy_conflicted_conversation_inner(&mut self, request: &ConflictCopyRequest, check: &dyn Fn() -> bool,
+        validate: impl FnOnce(&PersistentStore) -> StoreResult<()>) -> StoreResult<ConflictCopyResult> {
         let digest = digest(request)?;
         // Only this captured library can establish whether the operation committed. A different
         // active library cannot turn an uncertain historical result into a rejected request.
@@ -285,8 +384,10 @@ impl PersistentStore {
                 return Err(conflict(CopyConflict::Identity));
             }
         }
+        validate(self)?;
         cancelled(check)?;
-        self.lww_recover_intents()?;
+        let admission = self.acquire_intent_admission()?;
+        self.recover_intents_holding(false, &admission)?;
         let prepared = self.prepare_conflict_copy(request, check)?;
         let cas = PayloadCas::new(&self.repository_root)?;
         let staged: Option<StagedPayload> = prepared.manifest.as_ref().map(|bytes| cas.stage_reader_expected(
@@ -304,6 +405,8 @@ impl PersistentStore {
             let matches = same_identity(&request.source.identity, &current) && lww::authority(&device)? == request.header.binding_authority;
             if let Some(revision) = receipt(&transaction, request, &digest)? { return Ok(replay(request, revision, matches)); }
             if !matches { return Err(conflict(CopyConflict::Identity)); }
+            require_copy_admission(&admission, &device, &transaction, &request.source,
+                &request.target_character_id, &request.target_conversation_id)?;
             let collision: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM characters WHERE generation=?1 AND character_id=?2)",
                 params![current.generation, request.target_character_id], |row| row.get(0))?;
             if collision { return Err(conflict(CopyConflict::TargetCollision)); }
@@ -330,6 +433,7 @@ impl PersistentStore {
                         params![request.header.request_id, digest, current_revision(tx)? + 1])?;
                     cancelled(check)
                 })?;
+            admission.require_identity()?;
             transaction.commit()?;
             drop(device);
             publication.finish_page_catalog_registration(&repository)?;

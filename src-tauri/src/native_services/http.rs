@@ -26,6 +26,7 @@ const MAX_REDIRECTIONS: usize = 10;
 
 #[derive(Clone, Default)]
 pub(crate) struct NativeHttp {
+    metadata_only: bool,
     #[cfg(test)]
     seams: Option<std::sync::Arc<Seams>>,
 }
@@ -51,16 +52,21 @@ impl From<String> for Unanswered {
 }
 
 impl NativeHttp {
+    pub(super) fn for_lua(mut self) -> Self {
+        self.metadata_only = true;
+        self
+    }
+
     /// A client that sends each request to the URL `resolve` gives for it.
     #[cfg(test)]
     pub(crate) fn resolving(resolve: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
-        Self { seams: Some(std::sync::Arc::new(Seams { resolve: Some(Box::new(resolve)), idle_timeout: None })) }
+        Self { metadata_only: false, seams: Some(std::sync::Arc::new(Seams { resolve: Some(Box::new(resolve)), idle_timeout: None })) }
     }
 
     /// A client that fails a request after `timeout` of silence.
     #[cfg(test)]
     pub(crate) fn idle_after(timeout: Duration) -> Self {
-        Self { seams: Some(std::sync::Arc::new(Seams { resolve: None, idle_timeout: Some(timeout) })) }
+        Self { metadata_only: false, seams: Some(std::sync::Arc::new(Seams { resolve: None, idle_timeout: Some(timeout) })) }
     }
 
     fn url(&self, url: String) -> String {
@@ -86,8 +92,19 @@ impl NativeHttp {
         let exchanged = tokio::select! {
             biased;
             () = stop.stopped() => return Ok((Reply::Cancelled, None)),
-            exchanged = self.exchange(need, idle, budget) => exchanged,
+            exchanged = self.exchange(need, idle, budget, false) => exchanged,
         };
+        Self::answer(exchanged, budget)
+    }
+
+    /// The Send tool loop finishes each call even on Stop. Its GET carries credentials in the query, so keep
+    /// only the endpoint and status in the network log, including when a server echoes the request in an error.
+    pub(crate) async fn send_private(&self, need: HttpNeed, budget: &Budget) -> Result<(Reply, Option<Charge>), risunest_ir::Error> {
+        let idle = super::Policy::FIXED_IDLE.idle(&need);
+        Self::answer(self.exchange(need, idle, budget, true).await, budget)
+    }
+
+    fn answer(exchanged: Result<(HttpResponse, Option<Charge>), Unanswered>, budget: &Budget) -> Result<(Reply, Option<Charge>), risunest_ir::Error> {
         match exchanged {
             Ok((response, held)) => Ok((Reply::Http(response), held)),
             Err(Unanswered::Failed(error)) => Ok((Reply::Failed { error: Text::from_str(&error, budget)? }, None)),
@@ -95,7 +112,7 @@ impl NativeHttp {
         }
     }
 
-    async fn exchange(&self, need: HttpNeed, idle: Option<Duration>, budget: &Budget) -> Result<(HttpResponse, Option<Charge>), Unanswered> {
+    async fn exchange(&self, need: HttpNeed, idle: Option<Duration>, budget: &Budget, private: bool) -> Result<(HttpResponse, Option<Charge>), Unanswered> {
         let HttpNeed { request, max_response_bytes, read_body, .. } = need;
         let method = match request.method {
             HttpMethod::Get => Method::GET,
@@ -116,16 +133,28 @@ impl NativeHttp {
             return Ok((HttpResponse { status: 200, headers: vec![("content-type".to_owned(), content_type)], body }, Some(held)));
         }
         let mut client = crate::platform_tls::client_builder().redirect(Policy::limited(MAX_REDIRECTIONS));
+        if private { client = client.referer(false); }
         if let Some(idle) = self.idle_timeout(idle) {
             client = client.read_timeout(idle);
         }
         let client = client.build().map_err(|error| error.to_string())?;
+        let endpoint = private.then(|| request.url.split('?').next().unwrap_or_default().to_owned());
         let url = self.url(request.url);
         let mut builder = client.request(method, url.as_str()).headers(headers);
         if has_body {
             builder = builder.body(request.body);
         }
-        let mut response = builder.send_logged("native-services").await.map_err(|error| error.to_string())?;
+        let diagnostic = |error: reqwest::Error| if private || self.metadata_only { error.without_url().to_string() } else { error.to_string() };
+        let mut response = if self.metadata_only {
+            // A script can put secrets anywhere in its URL and the server can echo them in the response.
+            let wire = builder.build().map_err(diagnostic)?;
+            risunest_network_log::reqwest::execute_metadata(&client, wire, "native-lua", "https://lua.redacted/").await
+        } else if let Some(endpoint) = endpoint {
+            let request = builder.build().map_err(diagnostic)?;
+            risunest_network_log::reqwest::execute_metadata(&client, request, "native-services", &endpoint).await
+        } else {
+            builder.send_logged("native-services").await
+        }.map_err(diagnostic)?;
         let status = response.status().as_u16();
         let headers = response_headers(response.headers());
         if read_body == ReadBody::WhenOk && !(200..=299).contains(&status) {
@@ -134,7 +163,7 @@ impl NativeHttp {
         }
         let mut body: Vec<u8> = Vec::new();
         let mut held = None;
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        while let Some(chunk) = response.chunk().await.map_err(diagnostic)? {
             let length = (body.len() as u64).saturating_add(chunk.len() as u64);
             if length > max_response_bytes {
                 return Err(too_large(max_response_bytes).into());

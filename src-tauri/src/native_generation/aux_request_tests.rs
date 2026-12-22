@@ -65,7 +65,7 @@ fn plan(settings: &Json, host: Option<&HostCapture>) -> Result<AuxPlan, Preparat
 fn budget() -> Budget { Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).unwrap() }
 
 fn request(fixture: &Json, budget: &Budget) -> SubRequest {
-    SubRequest { mode: Text::from_str("memory", budget).unwrap(), options: Value::Undefined,
+    SubRequest { mode: Text::from_str("memory", budget).unwrap(), options: Value::Undefined, collect_plugin_stream: false,
         messages: fixture["messages"].as_array().unwrap().iter().map(|message| {
             let role = match message["role"].as_str().unwrap() { "user" => Role::User, "system" => Role::System, role => panic!("{role}") };
             PromptMessage::new(role, Text::from_str(message["content"].as_str().unwrap(), budget).unwrap())
@@ -87,7 +87,7 @@ fn point(provider: &mut CompatibleProvider, origin: &str) {
         CompatibleProvider::NovelAi(config) => config.set_test_origin(origin),
         CompatibleProvider::LegacyInstruct(config) => config.set_test_origin(origin),
         CompatibleProvider::Cohere(config) => config.set_test_origin(origin),
-        CompatibleProvider::Echo(_) | CompatibleProvider::Plugin(_) => {}
+        CompatibleProvider::Echo(_) | CompatibleProvider::Plugin(_) | CompatibleProvider::BlockedPlugin(_) => {}
         CompatibleProvider::TextTemplate(_) => panic!("template requests need an owned URL"),
     }
 }
@@ -196,6 +196,8 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let cases = fixture["cases"].as_array().unwrap();
     for required in [
+        "schema-selected", "direct-schema-selected", "trigger-retry-reset",
+        "image-translation-auto", "image-translation-manual", "image-translation-claude",
         "pp3-translate-provider", "pp3-submodel-custom", "pp3-submodel-retry", "pp3-submodel-throw", "plugin-early-return",
         "direct-multigen-chat", "direct-multigen-empty", "direct-multigen-responses", "direct-novellist", "direct-novellist-error", "direct-novellist-401",
     ] {
@@ -224,8 +226,14 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
         let mut db = database(&records(&settings));
         db["personas"][0]["name"] = json!("Synthetic User");
         db["characters"][0]["name"] = json!("Synthetic Character");
+        if let Some(context) = case.get("context") {
+            db["characters"][0]["triggerscript"] = context["triggerscript"].clone();
+            db["characters"][0]["chats"][0]["message"] = context["chat"]["message"].clone();
+            db["characters"][0]["chats"][0]["scriptstate"] = context["chat"]["scriptstate"].clone();
+        }
         let (_directory, mut store, intent) = stored(&db);
         let mut options = case["options"].clone();
+        if options["schema"].is_string() { options["hasSchema"] = json!(true); }
         if matches!(id, "suggestion" | "image-prompt") { options["hasCurrentChar"] = json!(true); }
         if case["direct"] == true {
             options["direct"] = json!(true);
@@ -343,6 +351,59 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
 }
 
 #[tokio::test]
+async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema() {
+    let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
+    let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-manual").unwrap();
+    let mut settings = fixture["defaults"].clone();
+    settings["subModel"] = json!("gpt4om");
+    settings["jsonSchemaEnabled"] = json!(true);
+    settings["jsonSchema"] = json!("interface Ignored {\n    {{axmodel}}: string;\n}");
+    settings["extractJson"] = json!("translation");
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let mut options = case["options"].clone();
+    options["hasSchema"] = json!(true);
+    let request = page_request("image-extract", intent.target.expected_revision, "translate", &case["messages"], &options);
+    let mut prepared = request.capture(&mut store, AGENT).unwrap()
+        .unwrap_or_else(|refusal| panic!("{}", serde_json::to_value(refusal).unwrap()));
+    let result = json!({"content":"Tide","translation":"Marée"});
+    let reply = json!({"choices":[{"message":{"role":"assistant","content":result.to_string()}}]});
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "application/json")],
+        vec![serde_json::to_vec(&reply).unwrap()], End::Finish)]).await;
+    point(prepared.plan.provider_mut().unwrap(), &server.origin);
+    let response = serde_json::to_value(prepared.execute(&Cancellation::new(), None).await).unwrap();
+    let requests = server.requests();
+    let [sent] = requests.as_slice() else { panic!("expected one image translation") };
+    let body: Json = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["response_format"]["json_schema"]["schema"], serde_json::from_str::<Json>(options["schema"].as_str().unwrap()).unwrap());
+    assert_eq!(response["result"], json!(result.to_string()));
+}
+
+#[test]
+fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
+    let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
+    let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-auto").unwrap();
+    let (_directory, mut store, intent) = stored(&database(&records(&fixture["defaults"])));
+    let mut options = case["options"].clone();
+    options["hasSchema"] = json!(true);
+    let mut request = page_request("direct-image", intent.target.expected_revision, "translate", &case["messages"], &options);
+    request.options.direct = true;
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("direct schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    let mut dynamic = options.clone();
+    dynamic["schema"] = json!("interface Region {\n    {{char}}: string;\n}");
+    let request = page_request("dynamic-schema", intent.target.expected_revision, "translate", &case["messages"], &dynamic);
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
+        let mut messages = case["messages"].clone();
+        messages[0]["multimodals"][0]["base64"] = json!(url);
+        let request = page_request("invalid-image", intent.target.expected_revision, "translate", &messages, &options);
+        let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("invalid image");
+        assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"requestBuild"}), "{url}");
+    }
+}
+
+#[tokio::test]
 async fn web_requests_reject_a_non_text_replacement_instead_of_using_it_as_an_image_prompt() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-prompt").unwrap();
@@ -446,7 +507,10 @@ async fn web_requests_block_plugin_models_without_offering_the_call() {
 #[test]
 fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
     let lua = json!({"type":"start","effect":[{"type":"triggerlua","code":"listenEdit('editRequest', function(id, data) return data end)"}]});
-    let request = json!({"type":"request","effect":[{"type":"v2SetVar"}]});
+    let request = json!({"comment":"","type":"request","conditions":[],"effect":[
+        {"type":"v2SplitString","source":"one,two","sourceType":"value","delimiter":"/,/","delimiterType":"regex",
+            "outputVar":"parts","indent":0}
+    ]});
     let proxy = json!({"subModel":"reverse_proxy","customAPIFormat":0,"customProxyRequestModel":"synthetic",
         "forceReplaceUrl":"https://proxy.invalid/v1/chat/completions","proxyKey":"synthetic",
         "applyAdditionalParamsToAll":false,"additionalParams":[["n","5"]]});
@@ -460,7 +524,25 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("schema", json!({}), json!({"hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
-            json!({}), json!({}), json!({}), "jsonSchema"),
+            json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        // Only the second model renders the extraction path.
+        ("unavailable extraction of a later model", json!({"fallbackModels":{"submodel":["cohere-command-r-plus-04-2024","gemini-2.5-flash"]},
+            "cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -534,6 +616,23 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         request.host.plugins = Some(serde_json::from_value(report).unwrap());
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
+    }
+}
+
+#[test]
+fn page_schema_history_requires_the_selected_conversation_even_in_plugin_memory_mode() {
+    let settings = json!({"subModel":"gpt4om","openAIKey":"synthetic","jsonSchemaEnabled":true,
+        "jsonSchema":"interface Summary {\n    {{lastmessage}}: string;\n}"});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    for (mode, options) in [
+        ("submodel", json!({"hasCurrentChar":true,"noMultiGen":true})),
+        ("memory", json!({"direct":true,"expectedModel":"gpt4om","expectedGenTime":1,"blockPlugins":true})),
+    ] {
+        let mut request = page_request(mode, intent.target.expected_revision, mode, &json!([{"role":"user","content":"Hi"}]), &options);
+        request.conversation_id = None;
+        request.host.plugins = Some(PluginCapture { settled: true, ..Default::default() });
+        let refusal = request.capture(&mut store, AGENT).unwrap().err();
+        assert_eq!(json!(refusal), json!({"unsupported":"requestBuild"}), "{mode}");
     }
 }
 
@@ -625,6 +724,23 @@ async fn memory_summaries_replay_the_typescript_request_chat_data_oracle() {
 }
 
 #[test]
+fn auxiliary_openrouter_instruct_preview_uses_the_submodel_template() {
+    let fixture = fixture("openai");
+    let mut plan = plan(&settings(&fixture, &json!({"subModel":"openrouter","openrouterRequestModel":"openai/gpt-4o-mini",
+        "openrouterKey":"synthetic-router-key","useInstructPrompt":true,"instructChatTemplate":"jinja",
+        "JinjaTemplate":"{{ risu_user }}|{{ risu_char }}|{{ messages[0].content }}"})), None).unwrap();
+    let Some(CompatibleProvider::OpenAiCompatible(config)) = plan.provider_mut() else { panic!("expected OpenRouter") };
+    let budget = budget();
+    let preview = crate::native_generation::openai_transport::preview(request(&fixture, &budget).messages, config, &budget).unwrap();
+    let request: Json = serde_json::from_str(&text(&preview)).unwrap();
+    let body = &request["body"];
+    assert_eq!(body["model"], "openai/gpt-4o-mini");
+    assert_eq!(body["prompt"], format!("Synthetic user|Synthetic character|{}", fixture["messages"][0]["content"].as_str().unwrap()),
+        "OpenRouter auxiliary prompt");
+    assert!(body.get("messages").is_none());
+}
+
+#[test]
 fn auxiliary_custom_model_previews_exclude_the_main_key_and_use_the_submodel_format() {
     let fixture = fixture("openai");
     let id = "xcustom:::summarize";
@@ -690,6 +806,8 @@ fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
             Some(host(plugin_capture("provider"))), "memory-model"),
         ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
         ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
+        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
+        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
         ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
         ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
         ("dynamic fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},
@@ -807,7 +925,7 @@ async fn preparation_echo_rechecks_live_bans() {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
         let cancel = Cancellation::new();
         let (changes, updates) = tokio::sync::watch::channel(None);
-        let pending = run_preparation(&mut plan, &request, context, &cancel, Some(updates));
+        let pending = run_preparation(&mut plan, &request, context, &cancel, Some(updates), None);
         tokio::pin!(pending);
 
         // Change the setting during Echo's delay. Once its timer has fired, removal must not start another timer.
@@ -876,7 +994,9 @@ async fn mancer_retries_an_unreadable_reply_then_uses_the_echo_fallback() {
 async fn openrouter_free_summary_selects_the_catalog_model() {
     use crate::persistent_store::generation::preparation_tests::openrouter_catalog;
     let fixture = fixture("openai");
-    for available in [true, false] {
+    let invalid = "{{ raise_exception('Invalid summary prompt') }}";
+    for (available, template) in [(true, None), (false, None), (true, Some("Summary for {{ risu_user }} with {{ risu_char }}")), (true, Some(invalid))] {
+        let (submodel, first) = if template.is_some() { ("gpt4o", "openrouter") } else { ("openrouter", "") };
         let catalog = if available { openrouter_catalog() } else { json!({"data":[]}) };
         let server = serve(|_, _| vec![
             respond("200 OK", &[("Content-Type", "application/json")], vec![serde_json::to_vec(&catalog).unwrap()], End::Finish),
@@ -884,9 +1004,11 @@ async fn openrouter_free_summary_selects_the_catalog_model() {
                 vec![br#"{"choices":[{"index":0,"message":{"role":"assistant","content":"Synthetic summary."}}]}"#.to_vec()], End::Finish),
         ]).await;
         let mut plan = plan(&settings(&fixture, &json!({
-            "subModel":"openrouter", "openrouterRequestModel":"risu/free", "openrouterKey":"synthetic-summary",
-            "fallbackModels":{"memory":["","gpt4o"]}, "requestRetrys":0
+            "subModel":submodel, "openrouterRequestModel":"risu/free", "openrouterKey":"synthetic-summary",
+            "useInstructPrompt":template.is_some(), "instructChatTemplate":"jinja", "JinjaTemplate":template,
+            "fallbackModels":{"memory":[first,"gpt4o"]}, "requestRetrys":0
         })), None).unwrap();
+        plan.set_template_names("Renamed character", "Synthetic user");
         for (index, target) in plan.targets.iter_mut().enumerate() {
             let super::Attempt::Compatible(CompatibleProvider::OpenAiCompatible(config)) = &mut target.attempt
                 else { panic!("expected an OpenAI-compatible summary target") };
@@ -898,18 +1020,50 @@ async fn openrouter_free_summary_selects_the_catalog_model() {
         let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
         let result = run(&mut plan, &request(&fixture, &budget), context, &Cancellation::new()).await;
         let requests = server.requests();
-        assert_eq!(requests.len(), if available { 2 } else { 1 });
+        let dispatched = available && template != Some(invalid);
+        assert_eq!(requests.len(), if dispatched { 2 } else { 1 });
         assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("GET", "/api/v1/models"));
         assert!(requests[0].header("authorization") == Some("Bearer synthetic-summary"));
-        if available {
+        if dispatched {
             assert_eq!((requests[1].method.as_str(), requests[1].path.as_str()), ("POST", "/api/v1/chat/completions"));
+            assert_eq!(requests[1].header("authorization"), Some("Bearer synthetic-summary"));
             let body: Json = serde_json::from_slice(&requests[1].body).unwrap();
             assert_eq!(body["model"], "synthetic/first");
             assert_eq!(body["stream"], false);
+            if template.is_some() {
+                assert_eq!(body["prompt"], "Summary for Synthetic user with Renamed character");
+                assert!(body.get("messages").is_none());
+            }
             assert!(matches!(result, Ok(HostReply::Llm(Ok(output))) if text(&output.texts[0]) == "Synthetic summary."));
+        } else if template == Some(invalid) {
+            assert!(matches!(result, Ok(HostReply::Failed { message }) if text(&message) == "Invalid summary prompt"));
         } else {
             assert!(matches!(result, Ok(HostReply::Failed { .. })));
         }
+    }
+}
+
+async fn intercept_cloud<T>(port: &HostPort, pending: impl std::future::Future<Output = T>, streamed: bool) -> T {
+    let consumer = uuid::Uuid::new_v4();
+    tokio::pin!(pending);
+    let offer = tokio::select! {
+        _ = &mut pending => panic!("Cloud {} settled before interception", if streamed { "script" } else { "summary" }),
+        offer = port.exchange(consumer, true, None, None, Duration::from_secs(20)) => offer.unwrap(),
+    };
+    let HostExchange::Call { id, .. } = offer else { panic!("expected Cloud interceptor: {offer:?}") };
+    let call = &json!(offer)["call"];
+    assert_eq!(call["kind"], "bodyIntercepter");
+    assert_eq!(call["label"], "ollama_sdk");
+    let mut body: Json = serde_json::from_str(call["body"].as_str().expect("SDK JSON text")).unwrap();
+    assert_eq!(body["stream"], streamed);
+    body["options"]["temperature"] = json!(0.7);
+    let reply = json!({"ok":true,"value":body.to_string()});
+    let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+    port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
+    tokio::select! {
+        result = &mut pending => result,
+        extra = port.exchange(consumer, true, None, None, Duration::from_secs(30)) =>
+            panic!("Cloud request did not settle after one interception: {extra:?}"),
     }
 }
 
@@ -940,28 +1094,7 @@ async fn cloud_summary_masks_reflections_and_finishes_transport_failures_without
         let super::Attempt::Ollama(target) = &mut prepared.plan.targets[0].attempt else { panic!("expected Cloud") };
         target.cloud.as_mut().unwrap().use_loopback(&server.origin, None);
         let port = registration.plugin_port.as_ref().unwrap();
-        let consumer = uuid::Uuid::new_v4();
-        let pending = prepared.execute(&registration.cancel, Some(port.clone()));
-        tokio::pin!(pending);
-        let offer = tokio::select! {
-            _ = &mut pending => panic!("Cloud summary settled before interception"),
-            offer = port.exchange(consumer, true, None, None, Duration::from_secs(20)) => offer.unwrap(),
-        };
-        let HostExchange::Call { id, .. } = offer else { panic!("expected Cloud interceptor: {offer:?}") };
-        let call = &json!(offer)["call"];
-        assert_eq!(call["kind"], "bodyIntercepter");
-        assert_eq!(call["label"], "ollama_sdk");
-        let mut body: Json = serde_json::from_str(call["body"].as_str().expect("SDK JSON text")).unwrap();
-        assert_eq!(body["stream"], false);
-        body["options"]["temperature"] = json!(0.7);
-        let reply = json!({"ok":true,"value":body.to_string()});
-        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
-        port.exchange(consumer, true, Some(id), Some(part), Duration::ZERO).await.unwrap();
-        let result = tokio::select! {
-            result = &mut pending => result,
-            extra = port.exchange(consumer, true, None, None, Duration::from_secs(30)) =>
-                panic!("Cloud summary did not settle after one interception: {extra:?}"),
-        };
+        let result = intercept_cloud(port, prepared.execute(&registration.cancel, Some(port.clone())), false).await;
         outcomes.push(serde_json::to_value(result).unwrap());
     }
     let requests = server.requests();
@@ -994,7 +1127,7 @@ async fn ollama_memory_formats_the_request_with_the_active_preset_flags() {
     let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
     let messages = [(Role::System, "A"), (Role::Assistant, "B"), (Role::System, "C"), (Role::User, "D"), (Role::User, "E")]
         .into_iter().map(|(role, content)| PromptMessage::new(role, Text::from_str(content, &budget).unwrap())).collect();
-    let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), messages, options: Value::Undefined };
+    let request = SubRequest { mode: Text::from_str("memory", &budget).unwrap(), messages, options: Value::Undefined, collect_plugin_stream: false };
     let result = run(&mut plan, &request, context, &Cancellation::new()).await.unwrap();
     assert!(matches!(result, HostReply::Llm(Ok(_))), "{result:?}");
     let body: Json = serde_json::from_slice(&server.requests()[0].body).unwrap();
@@ -1060,7 +1193,12 @@ async fn script_request(family: &str, origin: &str) -> HostReply {
     let (_directory, snapshot) = snapshot(&settings);
     let db = effective_settings(&snapshot).unwrap();
     let options = Overrides { no_multi_gen: true, use_streaming: true, force_streaming: family == "ollama-cloud", ..Default::default() };
-    let mut plan = super::resolve_script("submodel", options, &snapshot, &db, None, AGENT).unwrap();
+    let host = (family == "ollama-cloud").then(|| {
+        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.plugins = Some(PluginCapture { settled: true, body_intercepters: 1, ..Default::default() });
+        host
+    });
+    let mut plan = super::resolve_script("submodel", options, &snapshot, &db, host.as_ref(), AGENT).unwrap();
     if family == "ollama-cloud" {
         let super::Attempt::Ollama(target) = &mut plan.targets[0].attempt else { panic!("expected Cloud") };
         target.cloud.as_mut().unwrap().use_loopback(origin, None);
@@ -1071,8 +1209,15 @@ async fn script_request(family: &str, origin: &str) -> HostReply {
     let user = Text::from_str("Synthetic user", &budget).unwrap();
     let mut request = request(&fixture, &budget);
     request.mode = Text::from_str("submodel", &budget).unwrap();
-    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user, character_name: None, plugin_port: None, hypa_v3: false };
-    run(&mut plan, &request, context, &Cancellation::new()).await.unwrap()
+    let port = host.map(|_| Arc::new(HostPort::default().preparing()));
+    let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user,
+        character_name: None, plugin_port: port.clone(), hypa_v3: false };
+    let cancel = Cancellation::new();
+    let pending = run(&mut plan, &request, context, &cancel);
+    match port {
+        Some(port) => intercept_cloud(&port, pending, true).await.unwrap(),
+        None => pending.await.unwrap(),
+    }
 }
 
 #[tokio::test]
@@ -1104,6 +1249,13 @@ async fn script_aux_collects_provider_streams_once() {
         assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed, "{family}");
         assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), ["Synthetic 답변"], "{family}");
     }
+
+    let server = serve(|_, _| vec![respond("200 OK", &[("Content-Type", "text/event-stream")], vec![], End::Finish)]).await;
+    let result = script_request("custom", &server.origin).await;
+    let HostReply::Llm(Ok(output)) = result else { panic!("silent stream: {result:?}") };
+    assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed);
+    assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), [""]);
+    assert_eq!(server.requests().len(), 1, "a silent stream bypasses the blank-response fallback");
 }
 
 #[tokio::test]
@@ -1139,6 +1291,71 @@ async fn script_aux_cloud_stream_masks_reflected_credentials_in_replies_and_fail
         let body: Json = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["stream"], true);
         assert_eq!(body["model"], "synthetic-cloud");
+        assert_eq!(body["options"]["temperature"], 0.7);
+    }
+}
+
+#[tokio::test]
+async fn script_aux_plugin_stream_ends_without_retry_or_buffered_hooks() {
+    let model = "pluginmodel:::synthetic";
+    let (_directory, snapshot) = snapshot(&json!({"subModel":model, "useStreaming":false, "requestRetrys":1,
+        "fallbackModels":{"submodel":["",model]}, "fallbackWhenBlankResponse":true}));
+    let db = effective_settings(&snapshot).unwrap();
+    let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+    host.plugins = Some(PluginCapture { settled: true, replacer_after_request: 1,
+        script_providers: plugin_capture("provider").aux_providers, ..Default::default() });
+    let budget = budget();
+    let user = Text::from_str("Synthetic user", &budget).unwrap();
+    let mut request = request(&fixture("openai"), &budget);
+    request.mode = Text::from_str("submodel", &budget).unwrap();
+    request.collect_plugin_stream = true;
+    for outcome in ["partial-error", "open-error", "empty"] {
+        let options = Overrides { no_multi_gen: true, ..Default::default() };
+        let mut plan = super::resolve_script("submodel", options, &snapshot, &db, Some(&host), AGENT).unwrap();
+        let port = Arc::new(HostPort::default().preparing());
+        let context = AuxContext { limits: OwnerLimits::production().transport, budget: &budget, user_name: &user,
+            character_name: None, plugin_port: Some(port.clone()), hypa_v3: false };
+        let cancel = Cancellation::new();
+        let pending = run(&mut plan, &request, context, &cancel);
+        tokio::pin!(pending);
+        let consumer = uuid::Uuid::new_v4();
+        let wait = Duration::from_secs(20);
+        let offer = tokio::select! {
+            result = &mut pending => panic!("expected plugin provider, got {result:?}"),
+            offer = port.exchange(consumer, true, None, None, wait) => offer.unwrap(),
+        };
+        let HostExchange::Call { id, .. } = offer else { panic!("expected provider: {offer:?}") };
+        let call = &json!(offer)["call"];
+        assert_eq!(call["kind"], "provider");
+        assert_eq!(call["collectStream"], true);
+        let send = |index, chunk, value: Json| {
+            let reply = json!({"ok":true,"value":value});
+            let part = serde_json::from_value(json!({"id":id,"index":index,"chunk":chunk,"last":true,"text":reply.to_string()})).unwrap();
+            port.exchange(consumer, true, Some(id), Some(part), wait)
+        };
+        let page = async {
+            assert!(matches!(send(0, true, json!({"kind":"open"})).await.unwrap(), HostExchange::More));
+            if outcome == "partial-error" {
+                assert!(matches!(send(1, true, json!({"kind":"delta","value":"partial"})).await.unwrap(), HostExchange::More));
+                send(2, false, json!({"kind":"error","value":"read failed"})).await
+            } else if outcome == "open-error" {
+                send(1, false, json!({"kind":"error","value":"read failed"})).await
+            } else {
+                send(1, false, json!({"kind":"end"})).await
+            }
+        };
+        let reply = tokio::select! {
+            result = &mut pending => result.unwrap(),
+            extra = page => panic!("plugin stream read error discarded or replayed: {extra:?}"),
+        };
+        if outcome != "empty" {
+            assert!(matches!(&reply, HostReply::Failed { message } if text(message) == "read failed"),
+                "{outcome}: plugin stream read error discarded or replayed: {reply:?}");
+        } else {
+            let HostReply::Llm(Ok(output)) = reply else { panic!("empty plugin stream: {reply:?}") };
+            assert_eq!(output.shape, risunest_ir::provider::OutputShape::Streamed);
+            assert_eq!(output.texts.iter().map(text).collect::<Vec<_>>(), [""]);
+        }
     }
 }
 

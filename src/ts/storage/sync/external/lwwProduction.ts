@@ -202,11 +202,14 @@ function createAdapter(connectionId: string): Adapter {
                 const request = await progress.invoke<LwwStageReceive | null>('external_lww_receive', { request: { ...header(connectionId, binding), ...(completeAvailable ? { completeAvailable } : {}) } }, binding.state.targetAuthority)
                 binding.signal.throwIfAborted()
                 if (!request) { progress.finish('complete', received > 0); ran(false, 'complete'); notifySyncReceiveCompleted(); return { count: received, more: false } }
-                binding.signal.throwIfAborted()
+                if (request.bindingAuthority !== binding.state.targetAuthority) throw new DOMException('Binding changed', 'AbortError')
                 progress.stage('applying')
-                await getPersistentDataRuntime().applyLwwReceive(request)
-                received++
+                const completion = await getPersistentDataRuntime().applyLwwReceive(request, binding.signal)
                 binding.signal.throwIfAborted()
+                if (!('capability' in completion) || completion.capability.mode !== 'staged' || completion.outcome !== 'processed') {
+                    throw new DOMException('Receive superseded', 'AbortError')
+                }
+                received++
                 if (receivedBodyReferences(request)) hydrationPending = true
                 if (turnLimit !== undefined && received >= turnLimit) { progress.finish('complete', true); ran(true, 'complete'); return { count: received, more: true } }
             }

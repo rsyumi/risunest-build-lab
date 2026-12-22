@@ -1660,6 +1660,71 @@ describe('SaveCoordinator', () => {
             expect(harness.coordinator.pendingWorkingSetRefreshRevision).toBeNull()
         })
 
+        it('retires a selected rename undone before flush and accepts the next rename', async () => {
+            const { harness, other, revision } = await makeDurableWindowedHarness([])
+            const { coordinator, projectedConversation } = harness
+            const rename = (name: string) => {
+                const draft = makeWindowedProjection()
+                draft.projectedConversation.name = name
+                expect(coordinator.recordWindowedChatListChange(
+                    harness.authority()! as WindowedConversationPersistenceAuthority,
+                    harness.selected(),
+                    draft.character,
+                )).toBe(true)
+                projectedConversation.name = name
+            }
+            rename('Temporary')
+            projectedConversation.name = 'Two'
+            coordinator.markPersistentDataDirty(1)
+            await coordinator.flushPendingDataLocally('undo-rename')
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
+            expect((await other.readRoot()).revision).toBe(revision)
+
+            rename('Final')
+            await coordinator.flushPendingDataLocally('next-rename')
+            expect((await other.readConversation('char-a', 'two'))?.value.name).toBe('Final')
+        })
+
+        it('keeps an edited reply and a note restored while the row commit is in flight', async () => {
+            const reply: Message = { role: 'char', data: 'partial', chatId: 'reply' }
+            const { harness, overlay, store, other, revision } = await makeDurableWindowedHarness([reply])
+            const handle = overlay.bind(0, reply)
+            const lease = await store.acquireRevision(revision)
+            try { await overlay.prove(handle, lease) } finally { await lease.release() }
+            const edited = { ...reply, data: 'completed' }
+            overlay.applyRange(0, [reply], [edited], 1)
+            harness.projectedConversation.note = 'Temporary'
+            harness.replaceAuthority({ ...harness.authority()!, sessionVersion: 1 })
+            recordWindowedMutation(harness.coordinator, { sessionToken: harness.sessionToken, previousVersion: 0,
+                sessionVersion: 1, start: 0, deleteCount: 1, messages: [edited], note: 'Temporary' })
+
+            const written = deferred<void>()
+            const resume = deferred<void>()
+            const commit = store.commit.bind(store)
+            vi.spyOn(store, 'commit').mockImplementationOnce(async (input) => {
+                const result = await commit(input)
+                written.resolve()
+                await resume.promise
+                return result
+            })
+            const flush = harness.coordinator.flushPendingDataLocally('edit-reply')
+            try {
+                await Promise.race([written.promise, flush])
+                expect((await other.readConversation('char-a', 'two'))?.value).toMatchObject({
+                    note: 'Temporary', message: [edited],
+                })
+                harness.projectedConversation.note = ''
+                harness.coordinator.markPersistentDataDirty(1)
+            } finally {
+                resume.resolve()
+                await flush
+                overlay.release(handle)
+            }
+            expect((await other.readConversation('char-a', 'two'))?.value).toMatchObject({
+                note: '', message: [edited],
+            })
+        })
+
         it('keeps a bound sibling rename during creation and preserves a concurrent note on the next edit', async () => {
             const { harness, other } = await makeDurableWindowedHarness([])
             const { recorded, added } = recordAddedChat(harness)

@@ -288,11 +288,11 @@ export async function loadData() {
         const recoveredNativeRestoreJobs =
             recoveredNativeFileJobs.pendingRestoreAcknowledgements
         configurePersistentDataRuntime({
-            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal) => {
+            nativeGeneration: isTauri ? createNativeGenerationPort(async (ticket, signal, onProviderStart) => {
                 const { serveNativeMcpPage } = await import('./process/mcp/nativeMcp')
                 if (!signal.aborted) serveNativeMcpPage()
                 const { handoffNativePluginHost } = await import('./process/nativePluginHost')
-                await handoffNativePluginHost(ticket, signal)
+                await handoffNativePluginHost(ticket, signal, onProviderStart)
             }, alertError) : null,
         })
         const runtime = getPersistentDataRuntime()

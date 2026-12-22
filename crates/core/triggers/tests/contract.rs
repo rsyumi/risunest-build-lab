@@ -62,6 +62,30 @@ fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
 }
 
 #[test]
+fn buffered_output_screens_patterns_inside_conditional_effects_before_the_request() {
+    let branch = r#"{"type":"v2If","source":"enabled","condition":"=","targetType":"value","target":"1","indent":0}"#;
+    let end = r#"{"type":"v2EndIndent","indent":1}"#;
+    let extract = r#"{"type":"v2ExtractRegex","valueType":"var","value":"reply","regexType":"value","regex":"(","flagsType":"value","flags":"",
+        "resultType":"value","result":"$1","outputVar":"out","indent":1}"#;
+    let dynamic = r#"{"type":"v2RegexTest","valueType":"var","value":"reply","regexType":"var","regex":"pattern","flagsType":"value",
+        "flags":"","outputVar":"out","indent":1}"#;
+    let replace = r#"{"type":"v2ReplaceString","sourceType":"var","source":"reply","regexType":"value","regex":"x","flagsType":"value",
+        "flags":"{{getvar::flags}}","resultType":"value","result":"$&","replacementType":"value","replacement":"y","outputVar":"out","indent":1}"#;
+    let unsupported = replace.replace("{{getvar::flags}}", "v");
+    let pattern = "trigger-buffered-output-pattern";
+    for (effect, reason) in [(extract, pattern), (dynamic, pattern), (replace, pattern), (unsupported.as_str(), "unicode_sets")] {
+        let budget = budget();
+        let card_trigger = trigger("output", "t", &format!("{branch},{effect},{end}"));
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{card_trigger}]}}}}"#), &budget);
+        let card = character(&database, &budget);
+        let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+        let event = request(TriggerMode::Output, None, None, &budget);
+        let result = admit_buffered_output(&input, &event, &mut JsPatternEngine::default(), false, false, &budget);
+        assert_eq!(result, Err(StageError::Unsupported(Cow::Borrowed(reason))), "{effect}");
+    }
+}
+
+#[test]
 fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_variable_writes() {
     let edit = r#"{"type":"v2ModifyChat","indexType":"value","index":"0","valueType":"value","value":"edited","indent":0}"#;
     let extract = r#"{"type":"extractRegex","value":"actual reply","regex":"^different$","flags":"","result":"$0","inputVar":"out"}"#;
@@ -75,7 +99,7 @@ fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_v
             let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
             let request = request(TriggerMode::Output, None, None, &budget);
             let with_lua = !middle.is_empty();
-            admit_buffered_output(&input, &request, &mut JsPatternEngine::default(), with_lua, &budget).unwrap();
+            admit_buffered_output(&input, &request, &mut JsPatternEngine::default(), with_lua, false, &budget).unwrap();
             let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(keep_failed_variables);
             if with_lua { run = run.with_lua(); }
             let mut result = run.run(request, &budget);
@@ -106,11 +130,75 @@ fn buffered_output_failure_discards_message_edits_and_keeps_only_complete_chat_v
     let card = character(&database, &budget);
     let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
     let output = request(TriggerMode::Output, None, None, &budget);
-    admit_buffered_output(&input, &output, &mut JsPatternEngine::default(), false, &budget).unwrap();
+    admit_buffered_output(&input, &output, &mut JsPatternEngine::default(), false, false, &budget).unwrap();
     let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).for_buffered_output(true);
     let Step::Done(output) = run.run(output, &budget).unwrap() else { panic!("ignored effect must not reach the host") };
     assert!(matches!(output.effects.as_slice(), [Effect::ChatVariable { name, value: Value::Text(value) }]
         if name.equals_ascii(b"a") && value.equals_ascii(b"1")));
+}
+
+#[test]
+fn buffered_output_waits_deliver_each_variable_once_and_hold_message_edits() {
+    let budget = budget();
+    let edit = r#"{"type":"v2ModifyChat","indexType":"value","index":"0","valueType":"value","value":"edited","indent":0}"#;
+    let desc = r#"{"type":"v2SetCharacterDesc","valueType":"value","value":"updated","indent":0}"#;
+    let ask = r#"{"type":"v2GetAlertInput","displayType":"value","display":"name?","outputVar":"name","indent":0}"#;
+    let wait = r#"{"type":"v2Wait","valueType":"value","value":"0","indent":0}"#;
+    let lua = r#"{"type":"triggerlua","code":"function onOutput(id) return getDescription(id) end"}"#;
+    let card_trigger = trigger("output", "t", &format!("{SET_A},{edit},{desc},{ask},{wait},{lua}"));
+    let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{card_trigger}]}}}}"#), &budget);
+    let card = character(&database, &budget);
+    for keep_failed_variables in [true, false] {
+        let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+        let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget).with_lua().for_buffered_output(keep_failed_variables);
+        let driven = drive_with(&mut run, request(TriggerMode::Output, None, None, &budget), &mut |host, _| match host {
+            HostRequest::Page(_) => HostReply::Value(Value::Text(Text::from_str("Sam", &budget).unwrap())),
+            HostRequest::Wait { .. } => HostReply::Value(Value::Undefined),
+            HostRequest::Lua { .. } => lua_reply(Vec::new(), false),
+            other => panic!("unexpected host request {other:?}"),
+        }, &budget);
+        driven.result.unwrap();
+        assert_eq!(driven.drained, [vec!["variable", "other"], vec!["variable"], vec![]]);
+        let [HostRequest::Page(_), HostRequest::Wait { .. }, HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), view, .. }] =
+            driven.hosts.as_slice() else { panic!("expected a dialog, timer and Lua output handler") };
+        let updated = |effect: &Effect| matches!(effect, Effect::CharacterValue { field, value: Value::Text(value) }
+            if field.equals_ascii(b"desc") && value.equals_ascii(b"updated"));
+        assert!(view.effects.iter().any(updated), "Lua must see the description delivered before the dialog");
+        assert!(matches!(driven.effects.as_slice(), [
+            Effect::ChatVariable { name: first, .. },
+            description,
+            Effect::ChatVariable { name, value: Value::Text(answer) },
+            Effect::Message(_),
+        ] if first.equals_ascii(b"a") && updated(description) && name.equals_ascii(b"name") && answer.equals_ascii(b"Sam")), "{:?}", driven.effects);
+    }
+}
+
+#[test]
+fn buffered_output_needs_a_page_only_for_enabled_dialogs_and_images() {
+    let budget = budget();
+    let check = |effects: &str, low_level: bool, decline: Option<&'static str>| {
+        let card_trigger = trigger("output", "t", effects);
+        let database = case_database(&format!(r#"{{"character":{{"lowLevelAccess":{low_level},"triggerscript":[{card_trigger}]}}}}"#), &budget);
+        let card = character(&database, &budget);
+        let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
+        let event = request(TriggerMode::Output, None, None, &budget);
+        let screen = |page| admit_buffered_output(&input, &event, &mut JsPatternEngine::default(), false, page, &budget);
+        assert_eq!(screen(true), Ok(decline.is_some()), "{effects}");
+        assert_eq!(screen(false), decline.map_or(Ok(false), |name| Err(StageError::Unsupported(Cow::Borrowed(name)))), "{effects}");
+    };
+    let wait = r#"{"type":"v2Wait","valueType":"value","value":"1","indent":0}"#;
+    let alert = r#"{"type":"showAlert","alertType":"input","value":"name","inputVar":"o"}"#;
+    let image = r#"{"type":"runImgGen","value":"sky","negValue":"","inputVar":"o"}"#;
+    let image_v2 = r#"{"type":"v2ImgGen","valueType":"value","value":"sky","negValueType":"value","negValue":"","outputVar":"o","indent":0}"#;
+    check(&format!("{alert},{image},{image_v2},{wait}"), false, None);
+    check(alert, true, Some("trigger-effect-showAlert"));
+    check(image, true, Some("trigger-effect-runImgGen"));
+    check(image_v2, true, Some("trigger-effect-v2ImgGen"));
+    for (kind, decline) in [("v2ShowAlert", "trigger-effect-v2ShowAlert"), ("v2GetAlertInput", "trigger-effect-v2GetAlertInput"),
+        ("v2GetAlertSelect", "trigger-effect-v2GetAlertSelect")] {
+        check(&format!(r#"{{"type":"{kind}","valueType":"value","value":"a|b","displayType":"value","display":"d","outputVar":"o","indent":0}}"#),
+            false, Some(decline));
+    }
 }
 
 /// Runs the case's triggers in `Start` mode to the end, after its admission passed.
@@ -410,13 +498,13 @@ fn a_decline_after_a_tokenize_count_that_commits_fails_and_keeps_the_writes() {
     // and the writes the run made stay while its messages are dropped.
     let budget = budget();
     let tokenize = r#"{"type":"v2Tokenize","valueType":"value","value":"abcd","outputVar":"out","indent":0}"#;
-    let calc = r#"{"type":"v2Calculate","expressionType":"value","expression":"@g+1","outputVar":"res","indent":0}"#;
-    let mut run = bare_run(&format!("{SET_A},{tokenize},{IMPERSONATE},{SET_NOTE},{calc}"), HttpTokenizer, &budget);
+    let name = local("n", "[{{getvar::out}}]", 0);
+    let mut run = bare_run(&format!("{SET_A},{tokenize},{IMPERSONATE},{SET_NOTE},{name},{MAKE_PARSED}"), HttpTokenizer, &budget);
     let step = run.run(request(TriggerMode::Start, None, None, &budget), &budget).unwrap();
     assert!(matches!(step, Step::NeedsHost(HostRequest::Http(_))));
     assert_eq!(run.take_effects().iter().map(kind).collect::<Vec<_>>(), ["variable"]);
     let failed = run.resume(HostReply::Http { status: 200, body: Vec::new() }, &budget).unwrap_err();
-    assert_eq!(failed, StageError::Invalid(Cow::Borrowed("calc-variable")));
+    assert_eq!(failed, StageError::Invalid(Cow::Borrowed("trigger-early-return")));
     let kept = run.take_effects();
     assert_eq!(kept.iter().map(kind).collect::<Vec<_>>(), ["variable", "field"]);
     assert!(matches!(&kept[0], Effect::ChatVariable { name, value: Value::Text(count) } if string(name) == "out" && string(count) == "3"));
@@ -653,6 +741,34 @@ fn token_counts_are_reachable_through_the_program_admission_compiles() {
     // What the stored triggers alone decline is that decline.
     assert_eq!(reaches(trigger("start", "t", r#"{"type":"v2Command","indent":0}"#), TriggerMode::Start),
         Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command"))));
+}
+
+#[test]
+fn command_admission_follows_only_start_calls_with_static_pipelines() {
+    let budget = budget();
+    let check = |triggers: String, mode| {
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{triggers}]}}}}"#), &budget);
+        let record = character(&database, &budget);
+        let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
+        admit(&input, &request(mode, None, None, &budget), Dependencies::default(), &budget)
+    };
+    let command = r#"{"type":"command","value":"/pass text | /setvar key=answer"}"#;
+    let decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-command")));
+    for (kind, mode) in [("input", TriggerMode::Input), ("output", TriggerMode::Output), ("manual", TriggerMode::Manual)] {
+        assert_eq!(check(trigger(kind, "t", command), mode), decline, "{kind} command must stay declined");
+    }
+    let call = r#"{"type":"v2RunTrigger","target":"sub","indent":0}"#;
+    let via = |kind: &str, effect: &str| format!("{},{}", trigger(kind, "t", call), trigger("manual", "sub", effect));
+    assert_eq!(check(via("start", command), TriggerMode::Start), Ok(()));
+    assert_eq!(check(via("output", command), TriggerMode::Output), decline);
+    let variable = r#"{"type":"v2Command","valueType":"var","value":"script","indent":0}"#;
+    let v2_decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
+    assert_eq!(check(via("start", variable), TriggerMode::Start), v2_decline);
+    for script in ["/setvar key=x ok | /input name", "/{{getvar::cmd}} arg", "/pass {{getvar::script}}",
+        "/pass <ChAr>", r"/pass {#if 1\ntext#}"] {
+        let effect = format!(r#"{{"type":"v2Command","valueType":"value","value":"{script}","indent":0}}"#);
+        assert_eq!(check(via("start", &effect), TriggerMode::Start), v2_decline, "{script}");
+    }
 }
 
 /// A run of a route contract case. With `off` the case's switches are off, as the route owner sets them; otherwise the
@@ -1045,6 +1161,10 @@ fn page_calls_decline_in_admission_exactly_where_they_are_reachable() {
     let start = |effects: &str| trigger("start", "t", effects);
     for kind in ["v2ShowAlert", "v2GetAlertInput", "v2GetAlertSelect"] {
         assert_eq!(declined(start(&effect(kind)), false), Some(format!("trigger-effect-{kind}")));
+    }
+    for (kind, notice) in [("command", "echo"), ("v2Command", "popup")] {
+        let script = format!(r#"{{"type":"{kind}","valueType":"value","value":"/pass x | /{notice}","indent":0}}"#);
+        assert_eq!(declined(start(&script), false), Some(format!("trigger-effect-{kind}")), "{notice} needs a page");
     }
     for kind in ["v2Wait", "v2UpdateGUI", "v2UpdateChatAt"] { assert_eq!(declined(start(&effect(kind)), false), None, "{kind}"); }
     let show = |alert: &str| format!(r#"{{"type":"showAlert","alertType":"{alert}","value":"v","inputVar":"o","indent":0}}"#);

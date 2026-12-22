@@ -14,6 +14,70 @@ use super::BuildError;
 use risunest_ir::provider::{HttpRequestSpec, ProviderFailure};
 use risunest_ir::{json, Budget, Error, Text, Value};
 
+type FilterText = dyn Fn(&Text, &Budget) -> Result<Option<Text>, Error> + Send + Sync;
+
+/// A host-supplied filter for provider data retained or dispatched by a tool round.
+#[derive(Default)]
+pub struct ReplyFilter(Option<Box<FilterText>>);
+
+impl ReplyFilter {
+    pub fn new(filter: impl Fn(&Text, &Budget) -> Result<Option<Text>, Error> + Send + Sync + 'static) -> Self {
+        Self(Some(Box::new(filter)))
+    }
+
+    pub(crate) fn enabled(&self) -> bool { self.0.is_some() }
+
+    pub(crate) fn text(&self, value: &mut Text, budget: &Budget) -> Result<(), BuildError> {
+        if let Some(filter) = &self.0 {
+            if let Some(replacement) = filter(value, budget)? { *value = replacement; }
+        }
+        Ok(())
+    }
+
+    fn key(filter: &FilterText, name: &Text, budget: &Budget) -> Result<(), BuildError> {
+        // Renaming a field can collide with another key or change the call's meaning.
+        if filter(name, budget)?.is_some() {
+            return Err(BuildError::Fail(js::text("Invalid tool reply key", budget)?));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn json(&self, value: &mut js::J, budget: &Budget) -> Result<(), BuildError> {
+        let Some(filter) = self.0.as_deref() else { return Ok(()); };
+        budget.work(1)?;
+        match value {
+            js::J::Str(text) => self.text(text, budget)?,
+            js::J::Arr(items) => for item in items { self.json(item, budget)?; },
+            js::J::Obj(fields) => for (name, item) in fields {
+                Self::key(filter, name, budget)?;
+                self.json(item, budget)?;
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A changed argument must also be replaced in the provider's encoded argument string.
+    pub(crate) fn value(&self, value: &mut Value, budget: &Budget) -> Result<bool, BuildError> {
+        let Some(filter) = self.0.as_deref() else { return Ok(false); };
+        budget.work(1)?;
+        let mut changed = false;
+        match value {
+            Value::Text(text) => if let Some(replacement) = filter(text, budget)? {
+                *text = replacement;
+                changed = true;
+            },
+            Value::Array(items) => for item in items.as_mut_slice() { changed |= self.value(item, budget)?; },
+            Value::Object(fields) => for (name, item) in fields.as_mut_slice() {
+                Self::key(filter, name, budget)?;
+                changed |= self.value(item, budget)?;
+            },
+            _ => {}
+        }
+        Ok(changed)
+    }
+}
+
 /// One tool loop, whichever family runs it.
 pub trait ToolLoop {
     /// The first step, always [`Step::Send`]. Out of order unless the machine has not started.

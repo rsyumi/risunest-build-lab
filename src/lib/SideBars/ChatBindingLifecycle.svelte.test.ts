@@ -172,6 +172,33 @@ it('recovers over the complete conversation when the loading limit does not appl
     expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
 })
 
+it('defers reroll rollback when the page hides while waiting for native settlement', async () => {
+    mocks.windowed = false
+    const { stored, shell } = interruptedConversation()
+    let settle!: (result: 'released') => void
+    const guard = new Promise<'released'>(resolve => { settle = resolve })
+    mocks.waitForNativeGeneration.mockReturnValueOnce(guard)
+    mocks.acquireComplete.mockImplementation(async () => {
+        shell().message = structuredClone(stored)
+        return { session: null, release: () => {} }
+    })
+
+    instance = mount(ChatBindingLifecycle, { target: document.body })
+    flushSync()
+    window.dispatchEvent(new Event('pagehide'))
+    settle('released')
+    await guard
+    flushSync()
+    expect(mocks.acquireComplete).not.toHaveBeenCalled()
+    expect(shell().rerollRecovery?.attemptId).toBe('attempt')
+
+    window.dispatchEvent(new Event('pageshow'))
+    flushSync()
+    await vi.waitFor(() => expect(shell().rerollRecovery).toBeUndefined())
+    expect(shell().message.at(-1)?.data).toBe('original')
+    expect(mocks.flush).toHaveBeenCalledWith('recover-reroll')
+})
+
 it('applies the selected conversation preset binding, holding it while a request or replacement runs', () => {
     const chat = (id: string, promptPresetId: string) => ({ id, name: id, note: '', localLore: [], message: [], promptPresetId })
     DBState.db = {

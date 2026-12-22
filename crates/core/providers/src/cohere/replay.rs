@@ -274,7 +274,9 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 refused += 1;
             }
             ("success", Ok((projected, built))) => {
-                assert_request(&id, &built.spec, &result.need("requests").list()[0]);
+                let requests = result.need("requests").list();
+                assert_eq!(requests.len(), 1, "{id}: sent requests");
+                assert_request(&id, &built.spec, &requests[0]);
                 assert_eq!(s(&built.preview(&b).unwrap()), preview.need("result").string(), "{id}: preview");
                 let model = prepare(&fixture, entry, result.need("model"), &b).unwrap().call.model;
                 assert_eq!(projected.descriptor.format, model.format, "{id}");

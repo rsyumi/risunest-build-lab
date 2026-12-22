@@ -26,17 +26,18 @@ pub(crate) struct CbsHost {
     pub(crate) app_version: String,
     pub(crate) language: String,
     pub(crate) browser_language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) trigger_id: Option<String>,
 }
 
-/// Whole history rows include IDs, which can still be placeholders at admission. Other registrations here
-/// need records or host state the Send and input stages do not yet serve.
-const UNPROVEN: [&str; 14] = ["lorebook", "userhistory", "charhistory", "messagetime", "messagedate", "messageunixtimearray",
+/// Registrations that need records or host state the Send and input stages do not yet serve.
+const UNPROVEN: [&str; 11] = ["lorebook", "messagetime", "messagedate", "messageunixtimearray",
     "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist",
-    "history", "declare"];
+    "declare"];
 
 /// Metadata also depends on the stored model, checked when constructing the snapshot.
 pub(crate) fn send_declines(host: Option<&CbsHost>) -> Vec<&'static str> {
-    let mut declined = vec!["trigger_id"];
+    let mut declined = Vec::new();
     if host.is_none() { declined.extend(["screenwidth", "screenheight"]); }
     declined.extend(UNPROVEN);
     declined
@@ -46,6 +47,7 @@ pub(crate) fn send_snapshot(user: Units, mut database: Database, host: Option<&C
     let mut declined = send_declines(host);
     if let Some(host) = host {
         database.viewport = (host.screen_width, host.screen_height);
+        database.trigger_id = host.trigger_id.as_deref().map(units);
         database.language = Some(units(&host.language));
         database.platform = Platform { tauri: true, app_version: units(&host.app_version), browser_language: units(&host.browser_language) };
         database.metadata_scope = MetadataScope::Send;

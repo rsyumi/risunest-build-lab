@@ -20,7 +20,8 @@ fn leaf(kind: &str, budget: &Budget) -> Result<HostRequest, StageError> {
     Ok(match kind {
         "token" => HostRequest::PluginTokenizer { text: Text::from_str("probe", budget)? },
         "retrieval" => HostRequest::Embed(EmbedRequest { model: Text::from_str("probe", budget)?, texts: Vec::new() }),
-        _ => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(), options: Value::Undefined }),
+        _ => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(),
+            options: Value::Undefined, collect_plugin_stream: false }),
     })
 }
 fn failed(reply: HostReply, name: &'static str) -> StageError {

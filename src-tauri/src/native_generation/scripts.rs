@@ -3,8 +3,8 @@
 
 use super::inputs::{unsupported, PreparationError, PreparationSnapshot};
 use risunest_ir::stage::{
-    ConversationRead, Effect, HostReply, HostRequest, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner, StageError, Step,
-    TextContext, TextOutput, TextProcessor,
+    ConversationRead, Effect, HostReply, HostRequest, MessageEdit, ScriptMode, ScriptOutput, ScriptRequest, ScriptRunner,
+    StageError, Step, TextContext, TextOutput, TextProcessor,
 };
 use risunest_ir::{Budget, Text, Value as Ir};
 use risunest_records::{modules::SelectedModules, root::copy};
@@ -16,6 +16,8 @@ use risunest_prompt::response::{Emotion, OutputScripts};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
+
+pub(super) mod dynamic_assets;
 
 fn regex_excluded(snapshot: &PreparationSnapshot) -> bool {
     snapshot.host.as_ref().is_some_and(|host| host.regex_excluded())
@@ -66,6 +68,10 @@ pub(super) struct SharedText(Arc<Mutex<Box<dyn TextProcessor + Send>>>);
 
 impl SharedText {
     pub(super) fn new(text: Box<dyn TextProcessor + Send>) -> Self { Self(Arc::new(Mutex::new(text))) }
+
+    pub(super) fn reset(&mut self, text: Box<dyn TextProcessor + Send>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = text;
+    }
 }
 
 impl TextProcessor for SharedText {
@@ -77,8 +83,28 @@ impl TextProcessor for SharedText {
     }
 }
 
-pub(super) struct RouteScripts(Runner<SharedText>);
-pub(super) struct ResponseScripts(Runner<SharedText>);
+// Both prompt and reply events feed the same five-entry CharEmotion history.
+pub(super) const EMOTION_HISTORY: usize = 5;
+
+pub(super) fn record_emotion(names: &mut Vec<String>, name: &Text) {
+    if name.len_units() > 256 { return; }
+    let Ok(name) = char::decode_utf16(name.units()).collect::<Result<String, _>>() else { return };
+    if names.len() == EMOTION_HISTORY { names.remove(0); }
+    names.push(name);
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ProcessEmotions(Arc<Mutex<Vec<String>>>);
+
+impl ProcessEmotions {
+    pub(super) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// The last field holds edits when the runner succeeded but the route rejected its output.
+pub(super) struct RouteScripts(Runner<SharedText>, Option<ProcessEmotions>, Vec<Effect>);
+pub(super) struct ResponseScripts(Runner<SharedText>, Option<dynamic_assets::DynamicAssets>);
 
 fn emotion_images(character: &Ir, budget: &Budget) -> Result<Option<Vec<(Text, Text)>>, StageError> {
     crate::script_records::emotion_images(character, budget)
@@ -96,7 +122,7 @@ impl RouteScripts {
         // TS keeps `processScriptCache` across sends, so a later send can return what an earlier one stored. The route
         // reproduces a send whose every call misses it, which is what the oracles record: each send starts cold.
         config.result_cache = true;
-        Ok(Self(Runner::new(config, text, ResultLimits::NORMAL)))
+        Ok(Self(Runner::new(config, text, ResultLimits::NORMAL), None, Vec::new()))
     }
 
     pub(super) fn for_response(self) -> (SharedText, ResponseScripts) {
@@ -111,49 +137,38 @@ impl RouteScripts {
         let config = self.0.config_mut().expect("response script runner has not started");
         config.preserve_unserved_output = true;
         config.result_cache = cache;
-        (self.0.processor().clone(), ResponseScripts(self.0))
+        (self.0.processor().clone(), ResponseScripts(self.0, None))
     }
 
-    pub(super) fn admit_output(&mut self, chat_index: i64, streaming: bool, budget: &Budget,
-        mut configured_source: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
+    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget,
+        mut admit_pattern: impl FnMut(&[u16]) -> Result<(), StageError>,
+        mut admit_replacement: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
         self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
             // The runner cannot compile a dynamic pattern yet, but the engine flags are already known.
             if entry.dynamic_pattern && entry.flags.contains('v') && !entry.flags.contains('u') {
                 return Err(StageError::Unsupported(Cow::Borrowed("regex.engine")));
             }
-            if entry.dynamic_pattern { configured_source(&entry.pattern)?; }
+            if entry.dynamic_pattern { admit_pattern(&entry.pattern)?; }
             match directives::on_match(entry, chat_index) {
-                // TS records the names again for every streamed snapshot it processes.
-                Directive::Emotion if streaming => return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))),
-                // The owner returns the matched names with the terminal status.
+                // Emotion names are literal, even when they contain CBS syntax.
                 Directive::Emotion => {}
                 Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
-                _ => configured_source(&entry.replacement)?,
+                _ => admit_replacement(&entry.replacement)?,
             }
             Ok(())
         }).map_err(static_error)?;
-        self.0.static_output_cache_patterns().try_for_each(configured_source).map_err(static_error)
+        self.0.static_output_cache_patterns().try_for_each(admit_pattern).map_err(static_error)
     }
 
-    /// The `editprocess` declines a history message's run meets from the stored rules alone, whether or not a rule
-    /// matches: a pattern the native engine does not compile, `@@inject`, and `@@emo` naming a stored
-    /// emotion image. `scripts` and `character` are what [`RouteScripts::new`] takes.
-    pub(super) fn admit_process(scripts: &[Ir], character: &Ir, budget: &Budget) -> Result<(), StageError> {
+    /// Screen stored rules against the current history. The prompt machine supplies the count again after start triggers.
+    pub(super) fn admit_process(scripts: &[Ir], character: &Ir, message_count: usize, budget: &Budget) -> Result<(), StageError> {
         let mut screen = Self::new(scripts, character, SharedText::new(Box::new(NoText)), budget)?;
-        let emotions = emotion_images(character, budget)?;
-        screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |entry| {
-            match directives::on_match(entry, 0) {
-                Directive::Emotion => {
-                    let name = directives::emotion_name(entry, budget)?;
-                    if emotions.iter().flatten().any(|(candidate, _)| candidate.equals(&name)) {
-                        return Err(StageError::Unsupported(Cow::Borrowed("regex.emo")));
-                    }
-                }
-                Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
-                _ => {}
-            }
-            Ok(())
-        }).map_err(static_error)
+        if !screen.0.set_message_count(Some(message_count)) { return Err(StageError::Invalid(Cow::Borrowed("script-runner-busy"))); }
+        screen.0.admit_static(ScriptMode::EditProcess, 0, budget, |_| Ok(())).map_err(static_error)
+    }
+
+    pub(super) fn set_process_emotions(&mut self, emotions: ProcessEmotions) {
+        self.1 = Some(emotions);
     }
 }
 
@@ -204,20 +219,42 @@ impl RouteScripts {
             Err(error) => return Err(script_error(error)),
         };
         let report = self.0.report();
-        // The shared processor already holds the CBS writes, and a send writes no chat variable before its request.
-        if !output.effects.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("regex.effect"))); }
-        // `@@emo` updates the character's emotion store.
-        if !report.emotions.is_empty() { return Err(StageError::Unsupported(Cow::Borrowed("regex.emo"))); }
+        if !output.effects.iter().all(is_injection) {
+            self.2 = output.effects;
+            return Err(StageError::Unsupported(Cow::Borrowed("regex.effect")));
+        }
         // A search past the native limits, which TS finishes.
         if report.skipped.iter().any(|rule| matches!(rule.error, StageError::Limit(_))) {
+            self.2 = output.effects;
             return Err(StageError::Unsupported(Cow::Borrowed("regex.limit")));
+        }
+        if !report.emotions.is_empty() {
+            if let Some(emotions) = &self.1 {
+                let mut names = emotions.0.lock().unwrap_or_else(PoisonError::into_inner);
+                for event in &report.emotions {
+                    if event.image.is_some() { record_emotion(&mut names, &event.name); }
+                }
+            }
         }
         Ok(Step::Done(output))
     }
 }
 
+// Script CBS runs without run_var. Only inject writes the rule input back to the conversation.
+fn is_injection(effect: &Effect) -> bool {
+    matches!(effect, Effect::Message(MessageEdit::SetData { data: Ir::Text(_), .. }))
+}
+
 impl ScriptRunner for RouteScripts {
+    fn take_failure_effects(&mut self) -> Vec<Effect> {
+        let mut effects = if self.2.is_empty() { self.0.take_failure_effects() } else { std::mem::take(&mut self.2) };
+        effects.retain(is_injection);
+        effects
+    }
+
+    fn set_prompt_message(&mut self, count: usize, index: usize) -> bool { self.0.set_prompt_message(count, index) }
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        self.2.clear();
         let step = self.0.run(request, budget);
         self.finish(step)
     }
@@ -229,15 +266,37 @@ impl ScriptRunner for RouteScripts {
 
 impl ScriptRunner for ResponseScripts {
     fn run(&mut self, request: ScriptRequest, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        self.0.run(request, budget)
+        let step = self.0.run(request, budget)?;
+        self.finish(step, budget)
     }
 
     fn resume(&mut self, reply: HostReply, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
-        self.0.resume(reply, budget)
+        let step = self.0.resume(reply, budget)?;
+        self.finish(step, budget)
     }
 }
 
 impl ResponseScripts {
+    pub(super) fn set_dynamic_assets(&mut self, assets: Option<dynamic_assets::DynamicAssets>) {
+        self.1 = assets;
+    }
+
+    // A Lua, plugin or repeat-back reply can finish this pass of editoutput.
+    fn finish(&mut self, step: Step<ScriptOutput>, budget: &Budget) -> Result<Step<ScriptOutput>, StageError> {
+        match (step, &mut self.1) {
+            (Step::Done(output), Some(assets)) => assets.run(output, budget).map(Step::Done),
+            (step, _) => Ok(step),
+        }
+    }
+
+    pub(super) fn emotion_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for event in &self.0.report().emotions {
+            if event.image.is_some() { record_emotion(&mut names, &event.name); }
+        }
+        names
+    }
+
     pub(super) fn set_output_limits(&mut self, limits: Arc<OutputLimits>) {
         self.0.set_output_limits(limits);
     }
@@ -286,10 +345,32 @@ mod tests {
         fn apply(&mut self, _: &Effect, _: &Budget) -> Result<(), StageError> { Ok(()) }
     }
 
+    fn budget() -> Budget {
+        Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
+            max_depth: 64, max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap()
+    }
+
+    #[test]
+    fn a_cached_process_result_does_not_repeat_its_emotion() {
+        let budget = budget();
+        let rule = risunest_ir::parse_json(r#"{"type":"editprocess","in":"hello","out":"@@emo happy"}"#, &budget).unwrap();
+        for (kind, expected) in [("character", vec!["happy"]), ("simple", vec![])] {
+            let character = risunest_ir::parse_json(&format!(r#"{{"type":"{kind}","emotionImages":[["happy","assets/happy.png"]]}}"#), &budget).unwrap();
+            let mut scripts = RouteScripts::new(std::slice::from_ref(&rule), &character, SharedText::new(Box::new(NoText)), &budget).unwrap();
+            let emotions = ProcessEmotions::default();
+            scripts.set_process_emotions(emotions.clone());
+            for _ in 0..2 {
+                let request = ScriptRequest { mode: ScriptMode::EditProcess, input: Text::from_str("hello", &budget).unwrap(),
+                    chat_index: 0, conditions: CbsConditions::default() };
+                assert!(matches!(scripts.run(request, &budget), Ok(Step::Done(_))));
+            }
+            assert_eq!(emotions.take(), expected, "{kind}");
+        }
+    }
+
     #[test]
     fn a_run_that_writes_declines() {
-        let budget = Budget::new(Limits { max_owned_bytes: 1 << 24, max_json_bytes: 1 << 20, max_text_units: 1 << 20, max_values: 1 << 16,
-            max_depth: 64, max_work: 1 << 30 }, Arc::new(AtomicBool::new(false))).unwrap();
+        let budget = budget();
         let mut scripts = RouteScripts::new(&[], &Ir::Null, SharedText::new(Box::new(Writes)), &budget).unwrap();
         let request = |input: &str| ScriptRequest { mode: ScriptMode::EditProcess, input: Text::from_str(input, &budget).unwrap(), chat_index: -1,
             conditions: CbsConditions::default() };

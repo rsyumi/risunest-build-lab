@@ -85,6 +85,40 @@
     { "id": "after-recover", "hooks": [], "afterHooks": ["null", "recover"] },
     { "id": "after-throw", "hooks": [], "afterHooks": ["throw"] },
     { "id": "after-stream", "hooks": [], "afterHooks": ["edit"], "streaming": true },
-    { "id": "after-banned-retry", "hooks": [], "afterHooks": ["banOnce"], "banCharacterset": ["Hangul"] }
+    { "id": "after-banned-retry", "hooks": [], "afterHooks": ["banOnce"], "banCharacterset": ["Hangul"] },
+    {
+      "id": "request-fields",
+      "hooks": ["fields", "observe-fields"],
+      "requestEffects": [
+        { "type": "v2GetRequestState", "index": "9", "indexType": "value", "outputVar": "hookText", "indent": 0 },
+        { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "hookText", "valueType": "var", "indent": 0 },
+        { "type": "v2SetRequestStateRole", "index": "0", "indexType": "value", "value": "user", "valueType": "value", "indent": 0 }
+      ]
+    },
+    {
+      "id": "request-stream",
+      "hooks": [],
+      "streaming": true,
+      "requestEffects": [
+        { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "Streamed system.", "valueType": "value", "indent": 0 }
+      ]
+    },
+    {
+      "id": "request-stream-rollback",
+      "hooks": [],
+      "streaming": true,
+      "requestEffects": [
+        { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "Streamed system.", "valueType": "value", "indent": 0 },
+        { "type": "v2SetRequestState", "index": "10", "indexType": "value", "value": "Missing row.", "valueType": "value", "indent": 0 }
+      ]
+    },
+    {
+      "id": "request-hook-rollback",
+      "hooks": ["edit"],
+      "requestEffects": [
+        { "type": "v2SetRequestStateRole", "index": "0", "indexType": "value", "value": "assistant", "valueType": "value", "indent": 0 },
+        { "type": "v2SetRequestStateRole", "index": "10", "indexType": "value", "value": "user", "valueType": "value", "indent": 0 }
+      ]
+    }
   ]
 }

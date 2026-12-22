@@ -4,13 +4,13 @@
 //! same body again. A failed follow-up is sent again while `attempt <= db.requestRetrys`, counted per round. A tool or
 //! `encodeToolCall` that throws ends the request.
 
-use super::response::{read_buffered_round, read_stream_start, Buffered, GoogleRead, ReplyContext};
+use super::response::{read_buffered_round_reporting, read_stream_start, Buffered, BufferedEvent, GoogleRead, Meta, ReplyContext};
 use super::stream::StreamSession;
 use super::BuildError;
 use crate::common::built::{wire_headers, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{to_text, Failed};
-use crate::common::tool_loop::{out_of_order, texts, tool_call_code, KeptParts, Outcome, Reply, Step, ToolCallRecord, ToolInvocation, ToolLoop};
+use crate::common::tool_loop::{out_of_order, texts, tool_call_code, KeptParts, Outcome, Reply, ReplyFilter, Step, ToolCallRecord, ToolInvocation, ToolLoop};
 use crate::common::wire;
 use risunest_ir::provider::{HttpRequestSpec, ProviderFailure, ResponseKind};
 use risunest_ir::{json, Budget, Error, Text};
@@ -28,7 +28,7 @@ pub struct GoogleLoopOptions {
     pub simplified_tool_use: bool,
     /// `db.requestRetrys`.
     pub request_retries: f64,
-    /// The reader's settings. `aborted` is overwritten before every read with what [`ToolLoop::abort`] reported.
+    /// The reader's settings. `aborted` is set by [`ToolLoop::abort`].
     pub context: ReplyContext,
     /// `db.streamGeminiThoughts`.
     pub stream_thoughts: bool,
@@ -71,13 +71,18 @@ enum State {
 pub struct GoogleToolLoop {
     request: BuiltRequest,
     options: GoogleLoopOptions,
+    reply_filter: ReplyFilter,
     stream: bool,
     session: StreamSession,
+    /// A call-only round can publish an empty prefix when tool usage is not remembered.
+    follow_up: bool,
     /// `prefix` of the stream wrapper.
     prefix: Text,
     /// Each buffered round whose follow-up is in flight, with its result so far and attempt count, innermost last.
     waiting: Vec<(Text, u32)>,
-    aborted: bool,
+    meta: Vec<Meta>,
+    image_events: Vec<BufferedEvent>,
+    next_image_id: Option<fn() -> String>,
     state: State,
 }
 
@@ -117,19 +122,55 @@ impl GoogleLoopOptions {
 impl GoogleToolLoop {
     /// `stream` is `arg.useStreaming`: each [`Step::Send`] is then answered with [`Reply::Opened`], otherwise with
     /// [`Reply::Response`].
-    pub fn new(request: BuiltRequest, options: GoogleLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
+    pub fn new(request: BuiltRequest, mut options: GoogleLoopOptions, stream: bool, budget: &Budget) -> Result<Self, Error> {
+        options.context.aborted = false;
         let session = options.session(budget)?;
-        Ok(Self { request, options, stream, session, prefix: s("", budget)?, waiting: Vec::new(), aborted: false, state: State::Idle })
+        Ok(Self { request, options, reply_filter: ReplyFilter::default(), stream, session, follow_up: false, prefix: s("", budget)?,
+            waiting: Vec::new(), meta: Vec::new(), image_events: Vec::new(), next_image_id: None, state: State::Idle })
     }
+
+    pub fn set_reply_filter(&mut self, filter: ReplyFilter) { self.reply_filter = filter; }
 
     /// The request a [`Step::Send`] sends.
     pub fn request(&self) -> &BuiltRequest { &self.request }
 
-    /// The reader's settings with the abort state of this read.
-    fn context(&mut self) -> &ReplyContext {
-        self.options.context.aborted = self.aborted;
-        &self.options.context
+    /// Drain the buffered reply's interceptor events before the next step, even when reading failed.
+    pub fn take_meta(&mut self) -> Vec<Meta> { std::mem::take(&mut self.meta) }
+
+    pub fn set_image_ids(&mut self, next_id: fn() -> String) { self.next_image_id = Some(next_id); }
+
+    /// With image output enabled this also includes usage in reply order.
+    pub fn take_image_events(&mut self) -> Vec<BufferedEvent> { std::mem::take(&mut self.image_events) }
+
+    fn read_round(&mut self, status: u16, body: &[u8], budget: &Budget) -> Result<GoogleRead, BuildError> {
+        let images = self.next_image_id.as_mut().map(|next_id| (&mut self.image_events, next_id as &mut dyn FnMut() -> String));
+        let round = read_buffered_round_reporting(status, body, &self.options.context, budget, &mut self.meta, images)?;
+        // The host publishes these images before advancing, or stops on failure. Allow new tool rounds, never retries.
+        if self.image_events.iter().any(|event| matches!(event, BufferedEvent::Image { .. })) {
+            self.options.request_retries = 0.0;
+            self.options.context.anti_server_overloads = false;
+        }
+        Ok(round)
     }
+
+    /// Advance the current reader without copying the answer until the sink is ready.
+    pub fn push_stream(&mut self, chunk: &[u8], max_line_bytes: usize, max_output_units: usize, budget: &Budget) -> Result<bool, BuildError> {
+        if !matches!(self.state, State::Reading) { return Err(out_of_order()); }
+        let prefix = self.prefix.len_units();
+        let remaining = if prefix == 0 { max_output_units } else { max_output_units.saturating_sub(prefix + 2) };
+        let pushed = self.session.push(chunk, max_line_bytes, remaining, budget)?;
+        Ok(pushed && (!self.follow_up || self.session.has_update()))
+    }
+
+    /// Keep the accepted prefix alone until the new reader has produced a value.
+    pub fn stream_snapshot(&self, budget: &Budget) -> Result<Text, Error> {
+        if self.prefix.len_units() == 0 { return self.session.snapshot(budget); }
+        if !self.session.has_value() { return self.prefix.copy(budget); }
+        js::join(&[&self.prefix, &self.session.snapshot(budget)?], "\n\n", budget)
+    }
+
+    /// Interceptor metadata for the final call-free round, without earlier rounds' text.
+    pub fn stream_last_value(&self, budget: &Budget) -> Result<risunest_ir::Value, Error> { self.session.last_value(budget) }
 }
 
 impl ToolLoop for GoogleToolLoop {
@@ -141,7 +182,7 @@ impl ToolLoop for GoogleToolLoop {
 
     fn spec(&self) -> &HttpRequestSpec { &self.request.spec }
 
-    fn abort(&mut self) { self.aborted = true; }
+    fn abort(&mut self) { self.options.context.aborted = true; }
 
     fn resume(&mut self, reply: Reply<'_>, budget: &Budget) -> Result<Step, BuildError> {
         match (std::mem::replace(&mut self.state, State::Done), reply) {
@@ -153,13 +194,21 @@ impl ToolLoop for GoogleToolLoop {
             }
             (State::Body { .. }, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Raised(error.copy(budget)?))),
             (State::Reading, Reply::ReadFailed(error)) => Ok(Step::Done(Outcome::Errored(error.copy(budget)?))),
-            (State::Fetching, Reply::Response { status, body }) => match read_buffered_round(status, body, self.context(), budget)? {
+            (State::Fetching, Reply::Response { status, body }) => match self.read_round(status, body, budget)? {
                 GoogleRead::Done(Buffered::Retry) => { self.state = State::Fetching; Ok(Step::Send) }
-                GoogleRead::Done(Buffered::Success { text, .. }) => self.settle(Ok(text), budget),
+                GoogleRead::Done(Buffered::Success { text, meta }) => {
+                    self.meta = meta;
+                    self.settle(Ok(text), budget)
+                }
                 GoogleRead::Done(Buffered::Fail { text, server_error, failure }) => self.settle(Err((text, server_error, failure)), budget),
-                GoogleRead::Round(round) => {
+                GoogleRead::Round(mut round) => {
+                    self.meta = round.meta;
+                    self.reply_filter.text(&mut round.text, budget)?;
+                    for call in &mut round.calls { self.reply_filter.json(call, budget)?; }
                     let model = if self.options.simplified_tool_use { self.call_parts(&round.calls, None, budget)? } else {
-                        round.parts.iter().filter(|part| !js::get(part, "thought").is_some_and(js::truthy)).map(|part| js::clone_j(part, budget)).collect::<Result<_, _>>()?
+                        round.parts.retain(|part| !js::get(part, "thought").is_some_and(js::truthy));
+                        for part in &mut round.parts { self.reply_filter.json(part, budget)?; }
+                        round.parts
                     };
                     self.push_model(model, budget)?;
                     self.answer(Round { lead: Lead::Buffered(round.text), calls: round.calls, index: 0, parts: Vec::new(), codes: Vec::new(), pending: None }, budget)
@@ -189,19 +238,20 @@ impl ToolLoop for GoogleToolLoop {
             }
             (State::Alerting(result), Reply::Ack) => self.settle(Ok(result), budget),
             (State::Opening, Reply::Opened { status, .. }) => self.opened(status, budget),
-            (State::Body { status }, Reply::Body(body)) => match read_stream_start(status, body, self.context(), budget)? {
+            (State::Body { status }, Reply::Body(body)) => match read_stream_start(status, body, &self.options.context, budget)? {
                 Buffered::Retry => { self.state = State::Opening; Ok(Step::Send) }
                 Buffered::Fail { text, server_error, failure } => Ok(Step::Done(Outcome::Fail { text, failure: Some(failure), server_error: server_error.then_some(true) })),
                 Buffered::Success { .. } => Err(out_of_order()),
             },
-            (State::Reading, Reply::Chunk(chunk)) => match self.session.feed(chunk, budget)? {
-                Some(snapshot) if self.prefix.len_units() == 0 || self.session.has_value() => {
-                    let shown = if self.prefix.len_units() == 0 { snapshot } else { js::join(&[&self.prefix, &snapshot], "\n\n", budget)? };
-                    self.state = State::Showing;
-                    Ok(Step::Show(shown))
+            (State::Reading, Reply::Chunk(chunk)) => {
+                self.state = State::Reading;
+                if !self.push_stream(chunk, budget.limits().max_json_bytes, budget.limits().max_text_units, budget)? {
+                    return Ok(Step::Read);
                 }
-                _ => { self.state = State::Reading; Ok(Step::Read) }
-            },
+                let shown = self.stream_snapshot(budget)?;
+                self.state = State::Showing;
+                Ok(Step::Show(shown))
+            }
             (State::Reading, Reply::Ended) => self.ended(budget),
             (State::Showing, Reply::Ack) => { self.state = State::Reading; Ok(Step::Read) }
             (State::Closing, Reply::Ack) => Ok(Step::Done(Outcome::Closed)),
@@ -360,14 +410,19 @@ impl GoogleToolLoop {
         self.waiting.pop();
         // Only calls delivered by the new reader can start another round.
         self.session = self.options.session(budget)?;
+        self.follow_up = true;
         self.state = State::Showing;
         Ok(Step::Show(self.prefix.copy(budget)?))
     }
 
     /// The body ended: the stream closes, or the calls of its last value run.
     fn ended(&mut self, budget: &Budget) -> Result<Step, BuildError> {
-        let last = self.session.round(budget)?;
+        let mut last = self.session.round(budget)?;
         if last.calls.is_empty() { return Ok(Step::Done(Outcome::Closed)); }
+        for call in &mut last.calls { self.reply_filter.json(call, budget)?; }
+        self.reply_filter.text(&mut last.content, budget)?;
+        self.reply_filter.text(&mut last.thoughts, budget)?;
+        for signature in last.sign_text.iter_mut().chain(&mut last.sign_function) { self.reply_filter.json(signature, budget)?; }
         let model = if self.options.simplified_tool_use { self.call_parts(&last.calls, None, budget)? } else {
             let mut text = object(vec![("text", J::Str(last.content.copy(budget)?))], budget)?;
             if let Some(signature) = last.sign_text.as_ref().filter(|value| js::truthy(value)) { js::set_str(&mut text, "thoughtSignature", js::clone_j(signature, budget)?, budget)?; }

@@ -309,7 +309,7 @@ fn strict_metadata_and_exact_frame_size_rejections_are_atomic() {
     }
     let target = target(&b);
     let (model, endpoint) = target.identity();
-    let exact = write_frame_length(model.as_unicode().unwrap(), endpoint.as_unicode(), &entries, &b).unwrap_or_else(|_| panic!());
+    let exact = write_frame_length("hypa-v1-text", model.as_unicode().unwrap(), endpoint.as_unicode(), &entries, &b).unwrap_or_else(|_| panic!());
     let mut cache = fixture.cache();
     cache.frame_limit = exact - 1;
     assert!(matches!(cache.write_batch(&target, &entries, &b), Err(CacheError::Unavailable)));
@@ -318,6 +318,29 @@ fn strict_metadata_and_exact_frame_size_rejections_are_atomic() {
     cache_ok(cache.write_batch(&target, &entries, &b));
     assert_eq!(fixture.snapshot()["revision"], 1);
     assert_eq!(fixture.notifications.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn voyage_cache_records_producer_and_enforces_group_frame_length() {
+    let b = ample();
+    let model = "voyageContext3";
+    let entries = writes(&[Some(key(1)), Some(key(2))], &b);
+    let single = write_frame_length("hypa-v1-text", model, None, &entries, &b).unwrap_or_else(|_| panic!());
+    for (producer, exact) in [("hypa-v1-text", single), ("hypa-v3-group", single + entries.len())] {
+        let fixture = Fixture::new();
+        let target = EmbeddingTarget::capture(&text(model, &b), None, &text("unused", &b), &text("", &b), &b).unwrap();
+        let target = if producer == "hypa-v3-group" { target.for_summary_chunks() } else { target };
+        let mut cache = fixture.cache();
+        cache.frame_limit = exact - 1;
+        assert!(matches!(cache.write_batch(&target, &entries, &b), Err(CacheError::Unavailable)));
+        cache.frame_limit = exact;
+        cache_ok(cache.write_batch(&target, &entries, &b));
+        let stored = fixture.store(|store| store.device_store().unwrap().connection().query_row(
+            "SELECT COUNT(*) FROM hypa_embeddings WHERE producer=?1 AND model=?2 AND endpoint IS NULL AND preprocess_version=1",
+            [producer, model], |row| row.get::<_, i64>(0),
+        ).unwrap());
+        assert_eq!(stored, entries.len() as i64);
+    }
 }
 
 #[test]
@@ -340,7 +363,7 @@ fn counted_header_sizes_match_real_ts_encoder_without_materializing_frames() {
             for value in entry["bits"].as_array().unwrap() { bits.push(value.as_u64().unwrap() as u32).unwrap(); }
             CacheWrite { key: Some(fixture_key(&entry["key"])), bits }
         }).collect::<Vec<_>>();
-        assert_eq!(write_frame_length(&model, endpoint.as_deref(), &entries, &b).unwrap_or_else(|_| panic!()) as u64,
+        assert_eq!(write_frame_length("hypa-v1-text", &model, endpoint.as_deref(), &entries, &b).unwrap_or_else(|_| panic!()) as u64,
             observed["result"]["frameBytes"].as_u64().unwrap(), "{}", case["id"]);
         checked += 1;
     }

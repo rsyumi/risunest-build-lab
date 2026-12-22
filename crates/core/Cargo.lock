@@ -831,6 +831,7 @@ name = "risunest-memory"
 version = "0.1.0"
 dependencies = [
  "risunest-ir",
+ "risunest-regex",
  "serde",
  "serde_json",
  "sha2",

@@ -19,8 +19,13 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const USER_AGENT: &str = "Mozilla/5.0 (Synthetic) RisuNest-command-test";
 
+#[path = "lua_request_tests.rs"]
+mod lua_request;
+
 #[path = "trigger_similarity_tests.rs"]
 mod trigger_similarity;
+#[path = "emotion_tests.rs"]
+mod emotion;
 
 #[path = "plugin_provider_tests.rs"]
 mod plugin_provider;
@@ -34,6 +39,7 @@ mod loopback {
     struct Shared {
         status: &'static str,
         body: String,
+        partial: Option<String>,
         summary: Option<(Vec<u8>, String)>,
         requests: watch::Sender<usize>,
         dropped: watch::Sender<usize>,
@@ -71,9 +77,13 @@ mod loopback {
     }
 
     pub async fn serve_replies(status: &'static str, body: &str, hold: bool, summary: Option<(Vec<u8>, String)>) -> Server {
+        serve_split(status, body, hold, summary, None).await
+    }
+
+    pub async fn serve_split(status: &'static str, body: &str, hold: bool, summary: Option<(Vec<u8>, String)>, partial: Option<String>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        let shared = Arc::new(Shared { status, body: body.to_owned(), summary, requests: watch::channel(0).0, dropped: watch::channel(0).0,
+        let shared = Arc::new(Shared { status, body: body.to_owned(), partial, summary, requests: watch::channel(0).0, dropped: watch::channel(0).0,
             released: watch::channel(if hold { Release::Hold } else { Release::All }).0,
             user_agents: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
         let accepted = shared.clone();
@@ -93,6 +103,15 @@ mod loopback {
             bodies.len() - 1
         };
         shared.requests.send_modify(|value| *value += 1);
+        let reply = summary_reply.unwrap_or(&shared.body);
+        let partial = shared.partial.as_deref().filter(|_| summary_reply.is_none());
+        let content_type = if partial.is_some() { "application/x-ndjson" }
+            else if reply.starts_with("data: ") { "text/event-stream" } else { "application/json" };
+        let head = format!("HTTP/1.1 {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            shared.status, partial.map_or(0, str::len) + reply.len());
+        if let Some(first) = partial {
+            if stream.write_all(head.as_bytes()).await.is_err() || stream.write_all(first.as_bytes()).await.is_err() { return; }
+        }
         if summary_reply.is_none() {
             let mut released = shared.released.subscribe();
             let release = released.wait_for(|state| match state {
@@ -107,10 +126,8 @@ mod loopback {
                 _ = stream.read(&mut probe) => { shared.dropped.send_modify(|value| *value += 1); return; }
             }
         }
-        let reply = summary_reply.unwrap_or(&shared.body);
-        let content_type = if reply.starts_with("data: ") { "text/event-stream" } else { "application/json" };
-        let head = format!("HTTP/1.1 {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", shared.status, reply.len());
-        if stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(reply.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
+        if partial.is_none() && stream.write_all(head.as_bytes()).await.is_err() { return; }
+        if stream.write_all(reply.as_bytes()).await.is_ok() { let _ = stream.shutdown().await; }
     }
 
     async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
@@ -207,6 +224,26 @@ async fn auxiliary_plugin_calls_end_with_their_request_and_renderer() {
     let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
     assert!(matches!(exchange(Some(id), Some(answer), 0).await.unwrap(), HostExchange::Closed));
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn auxiliary_retries_end_with_the_page_that_asked() {
+    // A reply in an excluded script is asked again without a limit.
+    let server = serve("200 OK", &reply(json!("Latin")), false).await;
+    let harness = setup(&server.origin, json!({"subModel":"ollama-hosted","banCharacterset":["Latin"]}), None);
+    let request = serde_json::from_value(json!({
+        "requestId":uuid::Uuid::new_v4().to_string(), "expectedRevision":harness.revision(), "mode":"submodel",
+        "options":{"banCharacterset":["Latin"]},
+        "characterId":"character", "conversationId":"conversation", "effectivePresetId":"preset-a",
+        "messages":[{"role":"user","content":"Suggest a reply."}], "host":page_host(false)
+    })).unwrap();
+    let (answer, ()) = bounded(async {
+        tokio::join!(commands::auxiliary(harness.handle(), request), async {
+            server.requested(2).await;
+            harness.state().reset_renderer_session().unwrap();
+        })
+    }).await;
+    assert_eq!(json!(answer.unwrap()), json!({"type":"fail","result":"Aborted"}));
 }
 
 fn fixture() -> Value {
@@ -351,7 +388,7 @@ fn hypa_v3_window_counts_the_selected_preset_minimum_of_enabled_rows() {
     let data = preparation_tests::database(&json!({"character":{"supaMemory":true},"messages":messages,
         "root":{"hypaV3":true,"hypaV3PresetId":1,"hypaV3Presets":[
             {"settings":{"queryChatCount":1,"similarMemoryRatio":0}},
-            {"settings":{"queryChatCount":4,"preserveOrphanedMemory":true,"similarMemoryRatio":0}}
+            {"settings":{"useExperimentalImpl":true,"queryChatCount":4,"preserveOrphanedMemory":true,"similarMemoryRatio":0}}
         ]}}));
     let (_directory, mut store, intent) = preparation_tests::stored(&data);
     let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
@@ -366,13 +403,14 @@ fn hypa_v3_window_counts_the_selected_preset_minimum_of_enabled_rows() {
 }
 
 #[tokio::test]
-async fn windowed_hypa_v3_refuses_experimental_and_local_similarity_before_reservation_or_writes() {
+async fn windowed_hypa_v3_refuses_concurrent_summaries_and_unsupported_similarity_before_reservation_or_writes() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    for (settings, refusal) in [
-        (json!({"useExperimentalImpl":true,"similarMemoryRatio":0.0}), "memory"),
-        (json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
+    for (model, settings, refusal) in [
+        ("MiniLM", json!({"useExperimentalImpl":true,"similarMemoryRatio":0.0,"summarizationMaxConcurrent":2}), "memory"),
+        ("MiniLM", json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
+        ("voyageContext4", json!({"similarMemoryRatio":0.4}), "memory-local-embedding"),
     ] {
-        let harness = setup_character(&server.origin, json!({"hypaV3":true,"hypaV3Settings":settings,"hypaModel":"MiniLM"}),
+        let harness = setup_character(&server.origin, json!({"hypaV3":true,"hypaV3Settings":settings,"hypaModel":model}),
             None, json!({"supaMemory":true}));
         let before = harness.messages();
         let revision = harness.revision();
@@ -388,42 +426,284 @@ async fn windowed_hypa_v3_refuses_experimental_and_local_similarity_before_reser
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_hypa_v3_summary_sends_only_the_tail_beyond_the_complete_history_limit() {
+    let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.expected.json")).unwrap();
+    let id = "hypav3-summary-success";
+    let base = &corpus["base"];
+    let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
+    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap()["result"];
+    let main = result["trace"].as_array().unwrap().iter().find(|step| step["phase"] == "main").unwrap();
+    let output = &result["output"];
+    let server = serve("200 OK", &reply(output["data"].clone()), false).await;
+    let mut root = base["root"].clone();
+    root.as_object_mut().unwrap().extend(entry["root"].as_object().unwrap().clone());
+    root["ollamaURL"] = json!(server.origin);
+    let mut preset = base["preset"].clone();
+    preset.as_object_mut().unwrap().extend(entry["preset"].as_object().unwrap().clone());
+
+    // Extend the prefix covered by the TS summary. The saved greeting memo is null.
+    // The primary request and its token counts must stay identical.
+    let mut messages = (0..4090).map(|index| json!({"role":"user","data":"Earlier turn.","chatId":format!("old-{index}")}))
+        .collect::<Vec<_>>();
+    messages.extend_from_slice(base["messages"].as_array().unwrap());
+    let mut conversation = base["conversation"].clone();
+    conversation["message"] = json!(messages);
+    let mut summaries = result["afterReloadStored"]["hypaV3Data"]["value"]["summaries"].clone();
+    summaries[0]["chatMemos"].as_array_mut().unwrap().insert(0, Value::Null);
+    conversation["hypaV3Data"] = json!({"summaries":summaries});
+    let mut character = base["character"].clone();
+    character["firstMessage"] = json!("Greeting before the stored summary.");
+    character["chats"] = json!([conversation]);
+    let mut host = page_host(false);
+    host["summaryAwareTotal"] = json!(messages.len());
+    // Experimental memory requires an explicit window to omit the summarized prefix.
+    let mut experimental = root.clone();
+    experimental["hypaV3Presets"][0]["settings"]["useExperimentalImpl"] = json!(true);
+    let full = setup_database(experimental, preset.clone(), character.clone());
+    assert_eq!(full.reservation_with_host(host.clone()).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
+
+    let harness = setup_database(root, preset, character);
+    let revision = harness.revision();
+    assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "historyReadLimit".into() });
+    let ticket = match harness.reservation_with_host(host).await {
+        Reservation::Ticket { ticket, .. } => ticket,
+        other => panic!("saved summary not reserved: {other:?}"),
+    };
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(server.requests(), 0);
+
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
+    assert_eq!(server.requests(), 1, "no new summary or repeated primary request");
+    assert_eq!(server.bodies()[0], main["body"].as_str().unwrap().as_bytes());
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+    let mut affected = effect_keys();
+    affected.push(r#"["conversation","character","conversation","hypaV3Data"]"#.into());
+    affected.push(messages_key());
+    assert_eq!(proof.affected_unit_keys, affected);
+    assert_eq!(proof.id_deltas, Some(Vec::new()));
+    assert_effect_receipts(&proof);
+
+    let reopened = PersistentStore::open(harness._directory.path()).unwrap();
+    let saved = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let mut memory = result["afterReloadStored"]["hypaV3Data"]["value"].clone();
+    memory["summaries"] = summaries;
+    assert_eq!(saved["hypaV3Data"], memory);
+    for field in ["supaMemoryData", "hypaV2Data", "lastMemory"] {
+        assert_eq!(saved.get(field), result["afterReloadStored"][field].get("value"), "{field}");
+    }
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(rows.len(), messages.len() + 1);
+    assert!(rows[..messages.len()] == messages, "original messages and IDs must survive unchanged");
+    let row = rows.last().unwrap();
+    assert_eq!(row["chatId"], status.message_id);
+    assert_eq!((&row["role"], &row["data"]), (&output["role"], &output["data"]));
+    for field in ["inputTokens", "outputTokens"] {
+        assert_eq!(row["generationInfo"][field], output[field], "{field}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v3_replays_cold_and_warm_and_settles_a_held_query() {
     for model in ["MiniLM", "nomicGPU"] {
-        compare_local_embedding("hypav3-remote-similarity-picks-middle", false, Some(model)).await;
+        compare_local_embedding("hypav3-remote-similarity-picks-middle", false, Some(model), false).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hanurai_replays_cold_and_warm_and_finishes_inference_after_stop() {
-    compare_local_embedding("hanurai-remote-embedding", false, None).await;
+    for streaming in [false, true] {
+        compare_local_embedding("hanurai-remote-embedding", false, None, streaming).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v2_replays_cold_and_warm_and_finishes_inference_after_stop() {
-    compare_local_embedding("hypav2-remote-embedding", false, None).await;
+    for streaming in [false, true] {
+        compare_local_embedding("hypav2-remote-embedding", false, None, streaming).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_hypa_v2_without_documents_still_queries_recent_chats() {
-    compare_local_embedding("hypav2-remote-embedding", true, None).await;
+    compare_local_embedding("hypav2-remote-embedding", true, None, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn local_minilm_legacy_hypa_retrieves_before_summary() {
-    for selected in [None, Some("bgeM3KoGPU")] {
-        compare_local_embedding("legacy-hypa-ranked-stored-resume", false, selected).await;
+    for (selected, streaming) in [(None, false), (Some("bgeM3KoGPU"), false), (Some("bgeM3KoGPU"), true)] {
+        compare_local_embedding("legacy-hypa-ranked-stored-resume", false, selected, streaming).await;
     }
 }
 
-async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Option<&str>) {
-    use super::host_port::HostExchange;
-    use base64::{Engine, engine::general_purpose::STANDARD};
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_minilm_legacy_hypa_ranks_stored_chunks_with_blocked_and_registered_plugin_fallbacks() {
+    compare_local_embedding_with_fallback("legacy-hypa-ranked-stored-resume", false, None, false, Some("fixture")).await;
+}
 
-    // Only the inference boundary changes from the captured embedding HTTP response to a WebView answer.
+async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Option<&str>, streaming: bool) {
+    compare_local_embedding_with_fallback(case_id, no_documents, selected, streaming, None).await;
+}
+
+fn memory_reference(case_id: &str) -> (Value, Value, Value) {
     let corpus: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
     let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.expected.json")).unwrap();
     let entry = corpus["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap();
+    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap()["result"];
+    (corpus["base"].clone(), entry.clone(), result.clone())
+}
+
+fn minilm_answer(step: &Value) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let vectors = step["vectors"].as_array().unwrap();
+    let dimensions = vectors[0].as_array().unwrap().len();
+    let bytes = vectors.iter().flat_map(|row| row.as_array().unwrap())
+        .flat_map(|component| (component.as_f64().unwrap() as f32).to_le_bytes()).collect::<Vec<_>>();
+    json!({"ok":true,"value":{"dimensions":dimensions,"data":STANDARD.encode(bytes)}})
+}
+
+#[derive(Debug, PartialEq)]
+enum SummaryRun { Success, Failure, Stop, StopContinue, Lost }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_distilbart_matches_supa_send_and_preserves_owned_stops() {
+    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Lost] {
+        compare_local_summary("supa-summary-success", run).await;
+    }
+    compare_local_summary("supa-abort-during-summary", SummaryRun::Stop).await;
+    compare_local_summary("decline-local-summary-distilbart", SummaryRun::Success).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_distilbart_and_minilm_share_hypav2_preparation() {
+    for run in [SummaryRun::Success, SummaryRun::Failure, SummaryRun::Stop, SummaryRun::StopContinue, SummaryRun::Lost] {
+        compare_local_summary("hypav2-remote-embedding", run).await;
+    }
+}
+
+// The TS oracle runs these histories with local inference and the same synthetic results as the HTTP captures.
+async fn compare_local_summary(case_id: &str, run: SummaryRun) {
+    use super::host_port::HostExchange;
+    let (base, entry, result) = memory_reference(case_id);
+    let v2 = entry["mode"] == "hypav2";
+    let trace = result["trace"].as_array().unwrap();
+    let output = &result["output"]["data"];
+    let server = serve("200 OK", &reply(output.clone()), false).await;
+    let mut root = base["root"].clone();
+    if let Some(fields) = entry["root"].as_object() { root.as_object_mut().unwrap().extend(fields.clone()); }
+    root["ollamaURL"] = json!(server.origin);
+    root["supaModelType"] = json!("distilbart");
+    root.as_object_mut().unwrap().remove("supaMemoryKey");
+    if v2 { root["hypaModel"] = json!("MiniLM"); }
+    let mut preset = base["preset"].clone();
+    if let Some(fields) = entry["preset"].as_object() { preset.as_object_mut().unwrap().extend(fields.clone()); }
+    let mut character = base["character"].clone();
+    character["chats"] = json!([base["conversation"]]);
+    character["chats"][0]["message"] = base["messages"].clone();
+    let harness = setup_database(root, preset, character);
+    let before = harness.conversation();
+    let mut request = harness.reserve_request();
+    if run == SummaryRun::StopContinue {
+        request["intent"] = json!({"kind":"continue","usedContinueTokens":0});
+    }
+    request["host"] = json!({
+        "timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},
+        "regexExcluded":false,"localDistilBart":true,"localMiniLM":v2
+    });
+    let reserved = harness.reserve_request_value(request).await.unwrap();
+    let stop = matches!(run, SummaryRun::Stop | SummaryRun::StopContinue);
+    let Reservation::Ticket { ticket, local_summary: true, local_embedding, .. } = reserved
+        else { panic!("{case_id} {run:?}: expected a summary host: {reserved:?}") };
+    assert_eq!(local_embedding, v2);
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer, wait| commands::preparation_host_exchange(harness.handle(), ticket.clone(),
+        consumer.clone(), true, holding, answer, wait);
+    let execution = spawn_execute(&harness, &ticket);
+    let mut calls = Vec::new();
+    if trace[0]["phase"] == "summary" {
+        let summary: Value = serde_json::from_str(trace[0]["body"].as_str().unwrap()).unwrap();
+        let call = |text: &Value| json!({"kind":"localSummary","text":text,"finishOnStop":true});
+        let batch = call(&summary["messages"][0]["content"]);
+        if run == SummaryRun::Failure {
+            let error = json!({"ok":false,"message":"Error: Synthetic DistilBART failure."});
+            calls.push((batch, error.clone()));
+            if v2 {
+                // HypaV2 skips the failed batch and tries the next pair before protecting the final four messages.
+                let messages = &before["message"];
+                let next = format!("user: {}\nassistant: {}", messages[2]["data"].as_str().unwrap(), messages[3]["data"].as_str().unwrap());
+                calls.push((call(&json!(next)), error));
+            }
+        } else {
+            calls.push((batch, json!({"ok":true,"value":entry["steps"][0]["content"]})));
+            for (index, step) in trace.iter().enumerate().filter(|(_, step)| step["phase"] == "embedding") {
+                let request: Value = serde_json::from_str(step["body"].as_str().unwrap()).unwrap();
+                let input = &request["input"];
+                let texts = if input.is_array() { input.clone() } else { json!([input]) };
+                calls.push((json!({"kind":"embed","model":"MiniLM","texts":texts}), minilm_answer(&entry["steps"][index])));
+            }
+        }
+    }
+    for (expected, answer) in calls {
+        let offered = exchange(None, None, Some(25_000)).await.unwrap();
+        let HostExchange::Call { id, .. } = offered else { panic!("{case_id} {run:?}: expected inference, got {offered:?}") };
+        assert_eq!(serde_json::to_value(&offered).unwrap()["call"], expected, "{case_id} {run:?}");
+        assert_eq!(server.requests(), 0);
+        let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
+        if run == SummaryRun::Lost {
+            harness.state().reset_renderer_session().unwrap();
+            assert!(matches!(exchange(Some(id), Some(part), None).await.unwrap(), HostExchange::Closed));
+            break;
+        }
+        if stop && expected["kind"] == "localSummary" {
+            let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            assert_eq!(status.phase, Phase::Running);
+        }
+        exchange(Some(id), Some(part), None).await.unwrap();
+    }
+    assert!(matches!(exchange(None, None, Some(25_000)).await.unwrap(), HostExchange::Closed), "{case_id} {run:?}");
+    bounded(execution).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    let reopened = PersistentStore::open(harness._directory.path()).unwrap();
+    let saved = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    if run == SummaryRun::Success {
+        assert_eq!((status.phase, status.dispatch, status.output), (Phase::Completed, RouteDispatch::Issued, RouteOutput::Committed));
+        assert_eq!(server.bodies(), [trace.last().unwrap()["body"].as_str().unwrap().as_bytes().to_vec()]);
+        for field in ["supaMemoryData", "hypaV2Data", "lastMemory"] {
+            assert_eq!(saved.get(field), result["afterReloadStored"][field].get("value"), "{case_id}: {field}");
+        }
+        assert_eq!(saved["message"].as_array().unwrap().last().unwrap()["data"], *output);
+        return;
+    }
+    assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
+    assert_eq!(server.requests(), 0);
+    let mut expected = before;
+    if run == SummaryRun::Failure {
+        assert_eq!(status.phase, Phase::Failed);
+        let failure = status.failure.unwrap();
+        assert_eq!(failure.category, "memory");
+        let message = failure.sdk_message.unwrap();
+        if v2 { assert!(message.contains("can't summarize last 4 messages"), "{message}"); }
+        else { assert_eq!(message, "SupaMemory: Summarizer: Error: Synthetic DistilBART failure."); }
+    } else {
+        assert_eq!(status.phase, Phase::Cancelled);
+        if stop {
+            assert_eq!(status.cancel_decision, Some(CancelReason::User));
+            for field in ["supaMemoryData", "hypaV2Data", "lastMemory"] {
+                if let Some(value) = result["afterReloadStored"][field].get("value") { expected[field] = value.clone(); }
+            }
+        }
+    }
+    assert_eq!(saved, expected, "{case_id} {run:?}");
+}
+
+async fn compare_local_embedding_with_fallback(case_id: &str, no_documents: bool, selected: Option<&str>, streaming: bool,
+    plugin_fallback: Option<&str>) {
+    use super::host_port::HostExchange;
+
+    // Replay captured embedding vectors via the WebView. Only the primary request changes for streaming.
+    let (base, entry, result) = memory_reference(case_id);
     let hypa_v2 = entry["mode"] == "hypav2";
     let legacy = entry["mode"] == "supa" && entry["root"]["hypaMemory"] == true;
     let drains_on_stop = hypa_v2 || entry["mode"] == "hanurai" || legacy;
@@ -432,7 +712,6 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
     let embedding_end = steps.iter().rposition(|step| step["phase"] == "embedding").unwrap() + 1;
     let documents = steps[doc_position]["vectors"].as_array().unwrap();
     let dimensions = documents[0].as_array().unwrap().len();
-    let result = &capture["cases"].as_array().unwrap().iter().find(|case| case["id"] == case_id).unwrap()["result"];
     let cache = if no_documents { (0, 0) }
         else { (result["embeddingCache"].as_array().unwrap().len() as u64, (documents.len() * dimensions * 4) as u64) };
     let trace = result["trace"].as_array().unwrap();
@@ -442,11 +721,17 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
     let summary = summary_position.map(|i| {
         (trace[i]["body"].as_str().unwrap().as_bytes().to_vec(), reply(steps[i]["content"].clone()))
     });
-    let server = loopback::serve_replies("200 OK", &reply(output.clone()), true, summary).await;
-    let base = &corpus["base"];
+    let mut primary = reply(output.clone());
+    let mut main = main.to_owned();
+    if streaming {
+        main = format!(r#"{},"stream":true}}"#, main.strip_suffix(r#","stream":false}"#).unwrap());
+        primary = format!("{}\n{}\n", json!({"message":{"role":"assistant","content":output},"done":false}), reply(json!("")));
+    }
+    let server = loopback::serve_replies("200 OK", &primary, true, summary).await;
     let mut root = base["root"].as_object().unwrap().clone();
     root.extend(entry["root"].as_object().unwrap().clone());
     root.remove("hypaCustomSettings");
+    root.insert("useStreaming".into(), json!(streaming));
     if let Some(model) = selected { root.insert("hypaModel".into(), json!(model)); }
     else { root.remove("hypaModel"); }
     let model = selected.unwrap_or("MiniLM");
@@ -457,10 +742,13 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
     conversation.insert("message".into(), base["messages"].clone());
     let mut character = base["character"].clone();
     let mut attempts = vec![("conversation", Phase::Completed), ("warm", Phase::Completed), ("stopped", Phase::Cancelled)];
+    if entry["mode"] == "hypav3" && model == "MiniLM" { attempts.push(("stopped-continue", Phase::Cancelled)); }
     if drains_on_stop { attempts.extend([("stopped-documents", Phase::Cancelled), ("stopped-error", Phase::Cancelled)]); }
     if !drains_on_stop || legacy { attempts.push(("failed", Phase::Failed)); }
+    if streaming && hypa_v2 { attempts.push(("stop-issued", Phase::Cancelled)); }
     attempts.push(("lost", Phase::Failed));
-    if no_documents { attempts.truncate(1); }
+    if no_documents || plugin_fallback.is_some() { attempts.truncate(1); }
+    if plugin_fallback.is_some() { attempts.push(("plugin-continue", Phase::Completed)); }
     let conversations = attempts.iter().map(|(id, _)| {
         let mut copy = conversation.clone();
         copy.insert("id".into(), json!(id));
@@ -473,6 +761,9 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
     let mut preset = base["preset"].as_object().unwrap().clone();
     if !no_documents {
         if let Some(fields) = entry["preset"].as_object() { preset.extend(fields.clone()); }
+    }
+    if let Some(name) = plugin_fallback {
+        preset.get_mut("fallbackModels").unwrap()["model"] = json!(["", format!("pluginmodel:::{name}")]);
     }
     let mut harness = setup_database(Value::Object(root), Value::Object(preset), character);
     // Legacy Hypa needs a renderer only if it reaches ranking, checked by the owner tests.
@@ -488,7 +779,8 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
         let stop_on_documents = conversation_id == "stopped-documents";
         let stop_then_error = conversation_id == "stopped-error";
         let renderer_lost = conversation_id == "lost";
-        let drains = drains_on_stop && phase == Phase::Cancelled;
+        let stop_issued = conversation_id == "stop-issued";
+        let drains = drains_on_stop && phase == Phase::Cancelled && !stop_issued;
         if stop_on_documents {
             with_store_mut(harness.state(), |store| store.device_store_mut()?.clear_hypa_embeddings()).unwrap();
         }
@@ -502,6 +794,20 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
         let mut request = harness.reserve_request();
         request["conversationId"] = json!(conversation_id);
         request["host"] = host.clone();
+        if conversation_id == "stopped-continue" {
+            request["intent"] = json!({"kind":"continue","usedContinueTokens":0});
+            request["historyWindow"] = json!({"multiplier":1.0});
+        }
+        if let Some(name) = plugin_fallback {
+            if conversation_id == "plugin-continue" {
+                request["intent"] = json!({"kind":"continue","usedContinueTokens":0});
+                request["host"]["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":0,
+                    "replacerBeforeRequest":0,"replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0,
+                    "fallbackProviders":[{"name":name,"registered":true,"model":{"id":format!("pluginmodel:::{name}"),"flags":[6]}}]});
+            } else {
+                request["host"]["blockPlugins"] = json!(true);
+            }
+        }
         let reserved = bounded(harness.reserve_request_value(request)).await.unwrap();
         let Reservation::Ticket { ticket, local_embedding: true, finish_local_embedding_on_stop, .. } = reserved
             else { panic!("{model} must reserve: {reserved:?}") };
@@ -513,10 +819,12 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
         assert_eq!(usage(), if cold { (0, 0) } else { cache });
         assert_eq!(server.requests(), requests_before);
 
+        if stop_issued { server.release_except(requests_before + usize::from(summary_position.is_some())); }
         let execution = spawn_execute(&harness, &ticket);
         let first_query = doc_position + 1;
         let first = doc_position + usize::from(!cold || no_documents);
-        let completes_search = phase == Phase::Completed || (drains && !stop_then_error);
+        let dispatch = phase == Phase::Completed || stop_issued;
+        let completes_search = dispatch || (drains && !stop_then_error);
         let last = if completes_search { embedding_end } else { first_query + 1 };
         let sent_summary = summary_position.filter(|&i| i < doc_position || completes_search);
         let summary_count = usize::from(sent_summary.is_some());
@@ -539,14 +847,9 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
             }
             let answer = if stop_then_error || (phase == Phase::Failed && !renderer_lost) {
                 json!({"ok":false,"message":"Synthetic local query failure."})
-            } else {
-                let vectors = steps[position]["vectors"].as_array().unwrap();
-                let bytes = vectors.iter().flat_map(|row| row.as_array().unwrap())
-                    .flat_map(|component| (component.as_f64().unwrap() as f32).to_le_bytes()).collect::<Vec<_>>();
-                json!({"ok":true,"value":{"dimensions":dimensions,"data":STANDARD.encode(bytes)}})
-            };
+            } else { minilm_answer(&steps[position]) };
             let part = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":answer.to_string()})).unwrap();
-            if (phase == Phase::Cancelled && !drains) || renderer_lost {
+            if (phase == Phase::Cancelled && !drains_on_stop) || renderer_lost {
                 if renderer_lost {
                     // The page can release settings before the held inference loses its own host.
                     let settings = uuid::Uuid::new_v4().to_string();
@@ -590,12 +893,18 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
             let issued = harness.status(&ticket).await;
             assert_eq!((issued.phase, issued.dispatch, issued.cancel_decision), (Phase::Running, RouteDispatch::Issued, None),
                 "the preparation host release cannot cancel a held primary");
+            assert_eq!(issued.streaming, streaming);
             server.release();
+        } else if stop_issued {
+            server.requested(requests_before + summary_count + 1).await;
+            assert!(harness.issued(&ticket).await.streaming);
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            server.closed_by_client(1).await;
         }
         bounded(execution).await.unwrap().unwrap();
         let status = harness.settled(&ticket).await;
         assert_eq!(status.phase, phase, "{conversation_id}");
-        assert_eq!(server.requests(), requests_before + summary_count + usize::from(phase == Phase::Completed));
+        assert_eq!(server.requests(), requests_before + summary_count + usize::from(dispatch));
         let bodies = server.bodies();
         if let Some(i) = sent_summary {
             assert_eq!(bodies[requests_before].as_slice(), trace[i]["body"].as_str().unwrap().as_bytes(), "exact summary wire");
@@ -622,12 +931,24 @@ async fn compare_local_embedding(case_id: &str, no_documents: bool, selected: Op
                 }
             }
             let messages = restored["message"].as_array().unwrap();
-            assert_eq!(&messages[..messages.len()-1], before["message"].as_array().unwrap());
-            assert_eq!(messages.last().unwrap()["data"], *output);
+            let prior = before["message"].as_array().unwrap();
+            if conversation_id == "plugin-continue" {
+                assert_eq!(&messages[..messages.len()-1], &prior[..prior.len()-1]);
+                let prefix = prior.last().unwrap()["data"].as_str().unwrap();
+                assert_eq!(messages.last().unwrap()["data"], format!("{prefix}{}", output.as_str().unwrap()));
+            } else {
+                assert_eq!(&messages[..messages.len()-1], prior);
+                assert_eq!(messages.last().unwrap()["data"], *output);
+            }
         } else {
-            assert_eq!((status.dispatch, status.output), (RouteDispatch::None, RouteOutput::None));
+            let dispatch = if stop_issued { RouteDispatch::Issued } else { RouteDispatch::None };
+            assert_eq!((status.dispatch, status.output), (dispatch, RouteOutput::None));
+            if stop_issued {
+                assert_eq!(status.cancel_decision, Some(CancelReason::User));
+                assert_eq!(bodies.last().unwrap(), main.as_bytes());
+            }
             let mut expected = before;
-            if hypa_v2 && drains && !stop_then_error {
+            if hypa_v2 && completes_search {
                 expected["hypaV2Data"] = result["afterReloadStored"]["hypaV2Data"]["value"].clone();
             }
             if legacy && completes_search {
@@ -750,6 +1071,10 @@ async fn charset_clear_acknowledged_at_promotion_reaches_the_buffered_reply() {
     assert!(matches!(bounded(clear).await.unwrap().unwrap(), HostExchange::Idle));
     joined.release.notify_one();
 
+    server.requested(1).await;
+    let listed = commands::active(harness.handle()).await.unwrap();
+    assert_eq!(listed[0].ticket, ticket);
+    assert!(listed[0].ban_characterset.is_empty(), "a restored page must not revive the cleared list");
     server.release_through(1);
     let status = tokio::select! {
         status = async { bounded(execute).await.unwrap().unwrap(); harness.settled(&ticket).await } => status,
@@ -763,7 +1088,7 @@ async fn charset_clear_acknowledged_at_promotion_reaches_the_buffered_reply() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
-    let server = serve("200 OK", "", false).await;
+    let server = serve("200 OK", &reply(json!("123")), true).await;
     for (streaming, escape, bans) in [
         (false, false, json!(["Hang", "Latin"])),
         (true, true, json!(["Latin"])),
@@ -779,6 +1104,18 @@ async fn charset_reservation_exposes_initial_bans_and_main_retry_scope() {
         assert_eq!(value.get("preparationOnlyBans").cloned(), (streaming && !escape).then_some(json!(true)), "{value}");
         if !bans.as_array().unwrap().is_empty() {
             assert_eq!(value.get("banCharacterset"), Some(&bans), "the page needs the reserved list even for buffered preparation alone");
+            if !streaming {
+                let Reservation::Ticket { ticket, .. } = reservation else { unreachable!() };
+                harness.execute(&ticket).await;
+                server.requested(1).await;
+                let listed = commands::active(harness.handle()).await.unwrap();
+                let restored = serde_json::to_value(&listed[0]).unwrap();
+                assert_eq!(restored.get("banCharacterset"), Some(&bans), "restored buffered retry rules");
+                let polled = serde_json::to_value(harness.status(&ticket).await).unwrap();
+                assert!(polled.get("banCharacterset").is_none(), "ordinary polls omit retry rules");
+                server.release();
+                assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+            }
         } else {
             assert!(value.get("banCharacterset").is_none(), "{value}");
         }
@@ -792,10 +1129,14 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     for (root, messages, character, name) in [
         (json!({ "banCharacterset": ["NotAScript"] }), None, json!({}), "banCharacterset"),
         (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
+        (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
+            json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
     ] {
         let harness = setup_character(&server.origin, root, messages, character);
         let revision = harness.revision();
-        let reservation = harness.reservation().await;
+        let reservation = harness.reservation_with_host(json!({
+            "timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,"localMiniLM":true
+        })).await;
         assert_eq!(serde_json::to_value(&reservation).unwrap(), json!({ "unsupported": name }));
         assert_eq!(harness.revision(), revision);
         assert!(with_store(harness.state(), |store| store.generation_active()).unwrap().is_empty());
@@ -804,24 +1145,34 @@ async fn reservation_refusal_names_the_unsupported_setting() {
 }
 
 #[tokio::test]
-async fn remote_tool_reservation_starts_the_page_only_for_an_admitted_remote() {
+async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_need_it() {
     let server = serve("200 OK", "", false).await;
     let remote = format!("{}/mcp", server.origin);
     let wrapped = format!("stdio:{}", json!({"url":remote}));
     let stdio_refusal = cfg!(mobile).then_some("tools.stdio");
-    for (entries, format, refusal, remote_page) in [
-        (vec!["internal:dice"], 0, None, false),
-        (vec![r#"stdio:{"command":"node","args":["synthetic.js"]}"#], 0, stdio_refusal, !cfg!(mobile)),
-        (vec!["stdio:not json"], 0, stdio_refusal, false),
-        (vec![remote.as_str()], 0, None, true),
-        (vec!["internal:dice", wrapped.as_str()], 0, None, true),
-        (vec![remote.as_str()], 18, Some("tools.loop"), false),
-        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, Some("tools.fs"), false),
+    for (entries, format, streaming, page, refusal, remote_page) in [
+        (vec!["internal:dice"], 0, false, false, None, false),
+        (vec![r#"stdio:{"command":"node","args":["synthetic.js"]}"#], 0, false, false, stdio_refusal, !cfg!(mobile)),
+        (vec!["stdio:not json"], 0, false, false, stdio_refusal, false),
+        (vec!["internal:googlesearch"], 0, false, false, None, true),
+        (vec![remote.as_str()], 0, false, false, None, true),
+        (vec!["internal:dice", wrapped.as_str()], 0, false, false, None, true),
+        (vec![remote.as_str()], 18, false, false, None, true),
+        (vec![remote.as_str()], 18, true, false, None, true),
+        (vec![remote.as_str()], 5, true, false, None, true),
+        (vec![remote.as_str()], 4, false, false, Some("tools.loop"), false),
+        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
+        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
+        (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
+        (vec!["internal:fs"], 18, false, true, None, false),
+        (vec!["internal:fs"], 4, false, true, Some("tools.loop"), false),
+        (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
         let ids: Vec<_> = (0..entries.len()).map(|index| format!("m{index}")).collect();
         card["root"]["modules"] = ids.iter().zip(&entries).map(|(id, url)| json!({"id":id,"mcp":{"url":url}})).collect();
         card["root"]["enabledModules"] = json!(ids);
+        card["root"]["useStreaming"] = json!(streaming);
         card["root"]["customTokenizer"] = json!("tik");
         card["preset"]["aiModel"] = json!("reverse_proxy");
         card["preset"]["customAPIFormat"] = json!(format);
@@ -832,6 +1183,7 @@ async fn remote_tool_reservation_starts_the_page_only_for_an_admitted_remote() {
         let revision = harness.revision();
         let mut request = harness.reserve_request();
         if format == 0 { request["intent"] = json!({"kind":"continue"}); }
+        if page { request["host"] = page_host(true); }
         let reservation = harness.reserve_request_value(request).await.unwrap();
         if let Some(name) = refusal {
             assert_eq!(reservation, Reservation::Unsupported { unsupported: name.into() }, "{entries:?}");
@@ -908,7 +1260,7 @@ async fn preset_chain_uses_applied_profile_for_preview_and_send() {
             assert_eq!(server.requests(), 0);
             continue;
         }
-        let commands::Preview::Body { body } = preview else { panic!("chain did not preview") };
+        let commands::Preview::Body { body, .. } = preview else { panic!("chain did not preview") };
         let shown: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(shown["body"]["messages"][0]["content"], "Chosen main.");
         let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
@@ -1131,41 +1483,83 @@ async fn buffered_continue_replaces_the_fenced_tail_and_never_appends() {
     }
 }
 
+fn setup_streamed_user_continue(origin: &str) -> Harness {
+    let mut seed = fixture();
+    seed["root"]["useStreaming"] = json!(true);
+    seed["root"]["autoContinueMinTokens"] = json!(2);
+    seed["root"]["customTokenizer"] = json!("tik");
+    seed["preset"]["aiModel"] = json!("reverse_proxy");
+    seed["preset"]["customAPIFormat"] = json!(0);
+    seed["preset"]["proxyRequestModel"] = json!("custom");
+    seed["preset"]["customProxyRequestModel"] = json!("synthetic-continue");
+    seed["preset"]["forceReplaceUrl"] = json!(format!("{origin}/v1/chat/completions"));
+    seed["conversation"]["message"] = json!([{"role":"user","data":"A little","chatId":"target","time":42}]);
+    seed["character"]["chats"] = json!([seed["conversation"]]);
+    setup_database(seed["root"].take(), seed["preset"].take(), seed["character"].take())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn custom_api_continue_declines_unsupported_targets_and_modes_before_writes() {
-    let seed = fixture();
-    let server = serve("200 OK", "", false).await;
-    for (model, format, role, text, streaming, auto, reason) in [
-        ("reverse_proxy", 0, "user", "question", false, false, "sendMode.continue"),
-        ("reverse_proxy", 0, "char", "", false, false, "sendMode.continue"),
-        ("reverse_proxy", 0, "char", "answer", true, false, "useStreaming"),
-        ("reverse_proxy", 0, "char", "answer", false, true, "autoContinueChat"),
-        ("reverse_proxy", 2, "char", "answer", false, false, "sendMode.continue"),
-        ("gpt4o", 0, "char", "answer", false, false, "sendMode.continue"),
-    ] {
-        let mut root = seed["root"].clone();
-        root["useStreaming"] = json!(streaming);
-        root["autoContinueChat"] = json!(auto);
-        root["customTokenizer"] = json!("tik");
-        let mut preset = seed["preset"].clone();
-        preset["aiModel"] = json!(model);
-        preset["customAPIFormat"] = json!(format);
-        preset["forceReplaceUrl"] = json!(format!("{}/v1/chat/completions", server.origin));
-        let mut conversation = seed["conversation"].clone();
-        conversation["message"] = json!([{"role":role, "data":text, "chatId":"target"}]);
-        let mut character = seed["character"].clone();
-        character["chats"] = json!([conversation]);
-        let harness = setup_database(root, preset, character);
-        let revision = harness.revision();
-        let before = harness.messages();
+async fn custom_api_streamed_continue_reports_the_request_id_when_rejected() {
+    let server = serve("400 Bad Request", r#"{"error":{"message":"Synthetic bad request."}}"#, false).await;
+    let harness = setup_streamed_user_continue(&server.origin);
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({"kind":"continue"});
+    let reservation = harness.reserve_request_value(request).await.unwrap();
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}") };
+    let generation_id = harness.status(&ticket).await.message_id;
+    harness.execute(&ticket).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Failed, "{status:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["stream"], true);
+    let wire = serde_json::to_value(&status).unwrap();
+    assert_eq!(wire["failure"]["field"], "stream-rejected");
+    assert_eq!(wire["messageId"], "target");
+    assert_eq!(wire["errorInfo"]["returnedFailure"], true);
+    assert_eq!(wire["errorInfo"]["generationId"], generation_id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_api_streamed_continue_keeps_the_user_target_across_an_automatic_child() {
+    let server = serve("200 OK", "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" more\"}}]}\n\ndata: [DONE]\n\n", true).await;
+    let harness = setup_streamed_user_continue(&server.origin);
+    let mut intent = json!({"kind":"continue"});
+    for (index, expected) in ["A little more", "A little more more"].into_iter().enumerate() {
         let mut request = harness.reserve_request();
-        request["intent"] = json!({"kind":"continue"});
-        assert_eq!(harness.reserve_request_value(request).await.unwrap(), Reservation::Unsupported { unsupported:reason.into() });
-        assert!(harness.active().await.is_empty());
-        assert_eq!(harness.revision(), revision);
-        assert_eq!(harness.messages(), before);
+        request["intent"] = intent.clone();
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("round {index}: {reservation:?}") };
+        harness.execute(&ticket).await;
+        if index == 0 {
+            server.requested(1).await;
+            let issued = harness.issued(&ticket).await;
+            assert!(issued.streaming);
+            assert_eq!(issued.message_id, "target");
+            assert_eq!(issued.continued_message_id.as_deref(), Some("target"));
+            server.release();
+        }
+        let status = harness.settled(&ticket).await;
+        assert_eq!(status.phase, Phase::Completed, "round {index}: {status:?}");
+        assert_eq!(status.message_id, "target");
+        assert_eq!(status.continued_message_id.as_deref(), Some("target"));
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert_eq!(proof.output_message_id.as_deref(), Some("target"));
+        assert_eq!(harness.messages(), [json!({"role":"user","data":expected,"chatId":"target","time":42})]);
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["speech"], json!([{"text":" more","streamed":true}]));
+        if index == 0 {
+            intent = wire["followUp"].clone();
+            assert_eq!(intent, json!({"kind":"continue","usedContinueTokens":1,"unfinished":true}));
+            intent["parentTicket"] = json!(ticket);
+        } else { assert!(status.follow_up.is_none()); }
+        assert_eq!(harness.execute(&ticket).await.phase, Phase::Completed);
     }
-    assert_eq!(server.requests(), 0);
+    let requests = server.bodies();
+    assert_eq!(requests.len(), 2);
+    for (request, text) in requests.iter().zip(["A little", "A little more"]) {
+        let body: Value = serde_json::from_slice(request).unwrap();
+        assert_eq!(body["stream"], true);
+        assert!(body["messages"].as_array().unwrap().iter().any(|row| row["role"] == "user" && row["content"] == text), "{body}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1240,34 +1634,65 @@ async fn automatic_continue_uses_the_semantic_result_and_advertises_only_a_commi
     let displayed = "A much longer reply was written by the output trigger.";
     let count = crate::native_tokenizer::count_generation_text(
         risunest_tokenizer::tiktoken::Encoding::Cl100kBase, semantic).unwrap();
-    let server = serve("200 OK", &reply(json!(semantic)), true).await;
-    let harness = setup_character(&server.origin, json!({"autoContinueMinTokens":count + 1}), None, json!({
-        "lowLevelAccess":true,
-        "triggerscript":[{"type":"output","conditions":[],"effect":[
-            {"type":"v2ModifyChat","index":"3","indexType":"value","value":displayed,"valueType":"value","indent":0},
-            {"type":"v2SendAIprompt","indent":0}
-        ]}]
-    }));
-    let before = harness.messages();
-    assert_eq!(before.len(), 3);
-    let ticket = harness.reserve().await;
-    harness.execute(&ticket).await;
-    server.requested(1).await;
-    let issued = harness.issued(&ticket).await;
-    assert!(issued.follow_up.is_none() && !issued.resend_chat);
-    assert_eq!(harness.messages(), before);
-    server.release();
-    let settled = harness.settled(&ticket).await;
-    assert_eq!(settled.phase, Phase::Completed);
-    assert_eq!(settled.output, RouteOutput::Committed);
-    assert_eq!(harness.messages().last().unwrap()["data"], displayed);
-    // The page rechecks Auto Continue first and may still need the trigger's resend if the setting changed.
-    let status = serde_json::to_value(&settled).unwrap();
-    assert_eq!(status["resendChat"], true);
-    assert_eq!(status["followUp"],
-        json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}));
-    assert_eq!(harness.execute(&ticket).await.follow_up, settled.follow_up);
-    assert_eq!(server.requests(), 1);
+    let (prefix, suffix) = semantic.split_at(semantic.len() - 1);
+    for (streaming, resend) in [(false, true), (true, true), (false, false)] {
+        let server = if streaming {
+            let first = format!("{}\n", json!({"message":{"role":"assistant","content":prefix},"done":false}));
+            let last = format!("{}\n", reply(json!(suffix)));
+            loopback::serve_split("200 OK", &last, true, None, Some(first)).await
+        } else {
+            serve("200 OK", &reply(json!(semantic)), true).await
+        };
+        let root = json!({"useStreaming":streaming,"autoContinueMinTokens":count + 1,"subModel":"ollama-hosted"});
+        let mut effects = vec![
+            json!({"type":"v2SetVar","var":"visits","operator":"+=","value":"1","valueType":"value","indent":0}),
+            json!({"type":"v2ModifyChat","index":"3","indexType":"value","value":displayed,"valueType":"value","indent":0}),
+        ];
+        if resend { effects.push(json!({"type":"v2SendAIprompt","indent":0})); }
+        let harness = setup_character(&server.origin, root, None, json!({
+            "viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]],
+            "lowLevelAccess":true,
+            "triggerscript":[{"type":"output","conditions":[],"effect":effects}]
+        }));
+        let before = harness.messages();
+        assert_eq!(before.len(), 3);
+        let ticket = harness.reserve().await;
+        harness.execute(&ticket).await;
+        server.requested(1).await;
+        assert_eq!(serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["stream"], streaming);
+        if streaming {
+            let update = commands::stream(harness.handle(), ticket.clone(), Some(0.into()), Some(25_000), None).await.unwrap();
+            assert_eq!(json!(update)["append"], prefix);
+        }
+        let issued = harness.issued(&ticket).await;
+        assert!(issued.follow_up.is_none() && !issued.resend_chat && !issued.emotion_pending);
+        assert_eq!(harness.messages(), before);
+        server.release();
+        let settled = harness.settled(&ticket).await;
+        assert_eq!(settled.phase, Phase::Completed, "streaming={streaming}: {settled:?}");
+        assert_eq!(settled.output, RouteOutput::Committed);
+        let saved = harness.conversation();
+        assert_eq!(saved["message"].as_array().unwrap().len(), before.len() + 1);
+        assert_eq!(saved["message"][3]["data"], displayed);
+        assert_eq!(saved["scriptstate"]["$visits"], "1");
+        // The page rechecks Auto Continue first and may still need the trigger's resend if the setting changed.
+        let status = serde_json::to_value(&settled).unwrap();
+        if resend {
+            assert_eq!(status["resendChat"], true, "streaming={streaming}");
+            assert!(!settled.emotion_pending, "the trigger requested another send");
+        } else {
+            assert!(settled.emotion_pending);
+            commands::emotion(harness.handle(), ticket.clone(), None).await.unwrap();
+            assert!(!harness.status(&ticket).await.emotion_pending, "the page released classification for the continuation");
+        }
+        assert_eq!(status["followUp"],
+            json!({"kind":"continue","usedContinueTokens":count,"unfinished":false}), "streaming={streaming}");
+        let replay = harness.execute(&ticket).await;
+        assert_eq!(replay.resend_chat, resend);
+        assert_eq!(replay.follow_up, settled.follow_up);
+        assert_eq!(server.requests(), 1);
+        assert_reopened_conversation(harness, saved);
+    }
 }
 
 fn failing_output_trigger() -> Value {
@@ -1304,13 +1729,15 @@ async fn reserve_choices_for_card(server: &loopback::Server, streamed: bool, plu
     card["preset"]["aiModel"] = json!("gpt-5.5");
     card["conversation"]["message"] = card["messages"].clone();
     card["character"]["chats"] = json!([card["conversation"]]);
+    let inlay = card["character"]["inlayViewScreen"] == true;
     let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
     harness.app.manage(commands::OpenAiTestUrl(format!("{}/v1/chat/completions", server.origin)));
-    let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
-        "plugins":{"settled":true,"editProcess":0,"editOutput":u32::from(plugin),"replacerBeforeRequest":0,
-            "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0}});
+    let mut host = page_host(inlay);
+    host["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":u32::from(plugin),"replacerBeforeRequest":0,
+        "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":0});
     let reservation = harness.reservation_with_host(host).await;
-    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{streamed} {plugin}: {reservation:?}") };
+    let Reservation::Ticket { ticket, page_calls, .. } = reservation else { panic!("{streamed} {plugin}: {reservation:?}") };
+    if inlay { assert!(page_calls); }
     (harness, ticket)
 }
 
@@ -1451,6 +1878,162 @@ async fn assert_second_choice(outcome: Phase) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inline_images_follow_each_saved_choice_and_stop_before_an_unfinished_alternate() {
+    for outcome in [Phase::Completed, Phase::Cancelled, Phase::Failed] {
+        assert_inline_images(false, outcome).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_inline_images_wait_for_output_and_keep_the_completed_image_on_stop() {
+    for outcome in [Phase::Completed, Phase::Cancelled, Phase::Failed] {
+        assert_inline_images(true, outcome).await;
+    }
+}
+
+async fn assert_inline_images(streamed: bool, outcome: Phase) {
+    use super::host_port::HostExchange;
+    let first = r#"First <ImgGen="rain">."#;
+    let last = r#" Last <ImgGen="sun">."#;
+    let primary = "First {{inlay::rain}}.";
+    let mut card = fixture();
+    card["root"]["ttsAutoSpeech"] = json!(true);
+    let character = &mut card["character"];
+    character["image"] = json!("assets/captured.png");
+    character["viewScreen"] = json!("imggen");
+    character["inlayViewScreen"] = json!(true);
+    let body = if streamed {
+        character.as_object_mut().unwrap().remove("newGenData");
+        let code = "function onOutput(id) setChatVar(id, 'seen', getChatData(id, -1)) end";
+        character["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
+        [first, last].into_iter().map(|text| format!("data: {}\n\n", json!({"choices":[{"index":0,"delta":{"content":text}}]})))
+            .collect::<String>() + "data: [DONE]\n\n"
+    } else {
+        character["newGenData"] = json!({"prompt":"draw {{slot}}","negative":"fog"});
+        character["triggerscript"] = prefix_trigger()["triggerscript"].take();
+        json!({"choices":[{"index":0,"message":{"role":"assistant","content":first}},
+            {"index":1,"message":{"role":"assistant","content":r#"Other {{ImgGen="sun"}}."#}}]}).to_string()
+    };
+    let server = serve("200 OK", &body, false).await;
+    let listener = !streamed && outcome == Phase::Completed;
+    let (harness, ticket) = reserve_choices_for_card(&server, streamed, listener, card).await;
+    let before = harness.messages();
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+    let execute = spawn_execute(&harness, &ticket);
+    let mut next = exchange(None, None).await.unwrap();
+    let mut held = Value::Null;
+    let mut receipt = None;
+    for key in ["rain", "sun"] {
+        if listener {
+            let HostExchange::Call { id, .. } = next else { panic!("expected editoutput for {key}: {next:?}") };
+            let call = &serde_json::to_value(&next).unwrap()["call"];
+            assert_eq!(call["mode"], "editoutput");
+            if key == "sun" { assert_eq!(call["processedChoice"], "First [Generating...]."); }
+            let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#});
+            next = exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap();
+        }
+        let HostExchange::Call { id, .. } = next else { panic!("{streamed} {outcome:?}: expected {key}, got {next:?}") };
+        let (prompt, negative) = if streamed { (format!("best quality, {key}"), "worse quality") } else { (format!("draw {key}"), "fog") };
+        assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"image","prompt":prompt,
+            "negative":negative,"v2":true,"character":{"chaId":"character","image":"assets/captured.png"}}));
+        held = harness.conversation();
+        let text = if key == "rain" { first } else { primary };
+        assert_eq!(held["message"][before.len()]["data"], format!("{text}{}", if streamed { last } else { "" }), "{key}");
+        if streamed {
+            assert_eq!(held["scriptstate"]["$seen"], format!("{first}{last}"), "image requested before terminal onOutput");
+        } else {
+            assert_eq!(held["scriptstate"]["$ownedPrefix"], "kept");
+        }
+        if key == "sun" && outcome != Phase::Completed {
+            receipt = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap().receipts.output;
+            assert!(receipt.is_some(), "missing checkpoint before second image");
+        }
+        if key == "sun" && outcome == Phase::Cancelled {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            let seen = exchange(Some(id), None).await.unwrap();
+            assert!(matches!(seen, HostExchange::Cancelled { id: cancelled } if cancelled == id), "{seen:?}");
+            next = exchange(None, None).await.unwrap();
+            break;
+        }
+        store_image_alias(&harness, key, "image/png");
+        if key == "sun" && outcome == Phase::Failed {
+            with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", key, store.revision()?)).unwrap();
+        }
+        let reply = json!({"ok":true,"value":format!("{{{{inlay::{key}}}}}")});
+        let part = json!({"id":id,"index":0,"last":true,"text":reply.to_string()});
+        next = exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap();
+    }
+    assert!(matches!(next, HostExchange::Closed), "unexpected image after {outcome:?}: {next:?}");
+    bounded(execute).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, outcome, "{streamed}: {status:?}");
+    assert_eq!(harness.execute(&ticket).await.phase, outcome);
+    assert_eq!(server.requests(), 1);
+    let saved = harness.conversation();
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(rows.len(), before.len() + 1);
+    assert_eq!(&rows[..before.len()], before.as_slice());
+    let row = rows.last().unwrap();
+    assert_eq!(row["chatId"], held["message"][before.len()]["chatId"]);
+    if outcome == Phase::Cancelled {
+        assert_eq!(status.cancel_decision, Some(CancelReason::User));
+        assert_eq!(status.output, RouteOutput::Committed);
+    }
+    if outcome != Phase::Completed {
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+        assert_eq!(proof.receipts.output, receipt, "unfinished image advanced the output receipt");
+        assert_eq!(saved, held, "Stop or a deleted image must leave the paid reply intact");
+    } else if streamed {
+        assert_eq!(row["data"], "First {{inlay::rain}}. Last {{inlay::sun}}.");
+        assert_eq!(serde_json::to_value(&status.speech).unwrap(), json!([{"text":format!("{first}{last}"),"streamed":true}]));
+    } else {
+        assert_eq!(row["data"], primary);
+        assert_eq!(serde_json::to_value(&status.speech).unwrap(), json!([
+            {"text":"First [Generating...].","streamed":false},{"text":"Other [Generating...].","streamed":false}
+        ]));
+        let variants = &row["responseVariants"];
+        let choices = variants["candidates"].as_array().unwrap();
+        assert_eq!(choices.len(), 2);
+        assert_eq!(variants["groupId"], row["chatId"]);
+        assert_eq!(variants["selectedId"], choices[0]["id"]);
+        let group = row["chatId"].as_str().unwrap();
+        assert_eq!(choices[0]["id"], format!("{group}:0"));
+        assert_eq!(choices[1]["id"], format!("{group}:1"));
+        assert_eq!(choices[0]["messages"][0]["data"], primary);
+        assert_eq!(choices[1]["messages"][0]["data"], "Other {{inlay::sun}}.");
+    }
+    assert_reopened_conversation(harness, saved);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_null_inline_image_does_not_request_an_extra_continuation() {
+    use super::host_port::HostExchange;
+    let count = crate::native_tokenizer::count_generation_text(
+        risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "Look [Generating...]").unwrap();
+    let server = serve("200 OK", &reply(json!(r#"Look <ImgGen="rain">"#)), false).await;
+    let harness = setup_character(&server.origin, json!({"autoContinueMinTokens":count,"autoContinueChat":true}), None,
+        json!({"viewScreen":"imggen","inlayViewScreen":true,"newGenData":{"prompt":"{{slot}}","negative":"fog"}}));
+    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("expected inline image: {reservation:?}") };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+    let execute = spawn_execute(&harness, &ticket);
+    let call = exchange(None, None).await.unwrap();
+    let HostExchange::Call { id, .. } = call else { panic!("expected image: {call:?}") };
+    assert_eq!(serde_json::to_value(&call).unwrap()["call"]["kind"], "image");
+    let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true,"value":"null"}"#});
+    let next = exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap();
+    assert!(matches!(next, HostExchange::Closed), "unexpected request after null image: {next:?}");
+    bounded(execute).await.unwrap().unwrap();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{status:?}");
+    assert_eq!(harness.messages().last().unwrap()["data"], "Look ");
+    assert!(status.follow_up.is_none(), "removing the failed image must not trigger another model request");
+    assert_eq!(server.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_speech_reports_only_the_final_first_choice_of_a_stream() {
     // Choice 1 arrives first. The final snapshot of choice 0 is trimmed before scripts run.
     let frames = [(1, "Other choice."), (0, "First "), (0, "choice. unfinished")];
@@ -1471,12 +2054,22 @@ async fn auto_speech_reports_only_the_final_first_choice_of_a_stream() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn igp_publishes_the_committed_primary_before_dispatch_and_does_not_replay_on_renderer_loss() {
     use super::host_port::HostExchange;
-    let primary = "Moon 🌙.";
-    for (streamed, lost) in [(false, false), (true, false), (false, true)] {
-        let server = serve("200 OK", &(reply(json!(primary)) + "\n"), false).await;
-        let harness = setup(&server.origin, json!({"useStreaming":streamed,"ttsAutoSpeech":true,
-            "igpPrompt":"<|im_start|>user {{lastmessage}}","subModel":"ollama-hosted"}), None);
-        let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
+    let response = "Moon 🌙.";
+    for (streamed, lost, continuing, stop_reroll) in [
+        (false, false, false, false), (true, false, false, false), (false, true, false, false),
+        (true, false, true, false), (false, false, false, true),
+    ] {
+        let server = serve("200 OK", &(reply(json!(response)) + "\n"), stop_reroll).await;
+        if stop_reroll { server.release_through(1); }
+        let messages = continuing.then(|| json!([{"role":"user","data":"See ","chatId":"target"}]));
+        let primary = if continuing { "See Moon 🌙." } else { response };
+        let settings = json!({"useStreaming":streamed,"ttsAutoSpeech":true,
+            "igpPrompt":"<|im_start|>user {{lastmessage}}","subModel":"ollama-hosted"});
+        let harness = if stop_reroll { setup_reroll(&server.origin, settings) } else { setup(&server.origin, settings, messages) };
+        let mut request = harness.reserve_request();
+        request["host"] = page_host(true);
+        if continuing { request["intent"] = json!({"kind":"continue"}); }
+        let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reserve_request_value(request).await.unwrap()
             else { panic!("the initiating page must receive the primary output"); };
         let consumer = uuid::Uuid::new_v4().to_string();
         let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
@@ -1487,7 +2080,12 @@ async fn igp_publishes_the_committed_primary_before_dispatch_and_does_not_replay
         assert_eq!((first.phase, first.output, server.requests()), (Phase::Running, RouteOutput::Committed, 1));
         assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({"kind":"igpPrimary","messageId":first.message_id,
             "outputHash":risunest_sync_wire::hash(primary.as_bytes())}));
-        assert_eq!(serde_json::to_value(&first.speech).unwrap(), json!([{"text":primary,"streamed":streamed}]));
+        if continuing {
+            assert_eq!(first.message_id, "target");
+            let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+            assert_eq!(proof.output_message_id.as_deref(), Some("target"));
+        }
+        assert_eq!(serde_json::to_value(&first.speech).unwrap(), json!([{"text":response,"streamed":streamed}]));
         assert_eq!(harness.messages().last().unwrap()["data"], primary);
         if lost {
             commands::host_exchange(harness.handle(), ticket.clone(), uuid::Uuid::new_v4().to_string(), false, None, None, None).await.unwrap();
@@ -1495,10 +2093,29 @@ async fn igp_publishes_the_committed_primary_before_dispatch_and_does_not_replay
             let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
             exchange(Some(id), Some(answer), None).await.unwrap();
         }
+        if stop_reroll {
+            server.requested(2).await;
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+        }
         let _ = bounded(execute).await.unwrap();
         let status = harness.settled(&ticket).await;
         assert_eq!(status.phase, if lost { Phase::Failed } else { Phase::Completed }, "{status:?}");
-        assert_eq!(harness.messages().last().unwrap()["data"], primary.repeat(if lost { 1 } else { 2 }));
+        let rows = harness.messages();
+        assert_eq!(rows.last().unwrap()["data"], if lost || stop_reroll { primary.to_owned() } else { format!("{primary}{response}") });
+        if stop_reroll {
+            // IGP preserves its presented primary as Completed even when the user stopped the second request.
+            assert!(!status.reroll_pending);
+            harness.state().claim_renderer_document("2-reopened").unwrap();
+            let before = harness.conversation();
+            assert_eq!(before["rerollRecovery"]["outputs"][status.message_id.as_str()], *rows.last().unwrap());
+            assert_eq!(finish_reroll(&harness, &ticket, "recover", "2-reopened").await.unwrap(), json!({"kind":"released"}));
+            assert_eq!(harness.conversation(), before);
+            assert!(harness.active().await.is_empty());
+        }
+        if continuing {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["chatId"], "target");
+        }
         assert_eq!(harness.execute(&ticket).await.phase, status.phase);
         assert_eq!(server.requests(), if lost { 1 } else { 2 });
     }
@@ -1549,21 +2166,53 @@ async fn auto_speech_reports_the_text_typescript_speaks_with_the_committed_reply
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_terminal_status_of_a_committed_reply_names_its_output_emotions() {
     let server = serve("200 OK", &reply(json!("I smile, then I cry.")), true).await;
-    let harness = setup_character(&server.origin, json!({}), None, json!({
-        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"]],
-        "customscript":[{"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}]
-    }));
+    let character = json!({
+        "viewScreen":"emotion",
+        "emotionImages":[["Happy","assets/happy.png"],["Sad","assets/sad.png"],["Curious","assets/curious.png"]],
+        "customscript":[
+            {"type":"editprocess","in":"Second question","out":"@@emo Curious"},
+            {"type":"editoutput","in":"cry","out":"@@emo Sad"},{"type":"editoutput","in":"smile","out":"@@emo Happy"}
+        ]
+    });
+    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, character.clone());
     let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host.clone()).await else { panic!("the send should reserve") };
     harness.execute(&ticket).await;
     server.requested(1).await;
-    assert_eq!(serde_json::to_value(harness.issued(&ticket).await).unwrap().get("emotions"), None);
+    let issued = serde_json::to_value(harness.issued(&ticket).await).unwrap();
+    assert_eq!(issued["processEmotions"], json!(["Curious"]));
+    assert_eq!(issued.get("emotions"), None);
     server.release();
     let settled = harness.settled(&ticket).await;
     assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
-    assert_eq!(serde_json::to_value(&settled).unwrap()["emotions"], json!(["Sad", "Happy"]));
+    let terminal = serde_json::to_value(&settled).unwrap();
+    assert_eq!(terminal["processEmotions"], json!(["Curious"]));
+    assert_eq!(terminal["emotions"], json!(["Sad", "Happy"]));
+    assert!(!settled.emotion_pending, "output scripts already chose an emotion");
     assert_eq!(harness.execute(&ticket).await.emotions, settled.emotions);
+    bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
+    commands::forget_host(&ticket);
+    let reopened = serde_json::to_value(harness.status(&ticket).await).unwrap();
+    assert_eq!(reopened.get("processEmotions"), None);
     assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
+    assert_eq!(server.requests(), 1);
+
+    // Only the done frame carries text. Lose the write acknowledgement and fail its first resolution.
+    let server = serve("200 OK", &(reply(json!("I smile, then I cry.")) + "\n"), false).await;
+    let harness = setup_character(&server.origin, json!({"useStreaming":true,"subModel":"ollama-hosted"}), None, character);
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the stream should reserve") };
+    commands::wrap_segment(&ticket, 7, Box::new(|store, work| { work(store); Err(crate::persistent_store::StoreError::CommitBusy) }));
+    commands::wrap_segment(&ticket, 8, Box::new(|_, _| Err(crate::persistent_store::StoreError::CommitBusy)));
+    harness.execute(&ticket).await;
+    let settled = harness.settled(&ticket).await;
+    assert_eq!((settled.phase.clone(), settled.output), (Phase::Completed, RouteOutput::Committed));
+    let recovered = serde_json::to_value(&settled).unwrap();
+    assert_eq!(recovered["streamEmotions"], json!({"count":2,"names":["Sad","Happy"]}));
+    assert_eq!(recovered.get("emotions"), None);
+    assert_eq!(harness.messages().last().unwrap()["data"], "I smile, then I cry.");
+    bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
+    commands::forget_host(&ticket);
+    assert!(harness.status(&ticket).await.stream_emotions.is_none());
     assert_eq!(server.requests(), 1);
 }
 
@@ -1733,6 +2382,61 @@ async fn only_live_display_callbacks_decline_an_ordinary_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_display_runs_only_on_stored_rows() {
+    use crate::render_display_regex::tests::{on_stack, stored_module_display};
+    use Delivery::*;
+    #[derive(Clone, Copy, Debug)]
+    enum Delivery { Buffered, Continue, Deferred, Recovery, Live, Unselected }
+
+    let code = r#"
+        listenEdit("editOutput", function(id, value) return value .. " [output]" end)
+        listenEdit("editDisplay", function(id, value) return value .. " [display]" end)
+    "#;
+    let capture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
+    for delivery in [Buffered, Continue, Deferred, Recovery, Live, Unselected] {
+        let streaming = !matches!(delivery, Buffered | Continue);
+        let selected = !matches!(delivery, Unselected);
+        let recovery = matches!(delivery, Recovery);
+        let continuing = matches!(delivery, Continue);
+        let server = serve("200 OK", &(reply(if continuing { capture["reply"].clone() } else { json!("Answer.") }) + "\n"), false).await;
+        let root = json!({"useStreaming":streaming, "streamingDeferDisplayProcessing":matches!(delivery, Deferred),
+            "enabledModules":if selected { vec!["edits"] } else { vec![] }, "modules":[{"id":"edits","trigger":[
+                {"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
+            ]}]});
+        let harness = setup(&server.origin, root, continuing.then(|| capture["messages"].clone()));
+        let mut request = harness.reserve_request();
+        request["host"] = page_host(false);
+        request["host"]["displayRecovery"] = json!(recovery);
+        if continuing { request["intent"] = json!({"kind":"continue"}); }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        if matches!(delivery, Live) {
+            assert_eq!(reservation, Reservation::Unsupported { unsupported: "lua-display".into() });
+            assert!(harness.active().await.is_empty());
+            assert_eq!(server.requests(), 0);
+            continue;
+        }
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{delivery:?}: {reservation:?}"); };
+        bounded(harness.execute(&ticket)).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{delivery:?}: {:?}", status.failure);
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(body["stream"], streaming, "{delivery:?}");
+        let saved = harness.messages();
+        if continuing { assert_eq!(saved.len(), capture["messages"].as_array().unwrap().len()); }
+        let text = if continuing { capture["output"].as_str().unwrap() } else { "Answer." };
+        let expected = if selected { format!("{text} [output]") } else { text.to_owned() };
+        assert_eq!(saved.last().unwrap()["data"], expected, "{delivery:?}");
+        let app = harness.handle();
+        on_stack(move || {
+            let rendered = with_store(app.state(), |store| Ok(stored_module_display(store, recovery))).unwrap();
+            let display = if selected && !recovery { format!("{expected} [display]") } else { expected };
+            assert_eq!(rendered, display, "{delivery:?}");
+        });
+        assert_eq!(harness.messages(), saved);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
     let server = serve("200 OK", &reply(json!("seed")), true).await;
     let mut card = fixture();
@@ -1813,6 +2517,84 @@ async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_assigns_history_ids_without_writing() {
+    use crate::persistent_store::generation::preparation_tests::recap_rows;
+    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
+    let messages = json!([
+        {"role":"char","data":"Removed.","chatId":"removed"},
+        {"role":"user","data":"Missing."},
+        {"role":"char","data":"Empty.","chatId":""},
+        {"role":"user","data":"First.","chatId":"shared"},
+        {"role":"char","data":"Second.","chatId":"shared"}
+    ]);
+    // The trigger sees a new ID only for the missing one. History must use the positions after removal.
+    let code = r#"
+        function onStart(id)
+            removeChat(id, 0)
+            local chat = getFullChat(id)
+            setChat(id, 0, "Start " .. (chat[1].chatId or "missing") .. "/" .. (chat[2].chatId or "missing"))
+            addChat(id, "user", "Appended.")
+        end
+    "#;
+    let character = json!({"depth_prompt":{"depth":1,"prompt":"Recap {{history}}"},
+        "triggerscript":[{"comment":"","type":"start","conditions":[],
+        "effect":[{"type":"triggerlua","code":code}]}]});
+    let harness = setup_character(&server.origin, json!({}), Some(messages), character);
+    let before = harness.conversation();
+    let revision = harness.revision();
+    let mut ids = BTreeSet::new();
+    let mut fresh = |id: &Value| {
+        let id = id.as_str().unwrap();
+        let uuid = uuid::Uuid::parse_str(id).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert!(ids.insert(uuid));
+    };
+    let mut request = harness.reserve_request();
+    request["kind"] = json!("prompt");
+    let commands::Preview::Prompt { prompt, .. } = commands::preview(harness.handle(), serde_json::from_value(request).unwrap()).await.unwrap()
+        else { panic!("expected prompt preview") };
+    let prompt: Vec<Value> = serde_json::from_str(prompt.get()).unwrap();
+    let rows: Vec<_> = prompt.iter().filter(|row| row["role"] != "system" && row["memo"].is_string()).collect();
+    assert_eq!(rows.len(), 5);
+    fresh(&rows[0]["memo"]);
+    fresh(&rows[1]["memo"]);
+    fresh(&rows[4]["memo"]);
+    assert_eq!(rows[0]["content"], format!("Start {}/", rows[0]["memo"].as_str().unwrap()));
+    assert_eq!(rows[1]["content"], "Empty.");
+    assert_eq!(rows[2]["memo"], "shared");
+    assert_eq!(rows[3]["memo"], "shared");
+    assert_eq!(rows[4]["content"], "Appended.");
+    let recap = recap_rows(&prompt);
+    assert_eq!(recap.len(), rows.len());
+    for (message, row) in recap.iter().zip(rows) {
+        assert_eq!(message["chatId"], row["memo"]);
+        assert_eq!(message["data"], row["content"]);
+    }
+    assert_eq!(harness.revision(), revision);
+    assert_eq!(harness.conversation(), before);
+    assert!(harness.active().await.is_empty());
+    assert_eq!(server.requests(), 0);
+
+    let ticket = harness.reserve().await;
+    harness.execute(&ticket).await;
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    let saved = harness.messages();
+    assert_eq!(saved.len(), 6);
+    fresh(&saved[0]["chatId"]);
+    fresh(&saved[1]["chatId"]);
+    fresh(&saved[4]["chatId"]);
+    assert_eq!(saved[4]["data"], "Appended.");
+    assert_eq!(saved[0]["data"], format!("Start {}/", saved[0]["chatId"].as_str().unwrap()));
+    assert_eq!(saved[1]["data"], "Empty.");
+    assert_eq!(&saved[2..4], &before["message"].as_array().unwrap()[3..]);
+    assert_eq!(server.requests(), 1);
+    let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    let sent = body["messages"].as_array().unwrap();
+    assert!(sent.iter().any(|row| row["content"] == saved[0]["data"]));
+    assert_eq!(recap_rows(sent), saved[..5]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_request_listeners_receive_scalar_history_memos_before_the_provider() {
     let code = r#"
         listenEdit("editRequest", function(id, value)
@@ -1859,7 +2641,131 @@ async fn request_hooks_use_the_claimed_ticket_and_keep_the_provider_attempt_coun
         for outcome in ["unchanged", "thrown", "lost", "result", "stop"] {
             assert_request_hook_outcome(stage, capture_field, kind, paid, outcome).await;
         }
+        if paid != 0 {
+            assert_request_hook_outcome(stage, capture_field, kind, paid, "ban-change").await;
+        }
     }
+}
+
+fn request_trigger(content: &str) -> Value {
+    json!({"type":"request","comment":"","conditions":[],"effect":[
+        {"type":"v2SetVar","operator":"=","var":"requestOnly","value":content,"valueType":"value","indent":0},
+        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"requestOnly","valueType":"var","indent":0}
+    ]})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_request_trigger_rewrites_the_wire_without_a_plugin() {
+    let server = serve("200 OK", &reply(json!("Synthetic reply.")), false).await;
+    let mut selected = request_trigger("Selected.");
+    selected["effect"].as_array_mut().unwrap().extend([
+        json!({"type":"v2Calculate","expression":"@g+2","expressionType":"value","outputVar":"total","indent":0}),
+        json!({"type":"v2SetRequestState","index":"1","indexType":"value","value":"total","valueType":"var","indent":0}),
+    ]);
+    let root = json!({"globalChatVariables":{"g":"40"},"enabledModules":["active"],"modules":[
+        {"id":"active","trigger":[selected]},
+        {"id":"inactive","trigger":[request_trigger("Inactive.")]}
+    ]});
+    let harness = setup(&server.origin, root, None);
+    let before = harness.conversation();
+    let ticket = harness.reserve().await;
+    let exchange = commands::host_exchange(harness.handle(), ticket.clone(), uuid::Uuid::new_v4().to_string(),
+        true, None, None, None).await.unwrap();
+    assert!(matches!(exchange, super::host_port::HostExchange::Closed));
+    harness.execute(&ticket).await;
+    assert_eq!(harness.settled(&ticket).await.phase, Phase::Completed);
+    assert_eq!(server.requests(), 1);
+    let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    assert_eq!(body["messages"][0]["content"], "Selected.");
+    assert_eq!(body["messages"][1]["content"], "42");
+    let saved = harness.conversation();
+    assert_eq!(saved["scriptstate"], before["scriptstate"]);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(&rows[..rows.len() - 1], before["message"].as_array().unwrap().as_slice());
+    assert_eq!(rows.last().unwrap()["data"], "Synthetic reply.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn main_request_patches_survive_dispatch_and_reach_response_processing() {
+    for windowed in [false, true] {
+        assert_main_request_patch(windowed).await;
+    }
+}
+
+async fn assert_main_request_patch(windowed: bool) {
+    use super::host_port::HostExchange;
+
+    let body = reply(json!("Bridge {{getvar::bridge}}, review {{getvar::review}}."));
+    let server = serve("200 OK", &body, false).await;
+    let mut found = request_trigger("Bridge {{getvar::bridge}} at {{lastmessageid}}. Found.");
+    found["conditions"] = json!([{"type":"exists","type2":"loose","value":"First question.","depth":"3"}]);
+    let card = json!({"triggerscript":[request_trigger("Bridge {{getvar::bridge}} at {{lastmessageid}}."), found]});
+    let harness = setup_character(&server.origin, json!({}), dialog_messages(windowed), card);
+    let mut history = harness.messages();
+    let mut variables = harness.conversation()["scriptstate"].clone();
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
+        "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
+            "replacerBeforeRequest": 1, "replacerAfterRequest": 1, "chatOutput": 0, "bodyIntercepters": 0 } });
+    let mut request = harness.reserve_request();
+    request["host"] = host;
+    if windowed { request["historyWindow"] = json!({"multiplier":1.0}); }
+    let reservation = harness.reserve_request_value(request).await.unwrap();
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("windowed={windowed}: {reservation:?}"); };
+    let consumer = uuid::Uuid::new_v4().to_string();
+    let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(),
+        true, holding, answer, Some(25_000));
+    harness.execute(&ticket).await;
+    let mut next = exchange(None, None).await.unwrap();
+    let mut previous = None;
+    for (kind, requests, field, value, variable, setting) in [
+        ("replacerBeforeRequest", 0, "__translation", "record", "$bridge", "on"),
+        ("replacerAfterRequest", 1, "__summary", "late", "$review", "done"),
+    ] {
+        let HostExchange::Call { id, .. } = next else { panic!("expected {kind}, received {next:?}"); };
+        let wire = serde_json::to_value(&next).unwrap();
+        assert_eq!(wire["call"]["kind"], kind);
+        assert_eq!(wire["call"]["mainRequest"], true, "{kind}");
+        assert_eq!(harness.issued(&ticket).await.dispatch, RouteDispatch::Issued);
+        assert_eq!(server.requests(), requests);
+        history[0][field] = json!(value);
+        variables[variable] = json!(setting);
+        let revision = harness.revision();
+        let patch = json!({
+            "requestId": uuid::Uuid::new_v4().to_string(), "expectedRevision": revision,
+            "characterId": "character", "conversationId": "conversation",
+            "unitMutations": [{ "type": "set", "key": r#"["conversation","character","conversation","scriptstate"]"#, "value": variables }],
+            "conversations": [{ "type": "replace-range", "characterId": "character", "conversationId": "conversation",
+                "start": 0, "deleteCount": 1, "messages": [history[0]] }]
+        });
+        let apply = |holding| commands::request_patch(harness.handle(), ticket.clone(), consumer.clone(), holding,
+            serde_json::from_value(patch.clone()).unwrap());
+        if let Some(stale) = previous {
+            assert!(apply(stale).await.is_err(), "the answered beforeRequest cannot use the afterRequest grant");
+            assert_eq!(harness.revision(), revision);
+        }
+        let committed = apply(id).await.unwrap();
+        assert_eq!(harness.revision(), committed);
+        let saved = harness.conversation();
+        assert_eq!(saved["message"].as_array().unwrap(), &history, "{kind}");
+        assert_eq!(saved["scriptstate"], variables, "{kind}");
+        let answer = serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": r#"{"ok":true}"# })).unwrap();
+        previous = Some(id);
+        next = exchange(Some(id), Some(answer)).await.unwrap();
+    }
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, status.output), (Phase::Completed, RouteOutput::Committed));
+    assert_eq!(server.requests(), 1);
+    let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    let expected = if windowed { "Bridge on at 2." } else { "Bridge on at 2. Found." };
+    assert_eq!(body["messages"][0]["content"], expected, "windowed={windowed}");
+    assert_eq!(body["messages"].to_string().contains("First question."), !windowed);
+    let saved = harness.conversation();
+    assert_eq!(saved["scriptstate"], variables);
+    let rows = saved["message"].as_array().unwrap();
+    assert_eq!(rows.len(), history.len() + 1);
+    assert_eq!(&rows[..history.len()], history.as_slice());
+    assert_eq!(rows.last().unwrap()["data"], "Bridge on, review done.");
+    assert_eq!(rows.last().unwrap()["chatId"], status.message_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1903,7 +2809,8 @@ async fn streaming_uses_the_before_request_hook_and_has_no_after_request_exchang
 
 async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &str, paid: usize, outcome: &str) {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let harness = setup(&server.origin, json!({}), None);
+    let settings = if outcome == "ban-change" { json!({"banCharacterset":["Latin"]}) } else { json!({}) };
+    let harness = setup(&server.origin, settings, None);
     let before = harness.messages();
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
         "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 0,
@@ -1927,6 +2834,11 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
             let _ = commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
         }
         "stop" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap(); }
+        "ban-change" => {
+            // The pending replacer can still leave a banned reply and trigger another paid attempt.
+            let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
+            assert_eq!(status.cancel_decision, Some(CancelReason::User));
+        }
         _ => {
             let text = match outcome {
                 "unchanged" => r#"{"ok":true}"#,
@@ -1948,7 +2860,7 @@ async fn assert_request_hook_outcome(stage: &str, capture_field: &str, kind: &st
     } else {
         assert_eq!(harness.messages(), before, "{outcome}");
         assert_eq!(server.requests(), paid, "{stage}: {outcome}");
-        if outcome == "stop" {
+        if matches!(outcome, "stop" | "ban-change") {
             assert_eq!(status.phase, Phase::Cancelled);
             assert!(status.failure.is_none());
         } else {
@@ -2056,7 +2968,9 @@ async fn editoutput_calls_cross_the_host_port_after_the_reply() {
 async fn assert_editoutput_outcome(outcome: &str) {
     use super::host_port::HostExchange;
     let server = serve("200 OK", &reply(json!("  Synthetic response.  ")), false).await;
-    let harness = setup(&server.origin, json!({}), None);
+    let watching = matches!(outcome, "edited" | "stop");
+    let settings = if watching { json!({"banCharacterset":["Hang"]}) } else { json!({}) };
+    let harness = setup(&server.origin, settings, None);
     let before = harness.messages();
     let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 },
         "regexExcluded": false, "plugins": { "settled": true, "editProcess": 0, "editOutput": 2,
@@ -2070,6 +2984,10 @@ async fn assert_editoutput_outcome(outcome: &str) {
     assert_eq!(serde_json::to_value(&call).unwrap()["call"], json!({ "kind": "script", "mode": "editoutput", "text": "Synthetic response." }));
     assert_eq!((server.requests(), harness.status(&ticket).await.dispatch), (1, RouteDispatch::Issued), "{outcome}");
     assert_eq!(harness.messages(), before, "{outcome}: the reply was stored before its handlers ran");
+    if watching {
+        let status = commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap();
+        assert_eq!((status.phase, status.cancel_decision), (Phase::Running, None), "{outcome}: accepted reply");
+    }
     match outcome {
         "lost" => {
             let replacement = uuid::Uuid::new_v4().to_string();
@@ -2099,6 +3017,7 @@ async fn assert_editoutput_outcome(outcome: &str) {
     let _ = bounded(execute).await.unwrap();
     let status = harness.settled(&ticket).await;
     let messages = harness.messages();
+    assert_eq!(server.requests(), 1, "{outcome}");
     if outcome == "stop" {
         assert_eq!((status.phase, status.cancel_decision, messages), (Phase::Cancelled, Some(CancelReason::User), before));
         assert!(status.failure.is_none());
@@ -2135,9 +3054,13 @@ fn llm_trigger(effects: Value) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
     use super::anthropic_transport::tests::completion;
-    for fail in [false, true] {
-        let main = serve("200 OK", &reply(json!("Main answer.")), false).await;
+    for (fail, structured) in [(false, false), (true, false), (false, true)] {
+        let main_answer = if structured { "answer" } else { "Main answer." };
+        let main = serve("200 OK", &reply(json!(main_answer)), false).await;
         let sub = if fail { serve("400 Bad Request", r#"{"error":{"message":"Synthetic rejection"}}"#, false).await }
+            else if structured {
+                serve("200 OK", r#"{"choices":[{"message":{"role":"assistant","content":"{\"answer\":\"Sub answer.\"}"}}]}"#, false).await
+            }
             else { serve("200 OK", &completion("Sub answer.").to_string(), false).await };
         let data = fixture();
         let mut root = data["root"].clone();
@@ -2145,7 +3068,13 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         root["autofillRequestUrl"] = json!(false);
         let mut preset = data["preset"].clone();
         preset["subModel"] = json!("reverse_proxy");
-        preset["customAPIFormat"] = json!(2);
+        preset["customAPIFormat"] = json!(if structured { 0 } else { 2 });
+        if structured {
+            preset["jsonSchemaEnabled"] = json!(true);
+            preset["strictJsonSchema"] = json!(true);
+            preset["jsonSchema"] = json!("interface Reply {\n    {{getvar::first}}: string;\n}");
+            preset["extractJson"] = json!("{{getvar::first}}");
+        }
         preset["customProxyRequestModel"] = json!("synthetic-proxy");
         preset["forceReplaceUrl"] = json!(format!("{}/fixture/custom", sub.origin));
         let mut card = data["character"].clone();
@@ -2157,6 +3086,12 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
             {"type":"v2RunLLM","model":"submodel","value":"first","valueType":"var","outputVar":"second","indent":0}
         ]))["triggerscript"].clone();
         let harness = setup_database(root, preset, card);
+        if structured {
+            let mut windowed = harness.reserve_request();
+            windowed["historyWindow"] = json!({"multiplier":1.0});
+            assert_eq!(harness.reserve_request_value(windowed).await.unwrap(),
+                Reservation::Unsupported { unsupported: "jsonSchema".into() });
+        }
         let ticket = harness.reserve().await;
         bounded(harness.execute(&ticket)).await;
         let status = harness.settled(&ticket).await;
@@ -2168,10 +3103,16 @@ async fn start_trigger_llm_chains_modes_and_commits_provider_results_once() {
         assert_eq!(first["stream"], false);
         let second: Value = serde_json::from_slice(&sub.bodies()[0]).unwrap();
         assert_eq!(second["model"], "synthetic-proxy");
-        assert!(second["messages"].to_string().contains("Main answer."));
-        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$first":"Main answer.",
+        assert!(second["messages"].to_string().contains(main_answer));
+        if structured {
+            assert_eq!(second["response_format"], json!({"type":"json_schema","json_schema":{
+                "name":"format","strict":true,"schema":{"$schema":"https://json-schema.org/draft/2020-12/schema",
+                    "type":"object","additionalProperties":false,"properties":{"answer":{"type":"string"}},"required":["answer"]}
+            }}));
+        }
+        assert_eq!(harness.conversation()["scriptstate"], json!({"preserve":"value","$first":main_answer,
             "$second":if fail { "null" } else { "Sub answer." }}));
-        assert_eq!(harness.messages().last().unwrap()["data"], "Main answer.");
+        assert_eq!(harness.messages().last().unwrap()["data"], main_answer);
     }
 }
 
@@ -2503,8 +3444,11 @@ fn manage_send_media(harness: &Harness) {
     harness.app.manage(crate::native_media::ipc::NativeMediaIpcState::default());
 }
 
-fn gemini_image_route(origin: &str, retries: u32, bans: &[&str]) -> Harness {
-    let mut seed = fixture();
+fn gemini_image_route(origin: &str, retries: u32, bans: &[&str], blank_fallback: bool) -> Harness {
+    gemini_image_for_card(origin, retries, bans, blank_fallback, fixture())
+}
+
+fn gemini_image_for_card(origin: &str, retries: u32, bans: &[&str], blank_fallback: bool, mut seed: Value) -> Harness {
     let root = &mut seed["root"];
     root["requestRetrys"] = json!(retries);
     root["banCharacterset"] = json!(bans);
@@ -2516,6 +3460,7 @@ fn gemini_image_route(origin: &str, retries: u32, bans: &[&str]) -> Harness {
     root["useStreaming"] = json!(true);
     root["risunestInlayFormat"] = json!("original");
     root["google"] = json!({"accessToken":"unused-image-key"});
+    if blank_fallback { root["ollamaURL"] = json!(origin); }
     let preset = &mut seed["preset"];
     preset["aiModel"] = json!("reverse_proxy");
     preset["customAPIFormat"] = json!(5);
@@ -2523,6 +3468,10 @@ fn gemini_image_route(origin: &str, retries: u32, bans: &[&str]) -> Harness {
     preset["forceReplaceUrl"] = json!(format!("{origin}/gemini"));
     preset["proxyKey"] = json!("image-proxy-key");
     preset["outputImageModal"] = json!(true);
+    if blank_fallback {
+        preset["fallbackModels"] = json!({"model":["","ollama-hosted"]});
+        preset["fallbackWhenBlankResponse"] = json!(true);
+    }
     seed["conversation"]["message"] = seed["messages"].take();
     seed["character"]["chats"] = json!([seed["conversation"]]);
     let harness = setup_database(seed["root"].take(), seed["preset"].take(), seed["character"].take());
@@ -2533,7 +3482,7 @@ fn gemini_image_route(origin: &str, retries: u32, bans: &[&str]) -> Harness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streamed_ticket_rejects_new_image_output_before_dispatch() {
     let server = serve("200 OK", "{}", false).await;
-    let harness = gemini_image_route(&server.origin, 0, &[]);
+    let harness = gemini_image_route(&server.origin, 0, &[], false);
     let set_images = |enabled: bool| with_store_mut(harness.state(), |store| {
         let mut preset = store.read_preset("preset-a", None)?.unwrap().value;
         preset["outputImageModal"] = json!(enabled);
@@ -2570,18 +3519,92 @@ fn gallery_marker(harness: &Harness, png: &[u8]) -> String {
     }).unwrap()
 }
 
+fn gemini_png() -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(3, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_image_deletion_fences_the_output_wait_and_final_commit() {
+    use super::host_port::HostExchange;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let png = gemini_png();
+    let image = json!({"inlineData":{"mimeType":"image/png","data":STANDARD.encode(&png)}});
+    let response = json!({"candidates":[{"content":{"parts":[image]}}]}).to_string();
+    for point in ["before-wait", "before-final", "before-listener"] {
+        let server = serve("200 OK", &response, false).await;
+        let mut card = fixture();
+        let listener = point == "before-listener";
+        card["character"]["triggerscript"] = if listener {
+            let code = r#"listenEdit("editOutput", function(id, value) setChat(id, 0, value) return value end)"#;
+            json!([{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}])
+        } else {
+            json!([{"type":"output","conditions":[],"effect":[
+                {"type":"v2Wait","value":"0","valueType":"value","indent":0}, ask_name()
+            ]}])
+        };
+        let harness = gemini_image_for_card(&server.origin, 1, &[], false, card);
+        let mut saved = harness.messages();
+        let mut host = page_host(true);
+        host["plugins"] = json!({"settled":true,"editProcess":0,"editOutput":1,"replacerBeforeRequest":0,
+            "replacerAfterRequest":u32::from(listener),"chatOutput":0,"bodyIntercepters":0});
+        let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("image output dialog refused") };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+        let answer = |id, reply: Value| serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        let execute = spawn_execute(&harness, &ticket);
+        let published = exchange(None, None).await.unwrap();
+        let HostExchange::Call { id, .. } = published else { panic!("expected publication: {published:?}") };
+        assert_eq!(serde_json::to_value(&published).unwrap()["call"]["kind"], "inlayPublished");
+        let marker = gallery_marker(&harness, &png);
+        let edit = exchange(Some(id), Some(answer(id, json!({"ok":true})))).await.unwrap();
+        let HostExchange::Call { id, .. } = edit else { panic!("{point}: expected image callback: {edit:?}") };
+        let call = &serde_json::to_value(&edit).unwrap()["call"];
+        assert_eq!(call["kind"], if listener { "replacerAfterRequest" } else { "script" });
+        assert_eq!(call["text"], marker);
+        let (held, reply, receipt) = if point != "before-final" {
+            (id, json!({"ok":true}), None)
+        } else {
+            let dialog = exchange(Some(id), Some(answer(id, json!({"ok":true})))).await.unwrap();
+            let HostExchange::Call { id, .. } = dialog else { panic!("expected output dialog: {dialog:?}") };
+            assert_eq!(serde_json::to_value(&dialog).unwrap()["call"]["kind"], "dialog");
+            let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+            assert_eq!(serde_json::to_value(&proof).unwrap()["receipts"]["output"]["sourceSequence"], "1");
+            saved = harness.messages();
+            assert_eq!(saved.last().unwrap()["data"], marker);
+            (id, json!({"ok":true,"value":"Typed name"}), proof.receipts.output)
+        };
+        let key = marker.strip_prefix("{{inlayeddata::").unwrap().strip_suffix("}}").unwrap();
+        with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", key, store.revision()?)).unwrap();
+        let next = exchange(Some(held), Some(answer(held, reply))).await.unwrap();
+        if listener {
+            assert_eq!(harness.messages()[0], saved[0], "Lua stored a deleted image before the V3 output callback");
+        }
+        assert!(matches!(next, HostExchange::Closed), "{point}: deleted image must stop output: {next:?}");
+        bounded(execute).await.unwrap().unwrap();
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, server.requests()), (Phase::Failed, 1), "{point}");
+        if listener {
+            assert_eq!(status.failure.unwrap().field.as_deref(), Some("listener-commit"));
+        }
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+        assert_eq!(proof.receipts.output, receipt, "deleted image advanced the output receipt");
+        assert_eq!(harness.messages(), saved);
+        assert!(harness.conversation()["scriptstate"].get("$name").is_none());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
     use super::host_port::HostExchange;
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::new_rgb8(3, 2).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-    let png = bytes.into_inner();
+    let png = gemini_png();
     let encoded = STANDARD.encode(&png);
     let image = json!({"inlineData":{"mimeType":"image/png","data":encoded}});
     let echo = "image-proxy-key image-auth-token image-header-key image-alias-key ordinary-trace";
     let shown = "[redacted] [redacted] [redacted] [redacted] ordinary-trace";
-    for case in ["image", "mixed", "edit-only", "stop", "invalid"] {
+    for case in ["image", "mixed", "edit-only", "blank", "stop", "invalid"] {
         let parts = match case {
             "mixed" => json!([{"text":format!("Before {echo}")}, image, {"text":"After"}]),
             "invalid" => json!([image, {"inlineData":{"mimeType":"image/png","data":"invalid%%%base64"}}]),
@@ -2591,13 +3614,14 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
         // Stop at the first item's usage callback, before the second image can be published.
         let response = if case == "stop" { json!([reply, {"candidates":[{"content":{"parts":[image]}}]}]) } else { reply };
         let server = serve("200 OK", &response.to_string(), false).await;
-        let harness = gemini_image_route(&server.origin, 1, &[]);
+        let blank = case == "blank";
+        let harness = gemini_image_route(&server.origin, 1, &[], blank);
         let before = harness.messages();
-        let observed = matches!(case, "mixed" | "stop" | "edit-only");
+        let observed = matches!(case, "mixed" | "stop" | "edit-only" | "blank");
         let ticket = if observed {
             let host = json!({"timeZone":{"transitions":[[0,0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
-                "plugins":{"settled":true,"editProcess":0,"editOutput":1,"replacerBeforeRequest":0,
-                    "replacerAfterRequest":0,"chatOutput":0,"bodyIntercepters":u32::from(case != "edit-only")}});
+                "plugins":{"settled":true,"editProcess":0,"editOutput":u32::from(!blank),"replacerBeforeRequest":0,
+                    "replacerAfterRequest":u32::from(blank),"chatOutput":0,"bodyIntercepters":u32::from(matches!(case, "mixed" | "stop"))}});
             let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("image hooks refused") };
             ticket
         } else if case == "image" {
@@ -2611,8 +3635,11 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
         if observed {
             let mut consumer = uuid::Uuid::new_v4().to_string();
             let exchange = |page: &str, holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), page.to_owned(), true, holding, answer, wait);
-            // Without a usage interceptor the output worker makes the first call after publication.
-            let steps: &[&str] = if case == "edit-only" { &["publish", "output"] } else { &["request", "publish", "usage", "output"] };
+            let steps: &[&str] = match case {
+                "edit-only" => &["publish", "output"],
+                "blank" => &["publish", "after"],
+                _ => &["request", "publish", "usage", "output"],
+            };
             for &step in steps {
                 let next = exchange(&consumer, None, None, Some(25_000)).await
                     .unwrap_or_else(|error| panic!("{case} callback unavailable: {step}: {error:?}"));
@@ -2642,6 +3669,10 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
                         assert_eq!(call["body"]["usageMetadata"], json!({"totalTokenCount":12,"details":[{"message":shown}]}),
                             "image usage credentials");
                     }
+                    "after" => {
+                        assert_eq!(call["kind"], "replacerAfterRequest");
+                        assert_eq!(call["text"], published.as_ref().unwrap().as_str());
+                    }
                     _ => {
                         assert_eq!(call["mode"], "editoutput", "no repeat inlay acknowledgment before output");
                         let marker = published.as_ref().unwrap();
@@ -2649,7 +3680,9 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
                         else { assert_eq!(call["text"], format!("Before {shown}\n\n{marker}\n\nAfter"), "image output credentials"); }
                     }
                 }
-                let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true}"#})).unwrap();
+                // A blank replacement cannot switch providers after the image was saved.
+                let text = if step == "after" { r#"{"ok":true,"value":"   "}"# } else { r#"{"ok":true}"# };
+                let answer = serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":text})).unwrap();
                 exchange(&consumer, Some(id), Some(answer), None).await
                     .unwrap_or_else(|error| panic!("{case} callback unavailable: {step} reply: {error:?}"));
             }
@@ -2667,6 +3700,7 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
         match case {
             "image" | "edit-only" => assert_eq!(harness.messages().last().unwrap()["data"], marker, "image-only reply"),
             "mixed" => assert_eq!(harness.messages().last().unwrap()["data"], format!("Before {shown}\n\n{marker}\n\nAfter"), "mixed image reply"),
+            "blank" => assert_eq!(harness.messages().last().unwrap()["data"], "", "blank replacement after publication"),
             _ => assert_eq!(harness.messages(), before, "{case}: incomplete image reply stored"),
         }
         let journal = with_store(harness.state(), |store| Ok(generation_journal(store))).unwrap();
@@ -2678,6 +3712,60 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
     }
 
     use super::ollama_transport_tests::generation::loopback::{respond, serve as serve_wire, End};
+    let call = json!({"functionCall":{"id":"image_roll","name":"rollDice","args":{"notation":"1d1"}}});
+    let overload = ("429 Too Many Requests", "RESOURCE_EXHAUSTED");
+    let busy = ("503 Service Unavailable", "Busy");
+    // A successful final reply exposes any retry after publication. Metadata alone still permits both retries.
+    for (published, retries, errors) in [
+        (true, 0, vec![]), (true, 0, vec![overload]), (true, 1, vec![busy]), (false, 1, vec![overload, busy]),
+    ] {
+        let parts = if published { json!([image, call]) } else { json!([{"text":"Rolling."}, call]) };
+        let reply = |body: Value| respond("200 OK", &[], vec![serde_json::to_vec(&body).unwrap()], End::Finish);
+        let server = serve_wire(|_, _| {
+            let mut replies = vec![reply(json!({"candidates":[{"content":{"parts":parts}}],"usageMetadata":{"totalTokenCount":12}}))];
+            for &(code, body) in &errors {
+                replies.push(respond(code, &[], vec![body.as_bytes().to_vec()], End::Finish));
+            }
+            replies.push(reply(json!({"candidates":[{"content":{"parts":[{"text":"Done."}]}}]})));
+            replies
+        }).await;
+        let harness = gemini_image_route(&server.origin, retries, &[], false);
+        harness.app.manage(crate::native_mcp::tests::standard().as_ref().clone());
+        with_store_mut(harness.state(), |store| store.commit(&crate::persistent_store::WorkingSetCommit {
+            expected_revision: store.revision()?,
+            root_mutations: Some([
+                ("modules", json!([{"id":"dice","mcp":{"url":"internal:dice"}}])),
+                ("enabledModules", json!(["dice"])),
+                ("rememberToolUsage", json!(true)),
+                ("simplifiedToolUse", json!(false)),
+            ].into_iter().map(|(key, value)| crate::persistent_store::RootMutation::Set { key: key.into(), value }).collect()),
+            ..Default::default()
+        })).unwrap();
+        let ticket = harness.reserve().await;
+        harness.execute(&ticket).await;
+        let status = harness.settled(&ticket).await;
+        let requests = server.requests();
+        assert_eq!(requests.len(), if published { 2 } else { 2 + errors.len() }, "image={published}, follow-up={errors:?}");
+        assert_eq!(status.phase, Phase::Completed, "image and tool: {status:?}");
+        let follow: Value = serde_json::from_slice(&requests[1].body).unwrap();
+        let contents = follow["contents"].as_array().unwrap();
+        let model = &contents[contents.len() - 2];
+        assert_eq!(model["role"], "model");
+        assert!(model["parts"].as_array().unwrap().ends_with(parts.as_array().unwrap()), "image and call replay");
+        let rolled = "Rolled 1d1: 1 (Details: 1d1: [1] = 1)";
+        assert_eq!(contents.last().unwrap()["parts"], json!([{"functionResponse":{"name":"rollDice","response":{"data":rolled}}}]));
+        assert_eq!(harness.conversation()["toolCalls"]["image_roll"]["response"][0]["text"], rolled);
+        let lead = if published { gallery_marker(&harness, &png) } else { "Rolling.".to_owned() };
+        let mut expected = format!("{lead}\n\n<tool_call>image_roll\u{f100}rollDice</tool_call>");
+        if published && !errors.is_empty() {
+            assert_eq!(status.tool_alerts, ["Failed to fetch model response after tool execution"]);
+        } else {
+            assert!(status.tool_alerts.is_empty());
+            expected.push_str("\n\n\n\nDone.");
+        }
+        assert_eq!(harness.messages().last().unwrap()["data"], expected);
+    }
+
     // Latn matches the generated inlay marker itself. A text-only response on the same route can still retry.
     for (published, first) in [(true, image), (false, json!({"text":"blocked"}))] {
         let reply = |part: Value| {
@@ -2685,7 +3773,7 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
             respond("200 OK", &[], vec![serde_json::to_vec(&body).unwrap()], End::Finish)
         };
         let server = serve_wire(|_, _| vec![reply(first), reply(json!({"text":"안녕"}))]).await;
-        let harness = gemini_image_route(&server.origin, 1, &["Latn"]);
+        let harness = gemini_image_route(&server.origin, 1, &["Latn"], false);
         let before = harness.messages();
         let ticket = harness.reserve().await;
         harness.execute(&ticket).await;
@@ -2710,7 +3798,7 @@ async fn gemini_image_replies_publish_before_usage_and_survive_stop() {
         respond("429 Too Many Requests", &[], vec![b"RESOURCE_EXHAUSTED".to_vec()], End::Finish),
         respond("403 Forbidden", &[], vec![format!("Rejected {echo}").into_bytes()], End::Finish),
     ]).await;
-    let harness = gemini_image_route(&server.origin, 0, &[]);
+    let harness = gemini_image_route(&server.origin, 0, &[], false);
     let before = harness.messages();
     let ticket = harness.reserve().await;
     harness.execute(&ticket).await;
@@ -2736,10 +3824,17 @@ fn store_send_image(harness: &Harness, mime: &str) {
     manage_send_media(harness);
     with_store_mut(harness.state(), |store| {
         crate::external_storage::lww_tests::small_asset(store, "assets/pic.png", b"pic");
-        let hash = crate::external_storage::lww_tests::small_asset(store, "assets/photo.png", &[1, 2, 3]);
+        Ok(())
+    }).unwrap();
+    store_image_alias(harness, "photo", mime);
+}
+
+fn store_image_alias(harness: &Harness, key: &str, mime: &str) {
+    with_store_mut(harness.state(), |store| {
+        let hash = crate::external_storage::lww_tests::small_asset(store, &format!("assets/{key}.png"), &[1, 2, 3]);
         store.commit_asset_alias(&crate::persistent_store::AssetAlias {
-            key: "photo".into(), object_hash: Some(hash), kind: "inlay".into(), size: 3,
-            mime: mime.into(), name: "photo".into(), ext: "png".into(),
+            key: key.into(), object_hash: Some(hash), kind: "inlay".into(), size: 3,
+            mime: mime.into(), name: key.into(), ext: "png".into(),
             inlay_type: Some("image".into()), width: Some(3), height: Some(2), metadata: json!({}),
         }, store.revision()?)?;
         Ok(())
@@ -2949,6 +4044,195 @@ async fn send_inlay_generated_during_start_is_captioned_once_and_cancellable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn output_checks_only_forwarded_start_images_after_gallery_deletion() {
+    use super::host_port::HostExchange;
+    for source in ["pic", "old", "stream-stop", "stream-eof", "stream-avatar", "stream-listener-stop", "stream-listener-eof"] {
+        let listener = source.starts_with("stream-listener-");
+        let stop = source.ends_with("-stop");
+        let avatar = source == "stream-avatar" || listener;
+        let marker = if avatar { "{{inlayed::photo}}" } else { "{{inlay::photo}}" };
+        let streamed = source.starts_with("stream-");
+        let server = if streamed {
+            let first = format!("{}\n", json!({"message":{"role":"assistant","content":"Partial."},"done":false}));
+            let last = format!("{}\n", reply(json!("")));
+            loopback::serve_split("200 OK", &last, true, None, Some(first)).await
+        } else {
+            serve("200 OK", &reply(json!("Synthetic response.")), true).await
+        };
+        let mut card = fixture();
+        card["root"]["ollamaURL"] = json!(server.origin);
+        card["root"]["useStreaming"] = json!(streamed);
+        card["conversation"]["message"] = card["messages"].clone();
+        card["conversation"]["scriptstate"]["$old"] = json!("{{inlay::photo-old}}");
+        card["character"]["chats"] = json!([card["conversation"]]);
+        card["character"]["lowLevelAccess"] = json!(true);
+        let output = if streamed {
+            let code = if listener {
+                r#"listenEdit("editOutput", function(id, text)
+                    return text .. getCharacterImage(id) .. getChatVar(id, "old") .. " End."
+                end)"#
+            } else {
+                r#"listenEdit("editOutput", function(id, text)
+                    return text .. getChatVar(id, "pic") .. getChatVar(id, "old") .. " End."
+                end)"#
+            };
+            json!({"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]})
+        } else {
+            json!({"type":"output","conditions":[],"effect":[
+                {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":source,"valueType":"var","indent":0}
+            ]})
+        };
+        card["character"]["triggerscript"] = json!([
+            {"type":"start","conditions":[],"effect":[
+                {"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds","negValueType":"value","outputVar":"pic","indent":0}
+            ]},
+            output
+        ]);
+        if avatar {
+            card["character"]["lowLevelAccess"] = json!(false);
+            if listener {
+                card["character"]["triggerscript"] = json!([output]);
+            } else {
+                card["character"]["triggerscript"][0]["effect"] = json!([{"type":"triggerlua","code":
+                    r#"onStart = async(function(id) setChatVar(id, "pic", getCharacterImage(id)) end)"#}]);
+            }
+        }
+        let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+        let reservation = harness.reservation_with_host(page_host(true)).await;
+        let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{source}: {reservation:?}") };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
+        let execute = spawn_execute(&harness, &ticket);
+        let read = || commands::stream(harness.handle(), ticket.clone(), Some(0.into()), Some(25_000), None);
+        // A pending stream read drives the listener that requests the avatar.
+        let reading = if listener {
+            server.requested(1).await;
+            Some(tokio::spawn(read()))
+        } else { None };
+        let image = exchange(None, None, Some(25_000)).await.unwrap();
+        let HostExchange::Call { id, .. } = image else { panic!("{source}: expected image: {image:?}") };
+        if listener {
+            assert_eq!(server.requests(), 1, "{source}");
+            assert_eq!(json!(image)["call"], json!({"kind":"luaAvatar","avatar":"character","characterId":"character"}));
+        } else if avatar {
+            assert_eq!(json!(image)["call"], json!({"kind":"luaAvatar","avatar":"character","characterId":"character","preparing":true}));
+        } else {
+            assert_eq!(serde_json::to_value(&image).unwrap()["call"]["kind"], "image");
+        }
+        store_send_image(&harness, "image/png");
+        let part = json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":marker}).to_string()});
+        let answered = exchange(Some(id), Some(serde_json::from_value(part).unwrap()), None).await.unwrap();
+        assert!(!matches!(answered, HostExchange::Call { .. }), "unexpected second call: {answered:?}");
+        if !listener {
+            server.requested(1).await;
+            assert_eq!(harness.conversation()["scriptstate"]["$pic"], marker);
+        }
+        let before = harness.messages();
+        if streamed {
+            let update = match reading {
+                Some(task) => task.await.unwrap().unwrap(),
+                None => read().await.unwrap(),
+            };
+            assert_eq!(json!(update)["append"], format!("Partial.{marker}{{{{inlay::photo-old}}}} End."), "{source}");
+            assert_eq!(harness.messages(), before);
+        }
+        with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", "photo", store.revision()?)).unwrap();
+        if stop {
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+        } else {
+            server.release();
+        }
+        let next = exchange(None, None, Some(25_000)).await.unwrap();
+        assert!(matches!(next, HostExchange::Closed), "{source}: unexpected request after image: {next:?}");
+        bounded(execute).await.unwrap().unwrap();
+        let terminal = harness.settled(&ticket).await;
+        assert_eq!(server.requests(), 1);
+        if streamed {
+            let expected = if stop { Phase::Cancelled } else { Phase::Failed };
+            assert_eq!((terminal.phase, terminal.output), (expected, RouteOutput::Committed), "{source}");
+            if stop {
+                assert_eq!(terminal.cancel_decision, Some(CancelReason::User));
+            } else {
+                assert_eq!(terminal.failure.and_then(|failure| failure.stage).as_deref(), Some("offer"));
+            }
+            let rows = harness.messages();
+            assert_eq!(rows.len(), before.len() + 1, "{source}");
+            assert_eq!(&rows[..before.len()], before.as_slice(), "{source}");
+            assert_eq!(rows.last().unwrap()["data"], "Partial.{{inlay::photo-old}} End.", "{source}");
+        } else if source == "pic" {
+            assert_eq!(terminal.phase, Phase::Failed);
+            assert_eq!(harness.messages(), before);
+        } else {
+            assert_eq!(terminal.phase, Phase::Completed, "{:?}", terminal.failure);
+            assert_eq!(harness.messages().last().unwrap()["data"], "{{inlay::photo-old}}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lua_avatar_alias_must_exist_when_start_or_output_edits_are_committed() {
+    use super::host_port::HostExchange;
+    for mode in ["output", "deleted-output", "deleted-start"] {
+        let preparing = mode == "deleted-start";
+        let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+        let code = if preparing {
+            r#"onStart = async(function(id) setChat(id, 0, getPersonaImage(id)) end)"#
+        } else {
+            r#"onOutput = async(function(id) setChat(id, -1, getPersonaImageMain('unused'):await()) end)"#
+        };
+        let mut character = start_trigger(json!([{"type":"triggerlua","code":code}]));
+        character["lowLevelAccess"] = json!(false);
+        let harness = setup_character(&server.origin, json!({}), None, character);
+        let reservation = harness.reservation_with_host(page_host(true)).await;
+        let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}") };
+        let consumer = uuid::Uuid::new_v4().to_string();
+        let exchange = |holding, answer| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, Some(25_000));
+        let execute = spawn_execute(&harness, &ticket);
+        let next = exchange(None, None).await.unwrap();
+        let HostExchange::Call { id, .. } = next else { panic!("expected avatar: {next:?}") };
+        let mut expected = json!({"kind":"luaAvatar","avatar":"persona","characterId":"character"});
+        if preparing { expected["preparing"] = json!(true); }
+        assert_eq!(json!(next)["call"], expected);
+        let before = harness.conversation();
+        store_image_alias(&harness, "persona.png", "image/png");
+        let checkpoint = match mode {
+            "deleted-output" => Some(delete_output_image(&harness, &ticket, "persona.png").await),
+            "deleted-start" => {
+                with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", "persona.png", store.revision()?)).unwrap();
+                None
+            }
+            _ => None,
+        };
+        let part = json!({"id":id,"index":0,"last":true,"text":r#"{"ok":true,"value":"{{inlayed::persona.png}}"}"#});
+        assert!(matches!(exchange(Some(id), Some(serde_json::from_value(part).unwrap())).await.unwrap(), HostExchange::Closed));
+        let _ = bounded(execute).await.unwrap();
+        let status = harness.settled(&ticket).await;
+        if preparing {
+            assert_eq!((status.phase, server.requests()), (Phase::Failed, 0));
+            assert_eq!(harness.conversation(), before);
+            continue;
+        }
+        assert_eq!(server.requests(), 1);
+        if let Some((saved, receipt)) = checkpoint {
+            assert_eq!((status.phase, status.output), (Phase::Failed, RouteOutput::Committed));
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, Some(receipt));
+            assert_eq!(harness.conversation(), saved);
+        } else {
+            assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+            assert_eq!(harness.messages().last().unwrap()["data"], "{{inlayed::persona.png}}");
+        }
+    }
+}
+
+async fn delete_output_image(harness: &Harness, ticket: &Ticket, key: &str) -> (Value, commands::OutputReceiptProof) {
+    let saved = harness.conversation();
+    let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+    let receipt = proof.receipts.output.expect("reply must be committed before the image wait");
+    with_store_mut(harness.state(), |store| store.delete_asset_alias("inlay", key, store.revision()?)).unwrap();
+    (saved, receipt)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
     use super::host_port::HostExchange;
     let cases: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/lua/trigger.cases.json")).unwrap();
@@ -2959,18 +4243,32 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
     let answers = case["images"].as_array().unwrap();
     let calls = expected["images"].as_array().unwrap();
     assert_eq!((calls.len(), answers.len()), (2, 2));
-    for source in ["declarative", "lua", "output", "cancel"] {
+    for source in ["declarative", "lua", "output", "deleted-output", "deleted-igp", "stop-output", "cancel", "stop-dsl-image", "stop-lua-image"] {
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
         let mut character = match source {
             "declarative" => start_trigger(json!([{"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds",
                 "negValueType":"value","outputVar":"good","indent":0}])),
-            "output" => start_trigger(json!([{"type":"triggerlua","code":
-                "onOutput = async(function(id) setChatVar(id, 'good', generateImage(id, 'sky', 'clouds', {orientation='portrait'}):await()) end)"}])),
+            "output" | "deleted-output" | "deleted-igp" | "stop-lua-image" => start_trigger(json!([{"type":"triggerlua","code":
+                r#"onOutput = async(function(id)
+                    local image = generateImage(id, 'sky', 'clouds', {orientation='portrait'}):await()
+                    setChatVar(id, 'good', image)
+                    setChat(id, -1, image)
+                end)"#}])),
+            "stop-dsl-image" => json!({"triggerscript":[{"type":"output","conditions":[],"effect":[
+                {"type":"runImgGen","value":"sky","negValue":"clouds","inputVar":"good"},
+                {"type":"runImgGen","value":"second","negValue":"","inputVar":"other"}
+            ]}]}),
+            "stop-output" => start_trigger(json!([{"type":"triggerlua","code":r#"onOutput = async(function(id)
+                setDescription(id, 'Kept before confirmation.')
+                if alertConfirm(id, 'Generate?'):await() then generateImage(id, 'sky', 'clouds'):await() end
+            end)"#}])),
             _ => json!({"triggerscript": case["triggers"]}),
         };
         character["lowLevelAccess"] = json!(true);
         character["image"] = json!("assets/captured.png");
-        let harness = setup_character(&server.origin, json!({}), None, character);
+        let igp = source == "deleted-igp";
+        let root = if igp { json!({"igpPrompt":"<|im_start|>user Draw","subModel":"ollama-hosted"}) } else { json!({}) };
+        let harness = setup_character(&server.origin, root, None, character);
         assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }), "{source}");
         let reservation = harness.reservation_with_host(page_host(true)).await;
         let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{source}: {reservation:?}"); };
@@ -2978,28 +4276,97 @@ async fn script_image_calls_cross_the_page_port_and_store_the_oracle_answers() {
         let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
         let execute = spawn_execute(&harness, &ticket);
         let mut next = exchange(None, None, Some(25_000)).await.unwrap();
+        if source == "stop-output" {
+            let HostExchange::Call { id, .. } = next else { panic!("expected confirmation, got {next:?}"); };
+            assert_eq!(serde_json::to_value(&next).unwrap()["call"]["type"], "confirm");
+            lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
+            let description = || with_store(harness.state(), |store| store.read_character("character", None)).unwrap().unwrap().value["desc"].clone();
+            assert_eq!(description(), "Kept before confirmation.");
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true,"value":true}))).await;
+            next = exchange(None, None, Some(25_000)).await.unwrap();
+            assert!(matches!(next, HostExchange::Closed), "Stop must prevent a new image request: {next:?}");
+            let _ = bounded(execute).await.unwrap();
+            let status = harness.settled(&ticket).await;
+            assert_eq!((status.phase, status.cancel_decision, server.requests()), (Phase::Cancelled, Some(CancelReason::User), 1));
+            assert_eq!(description(), "Kept before confirmation.");
+            continue;
+        }
+        if matches!(source, "stop-dsl-image" | "stop-lua-image") {
+            let HostExchange::Call { id, .. } = next else { panic!("{source}: expected image, got {next:?}"); };
+            let checkpoint = harness.conversation();
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+            commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            let seen = exchange(Some(id), None, Some(25_000)).await.unwrap();
+            let released = matches!(seen, HostExchange::Cancelled { id: cancelled } if cancelled == id);
+            let closed = released && matches!(exchange(None, None, Some(25_000)).await.unwrap(), HostExchange::Closed);
+            // Release a stuck callback even when testing a broken Stop, without answering the image.
+            if !closed { commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap(); }
+            let _ = bounded(execute).await.unwrap();
+            let status = harness.settled(&ticket).await;
+            assert_eq!(serde_json::to_value(&next).unwrap()["call"]["kind"], "image", "{source}");
+            assert!(released, "{source}: Stop must cancel the held image: {seen:?}");
+            assert!(closed, "{source}: unexpected request after Stop");
+            assert_eq!((status.phase, status.cancel_decision, status.output, server.requests()),
+                (Phase::Cancelled, Some(CancelReason::User), RouteOutput::Committed, 1), "{source}");
+            let row = checkpoint["message"].as_array().unwrap().last().unwrap();
+            assert_eq!(row["data"], "Synthetic response.", "{source}");
+            assert_eq!(issued.output_message_id.as_deref(), row["chatId"].as_str(), "{source}");
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, issued.receipts.output, "{source}");
+            assert_eq!(harness.conversation(), checkpoint, "{source}");
+            continue;
+        }
+        let part = |id, reply: Value| serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":reply.to_string()})).unwrap();
+        let mut deleted = None;
         for (index, (call, answer)) in calls.iter().zip(answers).take(if source == "lua" { 2 } else { 1 }).enumerate() {
             let HostExchange::Call { id, .. } = next else { panic!("{source} {index}: expected image, got {next:?}"); };
             let mut want = json!({"kind":"image", "prompt":call[1], "negative":call[2], "v2":source == "declarative",
                 "character":{"chaId":"character","image":"assets/captured.png"}});
             if source != "declarative" && !call[3].is_null() { want["orientation"] = call[3].clone(); }
+            if matches!(source, "declarative" | "lua" | "cancel") { want["preparing"] = json!(true); }
             assert_eq!(serde_json::to_value(&next).unwrap()["call"], want, "{source} {index}");
             if source == "cancel" {
                 commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap();
                 break;
             }
             let text = answer.as_str().map(|key| format!("{{{{inlay::{key}}}}}")).unwrap_or_else(|| "Error: Image generation failed".to_owned());
-            let part = json!({"id":id,"index":0,"last":true,"text":json!({"ok":true,"value":text}).to_string()});
-            next = exchange(Some(id), Some(serde_json::from_value(part).unwrap()), Some(25_000)).await.unwrap();
+            if matches!(source, "output" | "deleted-output" | "deleted-igp") {
+                store_image_alias(&harness, answer.as_str().unwrap(), "image/png");
+            }
+            let image = || part(id, json!({"ok":true,"value":text}));
+            if igp {
+                let primary = exchange(Some(id), Some(image()), Some(25_000)).await.unwrap();
+                let HostExchange::Call { id, .. } = primary else { panic!("expected IGP primary, got {primary:?}") };
+                assert_eq!(serde_json::to_value(&primary).unwrap()["call"]["kind"], "igpPrimary");
+                server.release_except(1);
+                exchange(Some(id), Some(part(id, json!({"ok":true}))), None).await.unwrap();
+                server.requested(2).await;
+            }
+            if source == "deleted-output" || igp {
+                let (saved, receipt) = delete_output_image(&harness, &ticket, answer.as_str().unwrap()).await;
+                assert_eq!(saved["message"].as_array().unwrap().last().unwrap()["data"], if igp { text.as_str() } else { "Synthetic response." });
+                deleted = Some((saved, receipt));
+            }
+            if igp {
+                server.release();
+            } else {
+                next = exchange(Some(id), Some(image()), Some(25_000)).await.unwrap();
+            }
         }
         let _ = bounded(execute).await.unwrap();
         let status = harness.settled(&ticket).await;
         if source == "cancel" {
             assert_eq!((status.phase, status.cancel_decision, server.requests()), (Phase::Cancelled, Some(CancelReason::Edit), 0));
+        } else if let Some((saved, receipt)) = deleted {
+            assert_eq!((status.phase, status.output, server.requests()), (Phase::Failed, RouteOutput::Committed, if igp { 2 } else { 1 }), "{source}");
+            if igp { assert_eq!(status.failure.unwrap().field.as_deref(), Some("igp-append")); }
+            assert_eq!(commands::proof(harness.handle(), ticket, None).await.unwrap().receipts.output, Some(receipt), "{source}");
+            assert_eq!(harness.conversation(), saved, "{source}");
         } else {
             assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{source}");
             let stored = &harness.conversation()["scriptstate"];
             assert_eq!(stored["$good"], "{{inlay::lua-image}}", "{source}");
+            if source == "output" { assert_eq!(harness.messages().last().unwrap()["data"], "{{inlay::lua-image}}"); }
             if source == "lua" {
                 for entry in expected["start"]["scriptstate"].as_array().unwrap() {
                     assert_eq!(stored[entry[0].as_str().unwrap()], entry[1][1], "{entry}");
@@ -3021,6 +4388,37 @@ async fn lua_dialog_part(harness: &Harness, ticket: &Ticket, consumer: &str, id:
     assert!(matches!(reply, super::host_port::HostExchange::Idle | super::host_port::HostExchange::Closed), "{reply:?}");
 }
 
+async fn assert_lua_tokens(case: &Value, expected: &Value) {
+    let server = serve("200 OK", &reply(json!("Answer.")), false).await;
+    let mut card = fixture();
+    card["root"]["ollamaURL"] = json!(server.origin);
+    card["preset"]["aiModel"] = case["aiModel"].clone();
+    card["preset"]["seperateModelsForAxModels"] = json!(true);
+    card["preset"]["seperateModels"] = json!({"model":"ollama-hosted"});
+    card["conversation"]["message"] = card["messages"].clone();
+    card["character"]["chats"] = json!([card["conversation"]]);
+    card["character"]["triggerscript"] = start_trigger(json!([{"type":"triggerlua","code":case["code"]}]))["triggerscript"].clone();
+    card["character"]["lowLevelAccess"] = case["lowLevelAccess"].clone();
+    let harness = setup_database(card["root"].take(), card["preset"].take(), card["character"].take());
+    let revision = harness.revision();
+    let mut request = harness.reserve_request();
+    request["kind"] = json!("prompt");
+    let preview = bounded(commands::preview(harness.handle(), serde_json::from_value(request).unwrap())).await.unwrap();
+    let value = serde_json::to_value(preview).unwrap();
+    assert_eq!(value["prompt"].as_array().unwrap().last().unwrap()["content"], *expected);
+    assert_eq!((server.requests(), harness.revision()), (0, revision));
+
+    let ticket = harness.reserve().await;
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+    assert_eq!(server.requests(), 1);
+    let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().last().unwrap()["content"], *expected);
+    assert_eq!(harness.conversation()["scriptstate"]["$result"], *expected);
+    assert_eq!(harness.messages().last().unwrap()["data"], format!("Answer. {}", expected.as_str().unwrap()));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
     use super::host_port::HostExchange;
@@ -3032,7 +4430,7 @@ async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
     let cases = corpus["cases"].as_array().unwrap();
     let recorded = oracle["cases"].as_array().unwrap();
     assert_eq!(cases.len(), recorded.len());
-    for required in ["dialogs", "dropped", "denied"] {
+    for required in ["dialogs", "dropped", "denied", "tokens"] {
         assert!(cases.iter().any(|case| case["id"] == required));
     }
     for (case, row) in cases.iter().zip(recorded) {
@@ -3041,6 +4439,10 @@ async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
         let label = &case["id"];
         let result = &row["result"];
         assert_eq!(result["errors"], 0, "{label}");
+        if label == "tokens" {
+            assert_lua_tokens(case, &result["result"]).await;
+            continue;
+        }
         let mut character = start_trigger(json!([{"type":"triggerlua","code":case["code"]}]));
         character["lowLevelAccess"] = case["lowLevelAccess"].clone();
         let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
@@ -3084,65 +4486,207 @@ async fn lua_dialogs_replay_the_typescript_calls_and_stored_answers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_dialogs_resume_the_request_listener_output_listener_and_output_trigger() {
-    for stop in [true, false] { assert_output_dialog(stop).await; }
+    for windowed in [false, true] {
+        for answer in [false, true] { assert_output_dialog(windowed, OutputConfirmation::Answer(answer)).await; }
+    }
 }
 
-async fn assert_output_dialog(stop: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_lua_output_confirmation_discards_the_answer_and_following_notice() {
+    for windowed in [false, true] {
+        assert_output_dialog(windowed, OutputConfirmation::StopThenConfirm).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_during_lua_edit_output_discards_the_answer_and_following_question() {
+    for windowed in [false, true] {
+        assert_output_dialog(windowed, OutputConfirmation::StopDuringEdit).await;
+    }
+}
+
+fn dialog_messages(windowed: bool) -> Option<Value> {
+    windowed.then(|| {
+        let mut messages = fixture()["messages"].clone();
+        messages[1]["disabled"] = json!("allBefore");
+        messages
+    })
+}
+
+async fn reserve_dialog(harness: &Harness, windowed: bool) -> Reservation {
+    let mut request = harness.reserve_request();
+    request["host"] = page_host(true);
+    if windowed { request["historyWindow"] = json!({"multiplier":1.0}); }
+    harness.reserve_request_value(request).await.unwrap()
+}
+
+fn assert_pre_wait_variables(state: &Value, source: &str) {
+    assert_eq!(state["$prior"], "Synthetic response.", "{source}: variable before Stop");
+}
+
+fn assert_reopened_conversation(harness: Harness, saved: Value) {
+    assert_reopened_output(harness, saved, None);
+}
+
+fn assert_reopened_output(harness: Harness, saved: Value, description: Option<&str>) {
+    let Harness { app, _directory } = harness;
+    drop(app);
+    let store = PersistentStore::open(_directory.path()).unwrap();
+    assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value, saved);
+    if let Some(description) = description {
+        assert_eq!(store.read_character("character", None).unwrap().unwrap().value["desc"], description);
+    }
+}
+
+enum OutputConfirmation { Answer(bool), StopThenConfirm, StopDuringEdit }
+
+async fn assert_output_dialog(windowed: bool, confirmation: OutputConfirmation) {
     use super::host_port::HostExchange;
+    let card = r#"
+        listenEdit("editOutput", function(id, text)
+            setDescription(id, "Before reply.")
+            upsertLocalLoreBook(id, "entry", "Listener lore.", {})
+            local edit = alertInput(id, "reply"):await()
+            setDescription(id, text .. edit)
+            return text .. edit
+        end)
+    "#;
     let code = r#"
         listenEdit("editRequest", function(id, messages)
             messages[#messages].content = alertInput(id, "request"):await()
             return messages
         end)
         listenEdit("editOutput", function(id, text)
-            return text .. alertInput(id, "reply"):await()
+            return text .. alertInput(id, "suffix"):await()
         end)
         onOutput = async(function(id)
+            setChatVar(id, "prior", "Synthetic response.")
             local confirmed = alertConfirm(id, "keep?"):await()
-            if confirmed then alertNormal(id, "answered") end
             setChatVar(id, "confirmed", tostring(confirmed))
+            if confirmed then alertNormal(id, "answered") end
         end)
     "#;
     let root = json!({"enabledModules":["dialogs"],"modules":[{"id":"dialogs","name":"Synthetic dialogs",
         "trigger":[{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]}]});
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
-    let harness = setup(&server.origin, root, None);
+    let character = json!({"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":card}]}]});
+    let harness = setup_character(&server.origin, root, dialog_messages(windowed), character);
+    let before = harness.messages();
+    let edited_reply_id = || {
+        let rows = harness.messages();
+        assert_eq!(rows.len(), before.len() + 1);
+        assert_eq!(&rows[..before.len()], before.as_slice());
+        let row = rows.last().unwrap();
+        assert_eq!(row["data"], "Synthetic response. Edited.");
+        row["chatId"].as_str().unwrap().to_owned()
+    };
+    let (stop_at, answer) = match confirmation {
+        OutputConfirmation::Answer(value) => (None, value),
+        OutputConfirmation::StopThenConfirm => (Some("keep?"), true),
+        OutputConfirmation::StopDuringEdit => (Some("reply"), true),
+    };
+    let stop = stop_at.is_some();
+    let mut checkpoint = None;
+    let mut listener_waits = Vec::new();
     assert!(matches!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { .. }));
-    let reservation = harness.reservation_with_host(page_host(true)).await;
+    let reservation = reserve_dialog(&harness, windowed).await;
     let Reservation::Ticket { ticket, page_calls: true, .. } = reservation else { panic!("{reservation:?}"); };
     let consumer = uuid::Uuid::new_v4().to_string();
     let receive = || commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, None, None, Some(25_000));
     let execute = spawn_execute(&harness, &ticket);
     let mut next = receive().await.unwrap();
     for (kind, message, value, sent) in [("input", "request", json!("Edited request."), 0),
-        ("input", "reply", json!(" Edited."), 1), ("confirm", "keep?", json!(stop), 1)] {
+        ("input", "reply", json!(" Edited"), 1), ("input", "suffix", json!("."), 1),
+        ("confirm", "keep?", json!(answer), 1)] {
         let HostExchange::Call { id, .. } = next else { panic!("expected {message}, got {next:?}"); };
         assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"dialog","type":kind,"msg":message,"deferred":true}));
         assert_eq!(server.requests(), sent, "{message}");
         lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
-        if stop && kind == "confirm" {
+        if matches!(message, "reply" | "suffix") {
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+            assert!(issued.output_message_id.is_none() && issued.receipts.output.is_none());
+            assert_eq!(harness.messages(), before, "editOutput has not returned");
+            let character = with_store(harness.state(), |store| store.read_character("character", None)).unwrap().unwrap().value;
+            listener_waits.push((message, character["desc"].clone(), issued));
+        }
+        if kind == "confirm" {
+            let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+            assert_eq!(issued.output_message_id, Some(edited_reply_id()));
+            assert_eq!(serde_json::to_value(&issued).unwrap()["receipts"]["output"]["sourceSequence"], "1");
+            let pending = harness.conversation();
+            assert_pre_wait_variables(&pending["scriptstate"], "Lua");
+            assert!(pending["scriptstate"].get("$confirmed").is_none());
+            checkpoint = Some(issued);
+        }
+        if stop_at == Some(message) {
             let status = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             assert_eq!(status.cancel_decision, Some(CancelReason::User));
+            // A split answer proves that the original question is still accepting input after Stop.
+            let send = |index: u64, last: bool, text: &str| {
+                let part = json!({"id":id,"index":index,"last":last,"text":text});
+                commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), false, Some(id),
+                    Some(serde_json::from_value(part).unwrap()), None)
+            };
+            let held = send(0, false, r#"{"ok":true,"value":"#).await.unwrap();
+            assert!(matches!(held, HostExchange::More), "Stop leaves {message} open: {held:?}");
+            let accepted = send(1, true, &format!("{value}}}")).await.unwrap();
+            assert!(matches!(accepted, HostExchange::Idle), "{message}: {accepted:?}");
+            next = receive().await.unwrap();
+            // Release any unexpected second question before joining the owner on a regression.
+            if !matches!(next, HostExchange::Closed) {
+                commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap();
+            }
+            break;
         }
         lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true,"value":value}))).await;
         next = receive().await.unwrap();
     }
-    if stop {
-        // The notice after the answer proves that a user Stop did not interrupt the handler.
-        let HostExchange::Call { id, .. } = next else { panic!("Stop lost the pending answer: {next:?}"); };
+    if !stop && answer {
+        let HostExchange::Call { id, .. } = next else { panic!("expected the confirmation notice: {next:?}"); };
         assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"dialog","type":"normal","msg":"answered"}));
         lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true}))).await;
-        let _ = bounded(execute).await.unwrap();
-        assert_eq!((harness.settled(&ticket).await.phase, server.requests()), (Phase::Cancelled, 1));
+        next = receive().await.unwrap();
+    }
+    let _ = bounded(execute).await.unwrap();
+    assert!(matches!(next, HostExchange::Closed), "unexpected call after output dialog (stop_at={stop_at:?}): {next:?}");
+    let status = harness.settled(&ticket).await;
+    let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+    for (message, description, issued) in &listener_waits {
+        assert_eq!(description, if *message == "reply" { "Before reply." } else { "Synthetic response. Edited" });
+        assert!(issued.affected_unit_keys.iter().any(|key| key == r#"["character","character","desc"]"#));
+    }
+    let (_, _, last_wait) = listener_waits.last().unwrap();
+    let receipt = last_wait.receipts.effects.iter().find(|receipt| receipt["receiptRevision"] == last_wait.revision)
+        .expect("missing description receipt");
+    assert!(proof.receipts.effects.contains(receipt), "listener write was replayed");
+    let saved = harness.conversation();
+    if stop_at == Some("reply") {
+        assert_eq!((status.phase, status.cancel_decision, status.output, server.requests()),
+            (Phase::Cancelled, Some(CancelReason::User), RouteOutput::None, 1));
+        assert_eq!(harness.messages(), before);
+        assert!(proof.output_message_id.is_none() && proof.receipts.output.is_none());
+        assert_eq!(saved["localLore"], json!([]));
+        assert_reopened_output(harness, saved, Some("Before reply."));
         return;
     }
-    assert!(matches!(next, HostExchange::Closed), "{next:?}");
-    let _ = bounded(execute).await.unwrap();
-    assert_eq!((harness.settled(&ticket).await.phase, server.requests()), (Phase::Completed, 1));
+    let phase = if stop { Phase::Cancelled } else { Phase::Completed };
+    assert_eq!((status.phase, status.output, server.requests()), (phase, RouteOutput::Committed, 1));
+    let issued = checkpoint.unwrap();
+    assert_eq!(proof.output_message_id, issued.output_message_id);
+    assert_eq!(proof.output_message_id, Some(edited_reply_id()));
     let request: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
     assert_eq!(request["messages"].as_array().unwrap().last().unwrap()["content"], "Edited request.");
-    assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response. Edited.");
-    assert_eq!(harness.conversation()["scriptstate"]["$confirmed"], "false");
+    assert_eq!(saved["localLore"][0]["content"], "Listener lore.");
+    if stop {
+        assert_pre_wait_variables(&saved["scriptstate"], "Lua");
+        assert!(saved["scriptstate"].get("$confirmed").is_none());
+        assert_eq!(proof.receipts.output, issued.receipts.output);
+    } else {
+        assert_eq!(serde_json::to_value(&proof).unwrap()["receipts"]["output"]["sourceSequence"], "2");
+        assert_eq!(saved["scriptstate"]["$prior"], "Synthetic response.");
+        assert_eq!(saved["scriptstate"]["$confirmed"], answer.to_string());
+    }
+    assert_reopened_output(harness, saved, Some("Synthetic response. Edited"));
 }
 
 // A start trigger's dialog crosses the host port while the send prepares, after its wait, and the answer is stored as TS
@@ -3151,31 +4695,288 @@ async fn assert_output_dialog(stop: bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trigger_dialogs_cross_the_host_port_while_the_send_prepares() {
     for outcome in ["answered", "stop", "edit", "lost"] {
-        assert_dialog_outcome(outcome, false).await;
+        assert_dialog_outcome(outcome, DialogTrigger::Start).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lua_dialogs_wait_after_stop_and_cancel_on_edit_or_document_loss() {
     for outcome in ["stop", "edit", "lost", "reset-before-open", "reset"] {
-        assert_dialog_outcome(outcome, true).await;
+        assert_dialog_outcome(outcome, DialogTrigger::Lua).await;
     }
 }
 
-async fn assert_dialog_outcome(outcome: &str, lua: bool) {
-    use super::host_port::HostExchange;
+fn submit_module_input(origin: &str, root: Value, text: &str) -> Harness {
+    use crate::native_script::input::{input_in, InputReply};
+    use risunest_ir::{clock::Fixed, rng::Tape};
+    use std::sync::{atomic::AtomicBool, Arc};
+    let mut messages = fixture()["messages"].clone();
+    messages.as_array_mut().unwrap().truncate(2);
+    let harness = setup(origin, root, Some(messages));
+    let mut input = harness.reserve_request();
+    input.as_object_mut().unwrap().remove("intent");
+    input["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    input["text"] = json!(text);
+    input["host"] = page_host(false);
+    input["host"]["plugins"] = json!({"settled":true,"editInput":0});
+    let request = serde_json::from_value(input).unwrap();
+    let committed = with_store_mut(harness.state(), |store| input_in(store, &request, Tape::new(vec![0.25; 64]),
+        Arc::new(Fixed(1_765_000_000_123.0)), &mut || uuid::Uuid::new_v4().to_string(), Arc::new(AtomicBool::new(false)))).unwrap();
+    assert!(matches!(committed, InputReply::Committed { .. }), "{committed:?}");
+    harness
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_input_runs_once_before_send_and_does_not_repeat_on_continue() {
+    let server = serve("200 OK", &reply(json!("Answer.")), false).await;
+    let root = json!({"useStreaming":false,"enabledModules":["counter"],"modules":[{"id":"counter","trigger":[
+        {"type":"input","comment":"count","conditions":[],"effect":[{"type":"setvar","var":"visits","value":"1","operator":"+="}]}
+    ]}]});
+    let harness = submit_module_input(&server.origin, root, "Question {{getvar::visits}}.");
+    let submitted = harness.messages();
+    assert_eq!(submitted[2]["data"], "Question 1.");
+    assert_eq!(harness.conversation()["scriptstate"]["$visits"], "1");
+
+    for (index, (kind, answer)) in [("ordinary", "Answer."), ("continue", "Answer.Answer.")].into_iter().enumerate() {
+        let mut request = harness.reserve_request();
+        request["intent"] = json!({"kind":kind});
+        request["host"] = page_host(false);
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{kind}: {reservation:?}"); };
+        bounded(harness.execute(&ticket)).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, server.requests()), (Phase::Completed, index + 1), "{kind}: {:?}", status.failure);
+        let body: Value = serde_json::from_slice(&server.bodies()[index]).unwrap();
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent.iter().rfind(|row| row["role"] == "user").unwrap()["content"], "Question 1.", "{kind}");
+        let saved = harness.conversation();
+        let rows = saved["message"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{kind}");
+        assert_eq!(&rows[..3], submitted.as_slice(), "{kind}");
+        assert_eq!(rows[3]["data"], answer, "{kind}");
+        assert_eq!(saved["scriptstate"]["$visits"], "1", "{kind}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_lua_edits_the_submitted_input_and_terminal_reply_once() {
+    let code = r#"
+        function onInput(id)
+            setChatVar(id, "visits", tostring((tonumber(getChatVar(id, "visits")) or 0) + 1))
+        end
+        listenEdit("editInput", function(id, value) return value .. " [input]" end)
+        listenEdit("editRequest", function(id, messages)
+            messages[#messages].content = messages[#messages].content .. " [request]"
+            return messages
+        end)
+        function onOutput(id)
+            local tail = getChatLength(id) - 1
+            setChat(id, tail, getChatData(id, tail) .. " [output " .. getChatVar(id, "visits") .. "]")
+        end
+    "#;
+    for streaming in [false, true] {
+        let server = serve("200 OK", &(reply(json!("Answer.")) + "\n"), false).await;
+        let root = json!({"useStreaming":streaming,"enabledModules":["edits"],"modules":[{"id":"edits","trigger":[
+            {"type":"manual","comment":"","conditions":[],"effect":[{"type":"triggerlua","code":code}]}
+        ]}]});
+        let harness = submit_module_input(&server.origin, root, "Question.");
+        let submitted = harness.messages();
+        assert_eq!(submitted.len(), 3);
+        assert_eq!(submitted[2]["data"], "Question. [input]");
+        assert_eq!(harness.conversation()["scriptstate"]["$visits"], "1");
+
+        let reservation = harness.reservation_with_host(page_host(false)).await;
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}"); };
+        bounded(harness.execute(&ticket)).await;
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "streaming={streaming}");
+        let body: Value = serde_json::from_slice(&server.bodies()[0]).unwrap();
+        assert_eq!(body["stream"], streaming);
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent.iter().rfind(|row| row["role"] == "user").unwrap()["content"], "Question. [input]");
+        assert_eq!(sent.last().unwrap()["content"], "Synthetic author note. [request]");
+        let saved = harness.conversation();
+        let rows = saved["message"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(&rows[..3], submitted.as_slice());
+        assert_eq!(rows[3]["data"], "Answer. [output 1]");
+        assert_eq!(saved["scriptstate"]["$visits"], "1");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_output_runs_card_then_selected_modules_in_stored_order_with_their_own_permissions() {
+    let server = serve("200 OK", &reply(json!("Answer.")), false).await;
+    let append = |suffix: &str| json!({"type":"v2ConcatString","source1":"order","source1Type":"var",
+        "source2":suffix,"source2Type":"value","outputVar":"order","indent":0});
+    let character = json!({"lowLevelAccess":true,"triggerscript":[{"type":"output","conditions":[],"effect":[append("/card")]}]});
+    let root = json!({"enabledModules":["last","lua","first"],"modules":[
+        {"id":"first","trigger":[
+            {"type":"start","conditions":[],"effect":[
+                {"type":"v2SetVar","var":"order","value":"{{#if 1}}start{{/if}}","valueType":"value","operator":"=","indent":0}
+            ]},
+            {"type":"output","conditions":[],"effect":[append("/first")]}
+        ]},
+        {"id":"inactive","trigger":[{"type":"output","conditions":[],"effect":[ask_name()]}]},
+        {"id":"lua","trigger":[{"type":"manual","comment":"","conditions":[],"effect":[
+            {"type":"triggerlua","code":"function onOutput(id) setChatVar(id, 'order', getChatVar(id, 'order') .. '/lua') end"}
+        ]}]},
+        {"id":"last","lowLevelAccess":false,"trigger":[{"type":"output","conditions":[],"effect":[
+            {"type":"runImgGen","value":"unprivileged","negValue":"","inputVar":"image"}, append("/last"),
+            {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"order","valueType":"var","indent":0}
+        ]}]}
+    ]});
+    let harness = setup_character(&server.origin, root, None, character);
+    let reservation = harness.reservation_with_host(page_host(false)).await;
+    let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
+    let saved = harness.conversation();
+    let expected = "start/card/first/lua/last";
+    assert_eq!(saved["scriptstate"]["$order"], expected);
+    assert!(saved["scriptstate"].get("$image").is_none());
+    assert_eq!(harness.messages().last().unwrap()["data"], expected);
+    assert_reopened_conversation(harness, saved);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_declarative_output_runs_at_stream_end_and_on_buffered_continue() {
+    let server = serve("200 OK", &reply(json!(" answer.")), false).await;
+    let mut root = json!({"useStreaming":false,"enabledModules":["selected"],"modules":[{"id":"selected","trigger":[
+        {"type":"output","conditions":[],"effect":[{"type":"v2GetLastMessage","outputVar":"prior","indent":0}]}
+    ]}]});
+    let harness = setup(&server.origin, root.clone(), Some(json!([{"role":"char","data":"Partial.","chatId":"tail"}])));
+    let mut request = harness.reserve_request();
+    request["intent"] = json!({"kind":"continue"});
+    let reservation = harness.reserve_request_value(request).await.unwrap();
+    let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}"); };
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
+    let saved = harness.conversation();
+    assert_eq!(saved["scriptstate"]["$prior"], "Partial. answer.");
+    assert_eq!(saved["message"][0]["data"], saved["scriptstate"]["$prior"]);
+    assert_reopened_conversation(harness, saved);
+
+    let first = format!("{}\n", json!({"message":{"role":"assistant","content":"First"},"done":false}));
+    let last = format!("{}\n", reply(json!(" answer.")));
+    let server = loopback::serve_split("200 OK", &last, true, None, Some(first)).await;
+    root["useStreaming"] = json!(true);
+    let harness = setup(&server.origin, root, None);
+    let reservation = harness.reservation().await;
+    let Reservation::Ticket { ticket, page_calls: false, .. } = reservation else { panic!("{reservation:?}"); };
+    bounded(harness.execute(&ticket)).await;
+    server.requested(1).await;
+    let update = commands::stream(harness.handle(), ticket.clone(), Some(0.into()), Some(25_000), None).await.unwrap();
+    assert_eq!(json!(update)["append"], "First");
+    assert!(harness.conversation()["scriptstate"].get("$prior").is_none());
+    server.release();
+    let status = harness.settled(&ticket).await;
+    assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+    assert_eq!(harness.execute(&ticket).await.phase, Phase::Completed);
+    assert_eq!(server.requests(), 1);
+    assert_eq!(harness.conversation()["scriptstate"]["$prior"], "First answer.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_output_wait_resumes_without_a_page() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
+    let character = json!({"triggerscript":[{"type":"output","conditions":[],"effect":[
+        {"type":"v2Wait","value":"0","valueType":"value","indent":0},
+        {"type":"modifychat","index":"{{lastmessageid}}","value":"After waiting."}
+    ]}]});
+    let harness = setup_character(&server.origin, json!({}), None, character);
+    let Reservation::Ticket { ticket, page_calls: false, .. } = harness.reservation().await
+        else { panic!("an output timer does not need the page"); };
+    bounded(harness.execute(&ticket)).await;
+    let status = harness.settled(&ticket).await;
+    assert_eq!((status.phase, server.requests()), (Phase::Completed, 1), "{:?}", status.failure);
+    assert_eq!(harness.messages().last().unwrap()["data"], "After waiting.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_output_dialog_drives_images_or_keeps_the_checkpoint_on_cancellation() {
+    for outcome in ["answered", "image-failed", "image-deleted", "stop", "lost", "edit"] {
+        assert_dialog_outcome(outcome, DialogTrigger::Output { windowed: false }).await;
+    }
+    for outcome in ["answered", "image-failed", "stop"] {
+        assert_dialog_outcome(outcome, DialogTrigger::Output { windowed: true }).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selected_module_output_alone_requests_the_page_and_keeps_its_checkpoint_on_stop_or_loss() {
+    for outcome in ["answered", "stop", "lost"] {
+        assert_dialog_outcome(outcome, DialogTrigger::ModuleOutput).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_module_start_finishes_after_stop_without_dispatch() {
+    for outcome in ["answered", "stop"] {
+        assert_dialog_outcome(outcome, DialogTrigger::StreamStart).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_card_then_module_output_keeps_pre_wait_writes_and_finalizes_once() {
+    for (outcome, windowed) in [("answered", false), ("stop", false), ("stop", true), ("lost", false)] {
+        assert_dialog_outcome(outcome, DialogTrigger::StreamOutput { windowed }).await;
+    }
+}
+
+enum DialogTrigger { Start, Lua, Output { windowed: bool }, ModuleOutput, StreamStart, StreamOutput { windowed: bool } }
+
+async fn assert_dialog_outcome(outcome: &str, trigger: DialogTrigger) {
+    use super::host_port::HostExchange;
+    let streaming = matches!(trigger, DialogTrigger::StreamStart | DialogTrigger::StreamOutput { .. });
+    let server = serve("200 OK", &(reply(json!("Synthetic response.")) + "\n"), false).await;
     let pause = json!({"type":"v2Wait","value":"0","valueType":"value","indent":0});
-    let effects = if lua {
-        json!([{"type":"triggerlua","code":r#"onStart = async(function(id)
+    let lua = matches!(trigger, DialogTrigger::Lua);
+    let module = streaming || matches!(trigger, DialogTrigger::ModuleOutput);
+    let output = matches!(trigger, DialogTrigger::ModuleOutput | DialogTrigger::Output { .. } | DialogTrigger::StreamOutput { .. });
+    let windowed = matches!(trigger, DialogTrigger::Output { windowed: true } | DialogTrigger::StreamOutput { windowed: true });
+    let mut character = match trigger {
+        DialogTrigger::Start => start_trigger(json!([pause, ask_name()])),
+        DialogTrigger::StreamStart => start_trigger(json!([pause, ask_name(),
+            {"type":"v2ConcatString","source1":"name","source1Type":"var","source2":"/started","source2Type":"value","outputVar":"trace","indent":0}
+        ])),
+        DialogTrigger::Lua => start_trigger(json!([{"type":"triggerlua","code":r#"onStart = async(function(id)
             setChatVar(id, "name", "pending")
             local name = alertInput(id, "name?"):await()
             setChatVar(id, "name", name)
-        end)"#}])
-    } else { json!([pause, ask_name()]) };
-    let harness = setup_character(&server.origin, json!({}), None, start_trigger(effects));
+        end)"#}])),
+        DialogTrigger::Output { .. } | DialogTrigger::ModuleOutput | DialogTrigger::StreamOutput { .. } => json!({"lowLevelAccess":true,"image":"assets/captured.png","triggerscript":[
+            {"type":"output","conditions":[],"effect":[
+                {"type":"v2GetLastMessage","outputVar":"prior","indent":0},
+                {"type":"modifychat","index":"{{lastmessageid}}","value":"Pending edit."}, pause, ask_name(),
+                {"type":"runImgGen","value":"draw {{getvar::name}}","negValue":"clouds","inputVar":"legacy"},
+                {"type":"v2ImgGen","value":"name","valueType":"var","negValue":"prior","negValueType":"var","outputVar":"pic","indent":0},
+                {"type":"v2ModifyChat","index":"{{lastmessageid}}","indexType":"value","value":"pic","valueType":"var","indent":0}
+            ]}
+        ]}),
+    };
+    let mut root = json!({});
+    if module {
+        let mut triggers = character.as_object_mut().unwrap().remove("triggerscript").unwrap();
+        if streaming && output {
+            character["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[
+                {"type":"v2GetLastMessage","outputVar":"prior","indent":0}, pause
+            ]}]);
+            triggers[0]["effect"][0] = json!({"type":"v2ConcatString","source1":"prior","source1Type":"var",
+                "source2":"/module","source2Type":"value","outputVar":"trace","indent":0});
+        }
+        character["lowLevelAccess"] = json!(false);
+        root = json!({"useStreaming":streaming,"enabledModules":["dialog"],"modules":[{"id":"dialog","lowLevelAccess":true,"trigger":triggers}]});
+    }
+    let harness = setup_character(&server.origin, root, dialog_messages(windowed), character);
+    if module {
+        assert_eq!(harness.reservation_with_host(page_host(false)).await, Reservation::Unsupported { unsupported: "triggers".into() });
+        assert!(harness.active().await.is_empty());
+    }
     let before = harness.messages();
-    let Reservation::Ticket { ticket, page_calls: true, .. } = harness.reservation_with_host(page_host(true)).await
+    let Reservation::Ticket { ticket, page_calls: true, .. } = reserve_dialog(&harness, windowed).await
         else { panic!("{outcome}: the dialog should reserve with the page"); };
     let consumer = uuid::Uuid::new_v4().to_string();
     let exchange = |holding, answer, wait| commands::host_exchange(harness.handle(), ticket.clone(), consumer.clone(), true, holding, answer, wait);
@@ -3189,28 +4990,132 @@ async fn assert_dialog_outcome(outcome: &str, lua: bool) {
         lua_dialog_part(&harness, &ticket, &consumer, id, None).await;
         assert!(harness.conversation()["scriptstate"].get("$name").is_none(), "Lua variables commit at stage end");
     }
-    assert_eq!(server.requests(), 0, "{outcome}");
+    assert_eq!(server.requests(), usize::from(output), "{outcome}");
+    if streaming {
+        let duplicate = bounded(harness.execute(&ticket)).await;
+        let dispatch = if output { RouteDispatch::Issued } else { RouteDispatch::None };
+        assert_eq!((duplicate.phase, duplicate.dispatch), (Phase::Running, dispatch), "{outcome}");
+    }
+    let checkpoint = if output {
+        let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        let rows = harness.messages();
+        assert_eq!(rows.len(), before.len() + 1, "{outcome}");
+        assert_eq!(&rows[..before.len()], before.as_slice());
+        let reply = rows.last().unwrap();
+        assert_eq!(reply["data"], "Synthetic response.");
+        assert_eq!(issued.output_message_id.as_deref(), reply["chatId"].as_str());
+        assert_eq!(serde_json::to_value(&issued).unwrap()["receipts"]["output"]["sourceSequence"], "1");
+        let pending = harness.conversation();
+        assert_pre_wait_variables(&pending["scriptstate"], outcome);
+        if streaming { assert_eq!(pending["scriptstate"]["$trace"], "Synthetic response./module", "{outcome}"); }
+        assert!(pending["scriptstate"].get("$name").is_none(), "{outcome}");
+        Some((issued, rows))
+    } else { None };
     let answer = || serde_json::from_value(json!({ "id": id, "index": 0, "last": true, "text": r#"{"ok":true,"value":"Typed name"}"# })).unwrap();
+    let mut deleted = None;
     match outcome {
+        "answered" | "image-failed" | "image-deleted" if output => {
+            let mut next = exchange(Some(id), Some(answer()), Some(25_000)).await.unwrap();
+            for (v2, prompt, negative, value) in [
+                (false, "draw Typed name", "clouds", "Error: Image generation failed"),
+                (true, "Typed name", "Synthetic response.", "{{inlay::photo}}"),
+            ] {
+                let HostExchange::Call { id, .. } = next else { panic!("expected image for {prompt}: {next:?}"); };
+                assert_eq!(serde_json::to_value(&next).unwrap()["call"], json!({"kind":"image","v2":v2,
+                    "prompt":prompt,"negative":negative,"character":{"chaId":"character","image":"assets/captured.png"}}));
+                let reply = if v2 && outcome == "image-failed" {
+                    json!({"ok":false,"message":"Synthetic private inlay write error"})
+                } else {
+                    if v2 { store_send_image(&harness, "image/png"); }
+                    if v2 && outcome == "image-deleted" {
+                        deleted = Some(delete_output_image(&harness, &ticket, "photo").await);
+                    }
+                    json!({"ok":true,"value":value})
+                };
+                let part = json!({"id":id,"index":0,"last":true,"text":reply.to_string()});
+                next = exchange(Some(id), Some(serde_json::from_value(part).unwrap()), Some(25_000)).await.unwrap();
+            }
+            assert!(matches!(next, HostExchange::Closed), "unexpected extra request: {next:?}");
+        }
         "answered" => { exchange(Some(id), Some(answer()), None).await.unwrap(); }
         "stop" => {
             commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
             let held = exchange(Some(id), None, Some(500)).await.unwrap();
             assert!(matches!(held, HostExchange::Idle), "Stop leaves the dialog open: {held:?}");
             if lua { lua_dialog_part(&harness, &ticket, &consumer, id, Some(json!({"ok":true,"value":"Typed name"}))).await; }
-            else { exchange(Some(id), Some(answer()), None).await.unwrap(); }
+            else if output {
+                let next = exchange(Some(id), Some(answer()), Some(25_000)).await.unwrap();
+                assert!(matches!(next, HostExchange::Closed), "Stop must prevent a new image request: {next:?}");
+            } else { exchange(Some(id), Some(answer()), None).await.unwrap(); }
         }
         "edit" => { commands::cancel(harness.handle(), ticket.clone(), CancelReason::Edit).await.unwrap(); }
         "lost" => {
             let replacement = uuid::Uuid::new_v4().to_string();
-            commands::host_exchange(harness.handle(), ticket.clone(), replacement, false, None, None, None).await.unwrap();
+            let next = commands::host_exchange(harness.handle(), ticket.clone(), replacement, output, None, None,
+                output.then_some(25_000)).await.unwrap();
+            if output { assert!(matches!(next, HostExchange::Closed), "page loss must end the trigger: {next:?}"); }
         }
         "reset-before-open" | "reset" => harness.state().reset_renderer_session().unwrap(),
         _ => unreachable!(),
     }
     let _ = bounded(execute).await.unwrap();
     let status = harness.settled(&ticket).await;
-    let name = harness.conversation()["scriptstate"]["$name"].clone();
+    let saved = harness.conversation();
+    let name = saved["scriptstate"]["$name"].clone();
+    if streaming {
+        assert_eq!(saved["scriptstate"]["$trace"], if output { "Synthetic response./module" } else { "Typed name/started" }, "{outcome}");
+        if output || outcome == "answered" {
+            assert_eq!(serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["stream"], true);
+        }
+    }
+    if let Some((issued, checkpoint)) = checkpoint {
+        assert_eq!((status.dispatch, status.output, server.requests()), (RouteDispatch::Issued, RouteOutput::Committed, 1), "{outcome}");
+        let proof = commands::proof(harness.handle(), ticket, None).await.unwrap();
+        assert_eq!(proof.output_message_id, issued.output_message_id);
+        let rows = saved["message"].as_array().unwrap();
+        if outcome == "answered" {
+            assert_eq!(status.phase, Phase::Completed, "{:?}", status.failure);
+            assert_eq!(serde_json::to_value(&proof).unwrap()["receipts"]["output"]["sourceSequence"], "2");
+            assert_eq!(rows.len(), checkpoint.len());
+            assert_eq!(&rows[..before.len()], before.as_slice());
+            assert_eq!(rows.last().unwrap()["chatId"], checkpoint.last().unwrap()["chatId"]);
+            assert_eq!(rows.last().unwrap()["data"], "{{inlay::photo}}");
+            assert_eq!(name, "Typed name");
+            assert_eq!(saved["scriptstate"]["$prior"], "Synthetic response.");
+            assert_eq!(saved["scriptstate"]["$legacy"], "Error: Image generation failed");
+            assert_eq!(saved["scriptstate"]["$pic"], "{{inlay::photo}}");
+        } else if let Some((pending, receipt)) = deleted {
+            assert_eq!(status.phase, Phase::Failed);
+            assert_eq!(proof.receipts.output, Some(receipt));
+            assert_eq!(saved, pending);
+        } else if outcome == "image-failed" {
+            assert_eq!(status.phase, Phase::Failed);
+            let failure = status.failure.unwrap();
+            assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref(), failure.sdk_message),
+                ("stage", Some("trigger-image-failed"), Some("output"), None));
+            assert_eq!(rows.len(), checkpoint.len());
+            assert_eq!(rows.last().unwrap()["data"], "Synthetic response.");
+            assert_eq!(name, "Typed name");
+            assert_eq!(saved["scriptstate"]["$prior"], "Synthetic response.");
+            assert_eq!(saved["scriptstate"]["$legacy"], "Error: Image generation failed");
+            assert!(saved["scriptstate"].get("$pic").is_none());
+        } else {
+            let reason = match outcome {
+                "stop" => CancelReason::User,
+                "edit" => CancelReason::Edit,
+                _ => CancelReason::Authority,
+            };
+            assert_eq!((status.phase, status.cancel_decision), (Phase::Cancelled, Some(reason)), "{outcome}");
+            assert_eq!(proof.receipts.output, issued.receipts.output, "{outcome}");
+            assert_eq!(rows, &checkpoint, "{outcome}");
+            assert_pre_wait_variables(&saved["scriptstate"], outcome);
+            assert!(saved["scriptstate"].get("$legacy").is_none(), "{outcome}");
+            assert!(saved["scriptstate"].get("$pic").is_none(), "{outcome}");
+            assert!(saved["scriptstate"].get("$name").is_none(), "{outcome}");
+        }
+        assert_reopened_conversation(harness, saved);
+        return;
+    }
     if outcome == "answered" {
         assert_eq!((status.phase, name, server.requests()), (Phase::Completed, json!("Typed name"), 1));
         assert_eq!(harness.messages().last().unwrap()["data"], "Synthetic response.");
@@ -3349,11 +5254,16 @@ async fn terminal_status_waits_for_the_live_diagnostic_publication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn preparation_failure_is_terminal_without_dispatch_or_output() {
     let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
-    let harness = setup(&server.origin, json!({}), Some(json!([
+    let harness = setup_character(&server.origin, json!({}), Some(json!([
         {"role":"user", "data":"<|endoftext|>", "chatId":"synthetic-special-token"}
-    ])));
-    let ticket = harness.reserve().await;
+    ])), json!({
+        "emotionImages":[["Happy","assets/happy.png"]],
+        "customscript":[{"type":"editprocess","in":"Synthetic greeting","out":"@@emo Happy"}]
+    }));
+    let host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
+    let Reservation::Ticket { ticket, .. } = harness.reservation_with_host(host).await else { panic!("the send should reserve") };
     let status = harness.execute(&ticket).await;
+    assert_eq!(serde_json::to_value(&status).unwrap()["processEmotions"], json!(["Happy"]));
     assert_eq!((status.phase, status.dispatch, status.output), (Phase::Failed, RouteDispatch::None, RouteOutput::None));
     let failure = status.failure.unwrap();
     assert_eq!((failure.category.as_str(), failure.field.as_deref(), failure.stage.as_deref()),
@@ -3366,24 +5276,50 @@ async fn preparation_failure_is_terminal_without_dispatch_or_output() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_terminal_ticket_is_readable_without_the_host_registry() {
-    let server = serve("200 OK", &reply(json!("Persisted terminal reply.")), false).await;
-    let harness = setup_character(&server.origin, json!({}), None, json!({
-        "lowLevelAccess":true,
-        "triggerscript":[{"type":"output","conditions":[],"effect":[{"type":"sendAIprompt"}]}]
-    }));
-    let ticket = harness.reserve().await;
-    harness.execute(&ticket).await;
-    let completed = harness.settled(&ticket).await;
-    bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
-    commands::forget_host(&ticket);
-    let status = harness.status(&ticket).await;
-    assert!(status.resend_chat && status.follow_up.is_none());
-    assert_eq!((status.character_id.as_str(), status.conversation_id.as_str(), status.phase),
-        ("character", "conversation", Phase::Completed));
-    let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
-    assert_eq!(proof.output_message_id, Some(completed.message_id));
-    assert_eq!(harness.execute(&ticket).await.phase, Phase::Completed);
-    assert_eq!(server.requests(), 1);
+    for (streaming, continuing) in [(false, false), (true, false), (true, true)] {
+        let effect = if streaming { json!({"type":"v2SendAIprompt","indent":0}) } else { json!({"type":"sendAIprompt"}) };
+        let server = serve("200 OK", &(reply(json!("Persisted terminal reply.")) + "\n"), false).await;
+        let mut messages = dialog_messages(continuing);
+        if let Some(rows) = &mut messages {
+            rows[0]["chatId"] = json!("target");
+            rows[2] = json!({"role":"user","chatId":"target","data":"Prefix: ","time":42,"futureMessage":"keep"});
+        }
+        let harness = setup_character(&server.origin, json!({"useStreaming":streaming}), messages.clone(), json!({
+            "lowLevelAccess":true,
+            "triggerscript":[{"type":"output","conditions":[],"effect":[effect]}]
+        }));
+        let mut request = harness.reserve_request();
+        if continuing {
+            request["intent"] = json!({"kind":"continue"});
+            request["historyWindow"] = json!({"multiplier":1.0});
+        }
+        let reservation = harness.reserve_request_value(request).await.unwrap();
+        let Reservation::Ticket { ticket, .. } = reservation else { panic!("{reservation:?}"); };
+        harness.execute(&ticket).await;
+        let completed = harness.settled(&ticket).await;
+        bounded(async { while !commands::finished(&ticket) { tokio::task::yield_now().await; } }).await;
+        commands::forget_host(&ticket);
+        let status = harness.status(&ticket).await;
+        assert!(status.resend_chat && status.follow_up.is_none());
+        assert_eq!((status.character_id.as_str(), status.conversation_id.as_str(), status.phase),
+            ("character", "conversation", Phase::Completed));
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert_eq!(proof.output_message_id, Some(completed.message_id));
+        assert_eq!(harness.execute(&ticket).await.phase, Phase::Completed);
+        assert_eq!(server.requests(), 1);
+        assert_eq!(serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["stream"], streaming);
+        if let Some(mut expected) = messages {
+            use crate::persistent_store::generation::TerminalDecision;
+            assert_eq!(status.message_id, "target");
+            let Harness { app, _directory } = harness;
+            drop(app);
+            let store = PersistentStore::open(_directory.path()).unwrap();
+            let execution = store.generation_execution(&ticket).unwrap().unwrap();
+            assert!(matches!(execution.terminal, Some(TerminalDecision::Normal { resend_chat: true, .. })));
+            expected[2]["data"] = json!("Prefix: Persisted terminal reply.");
+            assert_eq!(store.read_conversation("character", "conversation", None).unwrap().unwrap().value["message"], expected);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3411,12 +5347,17 @@ async fn cana_cancel_during_the_provider_wait_records_each_reason() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn canb_cancel_before_execute_sends_no_request() {
     let stop = json!({"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"v2StopPromptSending","indent":0}]}]});
-    for stopped in [false, true] {
+    for (stopped, watching) in [(false, false), (false, true), (true, false)] {
         let server = serve("200 OK", &reply(json!("Never requested.")), false).await;
-        let harness = setup_character(&server.origin, json!({}), None, if stopped { stop.clone() } else { json!({}) });
+        let settings = if watching { json!({"banCharacterset":["Hang"]}) } else { json!({}) };
+        let harness = setup_character(&server.origin, settings, None, if stopped { stop.clone() } else { json!({}) });
         let ticket = harness.reserve().await;
         if !stopped {
-            let cancelled = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            let cancelled = if watching {
+                commands::cancel_with_policy(harness.handle(), ticket.clone(), CancelReason::User, true).await.unwrap()
+            } else {
+                commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap()
+            };
             assert_eq!((cancelled.phase, cancelled.stopped), (Phase::Cancelled, false));
         }
         let executed = harness.execute(&ticket).await;
@@ -3443,6 +5384,142 @@ async fn device_maintenance_during_the_provider_wait_cancels_without_holding_adm
     let status = harness.settled(&ticket).await;
     assert_eq!((status.phase, status.cancel_decision, status.output), (Phase::Cancelled, Some(CancelReason::Lifecycle), RouteOutput::None));
     assert_eq!(server.requests(), 1);
+}
+
+fn setup_reroll(origin: &str, settings: Value) -> Harness {
+    let mut data = fixture();
+    data["root"]["ollamaURL"] = json!(origin);
+    for (key, value) in settings.as_object().unwrap() { data["root"][key] = value.clone(); }
+    let mut original = data["messages"][1].clone();
+    original["chatId"] = json!("old-reply");
+    original["responseVariants"] = json!({"groupId":"old-reply","selectedId":"old",
+        "candidates":[{"id":"old","messages":[original]}]});
+    data["conversation"]["message"] = data["messages"].clone();
+    data["conversation"]["rerollRecovery"] = json!({"attemptId":"reroll","phase":"generating",
+        "startIndex":3,"anchorId":"message-c","original":[original],"responseCount":1,"outputs":{}});
+    data["character"]["chats"] = json!([data["conversation"]]);
+    let harness = setup_database(data["root"].clone(), data["preset"].clone(), data["character"].clone());
+    harness.state().claim_renderer_document("1-live").unwrap();
+    harness
+}
+
+async fn finish_reroll(harness: &Harness, ticket: &Ticket, action: &str, document: &str) -> StoreResult<Value> {
+    let request = serde_json::from_value(json!({"ticket":ticket,"action":action,"document":document})).unwrap();
+    commands::finish_reroll(harness.handle(), request).await.map(|outcome| json!(outcome))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reroll_recovers_once_only_after_the_initiating_document_is_replaced() {
+    for scenario in ["detached", "reset", "stop"] {
+        let server = serve("200 OK", &reply(json!("Delivered after reset.")), true).await;
+        let harness = setup_reroll(&server.origin, json!({}));
+        let ticket = harness.reserve().await;
+        harness.execute(&ticket).await;
+        server.requested(1).await;
+        harness.issued(&ticket).await;
+        if scenario != "stop" { harness.state().reset_renderer_session().unwrap(); }
+        if scenario == "detached" { harness.state().claim_renderer_document("2-reopened").unwrap(); }
+        server.release();
+        let status = harness.settled(&ticket).await;
+        assert_eq!((status.phase, status.output), (Phase::Completed, RouteOutput::Committed));
+        assert!(status.reroll_pending && !status.pending_commit);
+        let before = harness.conversation();
+        let paid = &before["message"][3];
+        assert_eq!(paid["data"], "Delivered after reset.");
+        assert_eq!(paid["chatId"], status.message_id);
+        let proof = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert!(proof.receipts.output.is_some());
+        let revision = harness.revision();
+        if scenario == "stop" {
+            let cancelled = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+            assert_eq!(cancelled.phase, Phase::Completed);
+            assert!(!cancelled.reroll_pending);
+            harness.state().claim_renderer_document("2-reopened").unwrap();
+            assert_eq!(finish_reroll(&harness, &ticket, "recover", "2-reopened").await.unwrap(), json!({"kind":"released"}));
+            assert!(harness.active().await.is_empty());
+            assert_eq!(harness.conversation(), before);
+            assert_eq!(server.requests(), 1);
+            continue;
+        }
+        commands::forget_host(&ticket);
+        if scenario == "reset" {
+            let active = commands::active(harness.handle()).await.unwrap();
+            assert_eq!(active.len(), 1);
+            assert!(!active[0].reroll_detached, "reset and host eviction do not replace the document");
+            assert_eq!(finish_reroll(&harness, &ticket, "recover", "1-live").await.unwrap(), json!({"kind":"pending"}));
+            harness.state().claim_renderer_document("2-reopened").unwrap();
+        }
+        let active = commands::active(harness.handle()).await.unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].ticket, ticket);
+        assert!(active[0].reroll_detached && active[0].reroll_pending);
+        let cancelled = commands::cancel(harness.handle(), ticket.clone(), CancelReason::User).await.unwrap();
+        assert_eq!(cancelled.phase, Phase::Completed);
+        assert!(cancelled.reroll_pending, "a stale Stop cannot discard a detached reply");
+        let error = finish_reroll(&harness, &ticket, "release", "1-live").await.unwrap_err();
+        assert_eq!(json!(error), json!({"code":"validation","message":"native-generation:renderer-document"}));
+        assert_eq!(harness.revision(), revision);
+        assert_eq!(harness.conversation(), before);
+
+        let result = finish_reroll(&harness, &ticket, "recover", "2-reopened").await.unwrap();
+        assert_eq!(result["kind"], "projected");
+        assert_eq!(result["revision"], revision + 1);
+        assert_eq!(result["characterId"], "character");
+        assert_eq!(result["conversationId"], "conversation");
+        let keys = result["affectedUnitKeys"].as_array().unwrap().iter().map(|key| key.as_str().unwrap()).collect::<BTreeSet<_>>();
+        assert_eq!(keys, BTreeSet::from([messages_key().as_str(), r#"["conversation","character","conversation","rerollRecovery"]"#]));
+        let saved = harness.conversation();
+        assert!(saved.get("rerollRecovery").is_none());
+        let visible = &saved["message"][3];
+        assert_eq!(visible["chatId"], "old-reply");
+        assert_eq!(visible["data"], paid["data"]);
+        let variants = &visible["responseVariants"];
+        assert_eq!(variants["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(variants["selectedId"], variants["candidates"][1]["id"]);
+        assert_eq!(variants["candidates"][1]["messages"], json!([paid]));
+        assert_eq!(finish_reroll(&harness, &ticket, "recover", "2-reopened").await.unwrap(), result);
+        assert_eq!(harness.revision(), revision + 1);
+        assert!(harness.active().await.is_empty());
+        let after = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
+        assert_eq!(after.output_message_id.as_deref(), Some(status.message_id.as_str()));
+        assert_eq!(after.receipts, proof.receipts);
+        assert_eq!(server.requests(), 1);
+        assert_reopened_conversation(harness, saved);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reroll_live_commit_selects_the_completed_automatic_child() {
+    let server = serve("200 OK", &reply(json!("Short.")), false).await;
+    let count = crate::native_tokenizer::count_generation_text(
+        risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "Short.").unwrap();
+    let harness = setup_reroll(&server.origin, json!({"autoContinueMinTokens":count + 1}));
+    let parent = harness.reserve().await;
+    harness.execute(&parent).await;
+    let first = harness.settled(&parent).await;
+    let mut request = harness.reserve_request();
+    request["intent"] = json!(first)["followUp"].clone();
+    assert_eq!(request["intent"]["kind"], "continue");
+    request["intent"]["parentTicket"] = json!(parent);
+    let Reservation::Ticket { ticket, .. } = harness.reserve_request_value(request).await.unwrap()
+        else { panic!("the reroll continuation must be reserved"); };
+    harness.execute(&ticket).await;
+    let child = harness.settled(&ticket).await;
+    assert_eq!(child.phase, Phase::Completed);
+    assert!(child.follow_up.is_none());
+    assert_eq!(harness.active().await, [ticket.clone()]);
+    let paid = harness.messages().pop().unwrap();
+    assert_eq!(paid["chatId"], child.message_id);
+    assert_eq!(paid["data"], "Short.Short.");
+    let result = finish_reroll(&harness, &ticket, "commit", "1-live").await.unwrap();
+    assert_eq!(result["kind"], "projected");
+    let saved = harness.conversation();
+    assert!(saved.get("rerollRecovery").is_none());
+    let visible = &saved["message"][3];
+    assert_eq!(visible["chatId"], "old-reply");
+    assert_eq!(visible["responseVariants"]["candidates"][1]["messages"], json!([paid]));
+    assert_eq!(server.requests(), 2);
+    assert_reopened_conversation(harness, saved);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3628,22 +5705,37 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
     use risunest_ir::{stage::Effect, Text, Value as Ir};
     use risunest_prompt::response::ResponseEffect;
 
-    let harness = setup("http://localhost", json!({}), None);
-    let ticket = harness.reserve().await;
+    let harness = setup_character("http://localhost", json!({}), None, json!({"triggerscript":[
+        {"comment":"","type":"start","conditions":[],"effect":[{"type":"v2SetCharacterDesc","valueType":"value","value":"start","indent":0}]},
+        {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2SetPersonaDesc","valueType":"value","value":"reply","indent":0}]}
+    ]}));
+    let Reservation::Ticket { ticket, record_keys, .. } = harness.reservation().await else { panic!("not reserved") };
+    let persona = r#"["persona","persona-a","personaPrompt"]"#;
+    assert_eq!(record_keys, [r#"["character","character","desc"]"#, persona]);
     let owner = with_store_mut(harness.state(), |store| {
         let Start::Started { owner, .. } = store.generation_start_preparation(&ticket)? else { panic!("preparing owner") };
+        Ok(owner)
+    }).unwrap();
+    let preparing = commands::active(harness.handle()).await.unwrap();
+    assert_eq!(preparing.len(), 1);
+    assert_eq!(preparing[0].output_record_keys, record_keys);
+    with_store_mut(harness.state(), |store| {
         store.generation_ensure_history_ids(&owner).unwrap();
         let lifecycle = uuid::Uuid::new_v4().to_string();
         store.generation_mark_ready_owned(&owner, &lifecycle)?;
         store.generation_send_variables(&owner, &lifecycle, &Default::default())?;
         store.generation_send_memory(&owner, &lifecycle, None)?;
         assert!(matches!(store.generation_claim_dispatch(&owner, &lifecycle)?, DispatchClaim::Issued { .. }));
-        Ok(owner)
+        Ok(())
     }).unwrap();
     let issued = commands::proof(harness.handle(), ticket.clone(), None).await.unwrap();
     let variables = r#"["conversation","character","conversation","scriptstate"]"#;
     let note = r#"["conversation","character","conversation","note"]"#;
     assert_eq!(issued.at, "issued");
+    assert_eq!(issued.output_record_keys, [persona]);
+    let active = commands::active(harness.handle()).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].output_record_keys, [persona]);
     assert!(!issued.affected_unit_keys.iter().any(|key| key == variables || key == note));
     let revision = with_store_mut(harness.state(), |store| {
         let snapshot = store.generation_owned_preparation_snapshot(&owner)?.unwrap();
@@ -3651,7 +5743,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
         let plan = buffered_response_variables(&snapshot, vec![ResponseEffect::Conversation(Effect::ChatVariable {
             name: Text::from_str("mood", &budget).unwrap(),
             value: Ir::Text(Text::from_str("bright", &budget).unwrap()),
-        })]).unwrap();
+        })], Some(snapshot.history.total())).unwrap();
         let reply = Checkpoint { sequence: 1, text: "Synthetic stored reply.".into() };
         let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
             max_context: 200.into(), stage3: 0, stage4_started: None, prompt_info: None, tool_calls: Vec::new() };
@@ -3662,6 +5754,7 @@ async fn terminal_proof_names_the_reply_units_without_a_pre_dispatch_variable_re
     }).unwrap();
     let terminal = commands::proof(harness.handle(), ticket, None).await.unwrap();
     assert_eq!((terminal.at, terminal.revision), ("completed", revision));
+    assert!(terminal.output_record_keys.is_empty());
     assert!(terminal.affected_unit_keys.contains(&messages_key()));
     assert!(terminal.affected_unit_keys.iter().any(|key| key == variables));
     assert!(terminal.affected_unit_keys.iter().any(|key| key == note));

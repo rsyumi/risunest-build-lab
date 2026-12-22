@@ -1,5 +1,5 @@
-//! Declarative and Lua trigger similarity searches. Each search builds the HypaV1 retrieval
-//! that `new HypaProcesser()` builds from the stored settings: local models through the page's embedding call, remote
+//! Additional Text, trigger and dynamic asset similarity searches. As in `new HypaProcesser()`,
+//! local models run through the page's embedding call and remote
 //! models over native HTTP.
 
 use super::{
@@ -16,7 +16,7 @@ use risunest_ir::{stage::{HostReply, HostRequest, StageError, Step}, Budget, Cha
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput};
 use risunest_triggers::{input::TriggerInput, runner::SimilaritySearch};
 use serde_json::{json, Value};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 /// The embedding model `hypaModel || 'MiniLM'` names, where the route runs it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,7 +25,7 @@ pub(super) enum Model { Local, Remote }
 fn decline() -> StageError { StageError::Unsupported(Cow::Borrowed("memory-local-embedding")) }
 fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
 
-/// A local search requires the embedding host offered by the page on ordinary sends.
+/// A local search requires the page's embedding host.
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &TriggerInput, budget: &Budget)
     -> Result<Option<Model>, StageError> {
     if !super::triggers::reaches_similarity(trigger, budget)? { return Ok(None); }
@@ -33,10 +33,21 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, trigger: &Trigge
 }
 
 pub(super) fn model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Model, StageError> {
-    if super::memory::local_model(db).is_some() {
-        return snapshot.host.as_ref().filter(|host| host.local_mini_lm).map(|_| Model::Local).ok_or_else(decline);
+    search_model(db, snapshot.host.as_ref().is_some_and(|host| host.local_mini_lm)).ok_or_else(decline)
+}
+
+pub(super) fn search_model(db: &Value, local_host: bool) -> Option<Model> {
+    if super::memory::local_model(db).is_some() { return local_host.then_some(Model::Local); }
+    super::memory::remote_embedding(db).map(|_| Model::Remote)
+}
+
+pub(super) fn settings(db: &Value) -> Value {
+    if db["hypaModel"].as_str().is_some_and(super::memory::voyage_model) {
+        return json!({ "hypaModel": db["hypaModel"], "voyageApiKey": db["voyageApiKey"] });
     }
-    super::memory::remote_embedding(db).map(|_| Model::Remote).ok_or_else(decline)
+    let custom = &db["hypaCustomSettings"];
+    json!({ "hypaModel": db["hypaModel"], "supaMemoryKey": db["supaMemoryKey"],
+        "hypaCustomSettings": { "url": custom["url"], "model": custom["model"], "key": custom["key"] } })
 }
 
 /// Whether the stored triggers hold a search at all, read without evaluating them: the owned run then opens the cache.
@@ -69,41 +80,101 @@ pub(super) async fn lua(snapshot: &PreparationSnapshot, source: Text, values: Ve
     let model = model(snapshot, db)?;
     let mut search = Search::capture(db, model, DependencyCut::default(), cache.map(|cache| (operation, cache)), budget)?;
     let mut executor = None;
-    let mut step = search.search(values, source, budget);
+    let step = search.search(values, source, budget);
+    match drive(step, |reply| search.resume(reply, budget), operation, transport, port, &mut executor).await {
+        Ok(ranked) => {
+            let mut result = OwnedVec::new(budget)?;
+            for text in ranked { result.push(Ir::Text(text))?; }
+            Ok(HostAnswer::Similarity(HostReply::Value(Ir::Array(result))))
+        }
+        Err(StageError::Host(message)) => {
+            let message = Text::from_units(&message, budget)?;
+            // Voyage rejects with an Error, as do local failures. Other HTTP failures reject with a string.
+            let voyage = db["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
+            Ok(if executor.is_some() && !voyage { HostAnswer::Similarity(HostReply::Failed { message }) }
+                else { HostAnswer::SimilarityError(message) })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn drive<T>(mut step: Result<Step<T>, StageError>, mut resume: impl FnMut(HostReply) -> Result<Step<T>, StageError>,
+    operation: &Operation, transport: TransportLimits, port: Option<&HostPort>, executor: &mut Option<Executor>) -> Result<T, StageError> {
     loop {
-        budget.check()?;
-        step = match step {
-            Ok(Step::Done(ranked)) => {
-                let mut result = OwnedVec::new(budget)?;
-                for text in ranked { result.push(Ir::Text(text))?; }
-                return Ok(HostAnswer::Similarity(HostReply::Value(Ir::Array(result))));
-            }
-            Ok(Step::NeedsHost(HostRequest::Embed(request))) => {
+        operation.budget().check()?;
+        step = match step? {
+            Step::Done(output) => return Ok(output),
+            Step::NeedsHost(HostRequest::Embed(request)) => {
                 let reply = embedding_call(request, port, operation, None, EmbeddingCaller::Lua).await.map_err(|error| match error {
                     OwnerError::Stage(error) => error,
                     OwnerError::Http(error) => terminal_failure(error),
-                    OwnerError::Join => invalid("lua-similarity-join"),
+                    OwnerError::Join => invalid("similarity-join"),
                 })?;
-                search.resume(reply, budget)
+                resume(reply)
             }
-            Ok(Step::NeedsHost(HostRequest::Http(request))) => {
+            Step::NeedsHost(HostRequest::Http(request)) => {
                 if executor.is_none() {
-                    executor = Some(Executor::new(operation.clone(), http_limits(transport)).map_err(terminal_failure)?);
+                    *executor = Some(Executor::new(operation.clone(), http_limits(transport)).map_err(terminal_failure)?);
                 }
-                let http = executor.as_mut().ok_or_else(|| invalid("lua-similarity-http"))?;
+                let http = executor.as_mut().ok_or_else(|| invalid("similarity-http"))?;
                 let envelope = http.execute(request, None).await.map_err(terminal_failure)?;
-                http.resume(envelope, |reply| search.resume(reply, budget)).map_err(terminal_failure)?
+                http.resume(envelope, &mut resume).map_err(terminal_failure)?
             }
-            Ok(Step::NeedsHost(_)) => return Err(invalid("lua-similarity-host")),
-            Err(StageError::Host(message)) => {
-                let message = Text::from_units(&message, budget)?;
-                // Voyage rejects with an Error, as do local failures. Other HTTP failures reject with a string.
-                let voyage = db["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
-                return Ok(if executor.is_some() && !voyage { HostAnswer::Similarity(HostReply::Failed { message }) }
-                    else { HostAnswer::SimilarityError(message) });
-            }
-            Err(error) => return Err(error),
+            Step::NeedsHost(_) => return Err(invalid("similarity-host")),
         };
+    }
+}
+
+pub(super) struct AssetSearch {
+    retrieval: Box<dyn Retrieval + Send>,
+    prepared: bool,
+    identity: [Text; 3],
+    operation: Operation,
+    transport: TransportLimits,
+    port: Option<Arc<HostPort>>,
+}
+
+pub(super) fn asset_search(snapshot: &PreparationSnapshot, operation: &Operation, cache: Option<NativeCache>,
+    transport: TransportLimits, port: Option<Arc<HostPort>>) -> Result<AssetSearch, StageError> {
+    let budget = operation.budget();
+    let db = &snapshot.root;
+    let local = model(snapshot, db)? == Model::Local;
+    let retrieval = super::memory::search_retrieval(db, local, DependencyCut::default(), Dependency::TriggerSearch,
+        cache.map(|cache| (operation, cache)), budget)?;
+    let name = super::memory::local_model(db).or_else(|| super::memory::remote_embedding(db)).ok_or_else(decline)?;
+    let custom = |field: &str| if name == "custom" { db["hypaCustomSettings"][field].as_str().unwrap_or_default() } else { "" };
+    let identity = [Text::from_str(name, budget)?, Text::from_str(custom("url"), budget)?, Text::from_str(custom("model"), budget)?];
+    Ok(AssetSearch { retrieval: Box::new(retrieval), prepared: false, identity, operation: operation.clone(), transport, port })
+}
+
+impl AssetSearch {
+    pub(super) fn identity(&self) -> (&str, &str, &str) {
+        let [name, url, model] = &self.identity;
+        (name.as_unicode().unwrap_or_default(), url.as_unicode().unwrap_or_default(), model.as_unicode().unwrap_or_default())
+    }
+
+    /// The response worker owns one fixed list of names. Only an unknown reference needs vectors.
+    pub(super) fn best(&mut self, names: &[Text], query: Text) -> Result<Option<Text>, StageError> {
+        let budget = self.operation.budget();
+        let mut executor = None;
+        let retrieval = &mut self.retrieval;
+        let mut finish = |step, retrieval: &mut dyn Retrieval| {
+            let result = futures::executor::block_on(drive(step, |reply| retrieval.resume(reply, budget), &self.operation,
+                self.transport, self.port.as_deref(), &mut executor));
+            if matches!(result, Err(StageError::Cancelled)) && !self.operation.cancel().is_cancelled() {
+                super::owner::output_authority_lost(self.operation.cancel());
+            }
+            result
+        };
+        if !self.prepared {
+            let documents = names.iter().map(|text| text.copy(budget)).collect::<Result<Vec<_>, _>>()?;
+            let step = retrieval.prepare(documents, budget);
+            let RetrievalOutput::Prepared = finish(step, retrieval.as_mut())? else { return Err(invalid("asset-prepare")); };
+            self.prepared = true;
+        }
+        let step = retrieval.query(query, budget);
+        let RetrievalOutput::Scored(scored) = finish(step, retrieval.as_mut())? else { return Err(invalid("asset-query")); };
+        Ok(scored.into_iter().next().and_then(|row| row.document))
     }
 }
 
@@ -122,13 +193,7 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn capture(db: &Value, model: Model, cut: DependencyCut, cache: Option<(&Operation, NativeCache)>, budget: &Budget)
         -> Result<Self, StageError> {
-        let custom = &db["hypaCustomSettings"];
-        let settings = if db["hypaModel"].as_str().is_some_and(super::memory::voyage_model) {
-            json!({ "hypaModel": db["hypaModel"], "voyageApiKey": db["voyageApiKey"] })
-        } else {
-            json!({ "hypaModel": db["hypaModel"], "supaMemoryKey": db["supaMemoryKey"],
-                "hypaCustomSettings": { "url": custom["url"], "model": custom["model"], "key": custom["key"] } })
-        };
+        let settings = settings(db);
         let bytes = serde_json::to_vec(&settings).map_err(|_| invalid("trigger-similarity-settings"))?.len();
         let charge = budget.reserve_owned(bytes)?;
         Ok(Self { settings, _charge: charge, model, cut, cache: cache.map(|(operation, cache)| (operation.clone(), cache)), running: None })

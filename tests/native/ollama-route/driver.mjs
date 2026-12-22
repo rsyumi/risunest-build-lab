@@ -32,10 +32,7 @@ const otherText = 'Synthetic other conversation.'
 const characterId = 'character'
 const conversationId = 'conversation'
 const row = id => `[data-chat-id="${id}"]`
-// A fallback chain can name providers this Ollama-only route never sends to. Its first entry is this same model, so the
-// JS route sends one ordinary request to the fixture.
-export const unsupportedRefusal = 'fallbackModels'
-const unsupportedFallbackModels = { model: ['ollama-hosted'], memory: [], emotion: [], translate: [], otherAx: [] }
+export const unsupportedRefusal = 'regex.inject'
 // Start trigger rows of the real TS Send oracle. `units` are the conversation units the native variable receipt must name.
 const triggerScenarios = {
     'TRIGGER-VAR': { caseId: 'trigger-setvar-string', native: true, units: ['scriptstate'] },
@@ -276,7 +273,8 @@ const rerollScenarios = ['REROLL-JS', 'REROLL-NATIVE', 'REROLL-STOP']
 const compatibleContinueScenarios = ['CONTINUE-CUSTOM-JS', 'CONTINUE-CUSTOM-NATIVE', 'CONTINUE-CUSTOM-STOP']
 export const isCompatibleContinueScenario = name => compatibleContinueScenarios.includes(name)
 const continueScenarios = ['CONTINUE-JS', 'CONTINUE-NATIVE', 'CONTINUE-WINDOW-JS', 'CONTINUE-WINDOW-NATIVE',
-    'CONTINUE-STOP', 'UNSUPPORTED-CONTINUE', ...compatibleContinueScenarios]
+    'CONTINUE-STOP', 'CONTINUE-STREAM-JS', 'CONTINUE-STREAM-NATIVE', 'UNSUPPORTED-CONTINUE', ...compatibleContinueScenarios]
+const streamedContinue = name => name.startsWith('CONTINUE-STREAM-') || name === 'UNSUPPORTED-CONTINUE'
 const autoContinueScenarios = ['AUTO-CONTINUE-JS', 'AUTO-CONTINUE-NATIVE', 'AUTO-CONTINUE-STOP']
 const windowedContinue = name => name.startsWith('CONTINUE-WINDOW-')
 const continueSeedRows = name => windowedContinue(name)
@@ -435,13 +433,14 @@ export function qualifyTriggerOracle(oracle, source = fixtureSource, name) {
         assert.deepEqual(observation.storedScriptstate, variables, 'Selected declarative module writes the expected stored variables')
     }
     if (name === 'LUA-MODULE-START' || name === 'LUA-MODULE-REQUEST') {
-        const key = name === 'LUA-MODULE-START' ? '$moduleLua' : '$requestModule'
-        const variables = { ...conversation.scriptstate, [key]: sourceCase.expectedOutput }
+        const variables = name === 'LUA-MODULE-START'
+            ? { ...conversation.scriptstate, $moduleLua: sourceCase.expectedOutput }
+            : { ...conversation.scriptstate, $briefCount: '3', $requestModule: sourceCase.expectedOutput }
         assert.deepEqual(observation.requestScriptstate, variables, 'Selected Lua module writes the expected request variables')
         assert.deepEqual(observation.storedScriptstate, variables, 'Selected Lua module writes the expected stored variables')
     }
     if (name === 'LUA-MODULE-REQUEST' || name === 'LUA-MODULE-DESELECTED') {
-        const suffix = scenario.unchanged ? '' : ' [selected module request]'
+        const suffix = scenario.unchanged ? '' : ' [selected module request] 3: selected scene / as Synthetic character / for Synthetic user / Synthetic persona.'
         assert.equal(JSON.parse(expected.body).messages.at(-1).content, conversation.note + suffix,
             'Selecting the Lua request module appends its text once')
     }
@@ -550,7 +549,7 @@ export function qualifyResponseOracle(oracle, name) {
             assert.equal(fixture.moduleOutput, moduleOutput, 'The stock case uses the reviewed module selection')
             assert.equal(Boolean(fixture.historyWindow), false, 'Selected module output uses ordinary complete history')
             assert.deepEqual(root.enabledModules, fixture.root.enabledModules, 'The app is seeded with the captured module selection')
-            assert.deepEqual(root.modules, fixture.root.modules, 'The app is seeded with both captured modules')
+            assert.deepEqual(root.modules, fixture.root.modules, 'The app is seeded with the captured modules')
             if (moduleOutput === 'trigger') {
                 const earlierIndex = originalOlderRows.findIndex(row => row.chatId === 'message-b')
                 assert.ok(earlierIndex >= 0, 'The selected output trigger has an earlier row to edit')
@@ -738,8 +737,8 @@ export class UiDriver {
                 base.root.enabledModules = [lore.module.id]
             }
         }
-        // The route reads the selected preset's fallback chain, and the loaded root carries the same value.
-        if (unsupported) base.preset.fallbackModels = structuredClone(unsupportedFallbackModels)
+        // Output injection requires the JS route even when this reply contains no matching block.
+        if (unsupported) base.character.customscript = [{ comment: '', type: 'editoutput', in: '<note>.*?</note>', out: '@@inject' }]
         const root = { ...base.root, ...(lore ? {} : base.preset),
             botPresetsId: base.preset.id, selectedPersona: lore ? base.root.selectedPersona : base.root.personas[0].id,
             characterOrder: [base.character.chaId],
@@ -1603,9 +1602,9 @@ export async function startScenario(driver, name, origin) {
                 { type: 'chat', rangeStart: 0, rangeEnd: 'end' },
             ]
         }
-        await driver.seed(origin, !name.endsWith('-JS'), false, windowedContinue(name), null, null, 0, null, 0, null,
+        await driver.seed(origin, !name.endsWith('-JS'), name === 'UNSUPPORTED-CONTINUE', windowedContinue(name), null, null, 0, null, 0, null,
             { ...seed, initialMessages: continueSeedRows(name) },
-            { useSayNothing: false, useStreaming: name === 'UNSUPPORTED-CONTINUE', streamingDisplayOptimizationMode: 'off',
+            { useSayNothing: false, useStreaming: streamedContinue(name), streamingDisplayOptimizationMode: 'off',
                 ...(compatible ? { autoContinueChat: false, autoContinueMinTokens: 0 } : {}) })
     } else if (autoContinueScenarios.includes(name)) {
         await driver.seed(origin, name !== 'AUTO-CONTINUE-JS', false, false, null, null, 0, null, 0, null,
@@ -1848,11 +1847,11 @@ async function settledRead(read, accepts, label) {
 const reservationOutcome = (driver, label) => until(() => driver.witness(), value => value.events.some(event =>
     event.command === 'native_generation_reserve_ollama' && event.state !== 'pending'), label)
 
-function verifyRefusedTriggerWitness(witness, trigger, name) {
-    verifyUnsupportedReservation(witness, trigger.decline, name)
+function verifyRefusedWitness(witness, refusal, name) {
+    verifyUnsupportedReservation(witness, refusal, name)
     verifyNativeEvents(witness, { execute: false })
     assert.ok(!witness.events.some(event => ['native_generation_capture_witness', 'native_generation_proof'].includes(event.command)),
-        'A refused trigger row has no native preparation witness or proof')
+        'A refused reservation has no native preparation witness or proof')
 }
 
 async function runTriggerScenario({ name, driver, fixture, manifest, restart }) {
@@ -1911,7 +1910,7 @@ async function runTriggerScenario({ name, driver, fixture, manifest, restart }) 
         await fixture.waitForRequests(1)
         await driver.idle()
         const witness = await driver.witness()
-        verifyRefusedTriggerWitness(witness, trigger, name)
+        verifyRefusedWitness(witness, trigger.decline, name)
         const snapshot = await driver.profile(true)
         verifyJsControl(snapshot, manifest)
         verifyJsStartTrigger(snapshot)
@@ -3514,7 +3513,7 @@ async function runRerollScenario({ name, driver, fixture, manifest, restart, rer
             assert.deepEqual(committed.rerollRecovery.original, held.rerollRecovery.original)
             assert.deepEqual(committed.rerollRecovery.firstOutput, { id: output.chatId, offset: 0 })
             assert.deepEqual(committed.rerollRecovery.outputs, { [output.chatId]: output },
-                'The native receipt tracks the exact committed reply before the wrapper projects candidates')
+                'The native receipt tracks the exact committed reply before candidate projection')
             tracked = { proof, output }
         } finally {
             await driver.resume()
@@ -3550,6 +3549,13 @@ async function runRerollScenario({ name, driver, fixture, manifest, restart, rer
         assert.equal(reservations[0].intentKind, 'ordinary')
         assert.ok(reservations[0].historyWindowMultiplier > 0)
         verifyTerminalWitness(witness, ticket, phase)
+        const projection = witness.events.find(event => event.command === 'native_generation_finish_reroll'
+            && event.state === 'resolved' && event.result?.kind === 'projected')
+        if (stop) assert.equal(projection, undefined, 'Stop never commits a candidate')
+        else {
+            assert.deepEqual(projection?.rerollRequest, { ticket, action: 'commit' })
+            assert.ok(projection.result.revision > tracked.proof.revision, 'The candidate has a separate durable revision')
+        }
         assertNoJsProcessing(snapshot, manifest)
     } else {
         assert.equal(witness.events.length, 0, 'The TypeScript reference never starts native generation')
@@ -3594,6 +3600,7 @@ async function runRerollScenario({ name, driver, fixture, manifest, restart, rer
 
 async function runContinueScenario({ name, driver, fixture, manifest, restart, continueOracle }) {
     const fallback = name === 'UNSUPPORTED-CONTINUE'
+    const streaming = streamedContinue(name)
     const compatible = isCompatibleContinueScenario(name)
     const windowed = windowedContinue(name)
     const stop = name === 'CONTINUE-STOP' || name === 'CONTINUE-CUSTOM-STOP'
@@ -3605,9 +3612,9 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
     const content = continueFixture.reply
     const expectedText = stop ? original.data : continueFixture.output
 
-    if (fallback) {
+    if (streaming) {
         const line = (text, done) => ({ model: 'synthetic-model', message: { role: 'assistant', content: text }, done })
-        fixture.setStream([{ lines: [line(content, false), line('', true)] }])
+        fixture.setStream([{ lines: [line(content, false)] }, { lines: [line('', true)], hold: native }])
     } else {
         fixture.setReply(compatible ? { kind: 'completion', content } : { content })
         fixture.hold()
@@ -3615,6 +3622,7 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
     await driver.begin()
     if (native && !stop) await driver.arm('terminal-proof')
     await driver.continueResponse()
+    if (fallback) verifyUnsupportedReservation(await reservationOutcome(driver, 'Continue reservation outcome'), unsupportedRefusal, name)
     await fixture.waitForRequests(1)
     const [request] = fixture.requests
     let wire = null
@@ -3628,7 +3636,7 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
         assert.ok(messages.slice(instructionIndex + 1).some(message => message.role === 'assistant' && message.content === original.data),
             'The configured template places the Continue instruction before the existing answer')
     } else {
-        assert.deepEqual([request.method, request.url, request.json.stream], ['POST', '/api/chat', fallback])
+        assert.deepEqual([request.method, request.url, request.json.stream], ['POST', '/api/chat', streaming])
         assert.deepEqual(request.json.messages.filter(message => message.role !== 'system'), [
             ...(windowed ? [] : [{ role: 'assistant', content: fixtureData.character.firstMessage }]),
             ...continueFixture.messages.map(({ role, data }) => ({ role: role === 'char' ? 'assistant' : role, content: data })),
@@ -3647,10 +3655,19 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
     if (ticket) {
         const issued = await until(() => driver.status(ticket), value => value.dispatch === 'issued', 'native Continue dispatch')
         assert.equal(issued.continuedMessageId, original.chatId)
+        assert.equal(issued.streaming, streaming)
+        if (streaming) assert.equal(issued.messageId, original.chatId)
         assert.equal(issued.output, 'none')
         issuedRevision = await driver.invoke('pds_read_revision')
     }
-    if (!fallback) {
+    if (streaming && native) {
+        await until(() => fixture.heldStreamSteps, steps => steps[0] === 1, 'held Continue end frame')
+        const [live] = await until(() => liveRows(driver, original.chatId), rows => rows[0]?.text === expectedText,
+            'Continue shows the original prefix and streamed reply together')
+        assert.equal(live.index, before.length - 1)
+        assert.deepEqual(await driver.messages(), before, 'The live Continue keeps the stored row intact until completion')
+        fixture.releaseStep(1)
+    } else if (!streaming) {
         assert.deepEqual(await driver.messages(), before, 'The held provider leaves the original assistant row intact')
         if (stop) {
             await driver.stop()
@@ -3701,8 +3718,12 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
     if (stop) assert.deepEqual(rows, before, 'Held Stop keeps the original row exactly')
     else {
         assert.deepEqual([output.role, output.saying, output.futureMessage], [original.role, original.saying, original.futureMessage])
-        if (fallback) assert.equal(output.chatId, original.chatId, 'TypeScript streamed fallback keeps its live row ID')
-        else {
+        if (streaming) {
+            assert.equal(output.chatId, original.chatId, 'Streamed Continue keeps the original row ID')
+            assert.equal(output.time, original.time)
+            assert.deepEqual(output.generationInfo, original.generationInfo)
+            if (native) assert.equal(output.chatId, status.messageId)
+        } else {
             assert.notEqual(output.chatId, original.chatId, 'Buffered Continue replaces the old source ID in place')
             assert.equal(output.chatId, output.generationInfo.generationId)
             if (native) assert.equal(output.chatId, status.messageId)
@@ -3711,9 +3732,11 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
             assert.deepEqual([output.role, output.data, output.futureMessage],
                 [continueOracle.output.role, continueOracle.output.data, continueOracle.output.futureMessage],
                 'Native Continue stores the same row content and retained fields as TypeScript')
-            for (const field of ['inputTokens', 'outputTokens', 'maxContext', 'model']) {
-                assert.equal(output.generationInfo[field], continueOracle.output.generationInfo[field],
-                    `Native Continue matches TypeScript generationInfo.${field}`)
+            if (!streaming) {
+                for (const field of ['inputTokens', 'outputTokens', 'maxContext', 'model']) {
+                    assert.equal(output.generationInfo[field], continueOracle.output.generationInfo[field],
+                        `Native Continue matches TypeScript generationInfo.${field}`)
+                }
             }
         }
     }
@@ -3723,7 +3746,9 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
     const [end] = witness.generationEnds
     assert.deepEqual([end.characterId, end.conversationId, end.reroll, end.status],
         [characterId, conversationId, false, stop ? 'aborted' : 'completed'])
-    if (fallback) {
+    if (streaming && native) {
+        assert.deepEqual(end.messageIds, [original.chatId])
+    } else if (streaming) {
         assert.equal(end.messageIds.length, 2)
         assert.equal(end.messageIds[1], original.chatId)
     } else {
@@ -3740,9 +3765,8 @@ async function runContinueScenario({ name, driver, fixture, manifest, restart, c
         assertNoJsProcessing(snapshot, manifest)
     } else {
         if (fallback) {
-            verifyUnsupportedReservation(witness, 'useStreaming', name)
+            verifyRefusedWitness(witness, unsupportedRefusal, name)
             assert.equal(witness.events.find(event => event.command === 'native_generation_reserve_ollama').intentKind, 'continue')
-            verifyNativeEvents(witness, { execute: false })
         } else assert.equal(witness.events.length, 0, 'The TypeScript control starts no native generation')
         verifyJsControl(snapshot, manifest, { historyLimit: windowed, requestOllama: !compatible })
     }
@@ -4395,16 +4419,13 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
     await heap?.start()
     await driver.send(name === 'DUP-SEND')
     if (name === 'UNSUPPORTED') {
-        verifyUnsupportedReservation(await until(() => driver.witness(), value => value.events.some(event =>
-            event.command === 'native_generation_reserve_ollama' && event.state !== 'pending'), 'product reservation outcome'), unsupportedRefusal, name)
+        verifyUnsupportedReservation(await reservationOutcome(driver, 'product reservation outcome'), unsupportedRefusal, name)
         // A refusal runs no native generation. TypeScript picks up the same send.
         await fixture.waitForRequests(1)
         await driver.idle()
         const witness = await driver.witness()
-        verifyUnsupportedReservation(witness, unsupportedRefusal, name)
+        verifyRefusedWitness(witness, unsupportedRefusal, name)
         assert.equal(witness.events.find(event => event.command === 'native_generation_reserve_ollama').intentKind, 'ordinary')
-        verifyNativeEvents(witness, { execute: false })
-        assert.ok(!witness.events.some(event => event.command === 'native_generation_capture_witness'), 'A refused reservation captures no witness')
         const snapshot = await driver.profile(true)
         verifyJsControl(snapshot, manifest)
         const stored = await until(() => driver.messages(), rows => rows.filter(value => value.data === reply).length === 1, 'JS persisted output')
@@ -4697,7 +4718,7 @@ export async function runScenario({ name, driver, fixture, manifest, restart, cr
 // the app's message for it on screen and only the composer row stored.
 export const unsupportedRunScenario = 'UNSUPPORTED-RUN'
 scenarios.push(unsupportedRunScenario)
-const unsupportedRunPrompt = 'Synthetic main {{trigger_id}}.'
+const unsupportedRunPrompt = 'Synthetic main {{date::YYYY::1000}}.'
 
 async function startUnsupportedRun(driver, origin) {
     const seed = structuredClone(fixtureData)
@@ -4714,7 +4735,7 @@ async function runUnsupportedRun({ name, driver, fixture, manifest, restart }) {
     const ticket = await driver.ticket()
     const status = await driver.settled(ticket)
     assert.deepEqual([status.phase, status.dispatch, status.output], ['failed', 'none', 'none'], 'The run fails the send before dispatch')
-    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.trigger_id', 'preparation'])
+    assert.deepEqual([status.failure?.category, status.failure?.field, status.failure?.stage], ['unsupported', 'cbs.local-time', 'preparation'])
     const message = languageEnglish.risuNest.nativeGeneration.unsupported
     await driver.error(message, { exact: true })
     const dialogs = await driver.errorDialogs()

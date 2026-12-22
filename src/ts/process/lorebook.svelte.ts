@@ -14,6 +14,7 @@ import { CCardLib } from "@risuai/ccardlib";
 import { v4 } from "uuid";
 import type { ConversationHistoryOperation } from "../storage/conversationHistoryOperation";
 import { createCompatibilityConversationHistorySnapshot } from "../storage/conversationHistoryOperation";
+import { isConversationSummaryStub } from "../storage/conversationResidency";
 import { CONVERSATION_RANGE_MAX_LIMIT } from "../storage/persistentDataStore";
 import { setSelectedChatVariable } from "./selectedChatVariables";
 import { isTauri } from '../platform';
@@ -798,6 +799,9 @@ export async function importLoreBook(mode:'global'|'local'|'sglobal'){
             const { editSelectedChatList } = await import('../characters')
             await editSelectedChatList(characterId, 'import-chat-lore', (character) => {
                 signal?.throwIfAborted()
+                // The windowed draft omits the non-enumerable summary marker.
+                const live = DBState.db.characters[get(selectedCharID)]?.chats.find(chat => chat.id === conversationId)
+                if (!live || isConversationSummaryStub(live)) return false
                 const chat = character.chats.find(chat => chat.id === conversationId)
                 if (!chat) return false
                 chat.localLore = [...chat.localLore, ...entries]

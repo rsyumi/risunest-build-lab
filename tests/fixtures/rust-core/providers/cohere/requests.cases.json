@@ -428,7 +428,19 @@
         },
         {
           "role": "user",
-          "content": "Hello"
+          "content": "Hi"
+        },
+        {
+          "role": "system",
+          "content": "Aside."
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "user",
+          "content": "Again"
         }
       ]
     },

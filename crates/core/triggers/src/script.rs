@@ -5,10 +5,12 @@ use crate::input::TriggerInput;
 use crate::js::{equals, unsupported};
 use risunest_ir::budget::Budget;
 use risunest_ir::chat::MessageRole;
-use risunest_ir::stage::StageError;
+use risunest_ir::stage::{StageError, TriggerMode};
 use risunest_ir::text::Text;
 use risunest_ir::value::Value;
-use std::borrow::Cow;
+
+mod command;
+pub(crate) use command::{Command, CommandKind};
 
 /// Which triggers one `runTrigger` invocation runs besides those whose first effect is `triggercode` or `triggerlua`
 /// (`canRunTrigger`, `src/ts/process/triggers.ts:1178-1181`).
@@ -97,6 +99,7 @@ pub(crate) enum Location { Start, HistoryEnd, PromptEnd, Other }
 #[derive(Debug)]
 pub(crate) enum Op {
     Noop,
+    Command { commands: Vec<Command>, reason: &'static str },
     /// `modulo` is false for v1 `setvar`, which has no `%=`.
     SetVar { var: Text, value: Src, operator: Option<Text>, modulo: bool },
     DeclareLocal { var: Text, value: Src, indent: u32 },
@@ -146,6 +149,9 @@ pub(crate) enum Op {
     GetDisplay { output: Text },
     /// `v2SetDisplayState`: `arg.displayData` becomes the value.
     SetDisplay { value: Src },
+    GetRequest { index: Src, field: &'static str, output: Text },
+    SetRequest { index: Src, field: &'static str, value: Src },
+    RequestLength { output: Text },
     ArrayLength { var: Text, output: Text },
     ArrayGet { var: Text, index: Src, output: Text },
     ArrayPush { var: Text, value: Src, front: bool },
@@ -238,25 +244,27 @@ pub(crate) struct Program {
     pub triggers: Vec<Trigger>,
 }
 
-// Effects that need a host or a record this stage does not run yet. Each declines as `trigger-effect-<type>`;
-// `triggerlua` declines the same way in admission while the owner answers no Lua request (`Dependencies::lua`).
-const DECLINED: &[&str] = &[
-    // Host callbacks.
-    "command",
-    "v2Command",
-];
-
 // Effects that return from `runTrigger` outside display mode.
-const DISPLAY_ONLY: &[&str] = &["v2GetDisplayState", "v2SetDisplayState", "v2GetRequestState", "v2SetRequestState",
+const DISPLAY_STATE: &[&str] = &["v2GetDisplayState", "v2SetDisplayState"];
+const REQUEST_STATE: &[&str] = &["v2GetRequestState", "v2SetRequestState",
     "v2GetRequestStateRole", "v2SetRequestStateRole", "v2GetRequestStateLength"];
 
-// `displayAllowList` (`src/ts/process/triggers.ts:1006-1048`): the only effects a display run executes.
-const DISPLAY_ALLOWED: &[&str] = &["v2GetDisplayState", "v2SetDisplayState", "v2SetVar", "v2If", "v2IfAdvanced", "v2Else",
+// `displayAllowList` and `requestAllowList` add their own state effects to this subset (`triggers.ts:1006-1057`).
+const SAFE_SUBSET: &[&str] = &["v2SetVar", "v2If", "v2IfAdvanced", "v2Else",
     "v2EndIndent", "v2LoopNTimes", "v2BreakLoop", "v2ConsoleLog", "v2StopTrigger", "v2Random", "v2ExtractRegex", "v2RegexTest",
     "v2GetCharAt", "v2GetCharCount", "v2ToLowerCase", "v2ToUpperCase", "v2SetCharAt", "v2SplitString", "v2JoinArrayVar",
     "v2ConcatString", "v2MakeArrayVar", "v2GetArrayVarLength", "v2GetArrayVar", "v2SetArrayVar", "v2PushArrayVar",
     "v2PopArrayVar", "v2ShiftArrayVar", "v2UnshiftArrayVar", "v2SpliceArrayVar", "v2SliceArrayVar",
     "v2GetIndexOfValueInArrayVar", "v2RemoveIndexFromArrayVar", "v2Calculate", "v2Comment", "v2DeclareLocalVar"];
+
+pub(crate) fn display_mode_allows(kind: &Text, mode: TriggerMode) -> bool {
+    let state = match mode {
+        TriggerMode::Display => DISPLAY_STATE,
+        TriggerMode::Request => REQUEST_STATE,
+        _ => return false,
+    };
+    state.iter().chain(SAFE_SUBSET).any(|name| equals(kind, name))
+}
 
 // A stored trigger record of another type than a field reads follows the stored-value rule: a list or an object
 // that is not one reads as empty, a text field gives a number or boolean in its string form and an array or object as
@@ -303,8 +311,8 @@ struct Raw<'a> { value: &'a Value, low_level: bool }
 
 /// Compiles every trigger the `top` selection reaches, directly or through `v2RunTrigger`, and declines anything
 /// this stage does not run. Returns `None` when there are no triggers at all, where `runTrigger` returns `null`. A
-/// `display` run compiles only the effects it executes, so what it skips neither declines nor calls a trigger.
-pub(crate) fn admit(input: &TriggerInput, top: Selector, display: bool, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
+/// display-mode run compiles only the effects it executes, so what it skips neither declines nor calls a trigger.
+pub(crate) fn admit(input: &TriggerInput, top: Selector, mode: TriggerMode, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
     let mut raws = Vec::new();
     for list in &input.lists {
         for trigger in list.triggers.stored_list() { raws.push(Raw { value: trigger, low_level: list.low_level }); }
@@ -320,12 +328,13 @@ pub(crate) fn admit(input: &TriggerInput, top: Selector, display: bool, budget: 
         triggers.push(Trigger { comment: fields.optional_text("comment")?, kind: fields.optional_text("type")?, any_mode,
             low_level: raw.low_level, body: None });
     }
+    let commands_allowed = matches!(top, Selector::Mode("start"));
     let mut selectors = vec![top];
     let mut next = 0;
     while next < selectors.len() {
         for index in 0..triggers.len() {
             if triggers[index].body.is_some() || !triggers[index].selected(&selectors[next]) { continue; }
-            let body = compile(raws[index].value, triggers[index].low_level, display, budget)?;
+            let body = compile(raws[index].value, triggers[index].low_level, mode, commands_allowed, budget)?;
             for effect in &body.effects {
                 if let Op::RunTrigger { target, .. } = &effect.op {
                     if !selectors.iter().any(|known| known.same(target)) { selectors.push(copy_selector(target, budget)?); }
@@ -347,27 +356,30 @@ fn copy_selector(selector: &Selector, budget: &Budget) -> Result<Selector, Stage
     })
 }
 
-fn compile(trigger: &Value, low_level: bool, display: bool, budget: &Budget) -> Result<Body, StageError> {
+fn compile(trigger: &Value, low_level: bool, mode: TriggerMode, commands_allowed: bool, budget: &Budget) -> Result<Body, StageError> {
     let fields = Fields { value: trigger, budget };
     let mut body = Body { conditions: Vec::new(), effects: Vec::new() };
     for condition in fields.list("conditions")? { body.conditions.push(compile_condition(condition, budget)?); }
     for effect in fields.list("effect")? {
-        let compiled = if display { compile_display_effect(effect, low_level, budget)? } else { compile_effect(effect, low_level, false, budget)? };
+        let compiled = match mode {
+            TriggerMode::Display | TriggerMode::Request => compile_display_effect(effect, low_level, mode, budget)?,
+            _ => compile_effect(effect, low_level, false, commands_allowed, budget)?,
+        };
         body.effects.push(compiled);
     }
     Ok(body)
 }
 
-/// An effect of a display run. One outside `displayAllowList`, including one whose `type` is not a string, is skipped
+/// An effect outside the event's allowlist, including one whose `type` is not a string, is skipped
 /// and leaves the indent as it was. A `null` entry, where TS throws reading its `type`, is a malformed stored value and
 /// is skipped the same way.
-fn compile_display_effect(effect: &Value, low_level: bool, budget: &Budget) -> Result<Effect, StageError> {
+fn compile_display_effect(effect: &Value, low_level: bool, mode: TriggerMode, budget: &Budget) -> Result<Effect, StageError> {
     let fields = Fields { value: effect, budget };
     let allowed = match fields.get("type")? {
-        Some(Value::Text(kind)) => DISPLAY_ALLOWED.iter().any(|name| equals(kind, name)),
+        Some(Value::Text(kind)) => display_mode_allows(kind, mode),
         _ => false,
     };
-    if allowed { return compile_effect(effect, low_level, true, budget); }
+    if allowed { return compile_effect(effect, low_level, true, false, budget); }
     // `v2EndIndent` with `endOfLoop` looks back for a `v2Loop` header whatever the mode; only that scan reads its indent.
     if fields.is("type", "v2Loop")? { return Ok(Effect { indent: indent(&fields)?, op: Op::Loop, skip: true }); }
     Ok(Effect { indent: None, op: Op::Noop, skip: true })
@@ -405,22 +417,33 @@ fn indent(fields: &Fields<'_>) -> Result<Option<u32>, StageError> {
     if value.fract() == 0.0 && value >= 0.0 && value <= f64::from(u32::MAX) { Ok(Some(value as u32)) } else { Err(unsupported("trigger-indent")) }
 }
 
-fn compile_effect(effect: &Value, low_level: bool, display: bool, budget: &Budget) -> Result<Effect, StageError> {
+fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allowed: bool, budget: &Budget) -> Result<Effect, StageError> {
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let required = || indent.ok_or_else(|| unsupported("trigger-indent"));
     let Some(Value::Text(kind)) = fields.get("type")? else { return Ok(Effect { indent, op: Op::Noop, skip: false }) };
     let kind_units: Vec<u16> = kind.units().collect();
     let name = String::from_utf16_lossy(&kind_units);
-    if DECLINED.contains(&name.as_str()) {
-        return Err(StageError::Unsupported(Cow::Owned(format!("trigger-effect-{name}"))));
-    }
     let output = || fields.text("outputVar");
-    if display && name == "v2GetDisplayState" { return Ok(Effect { indent, op: Op::GetDisplay { output: output()? }, skip: false }); }
-    if display && name == "v2SetDisplayState" { return Ok(Effect { indent, op: Op::SetDisplay { value: fields.value("value")? }, skip: false }); }
-    if DISPLAY_ONLY.contains(&name.as_str()) { return Err(unsupported("trigger-early-return")); }
+    if !display && (DISPLAY_STATE.contains(&name.as_str()) || REQUEST_STATE.contains(&name.as_str())) {
+        return Err(unsupported("trigger-early-return"));
+    }
     let src = |key: &str, kind: &str| fields.src(key, kind);
     let op = match name.as_str() {
+        "v2GetDisplayState" => Op::GetDisplay { output: output()? },
+        "v2SetDisplayState" => Op::SetDisplay { value: fields.value("value")? },
+        "v2GetRequestState" | "v2GetRequestStateRole" => Op::GetRequest {
+            index: src("index", "indexType")?, field: if name == "v2GetRequestStateRole" { "role" } else { "content" }, output: output()?,
+        },
+        "v2SetRequestState" | "v2SetRequestStateRole" => Op::SetRequest {
+            index: src("index", "indexType")?, field: if name == "v2SetRequestStateRole" { "role" } else { "content" }, value: fields.value("value")?,
+        },
+        "v2GetRequestStateLength" => Op::RequestLength { output: output()? },
+        "command" if commands_allowed => command::pipeline(&fields.text("value")?, "trigger-effect-command", budget)?,
+        "command" => return Err(unsupported("trigger-effect-command")),
+        "v2Command" if commands_allowed && fields.is("valueType", "value")? =>
+            command::pipeline(&fields.text("value")?, "trigger-effect-v2Command", budget)?,
+        "v2Command" => return Err(unsupported("trigger-effect-v2Command")),
         "v2Header" | "v2Comment" => Op::Noop,
         "v2SetVar" => Op::SetVar { var: fields.text("var")?, value: fields.value("value")?, operator: fields.optional_text("operator")?, modulo: true },
         "v2DeclareLocalVar" => Op::DeclareLocal { var: fields.text("var")?, value: fields.value("value")?, indent: required()? },

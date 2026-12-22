@@ -8,6 +8,7 @@ pub(crate) mod hypa;
 pub(crate) use hypa::native_cache_tests::{active_cache_segments, allocation_observer, composition_cache};
 
 use super::archive::ArchivePreview;
+use super::conflict_copy::{self, ConflictCopyRequest, ConflictCopyResult, CopyConflict, CopySource};
 use super::asset_alias_orphans::{OrphanAliasScope, OWNED_ASSET_KEY_PREFIX};
 use super::device_store::plugin_values::{
     PluginDeviceHydration, PluginDeviceListItem, PluginDeviceMutation, PluginDeviceRead, PluginDeviceRange,
@@ -17,7 +18,8 @@ use super::export::ExportedRisuSave;
 #[cfg(feature = "native-kei-upload-pilot")]
 use super::kei::KeiUploadResult;
 use super::content_change_index::{ContentChangeWindow, ContentKey};
-use super::lww::AdmissionWait;
+use super::lww::{AdmissionWait, IntentAdmissionGuard};
+use super::receive_batches as receive;
 use super::{
     AssetAlias, AssetAliasListQuery, AssetAliasPage, AssetOwnerHead, AssetOwnerLocator,
     AssignedPluginStorage, CharacterPage, CharacterQuery,
@@ -487,6 +489,13 @@ impl PersistentStoreState {
         operation: &RendererOperationGuard,
     ) -> StoreResult<PersistentStore> {
         with_store_mutex_admitted(self, operation, PersistentStore::open_native_job_store)
+    }
+
+    pub(crate) fn open_admitted_receive_job_store(
+        &self,
+        operation: &RendererOperationGuard,
+    ) -> StoreResult<PersistentStore> {
+        with_store_admission(self, operation, admit_binding_read, |store| store.open_native_job_store())
     }
 
     #[track_caller]
@@ -980,6 +989,61 @@ fn with_store_mutex_mut_admitted<T>(
     operation_guard: &RendererOperationGuard,
     operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
 ) -> StoreResult<T> {
+    with_store_admission(state, operation_guard, PersistentStore::lww_try_recover_intents, operation)
+}
+
+fn admit_store_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, |_, _| Ok(()))
+}
+
+fn admit_binding_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, PersistentStore::recover_receive_switch_holding)
+}
+
+/// A retained producer excludes generic intent replay. Only binding operations
+/// may resume the switch that interrupted that producer.
+fn admit_for_read(
+    store: &mut PersistentStore,
+    retained: impl FnOnce(&mut PersistentStore, &IntentAdmissionGuard) -> StoreResult<()>,
+) -> StoreResult<bool> {
+    let device = store.device_store()?.connection();
+    let Some(admission) = IntentAdmissionGuard::try_acquire(device, &store.connection)? else {
+        return Ok(false);
+    };
+    if let Some(active) = receive::read_coordinator(device)?.and_then(|state| state.active_producer) {
+        if active.mode == receive::Mode::Stored {
+            retained(store, &admission)?;
+        }
+        return Ok(true);
+    }
+    store.recover_intents_holding(false, &admission)
+}
+
+#[track_caller]
+fn with_store_for_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_store_read, operation)
+}
+
+#[track_caller]
+pub(super) fn with_binding_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_binding_read, operation)
+}
+
+#[track_caller]
+fn with_store_admission<T>(
+    state: &PersistentStoreState,
+    operation_guard: &RendererOperationGuard,
+    admit: impl Fn(&mut PersistentStore) -> StoreResult<bool>,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
     if !operation_guard.belongs_to(state) {
         return Err(StoreError::Validation {
             message: "renderer operation permit belongs to another persistent store".to_owned(),
@@ -993,7 +1057,7 @@ fn with_store_mutex_mut_admitted<T>(
         let store = guard.as_mut().ok_or_else(|| StoreError::Validation {
             message: "persistent store has not been opened".to_owned(),
         })?;
-        if store.lww_try_recover_intents()? {
+        if admit(store)? {
             return operation(store);
         }
         // Other commands can use the store while this one waits for the commit to end.
@@ -1069,7 +1133,7 @@ fn release_replaced_document_sessions<R: tauri::Runtime>(
     operation_guard: &RendererOperationGuard,
 ) {
     let replaced = |document: &str| state.is_replaced_document(document);
-    if let Err(error) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
+    if let Err(error) = with_store_admission(state, operation_guard, admit_store_read, |store| {
         store.release_revision_leases_of(&replaced)
     }) {
         crate::nlog!("warn", "Revision leases of a replaced page await the next page start: {error}");
@@ -1682,6 +1746,287 @@ pub(crate) fn pds_read_native_receive_evidence(
 ) -> Result<super::receive_evidence::NativeReceiveEvidence, StoreError> {
     logged("pds_read_native_receive_evidence", with_store(state, |store| store.read_native_receive_evidence(&lease)))
 }
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_recover(
+    state: State<'_, PersistentStoreState>,
+) -> Result<Vec<receive::Recovery>, StoreError> {
+    logged("pds_native_receive_recover", with_store(state, PersistentStore::recover_native_receive))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_prepare(
+    state: State<'_, PersistentStoreState>, request: receive::Source,
+) -> Result<receive::Capability, StoreError> {
+    logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive(&request)))
+}
+
+// Preserve the store's validation messages and the transport's retry policy.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReceiveError {
+    Store(StoreError),
+    Transport(crate::server_sync::SyncError),
+}
+
+impl crate::native_log::CommandFailure for ReceiveError {
+    fn code(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Store(error) => error.code(),
+            Self::Transport(error) => error.code.as_str().into(),
+        }
+    }
+    fn expected(&self) -> bool {
+        match self {
+            Self::Store(error) => error.expected(),
+            Self::Transport(error) => error.retryable || error.code == "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReceiveRenderer<'a> {
+    pub state: &'a PersistentStoreState,
+    pub permit: &'a RendererOperationGuard,
+}
+
+impl ReceiveRenderer<'_> {
+    /// Device plugin sequences are TEMP rows. The data and its sequence must
+    /// commit together on the connection that accepts renderer plugin writes.
+    pub(crate) fn with_receive_step<T, E: From<StoreError>>(
+        &self, store: &PersistentStore, request: &receive::AdvanceRequest,
+        apply: impl FnOnce(&PersistentStore) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if store.native_receive_device_step(request)? {
+            // The probe released both SQLite guards. Advance checks the same
+            // progress token again before touching the selected partition.
+            with_store_mutex_admitted(self.state, self.permit, |current| Ok(apply(current)))?
+        } else {
+            apply(store)
+        }
+    }
+}
+
+/// Archive and transport work may block. Keep the renderer permit but release its
+/// store mutex before starting either, including when resuming a retained producer.
+async fn receive_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str,
+    operation: impl FnOnce(&AppHandle<R>, &mut PersistentStore, u64, ReceiveRenderer<'_>) -> Result<T, ReceiveError> + Send + 'static,
+) -> Result<T, ReceiveError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch().map_err(ReceiveError::Store)?;
+    let transport_epoch = app.try_state::<crate::server_sync::commands::ServerSyncCommandState>()
+        .map_or(0, |state| state.receive_epoch());
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let permit = state.admit_renderer_operation_dispatched_at(epoch).map_err(ReceiveError::Store)?;
+        let mut store = state.open_admitted_native_job_store(&permit).map_err(ReceiveError::Store)?;
+        operation(&app, &mut store, transport_epoch, ReceiveRenderer { state: &state, permit: &permit })
+    }).await;
+    logged(command, joined.unwrap_or_else(|_| Err(ReceiveError::Store(StoreError::Store {
+        message: "native-receive-worker-unavailable".into(),
+    }))))
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_begin(
+    app: AppHandle, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    native_receive_begin(app, request).await
+}
+
+pub(super) async fn native_receive_begin<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_begin", move |app, store, epoch, _| {
+        if request.candidate.mode == receive::Mode::Stored {
+            crate::server_sync::commands::begin_stored_receive(app, store, &request, epoch).map_err(ReceiveError::Transport)
+        } else {
+            store.begin_local_native_receive(&request).map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_advance(
+    app: AppHandle, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    native_receive_advance(app, request).await
+}
+
+pub(super) async fn native_receive_advance<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_advance", move |app, store, epoch, renderer| {
+        if request.capability.mode == receive::Mode::Stored {
+            crate::server_sync::commands::advance_stored_receive(app, store, &request, epoch, renderer).map_err(ReceiveError::Transport)
+        } else {
+            renderer.with_receive_step(store, &request, |current| current.advance_local_native_receive(&request))
+                .map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_read_page(
+    state: State<'_, PersistentStoreState>, request: receive::ReadPage,
+) -> Result<receive::HistoryPage, StoreError> {
+    logged("pds_native_receive_read_page", with_store(state, |store| store.read_native_receive_page(&request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_acknowledge_delivery(
+    state: State<'_, PersistentStoreState>, request: receive::DeliveryRequest,
+) -> Result<receive::OperationState, StoreError> {
+    logged("pds_native_receive_acknowledge_delivery", with_store(state, |store| store.acknowledge_native_receive_delivery(&request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_retire(
+    state: State<'_, PersistentStoreState>, request: receive::RetireRequest,
+) -> Result<receive::RetireResult, StoreError> {
+    logged("pds_native_receive_retire", with_store(state, |store| {
+        let log = if request.capability.mode == receive::Mode::Stored {
+            Some(crate::server_sync::lww_client::OperationLog::open(store.repository_root())
+                .map_err(|error| StoreError::Store { message: error.code })?)
+        } else { None };
+        store.retire_native_receive(log.as_ref().map(|log| &log.0), &request)
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_cleanup(
+    state: State<'_, PersistentStoreState>, request: receive::Capability,
+) -> Result<bool, StoreError> {
+    logged("pds_native_receive_cleanup", with_store(state, |store| store.cleanup_native_receive(&request)))
+}
+
+pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<String>> {
+    let documents = state.renderer_documents.lock().map_err(|error| StoreError::Store {
+        message: format!("renderer document mutex poisoned: {error}"),
+    })?;
+    Ok(documents.current.clone())
+}
+
+fn owns_copy_lease(store: &PersistentStore, document: Option<&str>, lease: &str) -> bool {
+    document.is_some() && store.revision_leases.get(lease).and_then(|reader| reader.owner.as_deref()) == document
+}
+
+fn require_copy_leases(store: &PersistentStore, document: Option<&str>, request: &ConflictCopyRequest) -> StoreResult<()> {
+    if !owns_copy_lease(store, document, &request.source.lease) {
+        return Err(conflict_copy::conflict(CopyConflict::SourceHistory));
+    }
+    let witnesses = request.introduced_asset_bindings.iter().map(|proof| &proof.witness_lease)
+        .chain(request.introduced_owner_head.iter().map(|head| &head.witness_lease));
+    for lease in witnesses {
+        if !owns_copy_lease(store, document, lease) {
+            return Err(conflict_copy::conflict(CopyConflict::AssetBinding));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn pds_read_conflict_copy_source(
+    app: AppHandle, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    read_conflict_copy_source(app, lease, character_id, conversation_id).await
+}
+
+pub(super) async fn read_conflict_copy_source<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    conflict_copy_read(app, "pds_read_conflict_copy_source", lease, move |store, _, lease| {
+        store.read_conflict_copy_source(lease, &character_id, &conversation_id)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_verify_conflict_copy_target(
+    app: AppHandle, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    verify_conflict_copy_target(app, lease, request).await
+}
+
+pub(super) async fn verify_conflict_copy_target<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    conflict_copy_read(app, "pds_verify_conflict_copy_target", lease, move |store, document, lease| {
+        require_copy_leases(store, document, &request)?;
+        store.verify_conflict_copy_target(lease, &request)
+    }).await
+}
+
+async fn conflict_copy_read<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, lease: String,
+    read: impl FnOnce(&PersistentStore, Option<&str>, &str) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch()?;
+    archive_operation(app, command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        with_store_mutex_admitted(state, &permit, |store| {
+            let document = copy_document(state)?;
+            if !owns_copy_lease(store, document.as_deref(), &lease) {
+                return Err(StoreError::SnapshotReleased);
+            }
+            read(store, document.as_deref(), &lease)
+        })
+    }).await
+}
+
+async fn conflict_copy_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, operation_id: String,
+    run: impl FnOnce(&mut PersistentStore, Option<&str>, &dyn Fn() -> bool, &Arc<AtomicBool>) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let state = app.state::<PersistentStoreState>();
+    let epoch = state.renderer_dispatch_epoch()?;
+    // Register before queuing the worker so cancellation also covers the wait.
+    let operation = state.begin_archive_operation(operation_id)?;
+    let cancelled = Arc::clone(&operation.cancelled);
+    archive_operation(app.clone(), command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        state.cancel_on_renderer_maintenance(&cancelled)?;
+        // Keep the renderer's readers. Only the copy itself may recover intents, after receipt lookup.
+        with_store_admission(state, &permit, |_| Ok(true), |store| {
+            let document = copy_document(state)?;
+            let check = || cancelled.load(Ordering::Acquire)
+                || document.as_deref().is_some_and(|owner| state.is_replaced_document(owner));
+            run(store, document.as_deref(), &check, &cancelled)
+        })
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_hydrate_conflict_copy(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    hydrate_conflict_copy(app, request, operation_id).await
+}
+
+pub(super) async fn hydrate_conflict_copy<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    conflict_copy_operation(app, "pds_hydrate_conflict_copy", operation_id, move |store, document, check, cancelled| {
+        require_copy_leases(store, document, &request)?;
+        store.validate_conflict_copy_hydration(&request, check)?;
+        store.hydrate_conflict_copy(&request, check, Some(Arc::clone(cancelled)))
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_copy_conflicted_conversation(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    copy_conflicted_conversation(app, request, operation_id).await
+}
+
+pub(super) async fn copy_conflicted_conversation<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    conflict_copy_operation(app, "pds_copy_conflicted_conversation", operation_id, move |store, document, check, _| {
+        store.copy_conflicted_conversation_checked(&request, check, |store| require_copy_leases(store, document, &request))
+    }).await
+}
+
 #[tauri::command(async)]
 pub(crate) fn pds_archive_reconcile_histories(
     state: State<'_, PersistentStoreState>, lease: String, character_id: String, conversation_ids: Vec<String>,
@@ -2052,7 +2397,7 @@ pub(crate) fn pds_acquire_revision(
     revision: i64,
     document: Option<String>,
 ) -> Result<LeaseResult, StoreError> {
-    logged("pds_acquire_revision", with_store_mutex_mut(&state, |store| {
+    logged("pds_acquire_revision", with_store_for_read(&state, |store| {
         // Under the store lock, which the release of a replaced page's leases also takes.
         state.refuse_replaced_document(document.as_deref())?;
         let acquired = store.acquire_revision(revision)?;
@@ -2066,7 +2411,7 @@ pub(crate) fn pds_release_revision(
     state: State<'_, PersistentStoreState>,
     lease: String,
 ) -> Result<(), StoreError> {
-    logged("pds_release_revision", with_store_mut(state, |store| store.release_revision(&lease)))
+    logged("pds_release_revision", with_store_for_read(&state, |store| store.release_revision(&lease)))
 }
 
 #[tauri::command(async)]

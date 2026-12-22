@@ -70,13 +70,13 @@
       "id": "openai-responses",
       "family": "openai-responses",
       "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
-      "preset": { "aiModel": "gpt-5.5-response-api" }
+      "preset": { "aiModel": "gpt-5.5-response-api", "bias": [["<|endoftext|>", -100]] }
     },
     {
       "id": "openrouter",
       "family": "openrouter",
       "root": { "openrouterKey": "sk-synthetic-preview-openrouter-key-3f5a" },
-      "preset": { "aiModel": "openrouter", "openrouterRequestModel": "synthetic/preview-model" }
+      "preset": { "aiModel": "openrouter", "openrouterRequestModel": "synthetic/preview-model", "bias": [["[[42]]", 5]] }
     },
     {
       "id": "nanogpt",
@@ -538,6 +538,54 @@
         "strictJsonSchema": true,
         "extractJson": "{{lower::ANSWER}}"
       }
+    },
+    {
+      "id": "openai-chat-bias",
+      "family": "openai",
+      "root": { "openAIKey": "sk-synthetic-preview-openai-key-9d0e" },
+      "preset": { "aiModel": "gpt41-mini", "bias": [["{{char}}", 2], ["[[42]]", -7], [" Hello world ", -101]] },
+      "character": { "bias": [["world", 3], ["[[42]]", 5]] }
+    },
+    {
+      "id": "reverse-proxy-bias-override",
+      "family": "openai-compatible",
+      "root": { "additionalParams": [["logit_bias", "json::{\"99\":-4}"]] },
+      "character": { "bias": [["[[42]]", 5]] }
+    },
+    {
+      "id": "ollama-request-module",
+      "family": "ollama",
+      "root": {
+        "ollamaURL": "http://synthetic-ollama.invalid", "ollamaModel": "synthetic-model", "ollamaThinkingMode": "auto",
+        "enabledModules": ["active"],
+        "modules": [
+          { "id": "active", "name": "Active", "description": "", "lorebook": [], "trigger": [
+            { "type": "request", "comment": "", "conditions": [], "effect": [
+              { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "Request {{getvar::bridge}}.", "valueType": "value", "indent": 0 }
+            ] }
+          ] },
+          { "id": "inactive", "name": "Inactive", "description": "", "lorebook": [], "trigger": [
+            { "type": "request", "comment": "", "conditions": [], "effect": [
+              { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "Inactive.", "valueType": "value", "indent": 0 }
+            ] }
+          ] }
+        ]
+      },
+      "preset": { "aiModel": "ollama-hosted" },
+      "conversation": { "scriptstate": { "$bridge": "only" } }
+    },
+    {
+      "id": "reverse-proxy-request-hooks",
+      "family": "openai-compatible",
+      "requestHooks": true,
+      "root": { "plugins": [{ "name": "synthetic", "version": "3.0", "enabled": true, "script": "", "realArg": {}, "arguments": {}, "customLink": [], "argMeta": {} }] },
+      "character": { "triggerscript": [
+        { "type": "request", "comment": "", "conditions": [], "effect": [
+          { "type": "v2GetRequestStateRole", "index": "0", "indexType": "value", "outputVar": "sender", "indent": 0 },
+          { "type": "v2ConcatString", "source1": "Request by ", "source1Type": "value", "source2": "sender", "source2Type": "var", "outputVar": "line", "indent": 0 },
+          { "type": "v2SetRequestState", "index": "0", "indexType": "value", "value": "line", "valueType": "var", "indent": 0 }
+        ] }
+      ] }
     }
   ]
 }

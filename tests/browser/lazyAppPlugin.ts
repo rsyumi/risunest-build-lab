@@ -8,7 +8,7 @@ const lazyScreens = new Map([
     ['Settings.svelte', 'settings'], ['GridCatalog.svelte', 'grid'], ['PresetManager.svelte', 'presets'],
     ['listedPersona.svelte', 'personas'], ['CustomGUISettingMenu.svelte', 'custom'],
 ])
-const retained = new Set(['MobileBody.svelte', 'MobileFooter.svelte', 'MobileHeader.svelte', 'Settings.svelte', 'LazyScreenError.svelte', 'LoadingIndicator.svelte', 'AppLockGate.svelte', 'AppLockScreen.svelte', 'AppLockCover.svelte', 'SyncExitDialog.svelte', 'ErrorDetails.svelte', 'SettingButton.svelte', 'BootFailurePanel.svelte', 'AlertComp.svelte', 'Button.svelte'])
+const retained = new Set(['MobileBody.svelte', 'MobileFooter.svelte', 'MobileHeader.svelte', 'Settings.svelte', 'LazyScreenError.svelte', 'LoadingIndicator.svelte', 'AppLockGate.svelte', 'AppLockScreen.svelte', 'AppLockCover.svelte', 'SyncExitDialog.svelte', 'ErrorDetails.svelte', 'SettingButton.svelte', 'BootFailurePanel.svelte', 'PersistentWorkingSetRecovery.svelte', 'PersistentReceiveConflict.svelte', 'AlertComp.svelte', 'Button.svelte'])
 
 export function lazyAppBoundaries(): Plugin {
     return {

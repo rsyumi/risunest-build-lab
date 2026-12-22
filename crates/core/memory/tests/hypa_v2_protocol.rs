@@ -34,7 +34,8 @@ type Log = Arc<Mutex<Vec<&'static str>>>;
 fn leaf(kind: &str, budget: &Budget) -> Result<HostRequest, StageError> {
     Ok(match kind {
         "token" => HostRequest::PluginTokenizer { text: Text::from_str("probe", budget)? },
-        "summary" => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(), options: Value::Undefined }),
+        "summary" => HostRequest::Llm(SubRequest { mode: Text::from_str("memory", budget)?, messages: Vec::new(),
+            options: Value::Undefined, collect_plugin_stream: false }),
         _ => HostRequest::Embed(EmbedRequest { model: Text::from_str("probe", budget)?, texts: Vec::new() }),
     })
 }

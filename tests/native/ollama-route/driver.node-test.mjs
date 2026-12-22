@@ -430,7 +430,8 @@ function jsSnapshot(historyLimit = true) {
 }
 
 test('scenario startup seeds the history option, native opt-in and refusal trigger before the real product entry can start', async () => {
-    for (const name of ['JS-HISTORY', 'NATIVE-HISTORY', 'JS', 'SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'UNSUPPORTED']) {
+    for (const name of ['JS-HISTORY', 'NATIVE-HISTORY', 'JS', 'SUCC', 'SUCC-UNHELD', 'NATIVE-NO-PROMOTION', 'UNSUPPORTED',
+        'CONTINUE-STREAM-JS', 'CONTINUE-STREAM-NATIVE', 'UNSUPPORTED-CONTINUE']) {
         const driver = new UiDriver(null, jsManifest)
         const stored = { settings: {}, root: null, presets: null, characters: null, committed: false, started: false }
         driver.invoke = async (command, args = {}) => {
@@ -445,15 +446,19 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
         }
         driver.startApp = async () => {
             assert.equal(stored.committed, true, 'Synthetic data is committed before product startup')
-            assert.equal(stored.settings.risuNestNativeOllamaGeneration, !['JS', 'JS-HISTORY'].includes(name))
+            assert.equal(stored.settings.risuNestNativeOllamaGeneration, !['JS', 'JS-HISTORY', 'CONTINUE-STREAM-JS'].includes(name))
             assert.equal(stored.root.language, 'en')
             assert.equal(stored.root.maxContext, 4000)
             assert.equal(stored.root.requestRetrys, 0)
             const seeded = stored.characters[0].chats[0].message
-            assert.equal(seeded.length, name.endsWith('-HISTORY') ? 80 : name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
-            const fallback = name === 'UNSUPPORTED' ? ['ollama-hosted'] : undefined
-            assert.deepEqual(stored.root.fallbackModels?.model, fallback)
-            assert.deepEqual(stored.presets.map(preset => preset.fallbackModels?.model), [fallback])
+            const continuing = name.includes('CONTINUE')
+            assert.equal(stored.root.useStreaming, continuing, name)
+            if (continuing) assert.equal(seeded.at(-1).chatId, 'continue-original', name)
+            else assert.equal(seeded.length, name.endsWith('-HISTORY') ? 80 : name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
+            assert.equal(stored.root.aiModel, 'ollama-hosted', name)
+            assert.deepEqual(stored.presets.map(preset => preset.aiModel), ['ollama-hosted'], name)
+            const outputRules = stored.characters[0].customscript.filter(rule => rule.type === 'editoutput')
+            assert.deepEqual(outputRules.map(rule => rule.out), name.startsWith('UNSUPPORTED') ? ['@@inject'] : [], name)
             if (name.endsWith('-HISTORY')) {
                 assert.deepEqual(stored.settings.risuNestDeviceSettings, {
                     schema: 'risunest.device-settings/v1', performanceProfile: 'normal',
@@ -558,12 +563,12 @@ test('the history witness rejects a complete request, gaps and the wrong endpoin
 test('UNSUPPORTED requires its seeded refusal and names a lifted refusal as a stale trigger', () => {
     const reservation = (result, state = 'resolved') => ({ events: [event('native_generation_host_init', null),
         event('native_generation_reserve_ollama', result, state)] })
-    verifyUnsupportedReservation(reservation({ unsupported: 'fallbackModels' }))
+    verifyUnsupportedReservation(reservation({ unsupported: 'regex.inject' }))
     for (const [witness, observed] of [[reservation({ ticket }), 'a reserved ticket'],
         [reservation({ unsupported: 'requestRetrys' }), 'refusal requestRetrys'],
         [reservation(null, 'rejected'), 'a rejected reservation'], [{ events: [] }, 'a missing reservation']]) {
         assert.throws(() => verifyUnsupportedReservation(witness),
-            new RegExp(`Stale UNSUPPORTED trigger: expected refusal fallbackModels, observed ${observed}`))
+            new RegExp(`Stale UNSUPPORTED trigger: expected refusal regex\\.inject, observed ${observed}`))
     }
 })
 
@@ -875,8 +880,8 @@ function triggerOracleBoundary() {
             fixture.messages, luaPrompt),
         'lua-module-trigger': sendRow('lua-module-trigger',
             { ...base, $moduleLua: 'character>first:nil>second' }, fixture.conversation.note),
-        'lua-module-edit-request': sendRow('lua-module-edit-request', { ...base, $requestModule: 'selected' },
-            fixture.conversation.note, fixture.messages, [{ ...authorNote, content: authorNote.content + ' [selected module request]' }]),
+        'lua-module-edit-request': sendRow('lua-module-edit-request', { ...base, $briefCount: '3', $requestModule: 'selected' },
+            fixture.conversation.note, fixture.messages, [{ ...authorNote, content: authorNote.content + ' [selected module request] 3: selected scene / as Synthetic character / for Synthetic user / Synthetic persona.' }]),
         'lua-module-edit-request-deselected': sendRow('lua-module-edit-request-deselected', base,
             fixture.conversation.note, fixture.messages, [authorNote]),
         'trigger-decline-module-trigger': sendRow('trigger-decline-module-trigger', { ...base, $moduleRan: 'yes' }, fixture.conversation.note),
@@ -920,6 +925,7 @@ test('trigger oracle qualification takes each refusal from its fixture row and r
         ['TRIGGER-STOP', value => { row(value, 'trigger-stop').requests = 1 }],
         ['LUA-REQUEST', value => { delete row(value, 'lua-edit-request-listener').triggerObservation.requestScriptstate.$requestLength }, /writes its request length before dispatch/],
         ['LUA-MODULE-START', value => { row(value, 'lua-module-trigger').triggerObservation.storedScriptstate.$moduleLua += '>duplicate' }, /expected stored variables/],
+        ['LUA-MODULE-REQUEST', value => { delete row(value, 'lua-module-edit-request').triggerObservation.storedScriptstate.$briefCount }, /expected stored variables/],
         ['LUA-MODULE-REQUEST', value => { row(value, 'lua-module-edit-request').body = row(value, 'lua-module-edit-request-deselected').body }, /appends its text once/],
         ['LUA-MODULE-DESELECTED', value => { row(value, 'lua-module-edit-request-deselected').triggerObservation.requestScriptstate.$requestModule = 'selected' }, /leaves the request variables unchanged/],
         ['TRIGGER-MODULE-START', value => { row(value, 'trigger-decline-module-trigger').triggerObservation.storedScriptstate.$moduleRan = 'no' }, /expected stored variables/],

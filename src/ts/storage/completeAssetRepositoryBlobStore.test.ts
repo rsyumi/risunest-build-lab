@@ -787,6 +787,37 @@ describe('complete AssetRepository BlobStore facade', () => {
         expect(vi.mocked(store.commitAssetAlias).mock.calls[0][0]).not.toHaveProperty('preservationReason')
     })
 
+    it.each(['during encoding', 'after a revision conflict'] as const)('preserves the previous inlay when avatar authority expires %s', async point => {
+        let current = true
+        let revision = 10
+        let alias = assetAlias({ kind: 'inlay', key: 'avatar.png', inlayType: 'image', objectHash: inlayHash })
+        const original = { ...alias }
+        const { facade, encodeNewInlayImage } = createFacade({ store: createStore({
+            readRoot: async () => ({ revision, value: {} as never }),
+            async commitAssetAlias(next) {
+                if (point === 'after a revision conflict' && revision === 10) {
+                    current = false
+                    revision = 11
+                    throw new RevisionConflictError(10, 11)
+                }
+                alias = next
+                return { revision: ++revision }
+            },
+        }) })
+        if (point === 'during encoding') {
+            const encoded = await encodeNewInlayImage()
+            encodeNewInlayImage.mockImplementationOnce(async () => {
+                current = false
+                return encoded
+            })
+        }
+        await expect(facade.putNewInlayImage('avatar.png', Uint8Array.of(1), {
+            name: 'assets/avatar.png',
+            assertCurrent() { if (!current) throw new Error('stale avatar') },
+        })).rejects.toThrow('stale avatar')
+        expect(alias).toEqual(original)
+    })
+
     it('encodes a new Inlay once and publishes the returned encoded bytes without another transform', async () => {
         const cas = createCas({
             prepare: vi.fn(async (data) => ({

@@ -4,7 +4,7 @@
 use super::*;
 use crate::common::js::{self, J};
 use crate::common::owner::MALFORMED_ARGUMENTS;
-use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_fresh_call, assert_loops, compare_loop, drive, expected, history_entry, record_of, with_follow_up, Pin, HTTP_ERROR};
+use crate::common::tool_loop_kit::{assert_declines_before_tools, assert_fresh_call, assert_loops, compare_loop, drive, expected, history_entry, record_of, with_follow_up, Event, Pin, HTTP_ERROR};
 use crate::openai_compatible::tool_loop::{ChatLoopOptions, ChatToolLoop};
 
 const TOOL_CASES: &[u8] = include_bytes!("../../../../../../tests/fixtures/rust-core/providers/tools/openai.cases.json");
@@ -79,10 +79,32 @@ fn empty_follow_up_controls_keep_the_published_prefix() {
     let recorded = parse(TOOL_EXPECTED, &b);
     let id = "stream-empty-follow-up";
     let (entry, result) = record_of(&fixture, &recorded, id);
-    let mut machine = machine(&fixture, entry, result, &|_| {}, &b);
+    let run = |reply| drive(&mut machine(&fixture, entry, result, &|_| {}, &b), &with_follow_up(entry, reply), &b);
     let controls = parse(br#"{"chunks":[{"utf8":"\n\n"},{"utf8":": keepalive\n\ndata: [DO"},{"utf8":"NE]\n\n"}]}"#, &b);
-    let observed = drive(&mut machine, &with_follow_up(entry, controls), &b);
+    let empty = parse(br#"{"chunks":[
+        {"utf8":"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}"},
+        {"utf8":"\n\ndata: [DONE]\n\n"}
+    ]}"#, &b);
+    let observed = run(controls.clone());
+    let Some(Event::Show(prefix)) = observed.trace.last() else { panic!("expected a tool prefix") };
+    let mut blank = run(empty.clone());
+    assert_eq!(blank.trace.pop(), Some(Event::Show(format!("{prefix}\n\n"))));
+    assert_eq!(blank, observed);
     compare_loop(id, observed, expected(result, &b), PINS, &b).unwrap();
+
+    // No assistant text and no remembered call, so the published prefix itself is empty.
+    let (entry, result) = record_of(&fixture, &recorded, "stream-call-split-across-deltas");
+    let mut fields = entry.entries().to_vec();
+    fields.retain(|(key, _)| key != "rememberToolUsage");
+    let entry = Jv::Obj(fields);
+    let run = |reply| drive(&mut machine(&fixture, &entry, result, &|_| {}, &b), &with_follow_up(&entry, reply), &b);
+    let silent = run(parse(br#"{"chunks":[]}"#, &b));
+    assert_eq!(silent.trace.last(), Some(&Event::Show(String::new())));
+    assert_eq!(run(controls), silent);
+    assert_eq!(run(parse(br#"{"chunks":[{"utf8":"data: [DONE]\n\n"}]}"#, &b)), silent);
+    let mut blank = run(empty);
+    assert_eq!(blank.trace.pop(), Some(Event::Show(String::new())));
+    assert_eq!(blank, silent);
 }
 
 #[test]

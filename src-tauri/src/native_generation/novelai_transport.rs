@@ -83,6 +83,10 @@ impl NovelAiConfig {
         self.bias_tokens = tokens;
     }
 
+    pub(super) fn take_bias(&mut self) -> (Vec<(Text, f64)>, BiasTokens) {
+        (std::mem::take(&mut self.bias), std::mem::take(&mut self.bias_tokens))
+    }
+
     pub(super) fn retained_name_bytes(&self) -> usize { self.char_name.len() + self.user_name.len() }
 
     pub(super) fn retry_count(&self) -> u32 { self.retry_count }
@@ -112,6 +116,7 @@ impl NovelAiConfig {
         };
         let (char_name, user_name) = (Text::from_str(&self.char_name, budget)?, Text::from_str(&self.user_name, budget)?);
         let mut inputs = projected.inputs(&char_name, &user_name);
+        inputs.continued = self.options.continuing;
         if let Some(max_tokens) = self.options.max_tokens { inputs.max_tokens = max_tokens; }
         if let Some(temperature) = self.options.temperature { inputs.temperature = temperature; }
         inputs.bias_tokens = &self.bias_tokens.sequences;

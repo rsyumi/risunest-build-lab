@@ -592,13 +592,22 @@ export type NativeReceiveHistoryPage =
 export interface NativeReceiveDelivery { capability: NativeReceiveCapability; roots: NativeReceiveRoots; projection: NativeReceiveEvidence }
 export interface NativeReceiveRetire { capability: NativeReceiveCapability; roots: NativeReceiveRoots }
 export interface NativeReceiveCompletion { capability: NativeReceiveCapability; revision: DataRevision; outcome: NativeReceiveOutcome }
+export interface NativeReceiveRecovery {
+    state: NativeReceiveState
+    source: NativeReceiveSource | null
+    finished: boolean
+}
 export interface NativeReceiveStore {
+    stageStored(request: LwwReceiveHeader): Promise<void>
+    recover(): Promise<NativeReceiveRecovery[]>
     prepare(source: NativeReceiveSource): Promise<NativeReceiveCapability>
     begin(request: NativeReceiveBegin): Promise<NativeReceiveBeginResult>
     advance(request: NativeReceiveAdvance): Promise<NativeReceiveAdvanceResult>
     readPage(request: NativeReceivePageRequest): Promise<NativeReceiveHistoryPage>
     acknowledgeDelivery(request: NativeReceiveDelivery): Promise<NativeReceiveState>
+    finish(header: LwwReceiveHeader, capability: NativeReceiveCapability): Promise<void>
     retire(request: NativeReceiveRetire): Promise<{ status: 'pending' | 'retired' }>
+    cleanup(capability: NativeReceiveCapability): Promise<boolean>
 }
 
 export type NativeConflictCopyField = { type: 'set'; field: string; value: unknown } | { type: 'delete'; field: string }
@@ -834,6 +843,7 @@ export interface PersistentDataStore {
     commit(input: WorkingSetCommit): Promise<{ revision: DataRevision }>
     readNativeReceiveEvidence?(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence>
     readConflictCopySource?(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource>
+    verifyConflictCopyTarget?(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void>
     hydrateConflictCopy?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void>
     copyConflictedConversation?(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult>
     archiveReconcileHistories?(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]>

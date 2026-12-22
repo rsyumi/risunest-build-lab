@@ -1,6 +1,7 @@
 use super::{assert_labeled_output_row, finish, journal, loopback, owner, phase, service, setup_database, text_fixture, wait_for_live_text,
     Harness, Phase, PreparationError, ReadyPreparation, Reply};
 use crate::native_generation::memory_http::OPENAI_MEMORY_LOOPBACK;
+use crate::native_generation::operation::FollowUp;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::Notify;
@@ -271,12 +272,14 @@ fn count_replies(reply: impl Fn() -> Reply) -> Vec<Reply> { (0..64).map(|_| repl
 enum Ended { Preparation(PreparationError), AfterReply(Option<String>) }
 
 // One Send of the stock `model` from a fresh conversation, its count requests answered in turn by `counts`: the stored
-// reply's input tokens or where the Send failed, and the count requests, each checked against the TS request.
-async fn counted_send(model: &str, count_api: bool, counts: Vec<Reply>) -> (Result<Value, Ended>, Vec<loopback::Request>) {
+// reply's input tokens and follow-up or where the Send failed, and the count requests, each checked against the TS request.
+async fn counted_send(model: &str, count_api: bool, minimum: u32, counts: Vec<Reply>)
+    -> (Result<(Value, Option<FollowUp>), Ended>, Vec<loopback::Request>) {
     let count_server = loopback::serve(counts).await;
     let server = loopback::serve(vec![Reply::Respond { status: "200 OK",
         body: json!({"candidates":[{"content":{"parts":[{"text":COUNTED_REPLY}]}}]}).to_string().into_bytes() }]).await;
-    let mut harness = widened_harness(json!({"aiModel": model}), json!({"googleClaudeTokenizing": count_api}));
+    let mut harness = widened_harness(json!({"aiModel": model}),
+        json!({"googleClaudeTokenizing": count_api, "autoContinueChat": false, "autoContinueMinTokens": minimum}));
     let ticket = harness.reserve();
     let origin = url::Url::parse(&count_server.origin).unwrap();
     let outcome = match OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(&ticket)).await.unwrap() {
@@ -288,8 +291,9 @@ async fn counted_send(model: &str, count_api: bool, counts: Vec<Reply>) -> (Resu
             let row = harness.messages().pop().unwrap();
             assert_eq!(row["data"], COUNTED_REPLY, "{model}");
             match phase(&execution) {
-                Phase::Completed => Ok(row["generationInfo"]["inputTokens"].clone()),
+                Phase::Completed => Ok((row["generationInfo"]["inputTokens"].clone(), execution.result.unwrap().follow_up)),
                 Phase::Failed => {
+                    assert!(execution.result.unwrap().follow_up.is_none(), "{model}");
                     let failure = &execution.diagnostic.as_ref().unwrap().failure;
                     assert_eq!((failure.category.as_str(), failure.stage.as_deref()), ("tokenizer", Some("output")), "{model}");
                     Err(Ended::AfterReply(failure.detail.clone()))
@@ -322,38 +326,192 @@ async fn counted_send(model: &str, count_api: bool, counts: Vec<Reply>) -> (Resu
 async fn gemini_counts_fall_back_to_gemma_or_fail_as_typescript_does() {
     // No reply here is a 200, so no answer of this model is kept for the session.
     let model = "gemini-2.5-flash-lite";
-    let (gemma, asked) = counted_send(model, false, Vec::new()).await;
-    assert!(gemma.as_ref().is_ok_and(Value::is_u64) && asked.is_empty(), "{gemma:?}");
+    let (gemma, asked) = counted_send(model, false, 2, Vec::new()).await;
+    assert!(matches!(&gemma, Ok((tokens, None)) if tokens.is_u64()) && asked.is_empty(), "{gemma:?}");
     // A count request that fails throws before the Send.
-    let (failed, asked) = counted_send(model, true, Vec::new()).await;
+    let (failed, asked) = counted_send(model, true, 2, Vec::new()).await;
     assert_eq!(failed, Err(Ended::Preparation(PreparationError::Tokenizer("google_count_failed".into()))));
     assert_eq!(asked.len(), 1);
     // Any other status counts that text with Gemma and is asked again next time.
     let unavailable = || Reply::Respond { status: "500 Internal Server Error", body: br#"{"error":"Synthetic unavailable."}"#.to_vec() };
-    let (fallback, asked) = counted_send(model, true, count_replies(unavailable)).await;
+    let (fallback, asked) = counted_send(model, true, 2, count_replies(unavailable)).await;
     assert!(!asked.is_empty());
     assert_eq!(fallback, gemma);
-    let (again, asked_again) = counted_send(model, true, count_replies(unavailable)).await;
+    let (again, asked_again) = counted_send(model, true, 2, count_replies(unavailable)).await;
     assert_eq!((again, asked_again.len()), (gemma, asked.len()));
     // TS also counts the reply once it is stored, so a request that fails there ends the Send after the row.
-    let reply: Value = serde_json::from_slice(&asked.last().unwrap().body).unwrap();
+    let reply_body = &asked.last().unwrap().body;
+    let reply: Value = serde_json::from_slice(reply_body).unwrap();
     assert_eq!(reply["contents"][0]["parts"][0]["text"], COUNTED_REPLY);
-    let (after, asked_after) = counted_send(model, true, (1..asked.len()).map(|_| unavailable()).collect()).await;
+    assert_eq!(asked.iter().filter(|request| &request.body == reply_body).count(), 1);
+    let (after, asked_after) = counted_send(model, true, 2, (1..asked.len()).map(|_| unavailable()).collect()).await;
     assert_eq!((after, asked_after.len()), (Err(Ended::AfterReply(Some("google_count_failed".into()))), asked.len()));
+    let (ordinary, requests) = counted_send(model, true, 0, count_replies(unavailable)).await;
+    assert_eq!(ordinary.unwrap().1, None);
+    assert_eq!(requests.last().map(|request| &request.body), Some(reply_body), "ordinary Send counts the stored reply");
+    assert_eq!(requests.len(), asked.len());
+}
+
+#[tokio::test]
+async fn gemini_stop_during_output_count_keeps_the_paid_reply_without_continuing() {
+    stop_during_output_count(false).await;
+    stop_during_output_count(true).await;
+}
+
+async fn stop_during_output_count(streamed_continue: bool) {
+    let text = if streamed_continue { "Synthetic pending streamed suffix" } else { "Synthetic unfinished reply" };
+    let body = json!({"candidates":[{"content":{"parts":[{"text":text}]}}]}).to_string();
+    let reply = if streamed_continue {
+        Reply::EventStream { content_type: Some("text/event-stream"), steps: vec![(format!("data: {body}\n\n").into_bytes(), None)], interrupted: false }
+    } else {
+        Reply::Respond { status: "200 OK", body: body.into_bytes() }
+    };
+    let server = loopback::serve(vec![reply]).await;
+    // Leave the session count cache untouched and hold only the request for the applied reply.
+    let prompt = loopback::serve(count_replies(|| Reply::Respond { status: "503 Service Unavailable", body: b"{}".to_vec() })).await;
+    let output = loopback::serve(vec![Reply::HoldHeaders]).await;
+    let mut harness = widened_harness(json!({"aiModel":"gemini-2.5-flash-lite"}),
+        json!({"googleClaudeTokenizing":true, "autoContinueChat":true, "useStreaming":streamed_continue}));
+    if streamed_continue { harness.intent.mode = crate::native_generation::inputs::SendMode::Continue { used_continue_tokens: 0 }; }
+    let before = harness.messages();
+    let mut ready = OPENAI_MEMORY_LOOPBACK.scope(url::Url::parse(&prompt.origin).unwrap(), harness.ready()).await;
+    let ticket = ready.ticket().clone();
+    ready.set_gemini_test_origin(&server.origin);
+    ready.set_google_count_test_origin(&output.origin);
+    let task = harness.execute(ready);
+    output.seen().await;
+    let at_stop = harness.messages();
+    service::cancel_generation(&mut harness.store, &ticket).unwrap();
+    let execution = finish(task).await;
+    assert_eq!(phase(&execution), Phase::Cancelled, "{execution:?}");
+    assert_eq!(execution.result.unwrap().follow_up, None);
+
+    let mut reopened = harness.store.open_native_job_store().unwrap();
+    let status = service::resolve_owner(&mut reopened, &ticket).unwrap();
+    assert_eq!((status.phase, status.checkpoint.0, status.follow_up), (Phase::Cancelled, 1, None));
+    let stored = reopened.read_conversation("character", "conversation", None).unwrap().unwrap().value;
+    let rows = stored["message"].as_array().unwrap();
+    if streamed_continue {
+        let mut expected = before;
+        let tail = expected.last_mut().unwrap();
+        tail["data"] = json!(format!("{}{text}", tail["data"].as_str().unwrap().trim_start()));
+        assert_eq!(rows, &expected);
+    } else {
+        assert_eq!(rows.len(), before.len() + 1);
+        assert_eq!(&rows[..before.len()], before.as_slice());
+        assert_eq!(rows.last().unwrap()["data"], text);
+    }
+    assert_eq!(rows, &at_stop);
+    assert_eq!(server.requests().len(), 1);
+    let asked = output.requests();
+    assert_eq!(asked.len(), 1);
+    let counted: Value = serde_json::from_slice(&asked[0].body).unwrap();
+    assert_eq!(counted["contents"][0]["parts"][0]["text"], text);
 }
 
 #[tokio::test]
 async fn gemini_counts_through_the_google_count_api_and_keeps_its_answers() {
     let model = "gemini-2.0-flash";
-    let (gemma, _) = counted_send(model, false, Vec::new()).await;
+    let (gemma, _) = counted_send(model, false, 2, Vec::new()).await;
+    // Only the one-token API answer puts COUNTED_REPLY below the two-token minimum.
     let one = || Reply::Respond { status: "200 OK", body: br#"{"totalTokens":1}"#.to_vec() };
-    let (counted, asked) = counted_send(model, true, count_replies(one)).await;
+    let (counted, asked) = counted_send(model, true, 2, count_replies(one)).await;
     assert!(!asked.is_empty());
     assert_eq!(asked.iter().map(|request| request.body.clone()).collect::<BTreeSet<_>>().len(), asked.len(), "each text is asked once");
-    let (counted, gemma) = (counted.unwrap().as_u64().unwrap(), gemma.unwrap().as_u64().unwrap());
+    let (counted, follow_up) = counted.unwrap();
+    let (gemma, local_follow_up) = gemma.unwrap();
+    assert_eq!(local_follow_up, None);
+    assert_eq!(follow_up, Some(FollowUp::Continue { used_continue_tokens: 1, unfinished: false }));
+    let (counted, gemma) = (counted.as_u64().unwrap(), gemma.as_u64().unwrap());
     assert!(counted < gemma, "{counted} API tokens, {gemma} Gemma tokens");
     // The answers outlive the Send, the stored reply's included, as TS keeps its count cache for the session; with no
     // reply left on the server, a request for any of them would fail the Send.
-    let (remembered, asked) = counted_send(model, true, Vec::new()).await;
-    assert_eq!((remembered, asked.len()), (Ok(json!(counted)), 0));
+    let (remembered, asked) = counted_send(model, true, 2, Vec::new()).await;
+    assert_eq!((remembered, asked.len()), (Ok((json!(counted), follow_up)), 0));
+}
+
+#[tokio::test]
+async fn lua_google_counts_commit_the_memoized_total_gemma_fallback_and_caught_failure() {
+    use crate::native_generation::{commands, prepare::PREPARATION_LIMITS};
+    use crate::native_tokenizer::GenerationCounter;
+    use risunest_ir::{Budget, Text};
+    use risunest_tokenizer::id::TokenizerId;
+
+    commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
+    const GEMMA: &str = "Lua 단어 수를 세어 주세요.";
+    let first_listener = format!(r#"
+        listenEdit("editRequest", function(id, messages)
+            getTokens('wrong key', 'Lua denied'):await()
+            getTokens(id, 'Lua unfinished')
+            local fallback = getTokens(id, '{GEMMA}'):await()
+            setChatVar(id, 'fallback', string.format('%d', fallback))
+            return messages
+        end)
+    "#);
+    let next_listener = r#"
+        listenEdit("editRequest", function(id, messages)
+            local first = getTokens(id, 'Lua memo'):await()
+            local again = getTokens(id, 'Lua memo'):await()
+            local caught = getTokens(id, 'Lua offline'):catch(function(e) return e.message end):await()
+            setChatVar(id, 'counts', string.format('%d/%d', first, again))
+            setChatVar(id, 'caught', caught)
+            return messages
+        end)
+    "#;
+    // The awaited request can finish only once the unawaited one is in flight, in either TCP arrival order.
+    let held = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let closed = release.clone();
+    let route = Arc::new(move |request: &loopback::Request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        match body["contents"][0]["parts"][0]["text"].as_str().unwrap() {
+            "Lua unfinished" => {
+                held.notify_one();
+                Some(Reply::Stream(vec![(Vec::new(), Some(Arc::default()))]))
+            }
+            GEMMA => Some(super::gated(&held, Reply::Respond { status: "503 Service Unavailable", body: Vec::new() })),
+            "Lua memo" => Some(super::gated(&closed, Reply::Respond { status: "200 OK", body: br#"{"totalTokens":37}"#.to_vec() })),
+            "Lua offline" => None,
+            _ => Some(Reply::Respond { status: "200 OK", body: br#"{"totalTokens":1}"#.to_vec() }),
+        }
+    });
+    let counts = loopback::serve(count_replies(|| Reply::Route(route.clone()))).await;
+    let server = loopback::serve(vec![Reply::Respond { status: "200 OK",
+        body: json!({"candidates":[{"content":{"parts":[{"text":COUNTED_REPLY}]}}]}).to_string().into_bytes() }]).await;
+    let listener = |code: &str| json!({"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]});
+    let mut harness = super::output_harness(&server.origin, &json!({
+        "root":{"google":{"accessToken":KEY},"googleClaudeTokenizing":true,"useStreaming":false,"requestRetrys":0},
+        "preset":{"aiModel":"gemini-2.5-pro"},
+        "character":{"lowLevelAccess":false,"triggerscript":[listener(&first_listener),listener(next_listener)]}
+    }));
+    let origin = url::Url::parse(&counts.origin).unwrap();
+    // The next listener cannot finish until the previous listener's unfinished request has closed.
+    let preparing = OPENAI_MEMORY_LOOPBACK.scope(origin, harness.ready());
+    let resume = async { counts.stream_closed().await; release.notify_one(); };
+    let (mut ready, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async { tokio::join!(preparing, resume) })
+        .await.expect("Lua request listeners did not finish");
+    ready.set_gemini_test_origin(&server.origin);
+    ready.set_google_count_test_origin(&counts.origin);
+    let execution = finish(harness.execute(ready)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
+    assert_eq!(harness.messages().last().unwrap()["data"], COUNTED_REPLY);
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
+    let gemma = GenerationCounter::resolve(TokenizerId::Gemma).unwrap()
+        .evaluate(&Text::from_str(GEMMA, &budget).unwrap(), &budget, true).unwrap();
+    let stored = harness.conversation();
+    assert_eq!(stored["scriptstate"]["$fallback"], gemma.to_string());
+    assert_eq!(stored["scriptstate"]["$counts"], "37/37");
+    assert_eq!(stored["scriptstate"]["$caught"], "Token count failed");
+    assert!(!journal(&harness.store).contains(KEY));
+    let mut asked = Vec::new();
+    for request in counts.requests() {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let text = body["contents"][0]["parts"][0]["text"].as_str().unwrap();
+        if text.starts_with("Lua ") {
+            assert_eq!(request.path, format!("/v1beta/models/gemini-2.5-pro:countTokens?key={KEY}"));
+            asked.push(text.to_owned());
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, ["Lua memo", "Lua offline", "Lua unfinished", GEMMA]);
 }

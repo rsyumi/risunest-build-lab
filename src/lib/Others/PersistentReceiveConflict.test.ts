@@ -4,26 +4,25 @@ import { mount, tick, unmount } from 'svelte'
 import { fromStore, writable } from 'svelte/store'
 import ConflictDialog from './PersistentReceiveConflict.svelte'
 import { languageEnglish } from 'src/lang/en'
+import type { PersistentReceiveConflict as Conflict, PersistentReceiveConflictOutcome as Outcome, PersistentReceiveConflictRequest } from 'src/ts/storage/persistentDataRuntime'
 
-type Conflict = { id: string; kind: 'history-conflict' | 'history-budget' | 'archived-owner'; canSaveSeparateCopy: boolean; operationError?: unknown }
-type Outcome = { kind: 'resolved' | 'conflict-changed' | 'committed-refresh-required' }
 const copy = languageEnglish.risuNest.receiveConflict
 const conflict = writable<Conflict | null>(null)
 const reactive = fromStore(conflict)
-const resolve = vi.fn<(request: { id: string; action: 'save-separate-copy' | 'discard-covered-edits' }) => Promise<Outcome>>()
+const resolve = vi.fn<(request: PersistentReceiveConflictRequest) => Promise<Outcome>>()
 let component: ReturnType<typeof mount>
 function button(label: string): HTMLButtonElement {
     return Array.from(document.querySelectorAll('button')).find(button => button.textContent?.replace(languageEnglish.loading, '').trim() === label)!
 }
 async function show(update: Partial<Conflict> = {}): Promise<void> {
-    conflict.set({ id: 'synthetic-first', kind: 'history-conflict', canSaveSeparateCopy: true, ...update })
+    conflict.set({ id: 'synthetic-first', kind: 'history-conflict', canSaveSeparateCopy: true, canDiscard: true, ...update })
     await tick()
     await tick()
 }
 beforeEach(() => {
     conflict.set(null)
     resolve.mockReset()
-    component = mount(ConflictDialog, { target: document.body, props: { get conflict() { return reactive.current }, resolve } })
+    component = mount(ConflictDialog, { target: document.body, props: { get conflict() { return reactive.current }, retry: async () => null, resolve } })
 })
 afterEach(async () => { await unmount(component); document.body.replaceChildren() })
 
@@ -35,6 +34,14 @@ it('opens only for an unsaved conflict, focuses it, and exposes no internal deta
     expect(document.body.textContent).not.toContain('private')
     expect(document.body.textContent).not.toContain(languageEnglish.risuNest.persistentData.refreshHelp)
     expect(document.activeElement).toBe(document.querySelector('[role="dialog"]'))
+    const hotkeys = vi.fn()
+    document.addEventListener('keydown', hotkeys)
+    try {
+        for (const key of ['Escape', 'Enter']) {
+            button(languageEnglish.retry).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+        }
+        expect(hotkeys).not.toHaveBeenCalled()
+    } finally { document.removeEventListener('keydown', hotkeys) }
     expect(resolve).not.toHaveBeenCalled()
 })
 it.each(['history-budget', 'archived-owner'] as const)('offers only supported actions for %s', async kind => {
@@ -43,6 +50,12 @@ it.each(['history-budget', 'archived-owner'] as const)('offers only supported ac
     expect(document.body.textContent).not.toContain(copy.copyHelp)
     expect(button(copy.discard)).toBeDefined()
     expect(document.body.textContent).toContain(kind === 'archived-owner' ? copy.archived : copy.unsaved)
+})
+it('leaves only retry available when the covered edits cannot be discarded or copied', async () => {
+    await show({ canSaveSeparateCopy: false, canDiscard: false })
+    expect(button(languageEnglish.retry).disabled).toBe(false)
+    expect(button(copy.discard)).toBeUndefined()
+    expect(button(copy.saveCopy)).toBeUndefined()
 })
 it('requires confirmation for discarding edits and allows cancellation', async () => {
     await show()

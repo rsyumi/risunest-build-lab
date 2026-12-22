@@ -35,6 +35,8 @@ pub struct RequestInputs<'a> {
     pub multi_gen: bool,
     /// `supportsInlayImage()`: whether the main model (`db.aiModel`), not the target model, accepts images.
     pub main_model_has_image_input: bool,
+    /// OpenRouter's prompt, rendered by the owner after reformatting and preparing the template messages.
+    pub instruct_prompt: Option<Text>,
     pub settings: &'a Settings,
 }
 
@@ -193,38 +195,52 @@ pub(crate) fn user_content(items: &[Multimodal], text: &Text, quality: &Text, bu
     Ok(J::Arr(parts))
 }
 
-/// Builds the request `requestOpenAI` sends for `LLMFormat.OpenAICompatible`.
-///
-/// `convertInterfaceToSchema` (an interface text rendered through `risuChatParser`) runs in the owner: `call.schema`
-/// arrives as the schema object, and a database schema the owner did not convert declines.
-///
-/// `call.messages` are the messages after `reformat`; `call.sampling` is the [`params::apply_parameters`] result;
-/// `call.schema` is the JSON schema object `getOpenAIJSONSchema` wraps (`convertInterfaceToSchema` output) when
-/// structured output is on; `call.stream` is `arg.useStreaming`. `decode_tool_call` answers `decodeToolCall` for a
-/// `<tool_call>` marker in message content.
-pub fn build_request(
-    call: &ProviderCall, inputs: &RequestInputs<'_>,
-    decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
-) -> Result<BuiltRequest, BuildError> {
-    let settings = inputs.settings;
-    let ai_model = inputs.ai_model;
-    let flags = &call.model.flags;
-    let flagged = |flag: LlmFlag| flags.contains(&flag);
-    if !matches!(call.model.format, LlmFormat::OpenAICompatible | LlmFormat::NanoGPT) { return Err(BuildError::Unsupported("format")); }
-    let nanogpt = ai_model.equals_ascii(b"nanogpt");
-    if settings.use_instruct_prompt && ai_model.equals_ascii(b"openrouter") { return Err(BuildError::Unsupported("openrouter-instruct-prompt")); }
-    // `getFreeOpenRouterModels()` is a network call the owner makes; a value that is still `risu/free` was not resolved.
-    if ai_model.equals_ascii(b"openrouter") && settings.openrouter_request_model.equals_ascii(b"risu/free") { return Err(BuildError::Unsupported("openrouter-free-model-unresolved")); }
-    let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
-    let openrouter = ai_model.equals_ascii(b"openrouter");
+fn has_tool_marker(content: &Text) -> bool {
+    if let Some(text) = content.as_unicode() { return text.contains("<tool_call>"); }
+    js::find_units(&js::units(content), &js::utf16("<tool_call>"), 0).is_some()
+}
 
-    // Messages.
+fn has_user_media(message: &PromptMessage) -> bool {
+    message.role == Role::User && message.multimodals.as_ref().is_some_and(|items| !items.is_empty())
+}
+
+/// The template sees the original array. Tool expansion and user media projection create separate entries,
+/// so edits to those entries in the chat body cannot affect the template.
+pub fn prepare_instruct_messages(
+    messages: &mut Vec<PromptMessage>, flags: &[LlmFlag], settings: &Settings, budget: &Budget,
+) -> Result<(), BuildError> {
+    if settings.new_oai_handle {
+        for message in messages.iter_mut() {
+            budget.work(1)?;
+            if message.role != Role::Function && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat"))
+                && !has_user_media(message) && !has_tool_marker(&message.content) {
+                message.content = js::text("", budget)?;
+            }
+        }
+    }
+    if flags.contains(&LlmFlag::DeveloperRole) {
+        // The template skips developer rows. A blank row filtered out of the body before conversion stays system.
+        budget.work(messages.len())?;
+        messages.retain(|message| {
+            if message.role != Role::System || has_tool_marker(&message.content) { return true; }
+            settings.new_oai_handle && message.content.len_units() == 0
+                && !message.extra.iter().any(|(key, value)| key.equals_ascii(b"tool_calls") && value.truthy())
+        });
+    }
+    Ok(())
+}
+
+fn chat_messages(
+    call: &ProviderCall, settings: &Settings, reverse_proxy: bool,
+    decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
+) -> Result<Vec<J>, BuildError> {
+    let flagged = |flag: LlmFlag| call.model.flags.contains(&flag);
     let mut chat: Vec<J> = Vec::new();
     for message in &call.messages {
         let wire = message_to_j(message, budget)?;
-        if message.content.len_units() != 0 && js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some() {
+        if has_tool_marker(&message.content) {
             chat.extend(process_tool_calls(&message.content, &wire, decode_tool_call, budget)?);
-        } else if message.role == Role::User && message.multimodals.as_ref().is_some_and(|items| !items.is_empty()) {
+        } else if has_user_media(message) {
             let mut value = wire;
             let parts = user_content(message.multimodals.as_ref().expect("checked"), &message.content, &settings.gpt_vision_quality, budget)?;
             js::set_str(&mut value, "content", parts, budget)?;
@@ -291,6 +307,32 @@ pub fn build_request(
             }
         }
     }
+    Ok(chat)
+}
+
+/// Builds the request `requestOpenAI` sends for `LLMFormat.OpenAICompatible`.
+///
+/// `convertInterfaceToSchema` (an interface text rendered through `risuChatParser`) runs in the owner: `call.schema`
+/// arrives as the schema object, and a database schema the owner did not convert declines.
+///
+/// `call.messages` are the messages after `reformat`; `call.sampling` is the [`params::apply_parameters`] result;
+/// `call.schema` is the JSON schema object `getOpenAIJSONSchema` wraps (`convertInterfaceToSchema` output) when
+/// structured output is on; `call.stream` is `arg.useStreaming`. `decode_tool_call` answers `decodeToolCall` for a
+/// `<tool_call>` marker in message content.
+pub fn build_request(
+    call: &ProviderCall, inputs: RequestInputs<'_>,
+    decode_tool_call: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, budget: &Budget,
+) -> Result<BuiltRequest, BuildError> {
+    let settings = inputs.settings;
+    let ai_model = inputs.ai_model;
+    let flags = &call.model.flags;
+    let flagged = |flag: LlmFlag| flags.contains(&flag);
+    if !matches!(call.model.format, LlmFormat::OpenAICompatible | LlmFormat::NanoGPT) { return Err(BuildError::Unsupported("format")); }
+    let nanogpt = ai_model.equals_ascii(b"nanogpt");
+    // `getFreeOpenRouterModels()` is a network call the owner makes; a value that is still `risu/free` was not resolved.
+    if ai_model.equals_ascii(b"openrouter") && settings.openrouter_request_model.equals_ascii(b"risu/free") { return Err(BuildError::Unsupported("openrouter-free-model-unresolved")); }
+    let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
+    let openrouter = ai_model.equals_ascii(b"openrouter");
 
     // Body.
     let mut request_model = if reverse_proxy || openrouter { settings.proxy_request_model.copy(budget)? } else { ai_model.copy(budget)? };
@@ -303,7 +345,11 @@ pub fn build_request(
         else { request_model };
     let mut body = js::new_object();
     js::set_str(&mut body, "model", J::Str(model), budget)?;
-    js::set_str(&mut body, "messages", J::Arr(chat), budget)?;
+    let instruct = openrouter && settings.use_instruct_prompt;
+    if !instruct {
+        let chat = chat_messages(call, settings, reverse_proxy, decode_tool_call, budget)?;
+        js::set_str(&mut body, "messages", J::Arr(chat), budget)?;
+    }
     js::set_str(&mut body, "max_tokens", J::Num(inputs.max_tokens), budget)?;
     let mut bias = js::new_object();
     for (key, value) in inputs.logit_bias { js::set(&mut bias, key.copy(budget)?, J::Num(*value), budget)?; }
@@ -345,6 +391,12 @@ pub fn build_request(
                 js::set_str(&mut object, name, J::Arr(items), budget)?;
             }
             if matches!(&object, J::Obj(entries) if !entries.is_empty()) { js::set_str(&mut body, "provider", object, budget)?; }
+        }
+        if instruct {
+            let Some(prompt) = inputs.instruct_prompt else {
+                return Err(BuildError::Fail(js::text("Missing OpenRouter instruction prompt", budget)?));
+            };
+            js::set_str(&mut body, "prompt", J::Str(prompt), budget)?;
         }
     }
     for (name, value) in &call.sampling { params::set_object_value(&mut body, name, js::from_value(value, budget)?, budget)?; }
@@ -521,11 +573,11 @@ impl BuiltRequest {
 /// The token-bias loop of `requestOpenAI` (`requests.ts:184-200`): turns `arg.biasString` into `(token id, bias)`
 /// pairs appended to the pairs `arg.bias` already holds. `tokenize` is `tokenizeNum` and `strong_ban` the token ids
 /// `strongBan` sets to `-100`; both run in the owner because tokenization belongs to the tokenizer lane.
-pub fn resolve_logit_bias(
+pub fn resolve_logit_bias<Id: Into<f64>, E: From<Error>>(
     existing: &[(Text, f64)], bias_string: &[(Text, f64)],
-    tokenize: &mut dyn FnMut(&Text) -> Result<Vec<f64>, Error>, strong_ban: &mut dyn FnMut(&Text) -> Result<Vec<f64>, Error>,
+    tokenize: &mut dyn FnMut(&Text) -> Result<Vec<Id>, E>, strong_ban: &mut dyn FnMut(&Text) -> Result<Vec<Id>, E>,
     budget: &Budget,
-) -> Result<Vec<(Text, f64)>, Error> {
+) -> Result<Vec<(Text, f64)>, E> {
     let key = |id: f64| risunest_ir::Value::Number(id).to_text(budget);
     let mut output = Vec::new();
     for (key_text, value) in existing { output.push((key_text.copy(budget)?, *value)); }
@@ -537,10 +589,10 @@ pub fn resolve_logit_bias(
             continue;
         }
         if *value == -101.0 {
-            for id in strong_ban(text)? { output.push((key(id)?, -100.0)); }
+            for id in strong_ban(text)? { output.push((key(id.into())?, -100.0)); }
             continue;
         }
-        for id in tokenize(text)? { output.push((key(id)?, *value)); }
+        for id in tokenize(text)? { output.push((key(id.into())?, *value)); }
     }
     Ok(output)
 }

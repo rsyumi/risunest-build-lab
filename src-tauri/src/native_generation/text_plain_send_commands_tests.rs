@@ -2,6 +2,7 @@ use super::{
     finish, journal, loopback, phase, service, setup_database, text_fixture, DispatchState, GenerationError, Harness, OwnerExecution, Phase,
     PreparationError, ReadyPreparation, Reply,
 };
+use super::super::inputs::SendMode;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,10 @@ const NOVELLIST_KEY: &str = "synthetic-novellist-key-9724";
 const OPENAI_KEY: &str = "sk-synthetic-legacy-instruct-key-2f81";
 
 fn plain_harness(preset: Value, root: Value) -> Harness {
-    let fixture = text_fixture();
+    plain_harness_from(text_fixture(), preset, root)
+}
+
+fn plain_harness_from(fixture: Value, preset: Value, root: Value) -> Harness {
     let mut database = fixture["root"].clone();
     for (key, value) in root.as_object().unwrap() { database[key] = value.clone(); }
     let mut conversation = fixture["conversation"].clone();
@@ -33,7 +37,7 @@ fn reply(status: u64, body: &str) -> Reply {
 enum Origin<'a> { NovelAi(&'a str), NovelList(&'a str), LegacyInstruct(&'a str), None }
 
 async fn ready(harness: &mut Harness, origin: Origin<'_>) -> super::ReadyOllama {
-    let ticket = service::reserve_ollama(&mut harness.store, &harness.intent).unwrap();
+    let ticket = harness.reserve();
     let mut ready = match harness.prepare(&ticket).await {
         Ok(ReadyPreparation::Ready(ready)) => ready,
         other => panic!("preparation did not become ready: {other:?}"),
@@ -93,6 +97,7 @@ async fn novelai_sends_one_buffered_request_and_cuts_the_reply_at_a_speaker_name
     assert!(body["input"].as_str().unwrap().starts_with("Synthetic main.\n\nSynthetic description."), "{body}");
     assert_eq!(body["parameters"]["logit_bias_exp"], bias, "Kayra bias sequences");
     assert!(body["input"].as_str().unwrap().contains("Second question."), "{body}");
+    assert!(body["input"].as_str().unwrap().ends_with("Synthetic character:"), "{body}");
     assert!(body.get("stream").is_none() && body["parameters"].get("stream").is_none(), "{body}");
     assert_eq!(added_reply(&harness, &before), (json!("Synthetic NovelAI reply."), json!("novelai_kayra")));
     assert!(!journal(&harness.store).contains(NOVELAI_TOKEN));
@@ -190,6 +195,7 @@ async fn novellist_stores_speaker_lines_as_variants_of_one_buffered_reply() {
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!((&body["model"], &body["length"]), (&json!("damsel"), &json!(64)));
     assert!(body["text"].as_str().unwrap().contains("Second question."), "{body}");
+    assert!(body["text"].as_str().unwrap().ends_with("NaN"), "{body}");
     assert!(body.get("stream").is_none(), "{body}");
     assert_eq!(added_reply(&harness, &before), (json!("「First.」"), json!("novellist_damsel")));
     let row = harness.messages().pop().unwrap();
@@ -208,11 +214,31 @@ async fn novellist_same_name_stores_the_first_speaker_as_user() {
     personas[0]["name"] = json!("Synthetic character");
     let root = json!({"personas":personas,"novellistAPI":NOVELLIST_KEY});
     let mut harness = plain_harness(json!({"aiModel":"novellist"}), root.clone());
-    let server = loopback::serve(vec![reply(200, r#"{"data":["Shared name.」"]}"#)]).await;
+    let server = loopback::serve(vec![
+        reply(200, r#"{"data":["Shared name.」Synthetic character 「Old alternative.」"]}"#),
+        reply(200, r#"{"data":["Continued.」Synthetic character 「New alternative.」"]}"#),
+    ]).await;
     let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
     assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
     let row = harness.messages().pop().unwrap();
     assert_eq!((&row["role"], &row["data"]), (&json!("user"), &json!("「Shared name.」")));
+    assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "「Old alternative.」");
+
+    harness.intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+    let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
+    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+    let rows = harness.messages();
+    assert_eq!(rows.len(), harness.message_count + 1);
+    let continued = rows.last().unwrap();
+    assert_eq!(continued["role"], "char");
+    assert_eq!(continued["data"], "「Shared name.」「Continued.」");
+    assert_ne!(continued["chatId"], row["chatId"]);
+    assert_eq!(continued["responseVariants"]["groupId"], continued["chatId"]);
+    let candidates = continued["responseVariants"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0]["messages"][0]["data"], continued["data"]);
+    assert_eq!(candidates[1]["messages"][0]["data"], "「New alternative.」");
+    assert_eq!(candidates[1]["messages"][0]["role"], "char");
 
     let mut harness = super::plugin_editoutput::sampled(plain_harness(json!({"aiModel":"novellist"}), root), 1, 0);
     let server = loopback::serve(vec![reply(200, r#"{"data":["A.」Synthetic character 「B.」"]}"#)]).await;
@@ -265,17 +291,40 @@ async fn novellist_scrubs_the_overridden_and_stored_keys_from_replies_and_errors
 #[tokio::test]
 async fn novellist_zero_results_complete_without_inserting_a_message() {
     // unstringlizeAIN removes the trailing speaker name, here the entire prefix of the empty reply.
-    let mut personas = text_fixture()["root"]["personas"].clone();
-    personas[0]["name"] = json!("Synthetic character 「");
-    let mut harness = plain_harness(json!({"aiModel":"novellist"}), json!({"personas":personas,"novellistAPI":NOVELLIST_KEY}));
-    let before = harness.messages();
-    let server = loopback::serve(vec![reply(200, r#"{"data":[""]}"#)]).await;
-    let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
-    assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
-    assert!(execution.output.is_none());
-    assert_eq!(harness.messages(), before);
-    let status = service::owner_status(&harness.store, &execution.result.as_ref().unwrap().ticket).unwrap();
-    assert_eq!(status.output, super::OutputState::EmptyChoices);
+    let continuing = SendMode::Continue { used_continue_tokens: 0 };
+    for (mode, edit_tail) in [(SendMode::Ordinary, false), (continuing, false), (continuing, true)] {
+        let mut fixture = text_fixture();
+        fixture["root"]["personas"][0]["name"] = json!("Synthetic character 「");
+        if mode.is_continue() {
+            let tail = fixture["messages"].as_array_mut().unwrap().last_mut().unwrap();
+            tail["role"] = json!("char");
+            tail["generationInfo"] = json!({"stageTiming":{"stage1":2,"stage2":3}});
+        }
+        if edit_tail {
+            fixture["character"]["triggerscript"] = json!([{"type":"output","conditions":[],"effect":[{
+                "type":"v2ModifyChat","index":"2","indexType":"value","value":"Stored by the trigger.","valueType":"value","indent":0
+            }]}]);
+        }
+        let mut harness = plain_harness_from(fixture, json!({"aiModel":"novellist"}), json!({"novellistAPI":NOVELLIST_KEY}));
+        harness.intent.mode = mode;
+        let mut expected = harness.messages();
+        if edit_tail { expected.last_mut().unwrap()["data"] = json!("Stored by the trigger."); }
+        let server = loopback::serve(vec![reply(200, r#"{"data":[""]}"#)]).await;
+        let execution = send(&mut harness, Origin::NovelList(&server.origin)).await;
+        assert_eq!(phase(&execution), Phase::Completed, "{mode:?}: {execution:?}");
+        assert!(execution.output.is_none());
+        let rows = harness.messages();
+        if mode.is_continue() {
+            let timing = &rows.last().unwrap()["generationInfo"]["stageTiming"];
+            for stage in ["stage3", "stage4"] {
+                assert!(timing[stage].is_u64(), "{timing}");
+                expected.last_mut().unwrap()["generationInfo"]["stageTiming"][stage] = timing[stage].clone();
+            }
+        }
+        assert_eq!(rows, expected, "{mode:?}");
+        let status = service::owner_status(&harness.store, &execution.result.as_ref().unwrap().ticket).unwrap();
+        assert_eq!(status.output, super::OutputState::EmptyChoices);
+    }
 }
 
 #[tokio::test]

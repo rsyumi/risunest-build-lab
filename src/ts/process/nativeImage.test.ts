@@ -17,7 +17,7 @@ vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.t
 
 import { invoke } from '@tauri-apps/api/core'
 import { get } from 'svelte/store'
-import { alertStore, CharEmotion } from '../stores.svelte'
+import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
 import { loadDeviceSettings } from '../storage/deviceSettings'
 import { generateAIImage } from './stableDiff'
@@ -250,6 +250,68 @@ describe('script image page calls', () => {
     const ticket = { epoch: '1', sequence: '3' }
     const call = { kind: 'image', prompt: 'sky', negative: 'fog', orientation: 'landscape', character: char, v2: false }
 
+    it('pins the Lua character, follows the live bound persona and rewrites a reused avatar alias', async () => {
+        const store = getBlobStore()
+        const gate = createStorageMutationGate()
+        const previous = get(selectedCharID)
+        const pinned = 'assets/assets/avatar.png'
+        const bound = 'assets/bound.png'
+        setDatabaseLite({
+            ...getDatabase(), userIcon: 'assets/default.png', personas: [{ id: 'live', icon: bound }],
+            characters: [
+                { ...char, image: pinned, chatPage: 0, chats: [{}] },
+                { chaId: 'other', image: 'assets/other.png', chatPage: 0, chats: [{ bindedPersona: 'live' }] },
+            ],
+        } as Database)
+        selectedCharID.set(1)
+        const aliases = new Map<string, unknown>()
+        let version = 1
+        configureActiveBlobStore(gate, {
+            ...store,
+            async read(key) { return Uint8Array.of(key === pinned ? version : key === bound ? 3 : 4) },
+            async putNewInlayImage(key, data, input) {
+                input.assertCurrent?.()
+                aliases.set(key, { name: input.name, data: [...data], metadata: input.metadata })
+                return { key, kind: 'inlay', inlayType: 'image', size: data.length, mime: 'image/png', name: input.name, ext: 'png' }
+            },
+            async remove(key) { aliases.delete(key) },
+        })
+        const answers: unknown[] = []
+        const observer = deferred<unknown>()
+        const avatars = ['character', 'character', 'persona', 'persona']
+        core((command, args) => {
+            if (command !== 'native_generation_host_exchange') throw new Error(command)
+            if (!args.serve) return observer.promise
+            if (args.answer) {
+                answers.push(JSON.parse(args.answer.text))
+                if (answers.length === 1) version = 2
+                if (answers.length === 3) getDatabase().personas[0].icon = ''
+                if (answers.length === avatars.length) return { state: 'closed' }
+            }
+            return { state: 'call', id: String(7 + answers.length),
+                call: { kind: 'luaAvatar', avatar: avatars[answers.length], characterId: char.chaId } }
+        })
+        const host = startNativePluginHost(ticket, undefined, {
+            avatarTarget: { characterId: char.chaId, assertCurrent() {} },
+            beforeNextChoice: async () => () => true,
+        })
+        try {
+            await host.finished
+            expect(answers).toEqual(['{{inlayed::avatar.png}}', '{{inlayed::avatar.png}}', '{{inlayed::bound.png}}', '']
+                .map(value => ({ ok: true, value })))
+            const metadata = { createdAt: expect.any(Number) }
+            expect([...aliases]).toEqual([
+                ['avatar.png', { name: pinned, data: [2], metadata }],
+                ['bound.png', { name: bound, data: [3], metadata }],
+            ])
+        } finally {
+            host.stop()
+            observer.resolve({ state: 'closed' })
+            selectedCharID.set(previous)
+            configureActiveBlobStore(gate, store, { alreadyGuarded: true })
+        }
+    })
+
     it('generates for the captured character before request dispatch and returns the single written inlay', async () => {
         const store = getBlobStore()
         const gate = createStorageMutationGate()
@@ -275,7 +337,7 @@ describe('script image page calls', () => {
             }
             if (command !== 'native_generation_host_exchange') throw new Error(command)
             if (!args.serve) return observer.promise
-            if (!args.answer) return { state: 'call', id: '7', call }
+            if (!args.answer) return { state: 'call', id: '7', call: { ...call, preparing: true } }
             answers.push(JSON.parse(args.answer.text))
             return { state: 'closed' }
         })
@@ -293,16 +355,30 @@ describe('script image page calls', () => {
         }
     })
 
-    it.each([[true, 'null'], [false, 'Error: Image generation failed']] as const)('answers a false result for v2=%s', async (v2, value) => {
+    it.each([
+        { v2: true, value: 'null', result: 'false' },
+        { v2: false, value: 'Error: Image generation failed', result: 'false' },
+        { v2: true, value: 'null', result: 'lost start' },
+    ])('answers $result without repeating the image request for v2=$v2', async ({ v2, value, result }) => {
         let answer
+        const requests: string[] = []
+        vi.stubGlobal('fetch', async () => {
+            requests.push('web')
+            return new Response(null, { status: 503 })
+        })
         core((command, args) => {
-            if (command === 'native_image_start') return { done: { ...done, outcome: { returned: false } } }
+            if (command === 'native_image_start') {
+                requests.push('native')
+                if (result === 'lost start') throw new Error('IPC interrupted')
+                return { done: { ...done, outcome: { returned: false } } }
+            }
             if (!args.serve) return new Promise(() => {})
             if (!args.answer) return { state: 'call', id: '7', call: { ...call, v2 } }
             answer = JSON.parse(args.answer.text)
             return { state: 'closed' }
         })
         await startNativePluginHost(ticket).finished
+        expect(requests).toEqual(['native'])
         expect(answer).toEqual({ ok: true, value })
     })
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { setImmediate as immediate } from 'node:timers/promises'
@@ -33,27 +33,29 @@ import { getPersistentDataRuntime } from '../../src/ts/storage/persistentDataRun
 import { projectCompleteScalableWorkingSet } from '../../src/ts/storage/workingSetCatalog'
 import { sendChat } from '../../src/ts/process/index.svelte'
 import { reserveGeneration } from '../../src/ts/process/generationState'
+import { findActiveHistoryWindow } from '../../src/ts/process/historyWindowIndex'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { tokenize } from '../../src/ts/tokenizer'
 import { safeStructuredClone } from '../../src/ts/safeStructuredClone'
+import { getContextProvider } from '../../src/ts/process/memory/contextualEmbedding'
 import { hypaCacheKeys, hypaEmbeddingIdentity } from '../../src/ts/process/memory/hypaCacheKey'
+import { getDeviceSettings, updateDeviceSettings } from '../../src/ts/storage/deviceSettings'
 import { getHypaEmbeddingCache } from '../../src/ts/storage/hypaEmbeddingCache'
+import { getRuntimePerformanceProfile, setRuntimePerformanceProfile } from '../../src/ts/runtimePerformanceProfile'
 import localforage from 'localforage'
 import { luaAssetResponse } from './happyDomLuaRuntime'
 import { recordSubrequestPlugin, unloadSyntheticPlugin, type SubrequestPlugin } from './pluginOracleSupport'
 
 type RecordValue = Record<string, unknown>
-// `summary` and `main` go to the hosted Ollama model; `completions` and `embedding` are `globalFetch` calls, answered with
-// `reply` or `vectors`. `abort` is the user's stop while that request is in flight.
+// `summary` and `main` go to hosted Ollama. An embedding without a URL uses the local extractor.
+// `completions` and remote embeddings use `globalFetch`. `abort` stops an in-flight request.
 type Step = { phase: 'summary' | 'main' | 'completions' | 'embedding'; content?: string; status?: number; error?: string;
     url?: string; reply?: unknown; vectors?: number[][]; abort?: boolean }
 // `nativeDecline` is the refusal the native route's memory admission applies to the row, or null when it sends natively.
-type Entry = { id: string; mode: 'supa' | 'hypav3' | 'hypav2' | 'hanurai'; nativeDecline: string | null; root?: RecordValue; preset?: RecordValue;
-    conversation?: RecordValue; steps: Step[]; expected: 'success' | 'main-failure' | 'memory-failure' | 'aborted'; summaryCount: number;
+type Entry = { id: string; mode: 'supa' | 'hypav3' | 'hypav2' | 'hanurai' | 'additional'; nativeDecline: string | null; root?: RecordValue; preset?: RecordValue;
+    character?: RecordValue; conversation?: RecordValue; messages?: unknown[]; historyLimit?: boolean; continue?: boolean; steps: Step[]; expected: 'success' | 'main-failure' | 'memory-failure' | 'embedding-failure' | 'aborted'; summaryCount: number;
     summaryMemos?: string[]; alert?: string; consoleError?: string; plugin?: SubrequestPlugin }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: unknown[]; randomSeed: number }
-const set = readOracleCases<Entry>('memory', 'send')
-const base = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base }).base
 const memoryFields = ['supaMemoryData', 'hypaV2Data', 'hypaV3Data', 'lastMemory'] as const
 const hostedEndpoint = 'http://127.0.0.1:80/api/chat'
 const completionsEndpoint = 'https://api.openai.com/v1/completions'
@@ -91,9 +93,9 @@ function jsonMemory(chat: Chat) {
 function failure(error: unknown) {
     return error instanceof Error ? { name: error.name, message: error.message } : { name: typeof error, message: String(error) }
 }
-function databaseFor(entry: Entry): Database {
+function databaseFor(base: Base, entry: Entry): Database {
     return structuredClone({ ...base.root, ...entry.root, botPresets: [{ ...base.preset, ...entry.preset }],
-        characters: [{ ...base.character, chats: [{ ...base.conversation, ...entry.conversation, message: base.messages }] }] }) as unknown as Database
+        characters: [{ ...base.character, ...entry.character, chats: [{ ...base.conversation, ...entry.conversation, message: entry.messages ?? base.messages }] }] }) as unknown as Database
 }
 async function reload(label: string) {
     const store = getPersistentDataStore()
@@ -105,10 +107,10 @@ async function reload(label: string) {
     await runtime.flushPendingDataLocally(label)
     await immediate()
 }
-async function activate(entry: Entry, retainEmbeddings = false) {
+async function activate(base: Base, entry: Entry, retainEmbeddings = false) {
     if (!retainEmbeddings) await vectorStore.clear()
     const store = getPersistentDataStore()
-    const database = normalizeDatabaseDefaults(databaseFor(entry))
+    const database = normalizeDatabaseDefaults(databaseFor(base, entry))
     characterFormatUpdate(database.characters[0])
     deriveEffectivePresetMirrors(database)
     deriveEffectivePersonaMirrors(database)
@@ -125,19 +127,95 @@ async function activate(entry: Entry, retainEmbeddings = false) {
     return runtime
 }
 
-interface LocalEmbeddingReference {
+interface LocalReference {
     id: string
     trace: { phase: Step['phase']; body: string }[]
     afterReloadStored: ReturnType<typeof memory>
 }
 
-// The transformer keeps one extractor alive across both profiles.
-const extract = vi.fn<(texts: string[]) => Promise<{ data: Float32Array }>>()
-
-async function checkLocalMiniLM(
+async function checkVoyageV3(
     base: Base, remote: Entry,
-    reference: LocalEmbeddingReference,
+    reference: LocalReference,
     serve: (handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) => void,
+) {
+    const db = databaseFor(base, remote)
+    db.hypaV3Presets[0].settings.summaryChunkSeparator = '\\.\\s+'
+    const root = { ...remote.root, hypaV3Presets: db.hypaV3Presets, hypaModel: 'voyageContext3', voyageApiKey: 'synthetic-voyage-token' }
+    const groups = db.characters[0].chats[0].hypaV3Data!.summaries.map(summary => summary.text.split('. '))
+    const provider = getContextProvider(root.hypaModel)!
+    const identity = hypaEmbeddingIdentity(root.hypaModel)
+    const keys = await hypaCacheKeys(groups.flatMap(group => group.map(content => ({
+        producer: 'hypa-v3-group' as const, content, identity, contextSuffix: provider.getCacheKeySuffix(group),
+    }))))
+    const documents = groups.map((group, i) => group.map(() => remote.steps[0].vectors![i]))
+    const store = getPersistentDataStore()
+    for (const warm of [false, true]) {
+        const id = warm ? 'hypav3-voyage-warm' : 'hypav3-voyage-cold'
+        const runtime = await activate(base, { ...remote, root, id }, warm)
+        alerts.errors.length = 0
+        let position = warm ? 1 : 0
+        serve(async (input, init) => {
+            const index = position++
+            const expected = reference.trace[index]
+            const step = remote.steps[index]
+            if (!expected || init?.method !== 'POST') throw new Error(`${id}: unexpected provider request`)
+            if (expected.phase === 'main') {
+                expect(String(input), id).toBe(hostedEndpoint)
+                expect(init.body, id).toBe(expected.body)
+                return Response.json({ model: 'synthetic-memory-model', done: true,
+                    message: { role: 'assistant', content: step.content } })
+            }
+            expect(String(input), id).toBe('https://api.voyageai.com/v1/contextualizedembeddings')
+            expect(new Headers(init.headers).get('authorization') === 'Bearer ' + root.voyageApiKey, id).toBe(true)
+            const inputs = index === 0 ? groups : [[JSON.parse(expected.body).input]]
+            expect(init.body, id).toBe(JSON.stringify({
+                model: 'voyage-context-3', inputs, input_type: index === 0 ? 'document' : 'query',
+            }))
+            const vectors = index === 0 ? documents : [step.vectors!]
+            return Response.json({ data: vectors.map(group => ({ data: group.map(embedding => ({ embedding })) })) })
+        })
+        resetScriptCache()
+        const reservation = reserveGeneration()
+        expect(reservation, id).not.toBeNull()
+        await expect(sendChat({ historyLimit: false }, reservation!).finally(() => reservation!.release()), id).resolves.toBe(true)
+        expect(position, id).toBe(reference.trace.length)
+        expect(alerts.errors, id).toEqual([])
+        await runtime.flushPendingDataLocally(`${id}-persist`)
+        await reload(`${id}-reopen`)
+        const saved = (await store.readConversation('character', 'conversation'))!.value
+        expect(memory(saved), id).toEqual(reference.afterReloadStored)
+        expect((await vectorStore.keys()).sort(), id).toEqual([...keys].sort())
+        const cached = await getHypaEmbeddingCache().read(keys)
+        expect(keys.map(key => Array.from(cached.get(key)?.vector ?? [])), id).toEqual(documents.flat())
+    }
+}
+
+// The transformer keeps one extractor alive across profiles.
+const extract = vi.fn<(texts: string[]) => Promise<{ data: Float32Array }>>()
+const initialPerformanceProfile = getRuntimePerformanceProfile()
+
+function installInference(summarize?: (text: string) => Promise<{ summary_text: string }[]>) {
+    inference.pipeline.mockImplementation(async (task: string, model: string, options: unknown) => {
+        if (task === 'summarization' && summarize) {
+            expect(model).toBe('Xenova/distilbart-cnn-6-6')
+            return Object.assign((text: string) => summarize(text), { dispose: async () => {} })
+        }
+        expect(task).toBe('feature-extraction')
+        expect(model).toBe('Xenova/all-MiniLM-L6-v2')
+        expect(options).toMatchObject({ device: 'wasm' })
+        return (texts: string[], opts: unknown) => {
+            expect(opts).toEqual({ pooling: 'mean', normalize: true })
+            return extract(texts)
+        }
+    })
+    vi.stubGlobal('caches', { open: async () => ({}) })
+}
+
+async function checkLocalInference(
+    base: Base, remote: Entry,
+    reference: LocalReference,
+    serve: (handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) => void,
+    supa: { entry: Entry; reference: LocalReference },
 ) {
     const root = { ...remote.root }
     delete root.hypaModel
@@ -154,19 +232,13 @@ async function checkLocalMiniLM(
     const sortedKeys = [...documentKeys].sort()
     const store = getPersistentDataStore()
     const queryError = 'Synthetic MiniLM query failure.'
-    inference.pipeline.mockImplementation(async (task: string, model: string, options: unknown) => {
-        expect(task).toBe('feature-extraction')
-        expect(model).toBe('Xenova/all-MiniLM-L6-v2')
-        expect(options).toMatchObject({ device: 'wasm' })
-        return (texts: string[], opts: unknown) => {
-            expect(opts).toEqual({ pooling: 'mean', normalize: true })
-            return extract(texts)
-        }
-    })
-    vi.stubGlobal('caches', { open: async () => ({}) })
+    let summarize: (text: string) => Promise<{ summary_text: string }[]>
+    installInference(text => summarize(text))
 
-    for (const scenario of ['success', 'stop', 'warm', 'query failure', 'stopped query failure'] as const) {
+    const scenarios = remote.mode === 'hanurai' ? ['stream'] : ['success', 'stop', 'warm', 'query failure', 'stopped query failure', 'stream']
+    for (const scenario of scenarios) {
         const id = `${remote.id}-local-${scenario}`
+        const streaming = scenario === 'stream'
         const controller = new AbortController()
         const stopped = scenario === 'stop' || scenario === 'stopped query failure'
         const failed = scenario === 'query failure' || scenario === 'stopped query failure'
@@ -178,7 +250,10 @@ async function checkLocalMiniLM(
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1767225600000)
         const random = vi.spyOn(Math, 'random').mockImplementation(seededRandom(base.randomSeed))
         try {
-            const runtime = await activate({ ...remote, root, id }, scenario === 'warm')
+            const runtime = await activate(base, streaming ? {
+                ...remote, id, root: { ...root, useStreaming: true, streamingDisplayOptimizationMode: 'off' },
+                preset: { ...remote.preset, useStreaming: true },
+            } : { ...remote, root, id }, scenario === 'warm')
             alerts.errors.length = 0
             expect(getDatabase().hypaModel).toBe('MiniLM')
             const before = (await store.readConversation('character', 'conversation'))!.value
@@ -187,10 +262,14 @@ async function checkLocalMiniLM(
                 if (!step || String(input) !== hostedEndpoint || init?.method !== 'POST' || typeof init.body !== 'string') {
                     throw new Error(`${id}: unexpected provider request`)
                 }
-                expect(init.body, step.phase).toBe(step.body)
+                const stream = streaming && step.phase === 'main'
+                const expected = stream ? JSON.stringify({ ...JSON.parse(step.body), stream: true }) : step.body
+                expect(init.body, step.phase).toBe(expected)
                 requests.push(step.phase)
-                return Response.json({ model: 'synthetic-memory-model', done: true,
-                    message: { role: 'assistant', content: remote.steps.find(value => value.phase === step.phase)!.content } })
+                const frame = { model: 'synthetic-memory-model', done: true,
+                    message: { role: 'assistant', content: remote.steps.find(value => value.phase === step.phase)!.content } }
+                return stream ? new Response(JSON.stringify(frame) + '\n', { headers: { 'content-type': 'application/x-ndjson' } })
+                    : Response.json(frame)
             })
             extract.mockImplementation(async texts => {
                 const index = firstCall + called.length
@@ -212,7 +291,8 @@ async function checkLocalMiniLM(
             else await expect(sending, id).resolves.toBe(completed)
             // Legacy Hypa ranks before summary. V2 has already summarized when the query fails.
             const summarySent = !failed || remote.mode === 'hypav2'
-            expect(requests, id).toEqual(completed ? ['summary', 'main'] : summarySent ? ['summary'] : [])
+            const successRequests = remote.mode === 'hanurai' ? ['main'] : ['summary', 'main']
+            expect(requests, id).toEqual(completed ? successRequests : summarySent ? ['summary'] : [])
             expect(called, id).toEqual(expectedCalls)
             expect((await vectorStore.keys()).sort(), id).toEqual(sortedKeys)
             expect(alerts.errors, id).toEqual([])
@@ -228,7 +308,7 @@ async function checkLocalMiniLM(
             for (const [index, key] of documentKeys.entries()) {
                 const row = cached.get(key)
                 expect(row?.dimensions, id).toBe(vectors[0][index].length)
-                expect(Array.from(row?.vector ?? []), id).toEqual(vectors[0][index])
+                expect(Array.from(row?.vector ?? []), id).toEqual(vectors[0][index].map(Math.fround))
             }
         } finally {
             controller.abort()
@@ -236,18 +316,94 @@ async function checkLocalMiniLM(
             random.mockRestore()
         }
     }
+
+    if (remote.mode !== 'hypav2') return
+    // The reference summary request's first message is the unmodified batch, before the system prompt.
+    for (const { entry, reference: source } of [supa, { entry: remote, reference }]) {
+        const batch = JSON.parse(source.trace.find(step => step.phase === 'summary')!.body).messages[0].content as string
+        const main = source.trace.find(step => step.phase === 'main')!
+        const summary = entry.steps.find(step => step.phase === 'summary')!.content!
+        const response = entry.steps.find(step => step.phase === 'main')!.content!
+        const v2 = entry.mode === 'hypav2'
+        for (const scenario of ['success', 'failure']) {
+            const id = `${entry.mode}-distilbart-${scenario}`
+            const success = scenario === 'success'
+            const batches: string[] = []
+            const called: string[][] = []
+            const bodies: string[] = []
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(1767225600000)
+            const random = vi.spyOn(Math, 'random').mockImplementation(seededRandom(base.randomSeed))
+            try {
+                const runtime = await activate(base, { ...entry, id, root: {
+                    ...(v2 ? root : entry.root), supaModelType: 'distilbart', supaMemoryKey: '',
+                } })
+                alerts.errors.length = 0
+                const before = (await store.readConversation('character', 'conversation'))!.value
+                summarize = async text => {
+                    batches.push(text)
+                    if (!success) throw new Error('Synthetic DistilBART failure.')
+                    return [{ summary_text: summary }]
+                }
+                extract.mockImplementation(async texts => {
+                    called.push(texts)
+                    return { data: Float32Array.from(vectors[called.length - 1].flat()) }
+                })
+                serve(async (input, init) => {
+                    if (String(input) !== hostedEndpoint || init?.method !== 'POST' || typeof init.body !== 'string') {
+                        throw new Error(`${id}: unexpected provider request`)
+                    }
+                    bodies.push(init.body)
+                    return Response.json({ model: 'synthetic-memory-model', done: true,
+                        message: { role: 'assistant', content: response } })
+                })
+                resetScriptCache()
+                const reservation = reserveGeneration()
+                expect(reservation, id).not.toBeNull()
+                const result = await sendChat({ historyLimit: false }, reservation!).finally(() => reservation!.release())
+                const expected = [batch]
+                if (!success && v2) expected.push(`user: ${before.message[2].data}\nassistant: ${before.message[3].data}`)
+                expect(batches, `${id} raw batches`).toEqual(expected)
+                expect(result, id).toBe(success)
+                expect(called, id).toEqual(v2 && success ? inputs : [])
+                expect(bodies, id).toEqual(success ? [main.body] : [])
+                expect(alerts.errors, id).toEqual(success ? [] : [expect.stringContaining(v2
+                    ? "can't summarize last 4 messages" : 'SupaMemory: Summarizer: Error: Synthetic DistilBART failure.')])
+                await runtime.flushPendingDataLocally(`${id}-persist`)
+                await reload(`${id}-reopen`)
+                const saved = (await store.readConversation('character', 'conversation'))!.value
+                expect(memory(saved), id).toEqual(success ? source.afterReloadStored : memory(before))
+                expect(saved.message.slice(0, before.message.length), id).toEqual(before.message)
+                expect(saved.message, id).toHaveLength(before.message.length + Number(success))
+                if (success) expect(saved.message.at(-1)?.data, id).toBe(response)
+            } finally {
+                clock.mockRestore()
+                random.mockRestore()
+            }
+        }
+    }
 }
 
-afterEach(() => {
+afterAll(() => {
     for (const dispose of startup.dispose.splice(0)) dispose()
+})
+
+afterEach(() => {
+    setRuntimePerformanceProfile(initialPerformanceProfile)
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
 })
 
-it('captures memory Send requests and persisted memory through real closed boundaries', async () => {
+it.each(['memory', 'additional text'])('captures %s Send requests and persisted memory through real closed boundaries', async (feature) => {
+    const set = readOracleCases<Entry>('memory', feature === 'memory' ? 'send' : 'additional-text')
+    const base = (JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base }).base
+    if (feature === 'memory') {
+        setRuntimePerformanceProfile('normal')
+        vi.spyOn(navigator, 'hardwareConcurrency', 'get').mockReturnValue(10)
+        installInference()
+    }
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'debug').mockImplementation(() => {})
-    const diagnostics = process.env.RISUNEST_MEMORY_SEND_DIAGNOSTICS
+    const diagnostics = feature === 'memory' ? process.env.RISUNEST_MEMORY_SEND_DIAGNOSTICS : undefined
     if (diagnostics) writeFileSync(diagnostics, '', { flag: 'wx' })
     const store = getPersistentDataStore()
     await store.open()
@@ -305,12 +461,14 @@ it('captures memory Send requests and persisted memory through real closed bound
             violations.push(`Unexpected console error: ${message}`)
         })
         const reject = (message: string): never => { violations.push(message); throw new Error(message) }
+        const previousSettings = entry.historyLimit ? getDeviceSettings() : null
         try {
-            const runtime = await activate(entry)
+            const runtime = await activate(base, entry)
             alerts.errors.length = 0
             expect(getDatabase().aiModel).toBe('ollama-hosted')
             expect(getDatabase().subModel).toBe(entry.preset?.subModel ?? 'ollama-hosted')
-            expect(getDatabase().characters[0].supaMemory).toBe(true)
+            expect(getDatabase().characters[0].supaMemory).toBe(feature === 'memory')
+            if (entry.character) expect(getDatabase().characters[0], entry.id).toMatchObject(entry.character)
             expect(getDatabase().characters[0].triggerscript).toEqual([])
             expect(getDatabase().modules).toEqual([])
             expect(getDatabase().enabledModules).toEqual([])
@@ -323,6 +481,17 @@ it('captures memory Send requests and persisted memory through real closed bound
             // These are the actual hosted model's cl100k counts, never stand-in policy counts.
             observation.historyTextTokens = await Promise.all(before.message.map(async message => ({ id: message.chatId, count: await tokenize(message.data) })))
             let position = 0
+            const local = entry.steps.some(step => step.phase === 'embedding' && !step.url)
+            if (local) expect(getDatabase().hypaModel, entry.id).toBe('MiniLM')
+            extract.mockImplementation(async texts => {
+                const step = entry.steps[position++]
+                if (!local || step?.phase !== 'embedding' || step.url || step.vectors?.length !== texts.length) {
+                    return reject(`${entry.id}: unexpected local embedding ${position}`)
+                }
+                const live = getDatabase().characters[0].chats[0]
+                trace.push({ phase: step.phase, body: JSON.stringify({ input: texts }), liveMemory: memory(live), jsonMemory: jsonMemory(live) })
+                return { data: Float32Array.from(step.vectors.flat()) }
+            })
             fetchHandler = async (input, init) => {
                 const step = entry.steps[position++]
                 if (!step) return reject(`${entry.id}: unplanned request ${position}`)
@@ -337,6 +506,9 @@ it('captures memory Send requests and persisted memory through real closed bound
                     const parsed = JSON.parse(body) as { model?: string; stream?: boolean; messages?: unknown[] }
                     if (parsed.model !== 'synthetic-memory-model' || parsed.stream !== false || !Array.isArray(parsed.messages)) return reject(`${entry.id}: unexpected hosted body`)
                     if ('temperature' in parsed || 'max_tokens' in parsed) return reject(`${entry.id}: unplanned hosted parameters`)
+                    if (entry.continue && entry.historyLimit && step.phase === 'main') {
+                        observation.windowStart = findActiveHistoryWindow('character', 'conversation')?.absoluteStartIndex
+                    }
                     trace.push({ phase: step.phase, body, liveMemory: memory(live), jsonMemory: jsonMemory(live) })
                     reply = step.error ? { error: step.error } : { model: 'synthetic-memory-model', done: true, message: { role: 'assistant', content: step.content } }
                 } else {
@@ -365,7 +537,8 @@ it('captures memory Send requests and persisted memory through real closed bound
             resetScriptCache()
             const reservation = reserveGeneration()
             expect(reservation).not.toBeNull()
-            const pending = sendChat({ historyLimit: false, signal: controller.signal }, reservation!).finally(() => reservation!.release())
+            if (entry.historyLimit) updateDeviceSettings({ generationHistoryLimitEnabled: true, generationHistoryLimitMultiplier: 1 })
+            const pending = sendChat({ continue: entry.continue, historyLimit: !!entry.historyLimit, signal: controller.signal }, reservation!).finally(() => reservation!.release())
             const guard = new Promise<never>((_resolve, reject) => {
                 timer = setTimeout(() => { expired = true; violations.push('External Send completion guard expired'); controller.abort(); reject(new Error('External Send completion guard expired')) }, 15000)
             })
@@ -381,26 +554,47 @@ it('captures memory Send requests and persisted memory through real closed bound
             observation.afterFlush = memory(saved)
             observation.output = entry.expected === 'success' ? {
                 role: saved.message.at(-1)?.role, data: saved.message.at(-1)?.data,
+                ...(entry.continue && {
+                    historyLength: saved.message.length,
+                    replaced: saved.message.at(-1)?.chatId !== before.message.at(-1)?.chatId,
+                }),
                 inputTokens: saved.message.at(-1)?.generationInfo?.inputTokens,
                 outputTokens: saved.message.at(-1)?.generationInfo?.outputTokens,
             } : null
             await reload(`memory-send-${entry.id}-after-reload`)
             observation.afterReload = memory(getDatabase().characters[0].chats[0])
-            observation.afterReloadStored = memory((await store.readConversation('character', 'conversation'))!.value)
+            const reopened = (await store.readConversation('character', 'conversation'))!.value
+            observation.afterReloadStored = memory(reopened)
             // What the send left in the device embedding cache, for the rows that embed.
             if (entry.steps.some(step => step.phase === 'embedding')) observation.embeddingCache = (await vectorStore.keys()).sort()
             expect(violations, entry.id).toEqual([])
             expect(position, entry.id).toBe(entry.steps.length)
-            expect(saved.message.slice(0, before.message.length), entry.id).toEqual(before.message)
-            expect(saved.message, entry.id).toHaveLength(before.message.length + Number(entry.expected === 'success'))
+            const history = saved.message.slice(0, before.message.length)
+            if (entry.continue) {
+                const tail = saved.message.at(-1)!
+                expect(saved.message.slice(0, -1), entry.id).toEqual(before.message.slice(0, -1))
+                expect(tail.role, entry.id).toBe('char')
+                expect(tail.chatId, entry.id).toBeTruthy()
+                expect(tail.chatId, entry.id).toBe(tail.generationInfo?.generationId)
+                expect(tail.chatId, entry.id).not.toBe(before.message.at(-1)?.chatId)
+                expect(reopened.message, entry.id).toEqual(saved.message)
+            } else if (entry.historyLimit) {
+                expect(history, entry.id).toEqual(before.message.map((message, index) => index === 5 ? { ...message, data: 'Recent River.' } : message))
+                observation.parsedHistory = history
+            } else expect(history, entry.id).toEqual(before.message)
+            expect(saved.message, entry.id).toHaveLength(before.message.length + Number(entry.expected === 'success' && !entry.continue))
             expect((saved as unknown as RecordValue).futureConversation, entry.id).toEqual((before as unknown as RecordValue).futureConversation)
             expect(observation.afterReload, entry.id).toEqual(observation.afterFlush)
             expect(observation.afterReloadStored, entry.id).toEqual(observation.afterFlush)
             const main = trace.find(step => step.phase === 'main')
             if (entry.expected === 'success') {
                 expect(outcome, entry.id).toEqual({ kind: 'returned', value: true })
-                expect(saved.message.at(-1)?.data, entry.id).toBe('Synthetic final response.')
+                const prefix = entry.continue ? before.message.at(-1)!.data : ''
+                expect(saved.message.at(-1)?.data, entry.id).toBe(prefix + 'Synthetic final response.')
                 expect(alerts.errors, entry.id).toEqual([])
+            } else if (entry.expected === 'embedding-failure') {
+                expect(outcome, entry.id).toEqual({ kind: 'thrown', error: { name: 'string', message: JSON.stringify(entry.steps.at(-1)!.reply) } })
+                expect(main, entry.id).toBeUndefined()
             } else if (entry.expected === 'main-failure') {
                 expect(outcome, entry.id).toEqual({ kind: 'thrown', error: { name: 'ResponseError', message: 'Synthetic main failure.' } })
                 expect(alerts.errors, entry.id).toEqual([])
@@ -414,7 +608,18 @@ it('captures memory Send requests and persisted memory through real closed bound
                 expect(alerts.errors[0], entry.id).toContain(entry.alert)
                 expect(main, entry.id).toBeUndefined()
             }
-            if (entry.mode === 'supa') {
+            if (entry.mode === 'additional') {
+                const query = JSON.parse(trace[1].body as string).input
+                expect(query, entry.id).toBe(entry.historyLimit
+                    ? 'River: Boundary.\n\nVale: Recent River.\n\nRiver: Latest.'
+                    : 'River: Start.\n\nVale: Reply.\n\nGuest: Aside.\n\nVale: Fourth.')
+                if (main) {
+                    const messages = JSON.parse(main.body as string).messages as { content: string }[]
+                    const prompt = messages.map(message => message.content).join('\n')
+                    expect(prompt, entry.id).toContain('Guide Vale.\n\nFirst for Vale.\n\nSecond.\n\nThird for River.\n\nDescription of Vale: Calm.')
+                    expect(prompt, entry.id).not.toContain('Discarded.')
+                }
+            } else if (entry.mode === 'supa') {
                 if (entry.summaryCount === 0) {
                     expect(saved.supaMemoryData, entry.id).toBe(before.supaMemoryData)
                     expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
@@ -431,8 +636,44 @@ it('captures memory Send requests and persisted memory through real closed bound
                     if (entry.expected !== 'aborted') expect(main?.jsonMemory, entry.id).toEqual(memory(saved))
                 }
             } else if (entry.mode === 'hypav3') {
+                if (local) {
+                    const ranked = entry.id === 'hypav3-experimental-local-ranked'
+                    const selected = ranked ? 1 : 0
+                    expect(saved.hypaV3Data?.metrics, entry.id).toMatchObject({
+                        lastRecentSummaries: ranked ? [3] : [], lastSimilarSummaries: [selected], lastRandomSummaries: [],
+                    })
+                    const prompt = JSON.parse(main!.body as string).messages[0].content
+                    expect(prompt, entry.id).toContain(saved.hypaV3Data!.summaries[selected].text)
+                    const inputs = trace.filter(step => step.phase === 'embedding').flatMap(step => JSON.parse(step.body as string).input as string[])
+                    const keys = await hypaCacheKeys(inputs.map(content => ({
+                        producer: 'hypa-v2', content, identity: hypaEmbeddingIdentity('MiniLM'),
+                    })))
+                    expect(observation.embeddingCache, entry.id).toEqual([...new Set(keys)].sort())
+                }
+                if (entry.continue && entry.historyLimit) {
+                    // Seven 25-token messages reach the 160-token window budget. The summary also covers the omitted first row.
+                    expect(observation.windowStart, entry.id).toBe(1)
+                    expect(saved.hypaV3Data?.metrics?.lastRecentSummaries, entry.id).toEqual(local ? [] : [0])
+                    expect(JSON.parse(main!.body as string).messages, entry.id).toEqual([
+                        { role: 'system', content: expect.stringContaining(before.hypaV3Data!.summaries[0].text) },
+                        { role: 'user', content: before.message.at(-2)!.data },
+                        { role: 'assistant', content: before.message.at(-1)!.data },
+                    ])
+                } else if (entry.continue) {
+                    const [summary, manual, automatic] = trace.map(step => JSON.parse(step.body as string).messages)
+                    expect(summary[0].content, entry.id).toBe(`user: ${before.message[0].data}\nassistant: ${before.message[1].data}`)
+                    const tail = before.message.at(-1)!.data
+                    expect(manual[0], entry.id).toEqual({ role: 'system', content: expect.stringContaining('Synthetic summary A.') })
+                    expect(manual.at(-1), entry.id).toEqual({ role: 'assistant', content: tail })
+                    expect(automatic, entry.id).toEqual([
+                        ...manual.slice(0, -1),
+                        { role: 'assistant', content: tail + entry.steps[1].content },
+                    ])
+                    expect(trace[2].jsonMemory, entry.id).toEqual(memory(saved))
+                }
                 // Summaries the row stores before the send stay first; the send appends its own.
                 const stored = before.hypaV3Data?.summaries.length ?? 0
+                if (stored) expect(saved.hypaV3Data?.summaries.slice(0, stored), entry.id).toEqual(before.hypaV3Data!.summaries)
                 expect(saved.hypaV3Data?.summaries.slice(stored).map(summary => summary.text), entry.id)
                     .toEqual(entry.summaryCount ? ['Synthetic summary A.'] : [])
                 expect(saved.lastMemory, entry.id).toBe(before.lastMemory)
@@ -461,13 +702,29 @@ it('captures memory Send requests and persisted memory through real closed bound
             restoreRandom.mockRestore()
             restoreError.mockRestore()
             if (entry.plugin) await unloadSyntheticPlugin()
+            if (previousSettings) updateDeviceSettings({
+                generationHistoryLimitEnabled: previousSettings.generationHistoryLimitEnabled,
+                generationHistoryLimitMultiplier: previousSettings.generationHistoryLimitMultiplier,
+            })
         }
     }
     expect(outside).toEqual([])
     expect(failures).toEqual([])
     expect(settleOracle(set, results, { generator: import.meta.url, tsSources: [
-        'src/ts/process/index.svelte.ts', 'src/ts/process/memory/supaMemory.ts', 'src/ts/process/memory/hypav3.ts',
-        'src/ts/process/memory/hypav2.ts', 'src/ts/process/memory/hanuraiMemory.ts', 'src/ts/process/memory/hypamemory.ts',
+        'src/ts/process/index.svelte.ts',
+        ...(feature === 'memory' ? [
+            'src/ts/process/memory/supaMemory.ts', 'src/ts/process/memory/hypav3.ts',
+            'src/ts/process/memory/hypamemoryv2.ts', 'src/ts/process/memory/hypaCacheKey.ts',
+            'src/ts/process/transformers.ts', 'src/ts/runtimePerformanceProfile.ts',
+            'src/ts/storage/deviceSettings.ts', 'src/ts/process/historyWindowIndex.ts',
+            'src/ts/process/historyWindowGeneration.ts', 'src/ts/process/historyWindowSelection.ts',
+            'src/ts/process/generationResponseApplication.ts', 'src/ts/process/generationConversationOperation.ts',
+            'src/ts/process/memory/hypav2.ts', 'src/ts/process/memory/hanuraiMemory.ts',
+        ] : [
+            'src/ts/process/embedding/addinfo.ts', 'src/ts/storage/deviceSettings.ts',
+            'src/ts/process/historyWindowGeneration.ts', 'src/ts/process/historyWindowSelection.ts',
+        ]),
+        'src/ts/process/memory/hypamemory.ts',
         'src/ts/storage/hypaEmbeddingCache.ts', 'src/ts/globalApi.svelte.ts', 'src/ts/cbs.ts',
         'src/ts/process/request/request.ts', 'src/ts/process/generationState.ts', 'src/ts/tokenizer.ts',
         'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts',
@@ -475,9 +732,15 @@ it('captures memory Send requests and persisted memory through real closed bound
         'src/ts/plugins/apiV3/v3.svelte.ts', 'src/ts/plugins/plugins.svelte.ts',
         'benchmarks/generation-send/pluginOracleSupport.ts', 'benchmarks/generation-send/ollama-memory-send.oracle.test.ts',
     ] })).toMatch(/written|matched/)
-    for (const id of ['hypav2-remote-embedding', 'legacy-hypa-ranked-stored-resume']) {
-        const reference = (results as LocalEmbeddingReference[]).find(entry => entry.id === id)!
-        await checkLocalMiniLM(base, set.cases.find(entry => entry.id === id)!, reference, handler => { fetchHandler = handler })
+    if (feature !== 'memory') return
+    const references = results as LocalReference[]
+    const reference = references.find(entry => entry.id === 'supa-summary-success')!
+    const supa = { entry: set.cases.find(entry => entry.id === reference.id)!, reference }
+    const ranked = references.find(entry => entry.id === 'hypav3-remote-similarity-picks-middle')!
+    await checkVoyageV3(base, set.cases.find(entry => entry.id === ranked.id)!, ranked, handler => { fetchHandler = handler })
+    for (const id of ['hypav2-remote-embedding', 'legacy-hypa-ranked-stored-resume', 'hanurai-remote-embedding']) {
+        const reference = references.find(entry => entry.id === id)!
+        await checkLocalInference(base, set.cases.find(entry => entry.id === id)!, reference, handler => { fetchHandler = handler }, supa)
     }
     fetchHandler = undefined
     expect(outside).toEqual([])

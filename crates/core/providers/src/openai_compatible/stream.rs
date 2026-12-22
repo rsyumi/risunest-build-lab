@@ -114,12 +114,14 @@ pub struct SseDecoder {
     committed: usize,
     state: Option<State>,
     structured: bool,
+    // A provisional final line and its later newline describe the same empty fragment.
+    empty_text_at: Option<usize>,
     done: Option<StreamValue>,
 }
 
 impl SseDecoder {
     pub fn new(context: StreamContext, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { context, buffer: Vec::new(), committed: 0, state: Some(State::new(budget)?), structured: false, done: None })
+        Ok(Self { context, buffer: Vec::new(), committed: 0, state: Some(State::new(budget)?), structured: false, empty_text_at: None, done: None })
     }
 
     /// `transform(chunk, control)`: the value TS enqueues for this chunk, or `None` when nothing is enqueued (the
@@ -132,9 +134,9 @@ impl SseDecoder {
         while let Some(at) = self.buffer[self.committed..].iter().position(|&byte| byte == 10) {
             let end = self.committed + at;
             let line = String::from_utf8_lossy(&self.buffer[self.committed..end]).into_owned();
-            self.committed = end + 1;
             let mut state = self.state.take().expect("state");
             let outcome = self.line(&line, &mut state, budget);
+            self.committed = end + 1;
             self.state = Some(state);
             if let Line::Done(result) = outcome? {
                 let value = result.map_err(BuildError::from)?;
@@ -210,6 +212,8 @@ impl SseDecoder {
                 let at = object_key(&mut state.readed, &key, budget)?;
                 let next = append_fragment(&state.readed[at].1, chunk, budget)?;
                 state.readed[at].1 = next;
+            } else if matches!(chunk, Some(J::Str(text)) if text.len_units() == 0) {
+                self.empty_text_at = Some(self.committed);
             }
             let calls = read_optional(read_optional(Some(choice), "delta")?, "tool_calls")?;
             if truthy(calls) {
@@ -386,6 +390,7 @@ pub struct StreamSession {
     decoder: SseDecoder,
     options: SessionOptions,
     prefix: Text,
+    follow_up: bool,
     last: Option<StreamValue>,
 }
 
@@ -429,17 +434,19 @@ fn extract_thoughts(content: &Text, budget: &Budget) -> Result<(Text, Text), Err
 
 impl StreamSession {
     pub fn new(context: StreamContext, options: SessionOptions, budget: &Budget) -> Result<Self, Error> {
-        Ok(Self { decoder: SseDecoder::new(context, budget)?, options, prefix: js::text("", budget)?, last: None })
+        Ok(Self { decoder: SseDecoder::new(context, budget)?, options, prefix: js::text("", budget)?, follow_up: false, last: None })
     }
 
     /// One transport chunk. The result is the `{"0": text}` to enqueue for the caller, if any.
     pub fn push(&mut self, chunk: &[u8], budget: &Budget) -> Result<Option<Text>, BuildError> {
+        let previous_empty = self.decoder.empty_text_at;
         let Some(value) = self.decoder.push(chunk, budget)? else { return Ok(None) };
-        // Empty SSE records must not add a separator to the published tool prefix.
-        if self.last.is_none() && self.prefix.len_units() != 0 && value.texts.is_empty() && !value.has_tool_calls { return Ok(None); }
+        // A call-only round can publish an empty prefix. Only a fresh empty fragment counts as a blank update.
+        let blank = self.follow_up && self.last.is_none() && value.texts.is_empty() && !value.has_tool_calls;
+        if blank && self.decoder.empty_text_at == previous_empty { return Ok(None); }
         let content = display(&value, budget)?;
         let shown = if self.prefix.len_units() != 0 { js::concat(&js::concat(&self.prefix, &js::text("\n\n", budget)?, budget)?, &content, budget)? } else { content };
-        self.last = Some(value);
+        if !blank { self.last = Some(value); }
         Ok(Some(shown))
     }
 
@@ -490,6 +497,7 @@ impl StreamSession {
     pub fn continue_after_tools(&mut self, round: &StreamToolRound, call_codes: &[Text], budget: &Budget) -> Result<Text, Error> {
         let context = self.decoder.context.copy(budget)?;
         self.decoder = SseDecoder::new(context, budget)?;
+        self.follow_up = true;
         self.last = None;
         let mut addition = js::text("", budget)?;
         if round.content.len_units() != 0 && !self.options.simplified_tool_use {

@@ -127,6 +127,8 @@ export interface ActiveConversationMutationEvent {
     conversation: ConversationMetadata
 }
 
+export type PendingMessageMerge = (before: Message, after: Message, current: Message) => Message
+
 export interface ActiveConversationMutationRange {
     start: number
     deleteCount: number
@@ -1302,7 +1304,8 @@ export class ActiveConversationSession {
     }
 
     /** Install a changed durable conversation underneath pending writes without replacing the live owner. */
-    adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean): number | null {
+    adoptGenerationHead(base: Chat, stored: Chat, revision: number, outputIndex: number, publishedPatch: boolean,
+        mergePendingMessage?: PendingMessageMerge): number | null {
         this.assertActive()
         const live = this.conversation
         const storedMetadata = cloneConversationMetadata(stored)
@@ -1319,11 +1322,21 @@ export class ActiveConversationSession {
 
         let mappedIndex: number | null = outputIndex >= 0 ? outputIndex : null
         let ranges: { start: number; deleteCount: number; messages: Message[] }[]
-        if (publishedPatch || valuesEqual(base.message, stored.message)) {
+        // A request patch and count-preserving edits address the same positions.
+        const merge = mergePendingMessage && base.message.length === stored.message.length &&
+            live.message.length === stored.message.length &&
+            this.pendingMutations.every(range => range.deleteCount === range.messages.length)
+            ? mergePendingMessage : undefined
+        if (publishedPatch || merge || valuesEqual(base.message, stored.message)) {
             // Membership is known. Keep positional writes, including rows with old or duplicate IDs.
             ranges = []
             if (live.message.length === stored.message.length) {
                 live.message.forEach((message, index) => {
+                    if (merge) {
+                        const before = base.message[index]
+                        if (valuesEqual(before, message)) return
+                        if (!valuesEqual(before, stored.message[index])) message = merge(before, stored.message[index], message)
+                    }
                     if (!valuesEqual(message, stored.message[index])) ranges.push({ start: index, deleteCount: 1, messages: [message] })
                 })
             } else ranges.push(messageReplaceRange(stored.message, live.message))

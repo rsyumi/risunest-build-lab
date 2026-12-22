@@ -4766,6 +4766,7 @@ name = "risunest-memory"
 version = "0.1.0"
 dependencies = [
  "risunest-ir",
+ "risunest-regex",
  "sha2 0.11.0",
  "unicode-normalization",
 ]

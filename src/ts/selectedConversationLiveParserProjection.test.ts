@@ -752,6 +752,52 @@ describe('selected conversation live parser projection', () => {
         expect(testHarness.forbiddenHistoryReads()).toBe(0)
     })
 
+    test('overlays Continue on the exact stored tail throughout bounded and complete CBS history', async () => {
+        const messages = Array.from({ length: 8 }, (_, index) => message(index))
+        messages[7] = { ...messages[7], saying: 'speaker', time: 42, generationInfo: { model: 'original' } }
+        const original = structuredClone(messages)
+        const h = await cachedHarness({ messages, metadataOnly: true })
+        const data = 'message-7 {{lastmessage}} {{previouscharchat}}'
+        const expected = { ...original[7], data }
+        const request = {
+            message: { ...message(7, data), role: 'char' as const }, storedTotalMessages: 8, replaceTail: true,
+            signal: new AbortController().signal, onStale: () => {},
+        }
+        const liveDelivery = { ticket: { epoch: '48', sequence: '31' }, sequence: '9007199254740993', replaceTail: true as const }
+        const selected = owner(h.dependencies.captureCurrent()!.conversation)
+        const project = async () => ({ ...await h.resolver.resolveTransientTail!(request), liveDelivery })
+        const projection = await project()
+        const parser = projection.context.parserContext
+        expect(projection.messages).toEqual([expected])
+        expect(parser.historyAccess?.length).toBe(8)
+        expect(parser.historyAccess?.row(7)).toEqual(expected)
+        const target = nativeDisplayContext(selected, 7, { parserProjection: projection }, { chatRole: 'user' }, selected, () => 'preset')
+        expect(target).toMatchObject({
+            index: 7, totalMessages: 8, chatId: 'message-7', transient: expected, live: liveDelivery,
+            messageTimestamp: 42, prepared: [6], searches: ['char:7:1'],
+        })
+        const extended = await parser.prepareHistory!('{{chat::0}}', 7, true)
+        expect(extended.all()).toEqual([...original.slice(0, 7), expected])
+        expect(h.messages).toEqual(original)
+        expect(h.source.snapshot().rowAt(7)?.message).toEqual(original[7])
+        expect(h.forbiddenHistoryReads()).toBe(0)
+
+        const capture = h.dependencies.runtime.captureSelectedConversationAuthority
+        h.dependencies.runtime.captureSelectedConversationAuthority = () => ({ ...capture()!, sessionVersion: 1 })
+        h.source.applyOptimisticRange(6, 1, [message(6, 'pending edit')])
+        const dirty = await project()
+        expect(dirty.context.parserContext.historyAccess?.row(6)?.data).toBe('pending edit')
+        expect(nativeDisplayContext(selected, 7, { parserProjection: dirty }, {}, selected, () => 'preset')).toBeUndefined()
+    })
+
+    test('rejects Continue when the delivered ID still exists but is no longer last', async () => {
+        const h = await cachedHarness({ metadataOnly: true })
+        await expect(h.resolver.resolveTransientTail!({
+            message: message(6, 'continued'), storedTotalMessages: 8, replaceTail: true,
+            signal: new AbortController().signal, onStale: () => {},
+        })).rejects.toMatchObject({ name: 'ChatParserHistoryProjectionStaleError' })
+    })
+
     test('promotes unsafe display parsing and exposes an idempotent complete lease', async () => {
         const testHarness = harness({ unsafeDependencies: () => ['lua'] })
 

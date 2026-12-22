@@ -10,15 +10,15 @@ use risunest_providers::{
     openai_compatible::request::DecodedToolCall as ChatToolCall,
 };
 use serde_json::Value;
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 /// The `toolCalls` object of the conversation as stored. A record is converted only when a marker names it.
-#[derive(Debug, Default)]
-pub(super) struct ToolRecords(Option<serde_json::Map<String, Value>>);
+#[derive(Clone, Debug, Default)]
+pub(super) struct ToolRecords(Option<Arc<serde_json::Map<String, Value>>>);
 
 impl ToolRecords {
     pub(super) fn capture(conversation: &Value) -> Self {
-        Self(conversation.get("toolCalls").and_then(Value::as_object).cloned())
+        Self(conversation.get("toolCalls").and_then(Value::as_object).cloned().map(Arc::new))
     }
 
     /// `getCurrentChat()?.toolCalls?.[callId]` for the marker's id, when that record is truthy. Only own records count.

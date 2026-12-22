@@ -24,13 +24,14 @@ vi.mock('@mlc-ai/web-tokenizers', async original => {
 
 import { luaAssetResponse } from './happyDomLuaRuntime'
 import * as send from '../../src/ts/process/index.svelte'
+import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
 import { compactRoots, databaseFor, installCase, observeAlerts, readBase, storedRecords, tsSources, type Overrides } from './openaiOracleSupport'
 
-type Case = Overrides & { id: string; family: string; image?: boolean }
+type Case = Overrides & { id: string; family: string; image?: boolean; requestHooks?: boolean }
 const set = readOracleCases<Case>('native-generation/previews', 'preview')
 const base = readBase(set)
 
@@ -62,6 +63,32 @@ function orderLuaFields(_key: string, value: unknown) {
 
 type Records = Awaited<ReturnType<typeof storedRecords>>
 type Fields = Record<string, unknown>
+
+function captureRequestHooks() {
+    const tape: { input?: send.OpenAIChat[]; replacement?: send.OpenAIChat[]; provider?: string } = {}
+    const before = (messages: send.OpenAIChat[], mode: string) => {
+        expect(mode).toBe('model')
+        expect(tape.input).toBeUndefined()
+        expect(messages.some(row => row.content === 'Second question with {escaped} braces.')).toBe(true)
+        tape.input = structuredClone(messages)
+        const replacement: send.OpenAIChat[] = [{ role: 'user', content: 'Plugin edit.',
+            multimodals: [{ type: 'image', base64: 'data:image/png;base64,AAAA', width: 1, height: 1 }] }, ...messages.slice(1)]
+        tape.replacement = structuredClone(replacement)
+        return replacement
+    }
+    const after = (text: string, mode: string) => {
+        expect(mode).toBe('model')
+        expect(tape.provider).toBeUndefined()
+        tape.provider = text
+        return JSON.stringify({ ...JSON.parse(text), edited: true })
+    }
+    pluginV2.replacerbeforeRequest.add(before)
+    pluginV2.replacerafterRequest.add(after)
+    return { tape, dispose() {
+        pluginV2.replacerbeforeRequest.delete(before)
+        pluginV2.replacerafterRequest.delete(after)
+    } }
+}
 
 // The stored fields a preview changed, as `record.field`.
 function changedFields(before: Records, after: Records) {
@@ -138,10 +165,12 @@ end)` }],
             let returned: { prompt: boolean; body: boolean }
             let prompt: unknown
             let body: unknown
+            const hooks = entry.requestHooks ? captureRequestHooks() : undefined
             try {
                 resetScriptCache()
                 const promptReturned = await send.sendChat({ preview: true, historyLimit: false })
                 prompt = JSON.parse(JSON.stringify(send.previewFormated, entry.image ? orderLuaFields : undefined))
+                if (hooks) expect(hooks.tape).toEqual({})
                 if (entry.image) {
                     expect(send.previewFormated.some(message => message.role === 'user'
                         && message.multimodals?.some(media => media.base64 === 'data:image/png;base64,AAAA')), entry.id).toBe(true)
@@ -155,6 +184,7 @@ end)` }],
                 await runtime.flushPendingDataLocally(`preview-${entry.id}-result`)
                 await alerts.drain()
             } finally {
+                hooks?.dispose()
                 alerts.unsubscribe()
             }
             expect(alerts.shown, entry.id).toEqual([])
@@ -164,7 +194,17 @@ end)` }],
             const stored = { unchanged: changed.length === 0 && (await store.readRoot()).revision === revision, changed }
             // Only a stock Gemini model under googleClaudeTokenizing asks the count API.
             expect(counts.length > 0, entry.id).toBe(entry.root?.googleClaudeTokenizing === true)
-            results.push({ database, prompt, body, stored, ...(host ? { host } : {}), ...(counts.length > 0 ? { counts } : {}) })
+            if (entry.id === 'ollama-request-module') {
+                expect(JSON.stringify(prompt)).not.toContain('Request only.')
+                expect(body).toMatchObject({ body: { messages: expect.arrayContaining([expect.objectContaining({ content: 'Request only.' })]) } })
+            }
+            if (hooks) {
+                expect(body).toMatchObject({ edited: true })
+                expect(hooks.tape.provider).toContain('Request by user')
+                expect(hooks.tape.provider).toContain('data:image/png;base64,AAAA')
+            }
+            results.push({ database, prompt, body, stored, ...(hooks ? { hooks: hooks.tape } : {}),
+                ...(host ? { host } : {}), ...(counts.length > 0 ? { counts } : {}) })
         }
     } finally {
         globalThis.fetch = forward
@@ -174,7 +214,9 @@ end)` }],
     expect(settleOracle(set, compact, {
         generator: import.meta.url,
         tsSources: [...tsSources, 'src/ts/process/nativeHostCapture.ts', 'src/ts/process/request/openAI/responses.ts', 'src/ts/process/request/anthropic.ts',
+            'src/ts/tokenizer.ts', 'src/ts/model/providers/openai.ts', 'src/ts/process/files/inlays.ts',
             'src/ts/process/request/google.ts', 'src/ts/process/templates/jsonSchema.ts', 'src/ts/parser/parser.svelte.ts',
-            'src/ts/process/templates/chatTemplate.ts', 'src/ts/process/models/nai.ts'],
+            'src/ts/process/templates/chatTemplate.ts', 'src/ts/process/models/nai.ts', 'src/ts/process/triggers.ts',
+            'src/ts/process/modules.ts', 'src/ts/plugins/plugins.svelte.ts'],
     })).toMatch(/written|matched/)
 }, 240000)

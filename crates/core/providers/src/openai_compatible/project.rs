@@ -20,7 +20,7 @@ use crate::stored::{self, named, Reader};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ModelDescriptor, ProviderCall};
 use risunest_ir::{Budget, Error, Text, Value};
 
-/// The database fields [`project`] and [`catalog::describe`] read, by their TS names.
+/// Database fields shared with Chat Completions, by their TS names.
 pub const FIELDS: &[&str] = &[
     "aiModel", "enableCustomFlags", "customFlags", "customAPIFormat", "forceReplaceUrl", "proxyKey", "proxyRequestModel",
     "customProxyRequestModel", "reverseProxyOobaMode", "reverseProxyOobaArgs", "newOAIHandle", "gptVisionQuality",
@@ -33,6 +33,9 @@ pub const FIELDS: &[&str] = &[
     "thinkingTokens", "reasoningEffort", "verbosity", "seperateParametersEnabled", "seperateParametersByModel",
     "seperateParameters",
 ];
+
+/// Additional settings read only by Responses requests.
+pub const RESPONSES_FIELDS: &[&str] = &["modelTools"];
 
 /// What [`project`] derives for one request target.
 pub struct Projected {
@@ -57,6 +60,7 @@ pub struct Projected {
     pub label: Text,
     pub settings: Settings,
     responses_sampling: Option<SamplingSettings>,
+    model_tools_search: bool,
     extract_json: Option<Text>,
 }
 
@@ -103,6 +107,7 @@ impl Projected {
             logit_bias,
             multi_gen,
             main_model_has_image_input: self.main_model_has_image_input,
+            instruct_prompt: None,
             settings: &self.settings,
         }
     }
@@ -120,7 +125,7 @@ impl Projected {
             strict_json_schema: self.settings.strict_json_schema,
             autofill_request_url: self.settings.autofill_request_url,
             oai_comp_api_keys: Vec::new(),
-            model_tools_search: false,
+            model_tools_search: self.model_tools_search,
             additional_params: self.settings.additional_params.iter()
                 .map(|(key, value)| Ok((key.copy(budget)?, value.copy(budget)?))).collect::<Result<_, Error>>()?,
         };
@@ -261,6 +266,8 @@ pub fn project(source: &dyn Source, mut descriptor: ModelDescriptor, mode: &Text
         sampling,
         label,
         responses_sampling,
+        model_tools_search: responses && stored::items(reader.get("modelTools")).iter()
+            .any(|tool| matches!(tool, Value::Text(name) if name.equals_ascii(b"search"))),
         extract_json: reader.optional_text("extractJson")?,
         settings,
         ai_model,

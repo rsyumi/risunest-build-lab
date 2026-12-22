@@ -1,4 +1,5 @@
 use super::{ollama_decode::Cancellation, owner::MAX_REQUEST_BYTES};
+use crate::persistent_store::generation::GenerationScriptVariables;
 use risunest_ir::{json, stage::PageCall, Budget, Charge, Error, OwnedVec, Text, Value};
 use risunest_sync_wire::stamp::DecimalU64;
 use serde::{Deserialize, Serialize};
@@ -12,34 +13,84 @@ const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
 
+pub(super) struct StreamRow {
+    pub(super) index: usize,
+    pub(super) chat_id: Text,
+    pub(super) saying: Text,
+    pub(super) time: u64,
+    pub(super) replace_tail: bool,
+}
+
+// Only the response worker and the held script share this call's committed changes.
+#[derive(Clone, Default)]
+pub(super) struct ScriptVariables(Arc<Mutex<GenerationScriptVariables>>);
+
+impl ScriptVariables {
+    pub(super) fn lock(&self) -> MutexGuard<'_, GenerationScriptVariables> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn take(&self) -> GenerationScriptVariables {
+        std::mem::take(&mut *self.lock())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ScriptProgress<'a> {
+    pub(super) variables: Option<ScriptVariables>,
+    pub(super) processed_choice: Option<&'a str>,
+    pub(super) listener_committed: bool,
+    pub(super) transient: Option<(&'a StreamRow, &'a str)>,
+}
+
+pub(crate) enum McpAction {
+    Initialize,
+    List,
+    Call { name: Text, arguments: Value },
+}
+
+pub(crate) enum EmbeddingPhase {
+    Preparation { finish_on_stop: bool },
+    Tool,
+}
+
 pub(crate) enum HostCall {
+    Mcp { entry: Text, action: McpAction, in_round: bool },
     InlayImage(Text),
     InlayPublished { bound: bool },
     InlayCaption(Text),
     AssetImage(Text),
     ReplacerBefore { mode: Text, messages: Value },
     ReplacerAfter { mode: Text, text: Text },
+    PreviewBody { body: String, process_emotions: Vec<String> },
     IgpPrimary { message_id: Text, output_hash: Text },
-    /// `finish_on_stop` asks the page to finish this call after a user Stop that stops its other embedding calls.
-    Embed { model: Text, texts: Vec<Text>, finish_on_stop: bool },
+    Embed { model: Text, texts: Vec<Text>, phase: EmbeddingPhase },
+    LocalSummary(Text),
     /// One call site's chain of script handlers, `pluginV2[mode]`, on one text.
     Script { mode: Text, text: Text },
     BodyIntercepter { label: Text, body: Value },
     ToolRoundIntercepter { label: Text, body: Value },
-    Provider { name: Text, argument: Value },
+    Provider { name: Text, argument: Value, collect_stream: bool },
     /// One `alert*` call of the page, answered with what that function returned.
     Dialog(PageCall),
+    LuaAvatar { persona: bool, character_id: Text },
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
 }
 
 impl HostCall {
     fn bound(&self) -> bool {
         matches!(self, Self::Dialog(_) | Self::Image { .. } | Self::InlayImage(_) | Self::InlayCaption(_) |
-            Self::AssetImage(_) | Self::IgpPrimary { .. } | Self::InlayPublished { bound: true })
+            Self::LuaAvatar { .. } | Self::LocalSummary(_) |
+            Self::AssetImage(_) | Self::PreviewBody { .. } | Self::IgpPrimary { .. } | Self::InlayPublished { bound: true } |
+            Self::Mcp { .. } | Self::Embed { phase: EmbeddingPhase::Tool, .. })
     }
 
     // Trigger clones and Lua's operationCharacter share these two immutable fields of the captured character.
     pub(super) fn page(call: PageCall, character: Option<&serde_json::Value>, budget: &Budget) -> Result<Self, Error> {
+        if let PageCall::GetMainImage { persona } = call {
+            let id = character.and_then(|record| record["chaId"].as_str()).unwrap_or_default();
+            return Ok(Self::LuaAvatar { persona, character_id: Text::from_str(id, budget)? });
+        }
         let PageCall::Image { prompt, negative, orientation, v2 } = call else { return Ok(Self::Dialog(call)); };
         let mut owner = Value::Object(OwnedVec::new(budget)?);
         for key in ["chaId", "image"] {
@@ -71,7 +122,9 @@ impl fmt::Debug for HostCall {
                 .field("mode_units", &mode.len_units()).field("messages", &messages.array().map(<[_]>::len)).finish(),
             Self::ReplacerAfter { mode, text } => f.debug_struct("ReplacerAfter")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
+            Self::PreviewBody { .. } => f.write_str("PreviewBody"),
             Self::Embed { texts, .. } => f.debug_struct("Embed").field("texts", &texts.len()).finish(),
+            Self::LocalSummary(text) => f.debug_struct("LocalSummary").field("text_units", &text.len_units()).finish(),
             Self::Script { mode, text } => f.debug_struct("Script")
                 .field("mode_units", &mode.len_units()).field("text_units", &text.len_units()).finish(),
             Self::Provider { name, .. } => f.debug_struct("Provider").field("name_units", &name.len_units()).finish(),
@@ -81,7 +134,9 @@ impl fmt::Debug for HostCall {
             Self::InlayPublished { .. } => f.write_str("InlayPublished"),
             Self::InlayCaption(_) => f.write_str("InlayCaption"),
             Self::AssetImage(_) => f.write_str("AssetImage"),
+            Self::Mcp { .. } => f.write_str("Mcp"),
             Self::IgpPrimary { .. } => f.write_str("IgpPrimary"),
+            Self::LuaAvatar { .. } => f.write_str("LuaAvatar"),
             Self::Image { .. } => f.write_str("Image"),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
@@ -97,6 +152,10 @@ pub(crate) enum HostAnswer {
     Limit,
     Lost,
     Cancelled,
+}
+
+pub(super) fn image_key(text: &Text) -> Option<&str> {
+    text.as_unicode()?.strip_prefix("{{inlay::")?.strip_suffix("}}").filter(|key| !key.is_empty())
 }
 
 impl fmt::Debug for HostAnswer {
@@ -124,20 +183,31 @@ impl From<Error> for HostAnswer {
     }
 }
 
-pub(crate) struct WireCall(Text);
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum WireCall {
+    Json(#[serde(serialize_with = "raw_call")] Text),
+    PreviewBody {
+        kind: &'static str,
+        body: String,
+        #[serde(rename = "processEmotions", skip_serializing_if = "Vec::is_empty")]
+        process_emotions: Vec<String>,
+    },
+}
 
 impl fmt::Debug for WireCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WireCall").field("json_units", &self.0.len_units()).finish()
+        match self {
+            Self::Json(text) => f.debug_struct("WireCall").field("json_units", &text.len_units()).finish(),
+            Self::PreviewBody { .. } => f.write_str("PreviewBody"),
+        }
     }
 }
 
-impl Serialize for WireCall {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let json = self.0.as_unicode().ok_or_else(|| serde::ser::Error::custom("host call JSON"))?;
-        let raw: &RawValue = serde_json::from_str(json).map_err(|_| serde::ser::Error::custom("host call JSON"))?;
-        raw.serialize(serializer)
-    }
+fn raw_call<S: serde::Serializer>(text: &Text, serializer: S) -> Result<S::Ok, S::Error> {
+    let json = text.as_unicode().ok_or_else(|| serde::ser::Error::custom("host call JSON"))?;
+    let raw: &RawValue = serde_json::from_str(json).map_err(|_| serde::ser::Error::custom("host call JSON"))?;
+    raw.serialize(serializer)
 }
 
 fn shared_call<S: serde::Serializer>(call: &Arc<WireCall>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -167,6 +237,7 @@ pub(crate) enum HostExchange {
     More,
     Idle,
     Cancelled { id: DecimalU64 },
+    Detached { id: DecimalU64 },
     Closed,
 }
 
@@ -202,6 +273,7 @@ impl AnswerParts {
         let mut value = json::parse_json(&self.text, budget)?;
         match value.get(b"ok", budget)? {
             Some(Value::Bool(true)) => Ok(value.take(b"value", budget)?.map_or(HostAnswer::Unchanged, HostAnswer::Value)),
+            Some(Value::Bool(false)) if matches!(value.get(b"limit", budget)?, Some(Value::Bool(true))) => Ok(HostAnswer::Limit),
             Some(Value::Bool(false)) => match (value.take(b"message", budget)?, value.take(b"fallbackText", budget)?) {
                 (Some(Value::Text(message)), _) => Ok(HostAnswer::Failed { message }),
                 (None, Some(Value::Text(text))) => Ok(HostAnswer::Fallback { text }),
@@ -228,6 +300,15 @@ struct Call {
     bound: bool,
     inlay_ack: bool,
     provider: bool,
+    main_request: bool,
+    variables: Option<ScriptVariables>,
+}
+
+impl Call {
+    fn held_for_patch(&self, holding: u64) -> bool {
+        self.id.0 == holding && !self.cancel.is_cancelled() && !self.reply.is_closed()
+            && self.parts.as_ref().is_some_and(|parts| parts.next == 0)
+    }
 }
 
 // A provider waits for credit between complete JSON units.
@@ -239,7 +320,7 @@ struct Paused {
 #[derive(Default)]
 struct State {
     paused: Option<Paused>,
-    // A streamed snapshot can invoke editoutput even while the page waits on its next read.
+    // A preview can ask one Lua question or invoke a plugin while the provider waits on its next read.
     stream: Option<DecimalU64>,
     script: Option<Call>,
     consumer: Option<Uuid>,
@@ -252,6 +333,7 @@ struct State {
     detached_embedding: Option<DecimalU64>,
     cancelled: Option<DecimalU64>,
     pending_inlay: Option<i64>,
+    prepared_inlays: Vec<String>,
     closed: bool,
 }
 
@@ -265,7 +347,7 @@ impl State {
             // Reading a proof and adopting its revision can safely restart on the new page.
             if let Some(call) = self.call.as_mut().filter(|call| call.inlay_ack) { call.parts = None; }
             if self.paused.take().is_some() || self.call.as_ref().is_some_and(|call| call.parts.is_some() || call.bound) {
-                self.call = None; // The old document received the call or owns the dialog. Dropping the sender reports Lost.
+                self.call = None; // The old document received or owns the call. Dropping the sender reports Lost.
             }
             self.stream = None;
             self.script = None;
@@ -300,17 +382,19 @@ impl State {
     }
 
     fn apply(&mut self, part: HostAnswerPart, holding: &mut Option<DecimalU64>) -> Option<HostExchange> {
+        let nested = self.script.as_ref().is_some_and(|call| call.id == part.id);
+        let slot = if nested { &mut self.script } else { &mut self.call };
         if part.abandoned {
-            if self.call.as_ref().is_some_and(|call| call.id == part.id && call.opened.is_some()) {
-                self.call = None;
+            if slot.as_ref().is_some_and(|call| call.id == part.id && call.opened.is_some()) {
+                *slot = None;
             }
             self.dialogs.retain(|call| call.id != part.id);
             return Some(HostExchange::Idle);
         }
         if part.opened {
-            if part.last && part.index == 0 && !part.chunk && self.call.as_ref().is_some_and(|call|
+            if part.last && part.index == 0 && !part.chunk && slot.as_ref().is_some_and(|call|
                 call.id == part.id && call.opened.is_some() && call.parts.is_some()) {
-                let mut call = self.call.take().unwrap();
+                let mut call = slot.take().unwrap();
                 if call.opened.take().unwrap().send(()).is_ok() { self.dialogs.push(call); }
             }
             return Some(HostExchange::Idle);
@@ -325,15 +409,12 @@ impl State {
             let _ = call.reply.send(result.map(|()| call.parts.take().unwrap()));
             return Some(HostExchange::Idle);
         }
-        // The page still posts every part of an inference it had taken before the Lua
-        // handler returned. Acknowledge the discarded answer and release its held ID.
+        // Accept either the discarded inference's late reply or the observer's empty acknowledgement.
         if self.detached_embedding == Some(part.id) && *holding == Some(part.id) {
             if !part.last { return Some(HostExchange::More); }
             self.detached_embedding = None;
             self.answered = Some((part.id, part.index));
         }
-        let nested = self.script.as_ref().is_some_and(|call| call.id == part.id);
-        let slot = if nested { &mut self.script } else { &mut self.call };
         if let Some(call) = slot.as_mut().filter(|call| call.id == part.id) {
             if let Some(parts) = call.parts.as_mut() {
                 if part.index < parts.next { return Some(HostExchange::More); }
@@ -377,11 +458,13 @@ impl State {
 #[derive(Debug)]
 pub(crate) struct ConsumerLimit;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct HostPort {
+    mcp: bool,
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     preparing: bool,
+    main_request: bool,
     renderer_reset: Option<Arc<AtomicBool>>,
 }
 
@@ -410,14 +493,36 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    /// Share the ticket's queue and cancellation, but let summary callbacks run before adoption.
-    pub(super) fn preparing(&self) -> Arc<Self> {
-        Arc::new(Self { state: self.state.clone(), changed: self.changed.clone(), preparing: true, renderer_reset: self.renderer_reset.clone() })
+    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
+    pub(super) fn preparing(&self) -> Self {
+        Self { preparing: true, mcp: false, ..self.clone() }
+    }
+
+    // Preview and nested requests can use the same replacers and mode as the issued request.
+    pub(super) fn main_request(&self) -> Self {
+        Self { main_request: true, ..self.clone() }
+    }
+
+    pub(super) fn authorizes_request_patch(&self, consumer: Uuid, holding: u64) -> bool {
+        let state = self.state();
+        !state.closed && !self.document_lost() && state.consumer == Some(consumer)
+            && state.call.as_ref().is_some_and(|call| call.main_request && call.held_for_patch(holding))
+    }
+
+    pub(super) fn script_variables(&self, consumer: Uuid, holding: u64) -> Option<ScriptVariables> {
+        let state = self.state();
+        if state.closed || self.document_lost() || state.consumer != Some(consumer) { return None; }
+        // A provider can still hold its own ID while the preview callback runs.
+        let call = state.script.as_ref().or(state.call.as_ref())?;
+        if !call.held_for_patch(holding) { return None; }
+        call.variables.clone()
     }
 
     pub(super) fn for_page(renderer_reset: Arc<AtomicBool>) -> Self {
         Self { renderer_reset: Some(renderer_reset), ..Self::default() }
     }
+
+    pub(super) fn with_mcp(self) -> Self { Self { mcp: true, ..self } }
 
     fn document_lost(&self) -> bool {
         self.renderer_reset.as_ref().is_some_and(|reset| reset.load(Ordering::Acquire))
@@ -433,10 +538,19 @@ impl HostPort {
         if !self.document_lost() { return; }
         let mut state = self.state();
         if state.call.as_ref().is_some_and(|call| call.bound) { state.call = None; }
+        if state.script.as_ref().is_some_and(|call| call.bound) { state.script = None; }
         state.dialogs.clear();
     }
 
     fn state(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    pub(super) fn prepared_inlays(&self) -> Vec<String> {
+        self.state().prepared_inlays.clone()
+    }
+
+    pub(super) fn take_prepared_inlays(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().prepared_inlays)
+    }
 
     pub(super) fn inlay_published(&self, revision: i64) { self.state().pending_inlay = Some(revision); }
 
@@ -459,21 +573,36 @@ impl HostPort {
 
     pub(crate) async fn call(&self, call: HostCall, cancel: &Cancellation, budget: &Budget) -> HostAnswer {
         if let Err(error) = self.acknowledge_inlays(call.bound(), cancel, budget).await { return error; }
-        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await
+        // Start and edit listeners can pass markers to later handlers through variables.
+        let preparing_image = self.preparing && matches!(call, HostCall::Image { .. });
+        let avatar = matches!(call, HostCall::LuaAvatar { .. });
+        let answer = self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, None).await;
+        if let HostAnswer::Value(Value::Text(text)) = &answer {
+            if preparing_image {
+                if let Some(key) = image_key(text) { self.state().prepared_inlays.push(key.to_owned()); }
+            } else if avatar && text.len_units() != 0 {
+                let Some(key) = text.as_unicode().and_then(|s| s.strip_prefix("{{inlayed::")?.strip_suffix("}}"))
+                    .filter(|key| !key.is_empty()) else { return HostAnswer::Invalid; };
+                let mut state = self.state();
+                if !state.prepared_inlays.iter().any(|id| id == key) { state.prepared_inlays.push(key.to_owned()); }
+            }
+        }
+        answer
     }
 
     pub(super) async fn call_script(&self, call: HostCall, cancel: &Cancellation, budget: &Budget,
-        processed_choice: Option<&str>) -> HostAnswer {
+        progress: ScriptProgress<'_>) -> HostAnswer {
         if let Err(error) = self.acknowledge_inlays(call.bound(), cancel, budget).await { return error; }
-        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, processed_choice).await
+        self.call_limited(call, cancel, budget, MAX_REQUEST_BYTES, Some(progress)).await
     }
 
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
-        processed_choice: Option<&str>) -> HostAnswer {
+        progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
-        let media = matches!(call, HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_));
+        let watch = matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
         let embedding = matches!(call, HostCall::Embed { .. });
-        let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, processed_choice) {
+        let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
             Err(error) => return error,
         };
@@ -483,7 +612,11 @@ impl HostPort {
         impl Drop for PendingEmbedding<'_> {
             fn drop(&mut self) {
                 let mut state = self.0.state();
-                if state.call.as_ref().is_some_and(|call| call.id == self.1) {
+                if let Some(call) = state.call.as_ref().filter(|call| call.id == self.1) {
+                    if call.cancel.is_cancelled() || matches!(call.budget.check(), Err(Error::Cancelled)) {
+                        state.cancel(self.1, &self.0.changed);
+                        return;
+                    }
                     if state.call.take().is_some_and(|call| call.parts.is_some()) {
                         state.detached_embedding = Some(self.1);
                     }
@@ -505,7 +638,7 @@ impl HostPort {
                     Err(_) => HostAnswer::Lost,
                 }
             }
-            _ = self.watch_page(id, Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS * 3)), if media => HostAnswer::Lost,
+            _ = self.watch_page(id, Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS * 3)), if watch => HostAnswer::Lost,
         }
     }
 
@@ -527,10 +660,11 @@ impl HostPort {
         }
     }
 
-    pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, cancel: &'a Cancellation, budget: &'a Budget)
+    pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let (id, first) = self.offer(HostCall::Provider { name, argument }, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
+        let call = HostCall::Provider { name, argument, collect_stream: self.preparing && read_stream };
+        let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
 
@@ -548,41 +682,82 @@ impl HostPort {
         }
     }
 
-    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize, opened: Option<oneshot::Sender<()>>,
-        processed_choice: Option<&str>)
-        -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
-        let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
-            HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
+    fn wire_call(&self, call: HostCall, budget: &Budget, limit: usize, main_request: bool, deferred: bool,
+        progress: Option<ScriptProgress<'_>>) -> Result<(WireCall, Option<ScriptVariables>), HostAnswer> {
+        let mut variables = None;
         let mut finish_on_stop = false;
         let mut display = None;
-        let bound = call.bound();
         let mut payload = Value::Object(OwnedVec::new(budget)?);
-        let provider = matches!(call, HostCall::Provider { .. });
-        let inlay_ack = matches!(call, HostCall::InlayPublished { .. });
-        let script = matches!(call, HostCall::Script { .. });
         let (kind, label, selection, name, value) = match call {
+            HostCall::PreviewBody { body, process_emotions } => {
+                // Bound the original preview string, before the exchange escapes it for the page.
+                if body.len() > limit { return Err(HostAnswer::Limit); }
+                return Ok((WireCall::PreviewBody { kind: "previewBody", body, process_emotions }, None));
+            }
+            HostCall::Mcp { entry, action, in_round } => {
+                if !self.mcp { return Err(HostAnswer::Invalid); }
+                finish_on_stop = in_round && !matches!(action, McpAction::Call { .. });
+                let action = match action {
+                    McpAction::Initialize => "initialize",
+                    McpAction::List => "list",
+                    McpAction::Call { name, arguments } => {
+                        payload.define(Text::from_str("name", budget)?, Value::Text(name), budget)?;
+                        payload.define(Text::from_str("arguments", budget)?, arguments, budget)?;
+                        "call"
+                    }
+                };
+                ("mcp", "entry", entry, "action", Value::Text(Text::from_str(action, budget)?))
+            }
             HostCall::IgpPrimary { message_id, output_hash } => ("igpPrimary", "messageId", message_id, "outputHash", Value::Text(output_hash)),
             HostCall::ReplacerBefore { mode, messages } => ("replacerBeforeRequest", "mode", mode, "messages", messages),
             HostCall::ReplacerAfter { mode, text } => ("replacerAfterRequest", "mode", mode, "text", Value::Text(text)),
-            HostCall::Embed { model, texts, finish_on_stop: finish } => {
+            HostCall::Embed { model, texts, phase } => {
                 let mut inputs = OwnedVec::new(budget)?;
                 for text in texts { inputs.push(Value::Text(text))?; }
-                finish_on_stop = finish;
+                finish_on_stop = match phase { EmbeddingPhase::Preparation { finish_on_stop } => finish_on_stop, EmbeddingPhase::Tool => true };
                 ("embed", "model", model, "texts", Value::Array(inputs))
             }
             HostCall::Script { mode, text } => {
-                if let Some(choice) = processed_choice {
+                let progress = progress.unwrap_or_default();
+                if let Some((row, previous)) = progress.transient {
+                    if !self.preparing && mode.equals_ascii(b"editoutput") { variables = progress.variables; }
+                    let mut transient = Value::Object(OwnedVec::new(budget)?);
+                    transient.define(Text::from_str("index", budget)?, Value::Number(row.index as f64), budget)?;
+                    transient.define(Text::from_str("chatId", budget)?, Value::Text(row.chat_id.copy(budget)?), budget)?;
+                    transient.define(Text::from_str("saying", budget)?, Value::Text(row.saying.copy(budget)?), budget)?;
+                    transient.define(Text::from_str("time", budget)?, Value::Number(row.time as f64), budget)?;
+                    transient.define(Text::from_str("data", budget)?, Value::Text(Text::from_str(previous, budget)?), budget)?;
+                    if row.replace_tail {
+                        transient.define(Text::from_str("replaceTail", budget)?, Value::Bool(true), budget)?;
+                    }
+                    payload.define(Text::from_str("transient", budget)?, transient, budget)?;
+                }
+                if progress.listener_committed {
+                    payload.define(Text::from_str("listenerCommitted", budget)?, Value::Bool(true), budget)?;
+                }
+                if let Some(choice) = progress.processed_choice {
                     payload.define(Text::from_str("processedChoice", budget)?, Value::Text(Text::from_str(choice, budget)?), budget)?;
                 }
                 ("script", "mode", mode, "text", Value::Text(text))
             }
-            HostCall::Provider { name, argument } => ("provider", "name", name, "argument", argument),
+            HostCall::LocalSummary(text) => {
+                finish_on_stop = true;
+                ("localSummary", "text", text, "", Value::Undefined)
+            }
+            HostCall::Provider { name, argument, collect_stream } => {
+                if collect_stream { payload.define(Text::from_str("collectStream", budget)?, Value::Bool(true), budget)?; }
+                ("provider", "name", name, "argument", argument)
+            }
             HostCall::BodyIntercepter { label, body } => ("bodyIntercepter", "label", label, "body", body),
             HostCall::ToolRoundIntercepter { label, body } => ("toolRoundIntercepter", "label", label, "body", body),
             HostCall::InlayPublished { .. } => ("inlayPublished", "", Text::from_str("", budget)?, "", Value::Undefined),
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
+            HostCall::LuaAvatar { persona, character_id } => {
+                let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
+                ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))
+            }
             HostCall::Image { prompt, negative, orientation, v2, character } => {
                 payload.define(Text::from_str("character", budget)?, character, budget)?;
                 payload.define(Text::from_str("v2", budget)?, Value::Bool(v2), budget)?;
@@ -608,13 +783,31 @@ impl HostPort {
         if !label.is_empty() { payload.define(Text::from_str(label, budget)?, Value::Text(selection), budget)?; }
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
-        if self.preparing { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
-        if opened.is_some() { payload.define(Text::from_str("deferred", budget)?, Value::Bool(true), budget)?; }
+        if self.preparing && kind != "dialog" { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
+        if main_request { payload.define(Text::from_str("mainRequest", budget)?, Value::Bool(true), budget)?; }
+        if deferred { payload.define(Text::from_str("deferred", budget)?, Value::Bool(true), budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
         let payload = json::stringify(&payload, budget)?.ok_or(HostAnswer::Invalid)?;
         if payload.as_unicode().is_none_or(|json| json.len() > limit) { return Err(HostAnswer::Limit); }
+        Ok((WireCall::Json(payload), variables))
+    }
+
+    fn offer(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize, opened: Option<oneshot::Sender<()>>,
+        progress: Option<ScriptProgress<'_>>)
+        -> Result<(DecimalU64, oneshot::Receiver<Result<AnswerParts, HostAnswer>>), HostAnswer> {
+        let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
+            HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
+        let mcp = matches!(call, HostCall::Mcp { .. });
+        let bound = self.preparing || call.bound();
+        let provider = matches!(call, HostCall::Provider { .. });
+        let inlay_ack = matches!(call, HostCall::InlayPublished { .. });
+        let script = matches!(call, HostCall::Script { .. } | HostCall::Dialog(_) | HostCall::LuaAvatar { .. });
+        let main_request = self.main_request && !self.preparing && matches!(&call,
+            HostCall::ReplacerBefore { mode, .. } | HostCall::ReplacerAfter { mode, .. } if mode.equals_ascii(b"model"));
+        let (payload, variables) = self.wire_call(call, budget, limit, main_request, opened.is_some(), progress)?;
         let mut state = self.state();
-        if state.closed || (bound && self.document_lost()) { return Err(HostAnswer::Lost); }
+        // Preparation callbacks and MCP clients belong to the original document, even between calls.
+        if state.closed || (bound && self.document_lost()) || ((mcp || self.preparing) && !state.retired.is_empty()) { return Err(HostAnswer::Lost); }
         let nested = state.stream.is_some() && script;
         let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
         if busy { return Err(HostAnswer::Invalid); }
@@ -625,8 +818,8 @@ impl HostPort {
         let id = DecimalU64(state.last_id);
         let (reply, receive) = oneshot::channel();
         let slot = if nested { &mut state.script } else { &mut state.call };
-        *slot = Some(Call { id, payload: Arc::new(WireCall(payload)), budget: budget.clone(), cancel: cancel.clone(),
-            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, inlay_ack, provider });
+        *slot = Some(Call { id, payload: Arc::new(payload), budget: budget.clone(), cancel: cancel.clone(),
+            reply, opened, parts: None, last_poll: Instant::now(), answer_limit, bound, inlay_ack, provider, main_request, variables });
         self.changed.notify_waiters();
         Ok((id, receive))
     }
@@ -647,6 +840,10 @@ impl HostPort {
                 if let Some(call) = &mut state.call { call.last_poll = Instant::now(); }
                 state.observe_cancellation(&self.changed);
                 if let Some(id) = state.cancelled.take() { return Ok(HostExchange::Cancelled { id }); }
+                // Release a previous call's observer so it can poll the dropped search even after the owner finishes.
+                if let Some(id) = state.detached_embedding.filter(|_| observing) {
+                    return Ok(if holding == Some(id) { HostExchange::Detached { id } } else { HostExchange::Idle });
+                }
                 if state.closed { return Ok(HostExchange::Closed); }
                 if let Some(part) = answer.take() {
                     let last = part.last;
@@ -673,12 +870,14 @@ impl HostPort {
         }
     }
 
+    pub(super) fn is_closed(&self) -> bool { self.state().closed }
+
     pub(super) async fn closed(&self) {
         loop {
             let ready = self.changed.notified();
             tokio::pin!(ready);
             ready.as_mut().enable();
-            if self.state().closed { return; }
+            if self.is_closed() { return; }
             ready.await;
         }
     }
@@ -815,7 +1014,7 @@ mod tests {
         started(observer.as_mut());
         step(&port, DOCUMENT, true, Some(before_id), Some(part(before_id, 0, true, r#"{"ok":true}"#))).await;
         assert!(matches!(before.await, HostAnswer::Unchanged));
-        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, &cancel, &budget).unwrap();
+        let mut reply = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
         let (id, _) = take(&port, DOCUMENT).await;
         let unit = |index| {
             let mut value = part(id, index, true, r#"{"ok":true,"value":"delta"}"#);
@@ -826,20 +1025,41 @@ mod tests {
         assert!(matches!(reply.next_chunk().await, Ok((Value::Text(_), true))));
         // A duplicate does not open a read until the owner takes the next unit.
         assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(0))).await, HostExchange::Idle));
+        let card = json!({ "chaId": "pinned", "image": "assets/private.png" });
+        let call = HostCall::page(PageCall::GetMainImage { persona: false }, Some(&card), &budget).unwrap();
+        let avatar = port.call(call, &cancel, &budget);
+        tokio::pin!(avatar);
+        started(avatar.as_mut());
+        let delivery = step(&port, DOCUMENT, false, Some(id), None).await;
+        let HostExchange::Call { id: nested, .. } = delivery else { panic!("nested avatar"); };
+        assert_eq!(wire(delivery)["call"], json!({ "kind": "luaAvatar", "avatar": "character", "characterId": "pinned" }));
+        let response = part(nested, 0, true, r#"{"ok":true,"value":"{{inlayed::face.png}}"}"#);
+        assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(response)).await, HostExchange::Idle));
+        assert!(matches!(avatar.await, HostAnswer::Value(Value::Text(value)) if value.equals_ascii(b"{{inlayed::face.png}}")));
         for index in 1..=2 {
             let next = reply.next_chunk();
             tokio::pin!(next);
             started(next.as_mut());
             assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(index - 1))).await, HostExchange::More));
-            let script = port.call(HostCall::Script { mode: Text::from_str("editoutput", &budget).unwrap(),
-                text: Text::from_str("partial", &budget).unwrap() }, &cancel, &budget);
+            let text = |s: &str| Text::from_str(s, &budget).unwrap();
+            let row = StreamRow { index: 3, chat_id: text("reply"), saying: text("character"), time: 123, replace_tail: false };
+            let progress = ScriptProgress {
+                transient: Some((&row, "previous")), variables: Some(ScriptVariables::default()), ..ScriptProgress::default()
+            };
+            let script = port.call_script(HostCall::Script { mode: text("editoutput"), text: text("partial") },
+                &cancel, &budget, progress);
             tokio::pin!(script);
             started(script.as_mut());
             assert!(matches!(timeout(TEST_DEADLINE, observer).await.unwrap().unwrap(), HostExchange::Idle));
             let HostExchange::Call { id: nested, .. } = step(&port, DOCUMENT, false, Some(id), None).await else { panic!("nested editoutput"); };
             observer = Box::pin(port.exchange(DOCUMENT, false, Some(nested), None, PARK));
             started(observer.as_mut());
-            let response = part(nested, 0, true, r#"{"ok":true}"#);
+            assert!(port.script_variables(DOCUMENT, id.0).is_none());
+            assert!(port.script_variables(DOCUMENT, nested.0).is_some());
+            let first = part(nested, 0, false, r#"{"ok":"#);
+            assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(first)).await, HostExchange::More));
+            assert!(port.script_variables(DOCUMENT, nested.0).is_none());
+            let response = part(nested, 1, true, "true}");
             assert!(matches!(step(&port, DOCUMENT, false, Some(id), Some(response)).await, HostExchange::Idle));
             assert!(matches!(script.await, HostAnswer::Unchanged));
             assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(unit(index))).await, HostExchange::Idle));
@@ -847,6 +1067,36 @@ mod tests {
         }
         assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
         assert!(matches!(reply.next_chunk().await, Err(HostAnswer::Lost)));
+    }
+
+    #[tokio::test]
+    async fn provider_preview_loses_a_question_if_the_page_leaves_before_acknowledging_it() {
+        for pagehide in [true, false] {
+            let reset = Arc::new(AtomicBool::new(false));
+            let port = HostPort::for_page(reset.clone());
+            let cancel = Cancellation::new();
+            let budget = budget(&cancel);
+            let mut provider = port.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, true, &cancel, &budget).unwrap();
+            let (id, _) = take(&port, DOCUMENT).await;
+            let unit = HostAnswerPart { chunk: true, ..part(id, 0, true, r#"{"ok":true,"value":"delta"}"#) };
+            step(&port, DOCUMENT, true, Some(id), Some(unit)).await;
+            assert!(matches!(provider.next_chunk().await, Ok((_, true))));
+
+            let opening = port.open_dialog(PageCall::Input(Value::Null), &cancel, &budget);
+            tokio::pin!(opening);
+            started(opening.as_mut());
+            let HostExchange::Call { id: question, .. } = step(&port, DOCUMENT, false, Some(id), None).await else {
+                panic!("expected a preview dialog");
+            };
+            if pagehide {
+                let loss = HostAnswerPart { abandoned: true, ..part(question, 0, true, "") };
+                step(&port, DOCUMENT, false, Some(question), Some(loss)).await;
+            } else {
+                reset.store(true, Ordering::Release);
+                port.observe_document();
+            }
+            assert!(matches!(timeout(TEST_DEADLINE, opening).await, Ok(Err(HostAnswer::Lost))), "pagehide={pagehide}");
+        }
     }
 
     #[tokio::test]
@@ -861,6 +1111,7 @@ mod tests {
         let (id, delivery) = take(&port, DOCUMENT).await;
         assert_eq!(delivery, json!({ "state": "call", "id": "1", "call": { "kind": "replacerBeforeRequest", "mode": "model",
             "messages": [{ "role": "user", "content": "synthetic" }] } }));
+        assert!(!port.authorizes_request_patch(DOCUMENT, id.0));
         assert_eq!(take(&port, DOCUMENT).await, (id, delivery));
         assert!(matches!(step(&port, DOCUMENT, true, Some(id), None).await, HostExchange::Idle));
         let answer = part(id, 0, true, r#"{"ok":true}"#);
@@ -873,13 +1124,18 @@ mod tests {
         let port = HostPort::default();
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        let owner = port.call(call(&budget), &cancel, &budget);
+        let main = port.main_request();
+        let after = HostCall::ReplacerAfter { mode: Text::from_str("model", &budget).unwrap(), text: Text::from_str("reply", &budget).unwrap() };
+        let owner = main.call(after, &cancel, &budget);
         tokio::pin!(owner);
         started(owner.as_mut());
         let (id, _) = take(&port, DOCUMENT).await;
+        assert!(!port.authorizes_request_patch(RELOAD, id.0));
+        assert!(port.authorizes_request_patch(DOCUMENT, id.0));
         for text in [r#"{"ok":true,"value":"#, "duplicate text is ignored"] {
             let answer = part(id, 0, false, text);
             assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(answer)).await, HostExchange::More));
+            assert!(!port.authorizes_request_patch(DOCUMENT, id.0));
         }
         let retry = || part(id, 1, true, "null}");
         let finish = port.exchange(DOCUMENT, true, Some(id), Some(retry()), PARK);
@@ -924,11 +1180,65 @@ mod tests {
         let reply = part(id, 0, true, r#"{"ok":true,"value":"new"}"#);
         assert!(matches!(step(&port, RELOAD, true, Some(id), Some(reply)).await, HostExchange::Idle));
         assert!(matches!(pending.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("new")));
+
+        // Preparing callbacks belong to the original page, even before delivery or between calls.
+        let preparing = HostPort::default().preparing();
+        assert!(matches!(step(&preparing, DOCUMENT, false, None, None).await, HostExchange::Idle));
+        let before = preparing.call(call(&budget), &cancel, &budget);
+        tokio::pin!(before);
+        started(before.as_mut());
+        assert!(matches!(step(&preparing, RELOAD, true, None, None).await, HostExchange::Idle),
+            "replacement received a pending preparation call");
+        assert!(matches!(before.await, HostAnswer::Lost));
+        let provider = preparing.provider(Text::from_str("fixture", &budget).unwrap(), Value::Null, false, &cancel, &budget);
+        assert!(matches!(provider, Err(HostAnswer::Lost)), "replacement received a later preparation call");
+    }
+
+    #[tokio::test]
+    async fn a_reloaded_document_can_take_only_an_undelivered_stream_edit() {
+        for delivered in [false, true] {
+            let reset = Arc::new(AtomicBool::new(false));
+            let port = HostPort::for_page(reset.clone());
+            let cancel = Cancellation::new();
+            let budget = budget(&cancel);
+            assert!(matches!(step(&port, DOCUMENT, true, None, None).await, HostExchange::Idle));
+            let text = |s: &str| Text::from_str(s, &budget).unwrap();
+            let row = StreamRow { index: 3, chat_id: text("reply"), saying: text("character"), time: 123, replace_tail: true };
+            let script = HostCall::Script { mode: text("editoutput"), text: text("next") };
+            let progress = ScriptProgress {
+                transient: Some((&row, "previous")), variables: Some(ScriptVariables::default()), ..ScriptProgress::default()
+            };
+            let owner = port.call_script(script, &cancel, &budget, progress);
+            tokio::pin!(owner);
+            started(owner.as_mut());
+            if delivered {
+                let (id, _) = take(&port, DOCUMENT).await;
+                assert!(port.script_variables(DOCUMENT, id.0).is_some());
+                assert!(port.script_variables(RELOAD, id.0).is_none());
+            }
+            reset.store(true, Ordering::Release);
+            let next = step(&port, RELOAD, true, None, None).await;
+            if delivered {
+                assert!(matches!(next, HostExchange::Idle));
+                assert!(matches!(owner.await, HostAnswer::Lost));
+                continue;
+            }
+            let HostExchange::Call { id, .. } = next else { panic!("stream edit lost before delivery: {next:?}") };
+            assert_eq!(wire(next)["call"]["transient"], json!({
+                "index":3, "chatId":"reply", "saying":"character", "time":123, "data":"previous", "replaceTail":true
+            }));
+            assert!(!port.authorizes_request_patch(RELOAD, id.0));
+            assert!(port.script_variables(RELOAD, id.0).is_none());
+            let answer = part(id, 0, true, r#"{"ok":true,"value":"edited"}"#);
+            assert!(matches!(step(&port, RELOAD, true, Some(id), Some(answer)).await, HostExchange::Idle));
+            assert!(matches!(owner.await, HostAnswer::Value(Value::Text(value)) if value.as_unicode() == Some("edited")));
+        }
     }
 
     #[tokio::test]
     async fn replacing_a_document_loses_its_delivered_call_instead_of_replaying_it() {
-        let port = HostPort::default();
+        let reset = Arc::new(AtomicBool::new(false));
+        let port = HostPort::for_page(reset.clone()).main_request();
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
         let owner = port.call(call(&budget), &cancel, &budget);
@@ -939,10 +1249,34 @@ mod tests {
         tokio::pin!(old);
         started(old.as_mut());
 
+        assert!(port.authorizes_request_patch(DOCUMENT, id.0));
+        reset.store(true, Ordering::Release);
+        assert!(!port.authorizes_request_patch(DOCUMENT, id.0));
         let answer = part(id, 0, true, r#"{"ok":true,"value":"different document"}"#);
         assert!(matches!(step(&port, RELOAD, true, None, Some(answer)).await, HostExchange::Idle));
         assert!(matches!(timeout(TEST_DEADLINE, old).await.unwrap().unwrap(), HostExchange::Closed));
         assert!(matches!(owner.await, HostAnswer::Lost));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mcp_requires_send_and_the_original_document() {
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let initialize = || HostCall::Mcp {
+            entry: Text::from_str("plugin:synthetic", &budget).unwrap(), action: McpAction::Initialize, in_round: false,
+        };
+        let limited = HostPort::default();
+        assert!(matches!(limited.call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
+
+        let port = HostPort::default().with_mcp();
+        assert!(matches!(port.preparing().call(initialize(), &cancel, &budget).await, HostAnswer::Invalid));
+        assert!(matches!(step(&port, DOCUMENT, false, None, None).await, HostExchange::Idle));
+        let pending = port.call(initialize(), &cancel, &budget);
+        tokio::pin!(pending);
+        started(pending.as_mut());
+        assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+        assert!(matches!(pending.await, HostAnswer::Lost));
+        assert!(matches!(timeout(TEST_DEADLINE, port.call(initialize(), &cancel, &budget)).await.unwrap(), HostAnswer::Lost));
     }
 
     #[tokio::test]
@@ -970,7 +1304,7 @@ mod tests {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
         let embed = |text| port.call(HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
-            texts: vec![Text::from_str(text, &budget).unwrap()], finish_on_stop: true }, &cancel, &budget);
+            texts: vec![Text::from_str(text, &budget).unwrap()], phase: EmbeddingPhase::Preparation { finish_on_stop: true } }, &cancel, &budget);
         for last in [0, 1] {
             let detached = {
                 let first = embed("detached");
@@ -978,6 +1312,7 @@ mod tests {
                 started(first.as_mut());
                 take(&port, DOCUMENT).await.0
             };
+            assert_eq!(wire(step(&port, DOCUMENT, false, Some(detached), None).await), json!({"state":"detached","id":detached}));
             let later = embed("awaited");
             tokio::pin!(later);
             started(later.as_mut());
@@ -994,6 +1329,7 @@ mod tests {
             let offered = exchange(stale());
             let HostExchange::Call { id: current, .. } = offered else { panic!("{offered:?}"); };
             assert_eq!(wire(offered)["call"]["texts"], json!(["awaited"]));
+            assert!(matches!(step(&port, DOCUMENT, false, Some(detached), None).await, HostExchange::Idle));
             assert!(matches!(exchange(stale()), HostExchange::Call { id, .. } if id == current));
             let reply = part(current, 0, true, r#"{"ok":true,"value":"current"}"#);
             assert!(matches!(step(&port, DOCUMENT, true, Some(current), Some(reply)).await, HostExchange::Idle));
@@ -1002,8 +1338,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_previous_observer_can_switch_to_a_dropped_embedding_even_after_close() {
+        for close in [true, false] {
+            let port = HostPort::default();
+            let cancel = Cancellation::new();
+            let budget = budget(&cancel);
+            let first = port.call(call(&budget), &cancel, &budget);
+            tokio::pin!(first);
+            started(first.as_mut());
+            let (previous, _) = take(&port, DOCUMENT).await;
+            let watcher = port.exchange(DOCUMENT, false, Some(previous), None, PARK);
+            tokio::pin!(watcher);
+            started(watcher.as_mut());
+            let answer = part(previous, 0, true, r#"{"ok":true}"#);
+            assert!(matches!(step(&port, DOCUMENT, true, Some(previous), Some(answer)).await, HostExchange::Idle));
+            assert!(matches!(first.await, HostAnswer::Unchanged));
+            let detached = {
+                let search = port.call(HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
+                    texts: vec![Text::from_str("query", &budget).unwrap()], phase: EmbeddingPhase::Preparation { finish_on_stop: true } }, &cancel, &budget);
+                tokio::pin!(search);
+                started(search.as_mut());
+                take(&port, DOCUMENT).await.0
+            };
+            if close { port.close(); }
+            assert!(matches!(timeout(TEST_DEADLINE, watcher).await.unwrap().unwrap(), HostExchange::Idle));
+            assert!(matches!(step(&port, DOCUMENT, false, Some(detached), None).await, HostExchange::Detached { id } if id == detached));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_embedding_observer_distinguishes_detach_from_cancellation_after_close() {
+        for cancelled in [false, true] {
+            let port = HostPort::default();
+            let owner = Cancellation::new();
+            let io = Cancellation::new();
+            let budget = budget(&owner);
+            let mut pending = Box::pin(port.call(HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
+                texts: vec![Text::from_str("query", &budget).unwrap()], phase: EmbeddingPhase::Preparation { finish_on_stop: true } }, &io, &budget));
+            started(pending.as_mut());
+            let (id, _) = take(&port, DOCUMENT).await;
+            let watcher = port.exchange(DOCUMENT, false, Some(id), None, PARK);
+            tokio::pin!(watcher);
+            started(watcher.as_mut());
+            if cancelled { owner.cancel(); }
+            drop(pending);
+            port.close();
+            let state = if cancelled { "cancelled" } else { "detached" };
+            assert_eq!(wire(timeout(TEST_DEADLINE, watcher).await.unwrap().unwrap()), json!({"state":state,"id":id}));
+            assert!(matches!(step(&port, RELOAD, false, Some(id), None).await, HostExchange::Closed));
+            assert!(matches!(step(&port, DOCUMENT, true, Some(id), None).await, HostExchange::Closed));
+        }
+    }
+
+    #[tokio::test]
     async fn cancellation_wakes_an_observer_and_late_answers_cannot_revive_the_call() {
-        let port = HostPort::default();
+        let port = HostPort::default().main_request();
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
         let owner = port.call(call(&budget), &cancel, &budget);
@@ -1015,6 +1404,7 @@ mod tests {
         started(watcher.as_mut());
 
         cancel.cancel();
+        assert!(!port.authorizes_request_patch(DOCUMENT, id.0));
         assert!(matches!(owner.await, HostAnswer::Cancelled));
         port.close();
         let received = timeout(TEST_DEADLINE, watcher).await.unwrap().unwrap();
@@ -1078,22 +1468,28 @@ mod tests {
 
 
     #[tokio::test(start_paused = true)]
-    async fn send_inlay_waits_through_active_polls_but_loses_a_silent_page() {
-        let port = HostPort::default();
+    async fn send_inlay_and_tool_calls_wait_through_active_polls_but_lose_a_silent_page() {
         let cancel = Cancellation::new();
         let budget = budget(&cancel);
-        let call = HostCall::InlayCaption(Text::from_str("photo", &budget).unwrap());
-        let owner = port.call(call, &cancel, &budget);
-        tokio::pin!(owner);
-        started(owner.as_mut());
-        let (id, _) = take(&port, DOCUMENT).await;
-        for _ in 0..5 {
-            tokio::time::advance(PARK).await;
+        for call in [
+            HostCall::InlayCaption(Text::from_str("photo", &budget).unwrap()),
+            HostCall::Mcp { entry: Text::from_str("plugin:synthetic", &budget).unwrap(), action: McpAction::List, in_round: false },
+            HostCall::Embed { model: Text::from_str("MiniLM", &budget).unwrap(),
+                texts: vec![Text::from_str("memory", &budget).unwrap()], phase: EmbeddingPhase::Tool },
+        ] {
+            let port = HostPort::default().with_mcp();
+            let owner = port.call(call, &cancel, &budget);
+            tokio::pin!(owner);
             started(owner.as_mut());
-            assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
+            let (id, _) = take(&port, DOCUMENT).await;
+            for _ in 0..5 {
+                tokio::time::advance(PARK).await;
+                started(owner.as_mut());
+                assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
+            }
+            tokio::time::advance(PARK * 4).await;
+            assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
         }
-        tokio::time::advance(PARK * 4).await;
-        assert!(matches!(timeout(TEST_DEADLINE, owner).await.unwrap(), HostAnswer::Lost));
     }
 
     #[tokio::test]
@@ -1147,6 +1543,34 @@ mod tests {
         assert!(matches!(content, Value::Text(text) if text.units().eq([0xD800])));
         assert!(matches!(step(&port, DOCUMENT, true, Some(id), Some(part(id, 0, true, r#"{"ok":true}"#))).await, HostExchange::Idle));
         assert!(matches!(owner.await, HostAnswer::Unchanged));
+    }
+
+    #[tokio::test]
+    async fn preview_body_uses_raw_bytes_and_stays_with_the_original_document() {
+        let port = HostPort::default();
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let body = "synthetic-key \"é\"\n";
+        let call = || HostCall::PreviewBody { body: body.into(), process_emotions: vec!["ready".into()] };
+        assert!(!format!("{:?}", call()).contains("synthetic-key"));
+        let oversized = port.call_limited(call(), &cancel, &budget, body.len() - 1, None);
+        assert!(matches!(timeout(TEST_DEADLINE, oversized).await.unwrap(), HostAnswer::Limit));
+        let owner = port.call_limited(call(), &cancel, &budget, body.len(), None);
+        tokio::pin!(owner);
+        started(owner.as_mut());
+        let delivery = step(&port, DOCUMENT, true, None, None).await;
+        assert!(!format!("{delivery:?}").contains("synthetic-key"));
+        let HostExchange::Call { id, .. } = delivery else { panic!("expected a body preview") };
+        assert_eq!(wire(delivery)["call"], json!({ "kind": "previewBody", "body": body, "processEmotions": ["ready"] }));
+        let answer = part(id, 0, true, r#"{"ok":true,"value":false}"#);
+        step(&port, DOCUMENT, true, Some(id), Some(answer)).await;
+        assert!(matches!(owner.await, HostAnswer::Value(Value::Bool(false))));
+
+        let pending = port.call(call(), &cancel, &budget);
+        tokio::pin!(pending);
+        started(pending.as_mut());
+        assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+        assert!(matches!(pending.await, HostAnswer::Lost));
     }
 
     #[tokio::test]

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate as immediate } from 'node:timers/promises'
 import { get } from 'svelte/store'
 import { afterEach, expect, it, vi } from 'vitest'
+import { luaAssetResponse } from '../generation-send/happyDomLuaRuntime'
 
 // Vitest's asynchronous module graph can schedule Svelte effects before cyclic imports initialize, so the module
 // roots start once the imports and a synthetic database exist.
@@ -16,10 +17,10 @@ vi.mock('svelte/internal/client', async (original) => {
     } }
 })
 // The conversation is held by an active session, so the trigger reaches it through the script access scope. Host
-// boundaries (Lua, slash commands, model and image requests, embeddings, dialogs, waits) are recorded, not executed: the
-// native runner declines every case that reaches one, except the Lua calls of a case that scripts them (`lua`), the
-// dialogs, whose answers a case scripts (`dialog`), and the waits.
-const runtime = vi.hoisted(() => ({ session: null as unknown, hosts: [] as unknown[], lua: null as LuaCall[] | null }))
+// boundaries are recorded for replay. Lua character writes run the real host so commands and trigger effects can
+// read both the selected character and the invocation's copy.
+const runtime = vi.hoisted(() => ({ session: null as unknown, hosts: [] as unknown[], lua: null as LuaCall[] | null, runningLua: false }))
+vi.mock('../../src/ts/process/luaRuntime', async original => (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 vi.mock('../../src/ts/storage/persistentDataRuntime.svelte', async (original) => ({
     ...await original<typeof import('../../src/ts/storage/persistentDataRuntime.svelte')>(),
     ...(await import('../../src/ts/process/tests/scriptingsTestHarness')).persistentRuntimeModule(() => runtime.session as never),
@@ -29,7 +30,6 @@ vi.mock('../../src/ts/process/request/request', async () => (await import('../..
 vi.mock('../../src/ts/process/stableDiff', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).stableDiffModule())
 vi.mock('../../src/ts/process/files/inlays', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).inlaysModule())
 vi.mock('../../src/ts/process/memory/hypamemory', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).hypamemoryModule())
-vi.mock('../../src/ts/process/command', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).commandModule())
 // The similarity runs build the real `HypaProcesser`: its MiniLM inference and the embedding cache's native commands are
 // the boundaries, answered from each case.
 const searchBoundary = vi.hoisted(() => ({ cache: null as unknown, embed: null as unknown }))
@@ -60,6 +60,12 @@ vi.mock('../../src/ts/process/scriptings', async (original) => ({
         if (!call) throw new Error('lua-script exhausted')
         const reads: [string, unknown][] = []
         runtime.hosts.push(['lua', code, options.mode ?? 'manual', options.lowLevelAccess ?? false, options.userStarted ?? false, reads])
+        if (call.character) {
+            const { runScripted } = await vi.importActual<typeof import('../../src/ts/process/scriptings')>('../../src/ts/process/scriptings')
+            runtime.runningLua = true
+            try { return await runScripted(code, options) }
+            finally { runtime.runningLua = false }
+        }
         // The code's top level failing throws out of `runScripted` before any handler runs.
         if (call.init !== undefined) throw new Error(call.init)
         let stopSending = false
@@ -85,7 +91,7 @@ import { CurrentTriggerIdStore, selectedCharID } from '../../src/ts/stores.svelt
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { ScriptConversationAccess } from '../../src/ts/process/scriptConversationAccess'
 import { attachHistoryWindow, getHistoryMessageAt, toHistorySpliceIndex } from '../../src/ts/process/historyWindowIndex'
-import { processMultiCommand } from '../../src/ts/process/command'
+import * as commands from '../../src/ts/process/command'
 import { requestChatData } from '../../src/ts/process/request/request'
 import { HypaProcesser } from '../../src/ts/process/memory/hypamemory'
 import { alertError, alertInput, alertNormal, alertSelect } from '../../src/ts/alert'
@@ -121,17 +127,10 @@ type TriggerCase = OracleCase & {
 }
 // A call whose code fails at its top level (`init`), or a handler that runs `ops` in order and returns `returns`; an
 // `error` op ends the handler as a Lua error does.
-type LuaCall = { init?: string; ops?: LuaOp[]; returns?: unknown }
+type LuaCall = { init?: string; ops?: LuaOp[]; returns?: unknown; character?: { name: string; desc: string } }
 type LuaOp = ['get', string] | ['set', string, string] | ['setChat', number, string] | ['stopChat'] | ['error', string]
-type LuaOptions = {
-    chat: unknown
-    mode?: string
-    lowLevelAccess?: boolean
-    userStarted?: boolean
-    getVar: (key: string) => unknown
-    setVar: (key: string, value: string) => void
-    access?: ScriptConversationAccess
-}
+type ScriptOptions = Parameters<typeof import('../../src/ts/process/scriptings').runScripted>[1]
+type LuaOptions = ScriptOptions & Required<Pick<ScriptOptions, 'getVar' | 'setVar'>>
 type LlmReply =
     | { type: 'success' | 'fail'; result: string }
     | { type: 'multiline'; result: [string, string][] }
@@ -184,18 +183,20 @@ function triggerView(database: Fields): Fields {
     const chat = (character.chats as Fields[])[0]
     return {
         root: Object.fromEntries(rootFields.map(field => [field, database[field]])),
+        globalChatVariables: database.globalChatVariables ?? {},
         character: Object.fromEntries(characterFields.map(field => [field, character[field]])),
         chat: { message: chat.message, scriptstate: chat.scriptstate, note: chat.note, fmIndex: chat.fmIndex, modules: chat.modules,
-            bindedPersona: chat.bindedPersona },
+            bindedPersona: chat.bindedPersona, GLGlobalVariables: chat.GLGlobalVariables },
     }
 }
 
 /** The records the record effects write, as the database holds them. */
-function records(): unknown {
+function records(includeName: boolean): unknown {
     const database = getDatabase({ snapshot: true }) as unknown as Fields
     const character = (database.characters as Fields[])[0]
     const persona = (database.personas as Fields[] | undefined)?.[database.selectedPersona as number]
     return JSON.parse(JSON.stringify({
+        ...(includeName ? { name: character.name } : {}),
         globalLore: character.globalLore, desc: character.desc, replaceGlobalNote: character.replaceGlobalNote,
         personaPrompt: database.personaPrompt, persona: persona?.personaPrompt,
     }))
@@ -211,7 +212,16 @@ afterEach(() => {
 it('records real runTrigger runs over synthetic characters and chats', async () => {
     // Regex operations run on the main thread, as on a host without Worker support.
     vi.stubGlobal('Worker', undefined)
-    vi.mocked(processMultiCommand).mockImplementation(async (command: string) => { runtime.hosts.push(['command', command]); return '' })
+    const fetch = globalThis.fetch
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => luaAssetResponse(input) ?? fetch(input, init))
+    // Commands write directly through the session and print diagnostics distinct from the script console.
+    let inCommand = false
+    const processMultiCommand = commands.processMultiCommand
+    vi.spyOn(commands, 'processMultiCommand').mockImplementation(async (...args) => {
+        inCommand = true
+        try { return await processMultiCommand(...args) }
+        finally { inCommand = false }
+    })
     // Each call takes the case's next scripted reply; a case that runs out throws.
     const llm: LlmReply[] = []
     vi.mocked(requestChatData).mockImplementation(async (arg, model) => {
@@ -262,7 +272,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
     // loads before the mock exists.
     const realSetTimeout = globalThis.setTimeout
     const sleepTimer = (callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-        if (typeof callback !== 'function' || callback.name !== '' || !/\[native code\]/.test(Function.prototype.toString.call(callback))) {
+        if (runtime.runningLua || typeof callback !== 'function' || callback.name !== '' || !/\[native code\]/.test(Function.prototype.toString.call(callback))) {
             return realSetTimeout(callback, ms, ...args)
         }
         runtime.hosts.push(['sleep', ms])
@@ -288,7 +298,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             },
         })
         const char = (database.characters as Fields[])[0] as never as Parameters<typeof runTrigger>[0]
-        const chat = char.chats[0]
+        let chat = char.chats[0]
         // A stored `message` that is not an array is recorded as it is left.
         const rows = () => Array.isArray(chat.message) ? chat.message as Message[] : null
         const originalIds = new Set((rows() ?? []).map(message => message.chatId))
@@ -305,7 +315,12 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         // Let the store effects settle before the tape starts.
         await immediate()
         expect(triggerView(getDatabase({ snapshot: true }) as unknown as Fields), entry.id).toEqual(expectedView)
-        const recordsBefore = records()
+        // Slash commands address the selected Svelte chat by identity. Give the session that same object.
+        if (char.triggerscript.some(trigger => trigger.effect.some(effect => effect.type === 'command' || effect.type === 'v2Command'))) {
+            chat = getDatabase().characters[0].chats[0]
+        }
+        const characterWrite = entry.lua?.find(call => call.character)?.character
+        const recordsBefore = records(!!characterWrite)
         const prefix = entry.historyStart === undefined ? [] : Array.from({ length: entry.historyStart }, (_, index) => ({
             role: 'user' as const, data: `unloaded ${index}`, chatId: `prefix-${index}`,
         }))
@@ -339,6 +354,10 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         dialog.splice(0, dialog.length, ...(entry.dialog ?? []))
         CurrentTriggerIdStore.set(entry.previousTriggerId ?? null)
         const writes: [string, string | number | boolean | null][] = []
+        const unsubscribe = session.subscribe(event => {
+            if (!inCommand) return
+            for (const key of event?.variableUpdate?.keys ?? []) writes.push([key, chat.scriptstate?.['$' + key] ?? null])
+        })
         const setVariable = ScriptConversationAccess.prototype.setVariable
         vi.spyOn(ScriptConversationAccess.prototype, 'setVariable').mockImplementation(function (this: ScriptConversationAccess, key: string, value: string) {
             const changed = setVariable.call(this, key, value)
@@ -346,7 +365,12 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             return changed
         })
         const logged: unknown[] = []
-        vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { logged.push(args.map(String)) })
+        vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+            if (inCommand || runtime.runningLua) return
+            // getGLChatVar traces its key. v2ConsoleLog passes only the value, even when it has this name.
+            if (args.length === 2 && args[0] === 'getGLChatVar') return
+            logged.push(args.map(String))
+        })
         const tape = entry.random ?? []
         let drawn = 0
         vi.spyOn(Math, 'random').mockImplementation(() => {
@@ -370,6 +394,7 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
         } finally {
             vi.stubGlobal('setTimeout', realSetTimeout)
         }
+        unsubscribe()
         window?.release()
         if (window) {
             expect(complete.message.slice(0, prefix.length), entry.id).toEqual(prefix)
@@ -394,7 +419,8 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
             if (!known) expect(message.chatId, entry.id).toMatch(uuid)
             return [message.role, message.data, known ? message.chatId : 'new']
         }) ?? chat.message
-        const recordsAfter = records()
+        const recordsAfter = records(!!characterWrite)
+        if (characterWrite) expect(recordsAfter, entry.id).toMatchObject(characterWrite)
         results.push({
             returned: result === undefined ? 'undefined' : result === null ? 'null' : 'result',
             ...(result ? {
@@ -417,8 +443,13 @@ it('records real runTrigger runs over synthetic characters and chats', async () 
     expect(results.length).toBeGreaterThanOrEqual(150)
     settleOracle(set, results, {
         generator: import.meta.url,
-        tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/scriptConversationAccess.ts', 'src/ts/process/historyWindowIndex.ts',
+        tsSources: ['src/ts/process/triggers.ts', 'src/ts/process/command.ts', 'src/ts/process/selectedChatVariables.ts',
+            'src/ts/process/scriptings.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
+            'src/ts/process/luaLocalOutputExecutor.ts', 'src/ts/process/luaAsyncifyModule.ts', 'src/ts/process/luaAsyncifyRuntime.ts',
+            'public/lua/json.lua', 'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts',
+            'src/ts/process/scriptConversationAccess.ts', 'src/ts/process/historyWindowIndex.ts',
             'src/ts/process/historyWindowController.ts', 'src/ts/process/outputScriptConversation.ts',
+            'src/ts/process/infunctions.ts', 'src/ts/process/cbsArithmetic.ts', 'src/ts/parser/chatVar.svelte.ts',
             'src/ts/process/regexOperations.ts', 'src/ts/process/regexExecutor.ts', 'src/ts/process/modules.ts', 'src/ts/util.ts', 'src/ts/tokenizer.ts',
             'src/ts/storage/database.svelte.ts', 'src/ts/storage/effectiveIdentityState.ts'],
     })

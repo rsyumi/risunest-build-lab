@@ -146,7 +146,9 @@ fn projected_stored_settings_build_the_typescript_requests() {
                 declined += 1;
             }
             Ok(built) => {
-                assert_request(&id, &built.spec, &record.need("result").need("requests").list()[0]);
+                let requests = record.need("result").need("requests").list();
+                assert_eq!(requests.len(), 1, "{id}: sent requests");
+                assert_request(&id, &built.spec, &requests[0]);
                 sent += 1;
             }
             Err(other) => panic!("{id}: {other:?}"),

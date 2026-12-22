@@ -96,6 +96,14 @@ export interface BlobImageSource {
     recordDimensions(width: number, height: number): Promise<void>
 }
 
+export interface NewInlayImageInput {
+    name: string
+    options?: InlayEncodeOptions
+    metadata?: Record<string, unknown>
+    /** Recheck a generation's authority immediately before publishing a reusable alias. */
+    assertCurrent?(): void
+}
+
 export interface BlobStore {
     imageGeometry?: ImageGeometryStore
     resolveImageSource?(key: string): Promise<BlobImageSource | null>
@@ -106,7 +114,7 @@ export interface BlobStore {
     putNewInlayImage?(
         key: string,
         data: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<InlayBlobMetadata>
     read(key: string, range?: BlobReadRange, options?: BlobReadOptions): Promise<Uint8Array | null>
     stat(key: string): Promise<BlobMetadata | null>

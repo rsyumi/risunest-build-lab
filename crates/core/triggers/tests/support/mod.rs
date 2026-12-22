@@ -256,10 +256,16 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
         Some(bound) => bound.get("personaPrompt", budget).unwrap().and_then(|prompt| prompt.stored_text(budget).unwrap()),
         None => field(database, "personaPrompt", budget).and_then(|prompt| prompt.stored_text(budget).unwrap()),
     };
+    let strings = |source: &Value, key: &str| {
+        field(source, key, budget).and_then(Value::object).unwrap_or(&[]).iter().filter_map(|(name, value)| {
+            value.stored_text(budget).unwrap().map(|value| (name.units().collect(), value.units().collect()))
+        }).collect()
+    };
     let snapshot = Database {
         character: Some(Character {
             id: text(character, "chaId").unwrap_or_default(),
             name: text(character, "name").unwrap_or_default(),
+            nickname: text(character, "nickname").unwrap_or_default(),
             description: text(character, "desc"),
             first_message: text(character, "firstMessage"),
             alternate_greetings: greetings,
@@ -272,12 +278,14 @@ pub fn processor(database: &Value, tape: SharedTape, budget: &Budget) -> Process
                 author_note_binding,
                 variables,
                 messages,
+                local_variables: strings(chat, "GLGlobalVariables"),
                 local_lore: entries(chat, "localLore"),
                 ..Chat::default()
             },
             ..Character::default()
         }),
         persona_prompt: persona_prompt.map(|prompt| units(&string(&prompt))).unwrap_or_default(),
+        global_variables: strings(database, "globalChatVariables"),
         template_default_variables: text(database, "templateDefaultVariables").unwrap_or_default(),
         ..Database::default()
     };
@@ -296,12 +304,12 @@ pub fn runner(database: &Value, input: TriggerInput, tape: &SharedTape, budget: 
 }
 
 /// The request the oracle makes for `mode`: the display and request triggers run with `displayMode` and the
-/// `displayData` the oracle passes, and the display trigger's CBS reads the conversation's chat variables.
+/// `displayData` the oracle passes, and their CBS reads the conversation's chat variables.
 pub fn request(mode: TriggerMode, manual_name: Option<&str>, trigger_id: Option<&str>, budget: &Budget) -> TriggerRequest {
     let text = |value: Option<&str>| value.map(|value| Text::from_str(value, budget).unwrap());
     let (display, cbs_variables) = match mode {
         TriggerMode::Display => (text(Some("shown")), TriggerCbsVariables::Conversation),
-        TriggerMode::Request => (text(Some("[]")), TriggerCbsVariables::TriggerScope),
+        TriggerMode::Request => (text(Some("[]")), TriggerCbsVariables::Conversation),
         _ => (None, TriggerCbsVariables::TriggerScope),
     };
     TriggerRequest { mode, display, manual_name: text(manual_name), display_mode: matches!(mode, TriggerMode::Display | TriggerMode::Request),
