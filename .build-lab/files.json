@@ -4887,8 +4887,8 @@
     {
       "path": "crates/core/regex/src/directives.rs",
       "mode": "100644",
-      "bytes": 7964,
-      "sha256": "d968fd01177c1962c91fd0bb41514f13b7b5e71fc9e9aa98f7869aba93ffc546"
+      "bytes": 7283,
+      "sha256": "468d74f20050b3aed56f3055bb034fa83d43f3e415e849a2fcb929166791ee43"
     },
     {
       "path": "crates/core/regex/src/engine.rs",
@@ -4917,8 +4917,8 @@
     {
       "path": "crates/core/regex/src/runner.rs",
       "mode": "100644",
-      "bytes": 116509,
-      "sha256": "536b047e2fa3ef25662a1313e7338478db3f0aa338b1442da07a92add287d804"
+      "bytes": 114653,
+      "sha256": "17ce5b746df89e2d722f9cfca73aab654c9686c184a7fd37f82a5232e6d9258c"
     },
     {
       "path": "crates/core/regex/src/safe_ir.rs",
@@ -21615,8 +21615,8 @@
     {
       "path": "src/ts/cbs.ts",
       "mode": "100644",
-      "bytes": 105365,
-      "sha256": "1591446bf11e430a0ba92bde2a41419f60ed3714d2e3bd33b34e5dd4065ce6ef"
+      "bytes": 104949,
+      "sha256": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612"
     },
     {
       "path": "src/ts/cbsHistoryAccess.ts",
@@ -23427,8 +23427,8 @@
     {
       "path": "src/ts/parser/parser.svelte.ts",
       "mode": "100644",
-      "bytes": 54253,
-      "sha256": "5298ea3a8dc0fd01aec43ffea04723e119da24b2984e25d4494f7cf47de2fce8"
+      "bytes": 53757,
+      "sha256": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2"
     },
     {
       "path": "src/ts/parser/parser.testSupport.ts",
@@ -25557,8 +25557,8 @@
     {
       "path": "src/ts/process/nativeDisplayScripts.ts",
       "mode": "100644",
-      "bytes": 7799,
-      "sha256": "792711f2142465060db139fe147a2d480a7c7ac7fd009fc38fba8609f8519602"
+      "bytes": 7705,
+      "sha256": "fc43a226ea1dcce4d779fc13d007b1b1a115595e48c539fdf65166e901dfd70d"
     },
     {
       "path": "src/ts/process/nativeHostCapture.test.ts",
@@ -26043,8 +26043,8 @@
     {
       "path": "src/ts/process/scriptDisplayRefresh.test.ts",
       "mode": "100644",
-      "bytes": 27228,
-      "sha256": "1054b3220ad90debf25f4d3dcaebe3ca2d07f21752c0e5734fa0df6ef486e738"
+      "bytes": 21854,
+      "sha256": "09533135cf857029404b56491bfc07e7d0f76198015aa01d7a9ad15a6f2250bc"
     },
     {
       "path": "src/ts/process/scriptDisplayRefresh.ts",
@@ -26055,8 +26055,8 @@
     {
       "path": "src/ts/process/scriptEmotion.ts",
       "mode": "100644",
-      "bytes": 1495,
-      "sha256": "7395c1a6f9af3e9c88ac695cbd71cab4d36642cee75e562ba1588b397ba8cc60"
+      "bytes": 416,
+      "sha256": "033220b23a3b365e476c33c469f459b9022d87305d7d462d5121ba7abc815ae3"
     },
     {
       "path": "src/ts/process/scriptMessageEdit.ts",
@@ -26067,14 +26067,14 @@
     {
       "path": "src/ts/process/scriptResultCache.test.ts",
       "mode": "100644",
-      "bytes": 1274,
-      "sha256": "cd4752ec351d25304dd99c65f7ac0c1237cae6e5e552623b7b0a32f8ea84c5fa"
+      "bytes": 1390,
+      "sha256": "b237a5a953ee714de852b549e1a9ad8b5e20da9c851e43729cb5e45ae7889d7c"
     },
     {
       "path": "src/ts/process/scriptResultCache.ts",
       "mode": "100644",
-      "bytes": 1143,
-      "sha256": "ba8380691d5e49fcd90122aaa0cbc057d6ffac01e80cb716fc5f8452acf093f3"
+      "bytes": 1406,
+      "sha256": "2a292103285de84ca81a94d0726462994be1c0a0258beeaaeba1acdc3b5961c7"
     },
     {
       "path": "src/ts/process/scriptTimeoutNotice.ts",
@@ -26133,26 +26133,20 @@
     {
       "path": "src/ts/process/scripts.test.ts",
       "mode": "100644",
-      "bytes": 109229,
-      "sha256": "807712f2f7c26918f8d85e72bda91572e4100423562100ca6b9d496fb92d3110"
+      "bytes": 108346,
+      "sha256": "5ad45677ec4b4b7e88e384f7753db77673ca0d30080807e107c513e255e92962"
     },
     {
       "path": "src/ts/process/scripts.ts",
       "mode": "100644",
-      "bytes": 50972,
-      "sha256": "cfe17a93d449babe00b79605385aa6f77d31cdf374b6f5b6a070606e415b2e02"
+      "bytes": 50579,
+      "sha256": "b84cb0bb3f653e883311303c6e6ec35710841fb5ab8e6833e6978e5a8c9c3b85"
     },
     {
       "path": "src/ts/process/selectedChatVariables.ts",
       "mode": "100644",
       "bytes": 1347,
       "sha256": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
-    },
-    {
-      "path": "src/ts/process/sharedHistory.ts",
-      "mode": "100644",
-      "bytes": 3564,
-      "sha256": "f12693bf5654b0b9caddfcb7c7cf5f69b4487b72eea6bcb90dcf9df644332e01"
     },
     {
       "path": "src/ts/process/stableDiff.test.ts",
