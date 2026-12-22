@@ -661,15 +661,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("single choice override", json!({"genTime":2}), json!({"noMultiGen":true}), json!({}), json!({}), ""),
         ("stale ban", json!({"banCharacterset":["Latin"]}), json!({}), json!({}), json!({}), "banCharacterset"),
         ("unknown script", json!({"banCharacterset":["NotAScript"]}), json!({"banCharacterset":["NotAScript"]}), json!({}), json!({}), "banCharacterset"),
-        ("unwired model", json!({"subModel":"unsupported-summary"}), json!({}), json!({}), json!({}), "model"),
-        ("single-text NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), "model"),
+        ("page model", json!({"subModel":"hf:::synthetic/page-model"}), json!({}), json!({}), json!({}), ""),
+        ("NovelList", json!({"subModel":"novellist"}), json!({}), json!({}), json!({}), ""),
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
         ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
-        ("stale direct model", json!({}), json!({"direct":true,"expectedModel":"pluginmodel:::live","blockPlugins":true}),
-            json!({}), json!({}), "model"),
+        ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
+            json!({}), json!({}), ""),
         ("live single choice", json!({"genTime":5}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":1}),
             json!({}), json!({}), "multiGen"),
         ("stored single choice", json!({"genTime":1}), json!({"direct":true,"expectedModel":"gpt4o","expectedGenTime":5}),
@@ -700,7 +700,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
             json!({"direct":true,"staticModel":"gpt4o","expectedGenTime":2,"noMultiGen":true}), json!({}), json!({}), ""),
         ("Responses ignores choice count", json!({"genTime":5}),
             json!({"direct":true,"staticModel":"gpt4o-response-api","expectedGenTime":2,"expectedNOverrides":["5"]}), json!({}), json!({}), ""),
-        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), "model"),
+        ("direct custom", json!({}), json!({"direct":true,"staticModel":"custom","blockPlugins":true}), json!({}), json!({}), ""),
         ("direct Ollama formatting", json!({"enableCustomFlags":true,"customFlags":[]}),
             json!({"direct":true,"staticModel":"ollama-hosted"}), json!({}), json!({}), ""),
         ("direct interceptor", json!({}), json!({"direct":true,"expectedModel":"gpt4o"}), json!({"bodyIntercepters":1}), json!({}), ""),
@@ -905,39 +905,30 @@ fn plugin_primary_summaries_use_the_selected_cloud_format() {
 #[test]
 fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let (openai, anthropic) = (fixture("openai"), fixture("anthropic"));
-    let stamp: i64 = 1_700_000_000_000;
-    let host = |plugins: PluginCapture| {
-        let mut host = HostCapture::new(vec![(stamp, 0)], stamp + 86_400_000);
-        host.plugins = Some(PluginCapture { settled: true, ..plugins });
-        host
-    };
     let cases = [
-        ("unwired fallback", &openai, json!({"fallbackModels":{"memory":["gpt4om","unsupported-summary"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), None, "memory-model"),
-        ("unwired family", &openai, json!({"subModel":"unsupported-summary"}), None, "memory-model"),
-        ("unwired separate model", &openai, json!({"seperateModelsForAxModels":true,
-            "seperateModels":{"memory":"unsupported-summary","emotion":"","translate":"","otherAx":""}}), None, "memory-model"),
+        ("image fallback without writer", &openai, json!({"fallbackModels":{"memory":["gpt4om","gemini-2.5-flash-image"],"emotion":[],"translate":[],"otherAx":[],"model":[]}}), "outputImageModal"),
+        ("separate image model without writer", &openai, json!({"seperateModelsForAxModels":true,
+            "seperateModels":{"memory":"gemini-2.5-flash-image","emotion":"","translate":"","otherAx":""}}), "outputImageModal"),
+        ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
+            "ollamaApiKey":"synthetic\ninvalid"}), "ollamaApiKey"),
         ("chat template CBS stop", &openai, json!({"subModel":"ooba","localStopStrings":["{{char}}"],
             "ooba":{"formating":{"userPrefix":"user:"}},"instructChatTemplate":"chatml",
-            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), None, "cbs"),
-        ("unknown Cohere model", &openai, json!({"subModel":"cohere-command-unlisted"}), None, "memory-model"),
-        ("different legacy provider", &openai, json!({"subModel":"custom","currentPluginProvider":"other"}),
-            Some(host(plugin_capture("provider"))), "memory-model"),
-        ("unregistered plugin", &openai, json!({"subModel":"pluginmodel:::unknown"}), Some(host(plugin_capture("provider"))), "memory-model"),
-        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), None, "memory-model"),
-        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), None, "memory-model"),
-        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), None, "outputImageModal"),
-        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), None, "outputImageModal"),
-        ("cipher chat", &openai, json!({"cipherChat":true}), None, "cipherChat"),
+            "textgenWebUIBlockingURL":"https://synthetic-ooba.invalid/api"}), "cbs"),
+        ("image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image"}), "outputImageModal"),
+        ("Vertex image model without writer", &openai, json!({"subModel":"gemini-2.5-flash-image-vertex"}), "outputImageModal"),
+        ("Vertex image preset without writer", &openai, json!({"subModel":"gemini-flash-latest-vertex","outputImageModal":true}), "outputImageModal"),
+        ("image preset without writer", &openai, json!({"subModel":"gemini-flash-lite-latest","outputImageModal":true}), "outputImageModal"),
+        ("cipher chat", &openai, json!({"cipherChat":true}), "cipherChat"),
         ("dynamic fallback schema", &openai, json!({"fallbackModels":{"memory":["gpt-5.4-pro","gpt4om"]},
-            "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
+            "jsonSchemaEnabled":true,"jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), "jsonSchema"),
         ("dynamic Gemini schema", &openai, json!({"subModel":"gemini-2.5-flash","jsonSchemaEnabled":true,
-            "jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), None, "jsonSchema"),
+            "jsonSchema":"interface Summary {\n    answer: string; // {{char}}\n}"}), "jsonSchema"),
         ("dynamic Claude key", &anthropic, json!({"jsonSchemaEnabled":true,"jsonSchema":"{{char}}","extractJson":"answer"}),
-            None, "jsonSchema"),
-        ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), None, "useStreaming"),
+            "jsonSchema"),
+        ("Claude batch stream", &anthropic, json!({"claudeBatching":true}), "useStreaming"),
     ];
-    for (label, fixture, patch, host, expected) in cases {
-        assert_eq!(plan(&settings(fixture, &patch), host.as_ref()).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
+    for (label, fixture, patch, expected) in cases {
+        assert_eq!(plan(&settings(fixture, &patch), None).err(), Some(PreparationError::Unsupported(expected.into())), "{label}");
     }
     // Without the patch each family resolves to its native request.
     for fixture in [&openai, &anthropic] {

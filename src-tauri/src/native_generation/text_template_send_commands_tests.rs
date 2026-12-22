@@ -265,6 +265,36 @@ async fn mancer_stream_retries_before_open_and_saves_complete_snapshots() {
     assert!(!journal(&harness.store).contains(MANCER_KEY));
 }
 
+// The configured server is not the custom model's, so neither the preview nor the socket carries the model's key.
+#[tokio::test]
+async fn a_custom_legacy_ooba_stream_opens_the_configured_socket_without_the_custom_key() {
+    const CUSTOM_KEY: &str = "synthetic-custom-key-91d2";
+    let (listener, mut database) = streaming_mancer_database().await;
+    let address = listener.local_addr().unwrap();
+    database["botPresets"][0]["aiModel"] = json!("xcustom:::socket");
+    database["customModels"] = json!([{"id":"xcustom:::socket","name":"Socket","internalId":"socket","format":11,
+        "url":format!("http://{address}/custom"),"key":CUSTOM_KEY,"flags":[],"params":"","tokenizer":0}]);
+    let mut harness = setup_database(database);
+    let before = harness.messages();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, true).unwrap();
+    let emotions = Mutex::new(Vec::new());
+    let Outcome::Body(preview) = preview::prepare(snapshot, PreviewKind::Body, &harness.host, None,
+        harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
+        async |_| unreachable!("Ooba does not read schema variables")).await else {
+        panic!("missing Ooba body preview");
+    };
+    assert!(!preview.contains(CUSTOM_KEY) && !preview.contains(MANCER_KEY), "{preview}");
+    let shown: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(shown["url"], format!("ws://{address}/synthetic-private/api/v1/stream"));
+    let (_, task, mut socket, frame) = open_mancer(&listener, &mut harness, false).await;
+    assert!(!frame.contains(CUSTOM_KEY));
+    socket.send(Message::text(r#"{"event":"text_stream","text":"Synthetic reply."}"#)).await.unwrap();
+    socket.send(Message::text(r#"{"event":"stream_end"}"#)).await.unwrap();
+    assert_eq!(phase(&finish(task).await), Phase::Completed);
+    assert_eq!(stored_reply(&harness, &before), (json!("Synthetic reply."), json!("xcustom:::socket")));
+    assert!(!journal(&harness.store).contains(CUSTOM_KEY));
+}
+
 #[tokio::test]
 async fn mancer_stream_stop_keeps_published_text() {
     let (listener, mut harness) = streaming_mancer().await;

@@ -10,12 +10,14 @@ use risunest_providers::{
     horde::{self, project::Projected as HordeProjected},
     kobold::{self, project::Projected as KoboldProjected, KoboldOutcome},
     ooba::{completions, legacy, project::Projected as OobaProjected, OobaOutcome},
+    text_completion::unstringlize_chat,
+    web_llm::{self, Projected as PageProjected},
 };
 
 mod mancer;
 
-/// Models that send the rendered chat template. Horde also polls for the buffered reply.
-pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected), Horde(HordeProjected) }
+/// Models that send the rendered chat template. Horde also polls for the buffered reply, and the page runs `Page`.
+pub(super) enum Family { Kobold(KoboldProjected), Ooba(OobaProjected), Horde(HordeProjected), Page(PageProjected) }
 
 pub(super) struct TextTemplateConfig {
     family: Family,
@@ -64,6 +66,7 @@ impl TextTemplateConfig {
             Family::Kobold(projected) => &projected.ai_model,
             Family::Ooba(projected) => &projected.ai_model,
             Family::Horde(projected) => &projected.descriptor.id,
+            Family::Page(projected) => &projected.ai_model,
         };
         label.as_unicode().map(str::to_owned).unwrap_or_else(|| String::from_utf16_lossy(&label.units().collect::<Vec<_>>()))
     }
@@ -81,16 +84,21 @@ impl TextTemplateConfig {
             Family::Kobold(projected) => projected.model_copy(budget),
             Family::Ooba(projected) => projected.model_copy(budget),
             Family::Horde(projected) => projected.model_copy(budget),
+            Family::Page(_) => unreachable!("the page's model gets no request"),
         }
     }
 
     fn legacy(&self) -> bool { matches!(&self.family, Family::Ooba(projected) if projected.legacy()) }
 
-    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
-        let call = ProviderCall {
+    fn call(&self, budget: &Budget) -> Result<ProviderCall, BuildError> {
+        Ok(ProviderCall {
             model: self.descriptor(budget)?, messages: Vec::new(), sampling: Vec::new(), bias: Vec::new(), tools: Vec::new(),
             schema: None, stream: false, mode: Text::from_str(self.options.mode, budget)?,
-        };
+        })
+    }
+
+    fn request(&self, prompt: &Text, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        let call = self.call(budget)?;
         match &self.family {
             Family::Horde(projected) => horde::build_request(&call, &projected.inputs(prompt), budget),
             Family::Kobold(projected) => {
@@ -105,7 +113,22 @@ impl TextTemplateConfig {
                 if let Some(temperature) = self.options.temperature { inputs.temperature = temperature; }
                 completions::build_request(&call, &inputs, budget)
             }
+            Family::Page(_) => unreachable!("the page's model gets no request"),
         }
+    }
+
+    /// The request with an empty prompt, which reaches every refusal of the stored settings before a send starts.
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> {
+        if let Family::Page(projected) = &self.family { return self.page_settings(projected, budget).map(drop); }
+        let prompt = Text::from_str("", budget)?;
+        match self.mancer_stream() {
+            Some(projected) => legacy::build_stream_request(&projected.inputs(&prompt), budget).map(drop),
+            None => self.request(&prompt, budget).map(drop),
+        }
+    }
+
+    fn page_settings(&self, projected: &PageProjected, budget: &Budget) -> Result<Text, BuildError> {
+        projected.generation_config(self.options.temperature, self.options.max_tokens, budget)
     }
 
     fn render(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<(Text, Vec<PromptMessage>), Failure> {
@@ -113,6 +136,7 @@ impl TextTemplateConfig {
             Family::Horde(projected) => (&projected.descriptor.flags, projected.system_replacement()),
             Family::Kobold(projected) => (&projected.descriptor.flags, projected.system_replacement()),
             Family::Ooba(projected) => (&projected.descriptor.flags, projected.system_replacement()),
+            Family::Page(projected) => (&projected.flags, projected.system_replacement()),
         };
         let formated = reformat(messages, flags, &replacement, budget).map_err(build_failure)?;
         let prompt = self.template.render(&formated, self.clock.as_ref(), budget)?;
@@ -129,6 +153,14 @@ impl TextTemplateConfig {
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         if matches!(self.family, Family::Horde(_)) {
             return Text::from_str(horde::PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error));
+        }
+        if matches!(self.family, Family::Page(_)) {
+            self.render(messages, budget)?;
+            return Text::from_str(web_llm::PREVIEW_RESULT, budget).map_err(|error| transport::at(Stage::Request, error));
+        }
+        if let Some(projected) = self.mancer_stream() {
+            let (prompt, _) = self.render(messages, budget)?;
+            return self.call(budget).and_then(|call| legacy::preview(&call, &projected.inputs(&prompt), true, budget)).map_err(build_failure);
         }
         self.built(messages, budget)?.request.preview(budget).map_err(build_failure)
     }
@@ -195,6 +227,20 @@ async fn execute(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limi
     }
 }
 
+async fn run_in_page(messages: Vec<PromptMessage>, config: &TextTemplateConfig, projected: &PageProjected, context: &TransportContext)
+    -> Result<Text, Failure> {
+    let budget = &context.budget;
+    let (prompt, formated) = config.render(messages, budget)?;
+    let settings = config.page_settings(projected, budget).map_err(build_failure)?;
+    let settings = settings.as_unicode().expect("JSON escapes lone surrogates").to_owned();
+    let model = String::from_utf16_lossy(&projected.repository.units().collect::<Vec<_>>());
+    let reply = super::page_model::generate(&model, &prompt, settings, context).await?;
+    let at = |error| transport::at(Stage::BufferedJson, error);
+    let (char_name, user_name) = config.template.names();
+    let (char_name, user_name) = (Text::from_str(char_name, budget).map_err(at)?, Text::from_str(user_name, budget).map_err(at)?);
+    unstringlize_chat(&reply, &formated, &char_name, &user_name, budget).map_err(at)
+}
+
 /// One attempt. The third value is whether a failed attempt may be repeated.
 pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplateConfig, limits: TransportLimits,
     context: &TransportContext, sink: &mut dyn OutputSink) -> (Outcome, bool, bool) {
@@ -203,6 +249,10 @@ pub(super) async fn generate(messages: Vec<PromptMessage>, config: &TextTemplate
             legacy::build_stream_request(&projected.inputs(&prompt), &context.budget).map_err(build_failure)
         });
         return mancer::generate(request, limits, context, sink).await;
+    }
+    if let Family::Page(projected) = &config.family {
+        let result = run_in_page(messages, config, projected, context).await;
+        return (http::deliver(result, limits, context, sink).await, false, false);
     }
     if config.is_horde() {
         let Built { request, formated } = match config.built(messages, &context.budget) {

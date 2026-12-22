@@ -452,7 +452,7 @@
       }
     },
     {
-      "id": "additional-receiver-throws",
+      "id": "additional-receiver-declines",
       "model": "instructgpt35",
       "messages": [
         {
@@ -472,7 +472,8 @@
           ]
         ],
         "applyAdditionalParamsToAll": true
-      }
+      },
+      "declines": "additional-parameter-receiver"
     },
     {
       "id": "reverse-proxy-key-and-url",

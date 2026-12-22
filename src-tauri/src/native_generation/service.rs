@@ -223,7 +223,8 @@ impl CapturedOllama {
 
 pub(super) fn capture_ollama(settings: &Value, streaming: bool, profile: Profile) -> Result<CapturedOllama, PreparationError> {
     let (host, cloud, model, label_field) = if profile == Profile::OllamaCloud {
-        let cloud = CloudRequest::new(text(settings, "ollamaApiKey", "")?);
+        let key = text(settings, "ollamaApiKey", "")?;
+        let cloud = CloudRequest::new(key).map_err(|_| super::inputs::unsupported("ollamaApiKey"))?;
         (String::new(), Some(cloud), text(settings, "ollamaCloudModel", "")?, "ollamaCloudModelName")
     } else {
         (text(settings, "ollamaURL", "")?.to_owned(), None, text(settings, "ollamaModel", "")?, "ollamaModelName")
@@ -465,10 +466,12 @@ pub(crate) fn history_window_selector(
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
         .map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
-    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent.
+    // Like hasObservableHistoryTokenizer, count older rows locally even when the callback is absent. The store is locked
+    // here, so a tokenizer that runs in the page does not count them either.
     let plugin_tokenizer = db["aiModel"] == "custom" && snapshot.host.as_ref().and_then(|host| host.provider())
         .and_then(|provider| provider.tokenizer.as_deref()) == Some("custom");
-    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer {
+    let page_tokenizer = super::inputs::base_model(&snapshot.preset).starts_with("hf:::");
+    let counter = if truth(&db["googleClaudeTokenizing"]) || plugin_tokenizer || page_tokenizer {
         crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::O200kBase)
     } else {
         super::profile::snapshot_counter(snapshot, &budget)?

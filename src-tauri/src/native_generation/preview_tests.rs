@@ -927,14 +927,14 @@ async fn a_body_preview_with_a_before_request_hook_is_refused_before_preparation
     let actual: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(actual["stream"], true);
     assert_eq!(actual["body"]["stream"], true);
-    let error = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.err().unwrap();
-    assert!(error.to_string().contains("invalid:plugins"), "{error}");
+    let refused = commands::preview(harness.handle(), harness.request("body", Some(host.clone()))).await.unwrap();
+    assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.beforeRequest" }));
     // The prompt is the machine's list before request replacers, as TS shows it.
     assert!(matches!(commands::preview(harness.handle(), harness.request("prompt", Some(host.clone()))).await, Ok(Preview::Prompt { .. })));
     let process = hook_host(true, false, false);
     for kind in ["prompt", "body"] {
-        let error = commands::preview(harness.handle(), harness.request(kind, Some(process.clone()))).await.err().unwrap();
-        assert!(error.to_string().contains("invalid:plugins"), "{kind}: {error}");
+        let refused = commands::preview(harness.handle(), harness.request(kind, Some(process.clone()))).await.unwrap();
+        assert_eq!(serde_json::to_value(refused).unwrap(), json!({ "unsupported": "plugins.editProcess" }));
     }
     assert_eq!(harness.stored().await, before);
 
