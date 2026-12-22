@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Mutex } from '../mutex'
-import type { ConversationMetadataPatch, WorkingSetCommit } from './persistentDataStore'
+import type { WorkingSetCommit } from './persistentDataStore'
 import type { PreparedUnitIntent } from './saveCoordinator'
 import {
     NativeGenerationGuard,
@@ -168,20 +168,6 @@ describe('native generation guard', () => {
         expect(await guard.settle(status('1', 'cancelled'))).toBe('unknown')
     })
 
-    it('lets a request callback patch only the rows and variables of its own conversation', () => {
-        const { guard } = createGuard()
-        guard.install(ticket('1'), target)
-        const patched = (patch: ConversationMetadataPatch, conversationId = target.conversationId) => guard.permitsRequestPatch(ticket('1'), target, {
-            conversations: [{ type: 'replace-range', characterId: target.characterId, conversationId, patch }],
-        })
-        const variables = { set: [], delete: [], scriptstate: { set: [['$mood', 'calm']], delete: [] } } satisfies ConversationMetadataPatch
-        expect(patched(variables)).toBe(true)
-        expect(patched({ set: [['scriptstate', { $mood: 'calm' }]], delete: [] })).toBe(true)
-        expect(patched({ set: [['note', 'changed']], delete: [] })).toBe(false)
-        expect(patched({ set: [], delete: ['localLore'] })).toBe(false)
-        expect(patched(variables, 'chat-b')).toBe(false)
-    })
-
     it('never holds or cancels a write that misses every guarded target', () => {
         const { guard, cancels } = createGuard()
         guard.install(ticket('1'), target, [key('character', 'char-a', 'lastInteraction')])
@@ -193,6 +179,26 @@ describe('native generation guard', () => {
         expect(guard.holdWrite(targetEdit)).not.toBeNull()
         expect(guard.holdWrite(otherConversationEdit)).toBeNull()
         expect(cancels).toEqual([[ticket('1'), 'edit']])
+    })
+
+    it('lets writes of the chat variables alone pass while the ticket runs', async () => {
+        const { guard, cancels } = createGuard()
+        guard.install(ticket('1'), target)
+        const variables = { key: key('conversation', 'char-a', 'chat-a', 'scriptstate') }
+        const recorded = { type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a', variablesOnly: true }
+        expect(guard.holdWrite({ unitMutations: [variables], conversations: [recorded] }, 'plugin')).toBeNull()
+        expect(cancels).toEqual([])
+        // The reply being adopted replaces the map that write was made against.
+        const settled = guard.settle(status('1', 'completed', 'committed'))
+        expect(guard.holdWrite({ unitMutations: [variables] })).not.toBeNull()
+        expect(guard.holdWrite({ conversations: [recorded] })).not.toBeNull()
+        await settled
+
+        guard.install(ticket('2'), target)
+        expect(guard.holdWrite({ unitMutations: [variables, { key: key('conversation', 'char-a', 'chat-a', 'note') }] })).not.toBeNull()
+        guard.install(ticket('3'), { characterId: 'char-a', conversationId: 'chat-c' })
+        expect(guard.holdWrite({ conversations: [recorded, { ...recorded, conversationId: 'chat-c', variablesOnly: false }] })?.tickets).toEqual([ticket('3')])
+        expect(cancels).toEqual([[ticket('2'), 'edit'], [ticket('3'), 'edit']])
     })
 
     it('adopts terminal preparation without output and keeps holding while its commit is unresolved', async () => {

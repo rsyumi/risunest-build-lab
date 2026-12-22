@@ -305,8 +305,7 @@ describe('native plugin participation capture', () => {
             pluginStartupGate.state.set({ phase: 'released', since: 0 })
         }
 
-        getDatabase().plugins = []
-        const loading = loadPlugins()
+        const loading = loadPlugins(false, () => false)
         expect(captureNativeHost().plugins).toEqual({ ...emptyParticipation, settled: false })
         await loading
         expect(captureNativeHost().plugins).toEqual(emptyParticipation)

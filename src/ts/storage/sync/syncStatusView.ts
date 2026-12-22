@@ -1,7 +1,6 @@
 import { language } from 'src/lang'
 import { externalConnectionTitle, externalErrorKind, externalErrorMessage, type ExternalStorageStrings } from 'src/lib/Setting/ExternalStorage/strings'
 import { externalJobIsActive, externalJobIsPaused, externalNeedsRenewal, externalNeedsUnlock, externalRemedyConnection, externalRenewalConnection } from './external/connection'
-import { blocksLwwOperation } from './external/lwwScheduler'
 import type { ExternalOperationProgress } from './external/progress'
 import type { ExternalConnectionSummary, ExternalJobSummary } from './external/types'
 import { formatLevelLabel, registrationCodes, serverSyncErrorMessage } from './serverSyncErrorMessage'
@@ -9,34 +8,18 @@ import type { getServerSyncController } from './serverSyncProduction'
 import type { SyncStatusSource } from './syncStatus'
 
 export type SyncStatusTone = 'idle' | 'connected' | 'working' | 'paused' | 'failed' | 'attention'
-/** `pause` and `resume` are the actions offered; `pausing` offers none until running work has stopped. */
-export type SyncStatusControl = 'pause' | 'resume' | 'pausing'
 export type ServerSyncView = ReturnType<ReturnType<typeof getServerSyncController>['snapshot']>
 export interface SyncStatusView {
     label: string
     tone: SyncStatusTone
-    /** At least one automatic sync operation needs user action. */
+    /** Automatic sync stopped until the user acts in settings. */
     stopped: boolean
-    /** The bound target's pause action. */
-    control?: SyncStatusControl
 }
-
-/** Whatever shows as paused, the user's pause or another stop, offers `resume`. */
-const withControl = (status: SyncStatusView): SyncStatusView => ({ ...status, control: status.tone === 'paused' ? 'resume' : 'pause' })
 
 /** The server settings card's badge, shared with the status button so the two never disagree. */
 export function serverSyncStatusView(view: ServerSyncView): SyncStatusView {
-    const connected = !!view.status.configured && !!view.status.bound
-    // A pause comes before the work it waits for; the snapshot hides the error it stopped on.
-    if (connected && view.pausing) return { label: language.risuNest.syncStatus.pausing, tone: 'working', stopped: false, control: 'pausing' }
-    // The download a disconnect asks for can run while paused.
-    if (connected && view.userPaused) return { label: language.risuNest.serverSync.paused, tone: 'paused', stopped: false, control: 'resume' }
-    const status = serverStatus(view, connected)
-    return connected ? withControl(status) : status
-}
-
-function serverStatus(view: ServerSyncView, connected: boolean): SyncStatusView {
     const copy = language.risuNest.serverSync
+    const connected = !!view.status.configured && !!view.status.bound
     if (view.progress || (connected && view.running)) return { label: copy.running, tone: 'working', stopped: false }
     if (!connected) return { label: copy.disconnected, tone: view.bindingIncomplete ? 'attention' : 'idle', stopped: false }
     if (registrationCodes.includes(view.error)) return { label: copy.registrationRequired, tone: 'attention', stopped: true }
@@ -62,22 +45,6 @@ export function externalSyncStatusView(
     syncStopped: boolean,
     catchingUp = false,
     failure?: unknown,
-    pause?: 'pausing' | 'paused',
-): SyncStatusView {
-    // A pause comes before the work it waits for and the error it hides.
-    if (pause === 'pausing') return { label: strings.statusPausing, tone: 'working', stopped: false, control: 'pausing' }
-    if (pause === 'paused') return { label: strings.statusPaused, tone: 'paused', stopped: false, control: 'resume' }
-    return withControl(externalStatus(strings, connection, job, operation, syncStopped, catchingUp, failure))
-}
-
-function externalStatus(
-    strings: ExternalStorageStrings,
-    connection: ExternalConnectionSummary,
-    job: ExternalJobSummary | undefined,
-    operation: ExternalOperationProgress | undefined,
-    syncStopped: boolean,
-    catchingUp: boolean,
-    failure: unknown,
 ): SyncStatusView {
     const usable = connection.status === 'ready' || connection.status === 'paused'
     if (!usable) {
@@ -88,16 +55,14 @@ function externalStatus(
     // Sync stops on a sign-in or recovery key failure without marking the connection.
     if (externalNeedsRenewal(failure)) return { label: strings.statusReauth, tone: 'attention', stopped: true }
     if (externalNeedsUnlock(failure)) return { label: strings.statusLocked, tone: 'attention', stopped: true }
-    // One direction can still run while the other waits for the user.
-    const format = formatLevelLabel(externalFormatCode(failure) ?? '')
-    if (format) return { label: format, tone: 'attention', stopped: true }
-    if (blocksLwwOperation(failure)) return { label: strings.statusError, tone: 'attention', stopped: true }
     if (job && (job.state === 'uncertain' || externalJobIsPaused(job))) return { label: strings.statusError, tone: 'attention', stopped: false }
     if (operation?.state === 'running') {
         if (operation.stage === 'waiting') return { label: strings.transfer.waiting, tone: 'idle', stopped: false }
         return { label: operation.kind === 'binding' ? strings.transfer.connecting : strings.transfer.syncing, tone: 'working', stopped: false }
     }
     if (job && externalJobIsActive(job)) return { label: strings.jobActive[job.kind], tone: 'working', stopped: false }
+    const format = formatLevelLabel(externalFormatCode(failure) ?? '')
+    if (format) return { label: format, tone: 'attention', stopped: true }
     // Between receive turns while changes remain, so the badge does not read as caught up.
     if (catchingUp) return { label: strings.transfer.syncing, tone: 'working', stopped: false }
     if (syncStopped) return { label: strings.statusPaused, tone: 'paused', stopped: false }
@@ -133,10 +98,10 @@ export function externalSyncFailureText(strings: ExternalStorageStrings, failure
     return externalErrorMessage(strings, failure)
 }
 
-/** A closed notice returns when its cause or the connection that clears it changes. */
-function externalStopCause(failure: unknown, connectionId: string): string {
+/** A sign-in or recovery key stop with the connection that clears it, so a closed notice returns when either changes. */
+function externalRemedyKey(failure: unknown, connectionId: string): string {
     const remedy = externalRemedyConnection(failure, connectionId)
-    return remedy ? `${externalNeedsUnlock(failure) ? 'unlock' : 'renew'}:${remedy}` : externalErrorKind(failure) ?? ''
+    return remedy ? `${externalNeedsUnlock(failure) ? 'unlock' : 'renew'}:${remedy}` : ''
 }
 
 export interface SyncStatusDisplay extends SyncStatusView {
@@ -144,7 +109,7 @@ export interface SyncStatusDisplay extends SyncStatusView {
     title: string
     /** The sentence the settings card shows for the current error, or empty. */
     error: string
-    /** Names the current stop, even while another operation runs. */
+    /** Names the current stop, so the stopped notice returns only when its cause changes. Empty while sync runs. */
     stopKey: string
     lastSuccessAt?: number
 }
@@ -164,17 +129,16 @@ export function syncStatusDisplay(source: SyncStatusSource, strings: ExternalSto
         }
     } else {
         const { connection, remedyConnection } = source
-        const status = externalSyncStatusView(strings, connection, source.job, source.operation, source.syncStopped, source.catchingUp, source.failure, source.pause)
+        const status = externalSyncStatusView(strings, connection, source.job, source.operation, source.syncStopped, source.catchingUp, source.failure)
         display = {
             ...status,
             title: strings.title,
-            // A pause hides the error that stopped sync; resuming checks it again.
-            error: source.pause ? '' : connection.lastError ? externalErrorLabel(strings, connection.lastError)
+            error: connection.lastError ? externalErrorLabel(strings, connection.lastError)
                 : remedyConnection ? (externalNeedsUnlock(source.failure) ? strings.unlockKeyOtherAssets : strings.reauthenticateOtherAssets)
                     .replace('{0}', externalConnectionTitle(strings, remedyConnection))
                 : source.failure !== undefined ? externalSyncFailureText(strings, source.failure) : '',
             stopKey: status.stopped ? `external:${connection.id}:${connection.status}:${connection.lastError?.code
-                ?? externalFormatCode(source.failure) ?? externalStopCause(source.failure, connection.id)}` : '',
+                ?? externalFormatCode(source.failure) ?? externalRemedyKey(source.failure, connection.id)}` : '',
             lastSuccessAt: connection.lastSyncAtMs ? Number(connection.lastSyncAtMs) : undefined,
         }
     }

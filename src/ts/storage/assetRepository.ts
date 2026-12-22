@@ -237,7 +237,7 @@ function createTypedAssetRepositoryReader(
 }
 
 export interface CompleteAssetAliasStore extends AssetAliasCatalog,
-    Pick<PersistentDataStore, 'readRevision' | 'commitAssetAlias'> {
+    Pick<PersistentDataStore, 'readRoot' | 'readRevision' | 'commitAssetAlias'> {
     readAssetAliasesByKeys?: PersistentDataStore['readAssetAliasesByKeys']
     readLibraryIdentity?: PersistentDataStore['readLibraryIdentity']
 }

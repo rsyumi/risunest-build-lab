@@ -177,11 +177,6 @@ fn needs_level_two(change: &UnitChange) -> bool {
         if change.key.components()[0] == "plugin-local"
             && (!descriptor.dependencies.is_empty() || descriptor.dependency_root.is_some()))
 }
-/// Content a library below level 3 cannot hold: a value in parts, which its
-/// descriptor marks with a scope. Released clients send no scopes.
-fn needs_level_three(change: &UnitChange) -> bool {
-    matches!(&change.value, UnitValue::Object { descriptor, .. } if !descriptor.scopes.is_empty())
-}
 
 impl Store {
     pub fn time_sample(&self) -> Result<TimeSample> {
@@ -322,9 +317,7 @@ impl Store {
                     }
                     continue;
                 }
-                if (level == 1 && needs_level_two(change))
-                    || (level < 3 && needs_level_three(change))
-                {
+                if level == 1 && needs_level_two(change) {
                     return Err(Error::new("library-format-switch-required", 409)
                         .for_key(change.key.as_str()));
                 }
@@ -410,16 +403,9 @@ impl Store {
                 .ok_or(Error::new("sequence-overflow", 503))?;
             let body = json(&change)?;
             if is_retirement(&change) {
-                // Only the presence of a key is read; the tombstone stays in `units`.
-                tx.execute(
-                    "INSERT OR IGNORE INTO retired VALUES(?1,'')",
-                    [change.key.as_str()],
-                )?;
+                tx.execute("INSERT INTO retired VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET body=excluded.body", params![change.key.as_str(),body])?;
                 tx.execute("DELETE FROM journal WHERE key IN (SELECT child FROM unit_parents WHERE parent=?1) AND key NOT IN (SELECT key FROM retired)", [change.key.as_str()])?;
                 tx.execute("DELETE FROM units WHERE key IN (SELECT child FROM unit_parents WHERE parent=?1) AND key NOT IN (SELECT key FROM retired)", [change.key.as_str()])?;
-                // A child of a retired parent is deleted or retired and never
-                // written again, so none of its parent rows is read again.
-                tx.execute("DELETE FROM unit_parents WHERE child IN (SELECT child FROM unit_parents WHERE parent=?1)", [change.key.as_str()])?;
             }
             tx.execute(
                 "INSERT INTO units VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET body=excluded.body",
@@ -431,7 +417,7 @@ impl Store {
             )?;
             for parent in parents(&change.key)? {
                 tx.execute(
-                    "INSERT INTO unit_parents SELECT ?1,?2 WHERE NOT EXISTS(SELECT 1 FROM retired WHERE key=?1)",
+                    "INSERT INTO unit_parents VALUES(?1,?2)",
                     params![parent.as_str(), change.key.as_str()],
                 )?;
             }

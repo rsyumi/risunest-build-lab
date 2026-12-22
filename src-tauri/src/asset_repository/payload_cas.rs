@@ -277,16 +277,6 @@ impl Drop for StagingFile {
     }
 }
 
-/// Staged bodies are written and published or removed within one call, so at start every
-/// staged file belongs to an ended process. Uploads keep their own sweep.
-pub(crate) fn abandoned_staging(repository_root: &Path) -> io::Result<Vec<crate::trust_boundary::OwnedEntry>> {
-    crate::trust_boundary::list_owned_entries(
-        repository_root,
-        &repository_root.join("assets").join("staging"),
-        |name| crate::trust_boundary::is_uuid_tmp_name(name) || crate::trust_boundary::is_tempfile_name(name, ".tmp"),
-    )
-}
-
 impl PayloadCas {
     pub(crate) fn repository_root(&self) -> &Path {
         &self.repository_root
@@ -387,11 +377,10 @@ impl PayloadCas {
                 Err(_) => continue,
             };
             if fs2::FileExt::try_lock_exclusive(&lock).is_err() { continue; }
-            if fs::symlink_metadata(&body_path).is_ok_and(|metadata| !metadata.is_file()) { continue; }
-            match crate::trust_boundary::remove_owned_entry(&self.repository_root, &directory, &format!("{id}.tmp"), |name| name.ends_with(".tmp")) {
-                Ok(true) => removed += 1,
-                Ok(false) => {}
-                Err(_) => continue,
+            if let Ok(metadata) = fs::symlink_metadata(&body_path) {
+                if !metadata.is_file() || is_link_like(&metadata) { continue; }
+                fs::remove_file(&body_path)?;
+                removed += 1;
             }
             fs::remove_file(&lock_path)?;
         }
@@ -2015,25 +2004,6 @@ mod tests {
     }
 
     #[test]
-    fn start_removes_staged_files_of_an_ended_process_only() {
-        let directory = tempfile::tempdir().unwrap();
-        let cas = PayloadCas::new(directory.path()).unwrap();
-        let staging = directory.path().join("assets/staging");
-        let upload = cas.begin_owned_upload().unwrap();
-        let ended = [staging.join(format!("{}.tmp", uuid::Uuid::new_v4())), staging.join(".tmpAb12Cd")];
-        for path in &ended { std::fs::write(path, b"synthetic").unwrap(); }
-        std::fs::write(staging.join("unrelated.tmp"), b"synthetic").unwrap();
-        let listed = super::abandoned_staging(directory.path()).unwrap();
-        // What this run stages after the listing is its own.
-        let live = cas.create_ipc_staging_file().unwrap();
-        for entry in &listed { assert!(entry.remove().unwrap()); }
-        assert!(ended.iter().all(|path| !path.exists()));
-        assert!(live.path().is_file());
-        assert!(upload.path().is_file());
-        assert!(staging.join("unrelated.tmp").is_file());
-    }
-
-    #[test]
     fn owned_upload_checks_file_identity_before_each_append_and_finish() {
         let directory = tempfile::tempdir().unwrap();
         let cas = PayloadCas::new(directory.path()).unwrap();
@@ -2197,11 +2167,9 @@ mod tests {
 
     #[test]
     fn a_staged_batch_publishes_every_payload_and_leaves_no_staging() {
-        let base = tempfile::tempdir().unwrap();
-        // The longest data folder the installer accepts.
-        let root = crate::external_storage::runtime_restore::tests::resolved_root(base.path(), 96, "데이터 😀 ");
+        let directory = tempfile::tempdir().unwrap();
         let other_directory = tempfile::tempdir().unwrap();
-        let cas = PayloadCas::new(&root).unwrap();
+        let cas = PayloadCas::new(directory.path()).unwrap();
         let other = PayloadCas::new(other_directory.path()).unwrap();
         let bodies: [&[u8]; 3] = [b"synthetic batch one", b"synthetic batch two", b"synthetic batch three"];
         let stage = |bytes: &[u8]| {
@@ -2214,11 +2182,11 @@ mod tests {
         for (bytes, payload) in bodies.iter().zip(&published) {
             assert_eq!(cas.read_object(&payload.content_hash).unwrap().unwrap(), *bytes);
         }
-        assert_eq!(std::fs::read_dir(root.join("assets/staging")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(directory.path().join("assets/staging")).unwrap().count(), 0);
         assert!(cas.publish_staged_batch(Vec::new()).unwrap().is_empty());
         let error = other.publish_staged_batch(vec![stage(b"synthetic foreign batch")]).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(std::fs::read_dir(root.join("assets/staging")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(directory.path().join("assets/staging")).unwrap().count(), 0);
         assert!(!other_directory.path().join("assets").exists());
     }
 

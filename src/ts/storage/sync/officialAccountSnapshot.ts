@@ -28,6 +28,7 @@ import type {
     DataRevision,
     PersistentDataStore,
     PersistentRevisionLease,
+    PersistentRevisionReader,
 } from '../persistentDataStore'
 import {
     assertPinnedRevision,
@@ -40,7 +41,6 @@ import {
     streamRisuSaveFromLease,
     withPinnedRisuSaveExport,
 } from '../risuSaveStoreAdapter'
-import { iterateRootMembers, readRootSelection, type ScopedPersistentDataStore, type ScopedRevisionReader } from '../storeSelectors'
 import {
     canonicalJson,
     type OfficialRevisionPublisher,
@@ -320,21 +320,16 @@ export function createOfficialAssociationMarkers(storage: {
     }
 }
 
-export async function collectPinnedReferences(reader: ScopedRevisionReader, signal?: AbortSignal): Promise<{
+export async function collectPinnedReferences(reader: PersistentRevisionReader, signal?: AbortSignal): Promise<{
     accountId: string | undefined
     assets: string[]
 }> {
     throwIfAborted(signal)
-    const root = (await readRootSelection(reader, { fields: ['customBackground', 'userIcon', 'characterOrder', 'account'] })).fields
+    const rootRecord = await reader.readRoot()
+    assertPinnedRevision(reader.revision, rootRecord.revision, 'Root')
+    const root = rootRecord.value
     const assets = new Set<string>()
-    addOfficialAssets(assets, listDatabaseRootResources({ customBackground: root.customBackground, userIcon: root.userIcon }))
-    for (const field of ['modules', 'personas'] as const) {
-        for await (const member of iterateRootMembers(reader, field)) {
-            throwIfAborted(signal)
-            addOfficialAssets(assets, listDatabaseRootResources({ [field]: [member] }))
-        }
-    }
-    addOfficialAssets(assets, listDatabaseRootResources({ characterOrder: root.characterOrder }))
+    addOfficialAssets(assets, listDatabaseRootResources(root))
     const pluginStorage = await reader.queryPluginStorage()
     assertPinnedRevision(reader.revision, pluginStorage.revision, 'Plugin storage catalog')
     for (const summary of pluginStorage.items) {
@@ -626,9 +621,8 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
     }
 
     async adoptPublishedRevision(publication: OfficialRecoveredPublication): Promise<void> {
-        const store: ScopedPersistentDataStore = this.dependencies.store
-        const root = await store.readRootSelection({ fields: ['account'] })
-        const activeAccountId = this.resolveAccountId(root.fields.account?.id)
+        const root = await this.dependencies.store.readRoot()
+        const activeAccountId = this.resolveAccountId(root.value.account?.id)
         if (activeAccountId !== publication.accountId) {
             throw new Error('Recovered official publication account does not match the active account')
         }
@@ -722,10 +716,9 @@ export class OfficialAccountSnapshotAdapter implements OfficialRevisionPublisher
 
     async pull(signal?: AbortSignal): Promise<OfficialPullResult> {
         throwIfAborted(signal)
-        const store: ScopedPersistentDataStore = this.dependencies.store
-        const localRoot = await store.readRootSelection({ fields: ['account'] })
+        const localRoot = await this.dependencies.store.readRoot()
         const expectedRevision = localRoot.revision
-        const accountId = this.resolveAccountId(localRoot.fields.account?.id)
+        const accountId = this.resolveAccountId(localRoot.value.account?.id)
         const association = this.resolveAssociation(accountId)
         const result = await this.dependencies.account.readItem(databaseKey, { signal })
         throwIfAborted(signal)

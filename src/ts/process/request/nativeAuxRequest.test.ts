@@ -27,24 +27,17 @@ import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
 import { clearLLMCache, getLLMCache, importLLMCacheFromJSON, runTranslator, setLLMCache, translate, translateHTML, type TranslateHTMLContext } from '../../translator/translator'
-import { AIAccessClient } from '../mcp/aiaccess'
-import { RisuAccessClient } from '../mcp/risuaccess'
-import { createHypaV3Preset, summarize } from '../memory/hypav3'
-import { requestScriptChatData } from '../outputScriptConversation'
 import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
-import { requestChatData, type requestDataResponse } from './request'
-import { requestChatData as requestWithoutEngine, requestPluginModel as requestPluginWithoutEngine } from './request.native'
-import { readSingleReply } from './singleReply'
+import { requestChatData } from './request'
 
-const canvasPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const input = () => ({ nativeAux: true, formated: [{ role: 'user' as const, content: 'sky' }], bias: {} })
 const success = { type: 'success', result: 'native reply', model: 'synthetic' }
 const aborted = { type: 'fail', result: 'Aborted' }
 
 type AuxExchange = { requestId: string; serve: boolean; answer: NativeHostAnswerPart | null }
 
-function bridge(reply: (request: Record<string, any>, progress?: { onmessage(text: string): void }) => unknown, onCancel?: (id: string) => void,
+function bridge(reply: (request: Record<string, any>) => unknown, onCancel?: (id: string) => void,
     exchange?: (args: AuxExchange) => NativeHostExchange | Promise<NativeHostExchange>) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) => {
         switch (command) {
@@ -52,7 +45,7 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
             case 'native_asset_bytes_probe': return false
             case 'native_generation_host_init': return
             case 'pds_read_revision': return 42
-            case 'native_generation_aux_request': return reply(args!.request, args!.progress)
+            case 'native_generation_aux_request': return reply(args!.request)
             case 'native_generation_aux_cancel': return onCancel?.(args!.requestId)
             case 'native_generation_aux_host_exchange':
                 if (!exchange) throw new Error('Unexpected auxiliary host exchange')
@@ -91,231 +84,6 @@ afterEach(async () => {
     selectedCharID.set(-1)
     runtime.tauri = false
     vi.restoreAllMocks()
-})
-
-it('fails what the native engine does not answer where the app has no other engine', async () => {
-    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
-    const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
-    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
-    bridge(() => ({ unsupported: 'synthetic' }))
-    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(refused)
-    expect(asked()).toBe(2)
-    // A caller that waits for a stream would show a buffered reply as an error, so nothing is sent for it.
-    await expect(requestWithoutEngine({ ...input(), nativeAux: undefined, useStreaming: true }, 'model')).resolves.toEqual(refused)
-    expect(asked()).toBe(2)
-    const plugin = { formated: input().formated, bias: {}, blockPlugins: true }
-    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(refused)
-    bridge(() => success)
-    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(success)
-    expect(asked()).toBe(4)
-})
-
-it.each<[string, () => requestDataResponse, string[], unknown]>([
-    ['streamed', () => ({ type: 'streaming', result: new ReadableStream({ start(controller) {
-        for (const text of ['[00:00]', '[00:00] sky']) controller.enqueue({ 0: text, 1: 'another choice' })
-        controller.close()
-    } }) }), ['[00:00]', '[00:00] sky'], { type: 'success', result: '[00:00] sky' }],
-    ['buffered', () => ({ type: 'success', result: '[00:00] sky' }), [], { type: 'success', result: '[00:00] sky' }],
-    ['several choices', () => ({ type: 'multiline', result: [['char', '[00:00] sky'], ['char', 'other']] }), [], { type: 'success', result: '[00:00] sky' }],
-    ['failed', () => ({ type: 'fail', result: 'server' }), [], { type: 'fail', result: 'server' }],
-])('takes one text from a %s reply', async (_shape, reply, progress, result) => {
-    const shown: string[] = []
-    await expect(readSingleReply(reply(), text => { shown.push(text) })).resolves.toEqual(result)
-    expect(shown).toEqual(progress)
-})
-
-it.each([['native', true, 'short'], ['TypeScript', false, 'local reply']] as const)('summarizes on the %s route', async (_route, nativeAux, result) => {
-    const db = getDatabase()
-    db.hypaV3Presets = [createHypaV3Preset('Synthetic', { summarizationModel: 'subModel', reSummarizationPrompt: 'Merge' })]
-    db.hypaV3PresetId = 0
-    let sent: Record<string, any> | undefined
-    bridge(request => {
-        sent = request
-        return { type: 'success', result: '<Thoughts>hidden</Thoughts> short' }
-    })
-    await expect(summarize([{ role: 'user', content: 'long' }], true, undefined, nativeAux)).resolves.toBe(result)
-    if (!nativeAux) return expect(sent).toBeUndefined()
-    expect(sent).toMatchObject({ mode: 'memory', options: { useStreaming: false, noMultiGen: true, hasCurrentChar: false },
-        messages: [{ role: 'user', content: 'user: long' }, { role: 'system', content: 'Merge' }] })
-})
-
-const streamed = () => ({ ...input(), nativeAux: 'stream' as const, useStreaming: true, noMultiGen: true })
-
-async function openStream(onCancel?: (id: string) => void) {
-    const finished = deferred<unknown>()
-    let sent: Record<string, any>
-    bridge((request, progress) => {
-        sent = request
-        progress.onmessage('Low')
-        return finished.promise
-    }, onCancel)
-    const response = await requestChatData(streamed(), 'model')
-    if (response.type !== 'streaming') throw new Error('Expected a stream')
-    return { finished, reader: response.result.getReader(), sent }
-}
-
-it('streams the text so far and ends with the whole reply', async () => {
-    const { finished, reader, sent } = await openStream()
-    expect(sent.options).toMatchObject({ acceptStream: true, useStreaming: true })
-    await expect(reader.read()).resolves.toEqual({ done: false, value: { '0': 'Low' } })
-    finished.resolve({ type: 'streaming', result: 'Low tide' })
-    await expect(reader.read()).resolves.toEqual({ done: false, value: { '0': 'Low tide' } })
-    await expect(reader.read()).resolves.toMatchObject({ done: true })
-})
-
-it('fails a stream that the provider breaks and cancels one the caller leaves', async () => {
-    const broken = await openStream()
-    await broken.reader.read()
-    broken.finished.resolve({ type: 'fail', result: 'connection lost' })
-    await expect(broken.reader.read()).rejects.toThrow('connection lost')
-
-    const cancelled: string[] = []
-    const left = await openStream(id => { cancelled.push(id) })
-    await left.reader.cancel()
-    expect(cancelled).toEqual([left.sent.requestId])
-    left.finished.resolve(aborted)
-})
-
-it.each([success, { type: 'fail', result: 'server' }])('returns a buffered $type reply to a caller that takes a stream', async reply => {
-    bridge(() => reply)
-    await expect(requestChatData(streamed(), 'model')).resolves.toEqual(reply)
-    // A stream without any text still ends as a stream.
-    bridge(() => ({ type: 'streaming', result: '' }))
-    const empty = await requestChatData(streamed(), 'model')
-    await expect(readSingleReply(empty, () => {})).resolves.toEqual({ type: 'success', result: '' })
-})
-
-it('sends a script call with its inline images and without the tools of a selected MCP module', async () => {
-    const db = getDatabase()
-    db.modules = [{ id: 'dice', name: 'Dice', description: '', mcp: { url: 'internal:dice' } }]
-    db.enabledModules = ['dice']
-    const image = { type: 'image' as const, base64: canvasPng, width: 1, height: 1 }
-    const requests: Record<string, any>[] = []
-    bridge(request => {
-        requests.push(request)
-        return success
-    })
-    const call = (base64: string) => ({ formated: [{ role: 'user' as const, content: 'sky', multimodals: [{ ...image, base64 }] }], bias: {} })
-    await expect(requestScriptChatData(call(canvasPng), 'model')).resolves.toEqual(success)
-    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }], options: { hasTools: false } }])
-    expect(requests[0].options).not.toHaveProperty('acceptStream')
-    await requestScriptChatData(call(canvasPng), 'model', undefined, async () => ({ type: 'success', result: '' }))
-    expect(requests[1].options).toMatchObject({ acceptStream: true })
-    // Only an attachment the page holds goes to the native engine.
-    await expect(requestScriptChatData(call('https://synthetic.invalid/image.png'), 'model')).resolves.toMatchObject({ result: 'local reply' })
-    expect(requests).toHaveLength(2)
-})
-
-it('reads the settings again when a save lands before the request', async () => {
-    let revision = 42
-    const seen: [string, number][] = []
-    bridge(request => {
-        seen.push([request.requestId, request.expectedRevision])
-        if (request.expectedRevision === revision && revision === 43) return success
-        revision = 43
-        return { unsupported: 'requestBuild' }
-    })
-    const inner = vi.mocked(invoke).getMockImplementation()
-    vi.mocked(invoke).mockImplementation((async (command: string, args?: any) =>
-        command === 'pds_read_revision' ? revision : inner(command, args)) as typeof invoke)
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(success)
-    expect(seen.map(([, expected]) => expected)).toEqual([42, 43])
-    expect(seen[0][0]).not.toBe(seen[1][0])
-})
-
-it('runs a plugin before the AI Access request only while its caller allows it', async () => {
-    const order: string[] = []
-    const replace = (text: string) => {
-        order.push('plugin')
-        return text + '!'
-    }
-    pluginV2.replacerafterRequest.add(replace)
-    const answered = deferred<string>()
-    bridge(async () => ({ ...success, result: await answered.promise }), undefined, ({ serve, answer }) => {
-        if (!serve) return new Promise(() => {})
-        if (!answer) return { state: 'call', id: '1', call: { kind: 'replacerAfterRequest', text: 'sky', mode: 'otherAx' } }
-        answered.resolve(JSON.parse(answer.text).value)
-        return { state: 'closed' }
-    })
-    try {
-        const dispatch = { signal: new AbortController().signal, beforePlugin: async () => { order.push('allowed') } }
-        const [content] = await new AIAccessClient().callTool('runLLM', { model: 'lite', messages: input().formated }, dispatch)
-        expect(content).toMatchObject({ type: 'text', text: JSON.stringify({ success: true, message: 'sky!' }) })
-        expect(order).toEqual(['allowed', 'plugin'])
-    } finally {
-        pluginV2.replacerafterRequest.delete(replace)
-    }
-})
-
-it('runs only the Risu Access tools for a request that offers them', async () => {
-    getCurrentCharacter().name = 'Lighthouse'
-    const tools = await new RisuAccessClient().getToolList()
-    const request = async (calls: { entry?: string; action: string; [key: string]: unknown }[]) => {
-        const answers: any[] = []
-        const served = deferred<void>()
-        let sent: Record<string, any>
-        bridge(async request => {
-            sent = request
-            await served.promise
-            return success
-        }, () => { served.resolve() }, ({ serve, answer }) => {
-            if (!serve) return new Promise(() => {})
-            if (answer) answers.push(JSON.parse(answer.text))
-            const call = calls[answers.length]
-            if (call) return { state: 'call', id: String(answers.length + 1), call: { kind: 'mcp', entry: 'internal:risuai', ...call } as never }
-            served.resolve()
-            return { state: 'closed' }
-        })
-        const result = await requestChatData({ ...input(), tools, risuAccess: true }, 'otherAx')
-        return { result, options: sent.options, answers }
-    }
-    const lookup = { action: 'call', name: 'risu-list-characters', arguments: { count: 1, offset: 0 } }
-    const { result, options, answers } = await request([{ action: 'initialize' }, { action: 'list' }, lookup])
-    expect(result).toEqual(success)
-    expect(options).toMatchObject({ risuAccess: true, hasTools: false })
-    expect(answers).toMatchObject([{ value: true }, { value: tools }, { value: [{ type: 'text', text: expect.stringContaining('Lighthouse') }] }])
-    // The page never opens another client for such a request.
-    await expect(request([{ entry: 'internal:fs', action: 'initialize' }])).resolves.toMatchObject({ result: aborted, answers: [] })
-})
-
-it('lets a plugin model stream to runLLMModel through the native request', async () => {
-    const id = 'pluginmodel:::synthetic'
-    pluginV2.providers.set('synthetic', async () => ({ success: true, content: new ReadableStream<string>({ start(controller) {
-        for (const text of ['Low ', 'tide']) controller.enqueue(text)
-        controller.close()
-    } }) }))
-    const units: unknown[] = []
-    const ended = deferred<void>()
-    let sent: Record<string, any>
-    let offered = false
-    bridge(async (request, progress) => {
-        sent = request
-        await ended.promise
-        progress.onmessage('Low ')
-        return { type: 'streaming', result: 'Low tide', model: id }
-    }, () => { ended.resolve() }, ({ serve, answer }) => {
-        if (!serve) return new Promise(() => {})
-        if (answer) {
-            const { value } = JSON.parse(answer.text)
-            units.push(value)
-            if (value.kind !== 'end') return { state: 'more' }
-            ended.resolve()
-            return { state: 'closed' }
-        }
-        if (offered) return { state: 'closed' }
-        offered = true
-        return { state: 'call', id: '1', call: { kind: 'provider', name: 'synthetic',
-            argument: { prompt_chat: input().formated, mode: 'model', bias: [], max_tokens: 1 } as never } }
-    })
-    try {
-        const reply = await requestPluginWithoutEngine({ formated: input().formated, bias: {}, staticModel: id }, 'model')
-        expect(reply).toMatchObject({ type: 'streaming', model: id })
-        expect(sent.host.plugins.requestProvider).toMatchObject({ name: 'synthetic', registered: true })
-        await expect(readSingleReply(reply, () => {})).resolves.toEqual({ type: 'success', result: 'Low tide' })
-        expect(units).toEqual([{ kind: 'open' }, { kind: 'delta', value: 'Low ' }, { kind: 'delta', value: 'tide' }, { kind: 'end' }])
-    } finally {
-        pluginV2.providers.delete('synthetic')
-    }
 })
 
 it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
@@ -373,7 +141,7 @@ it('sends a direct V3 request with the effective model, original prompt and prov
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
-    const direct = { direct: true, acceptStream: true, hasTools: false, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
+    const direct = { direct: true, hasTools: false, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
     expect(requests).toEqual([
         {
             mode: 'otherAx', messages, expectedRevision: 42, requestId: expect.any(String),
@@ -505,6 +273,8 @@ it('runs the TypeScript loop after a static native refusal', async () => {
     expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())
 })
 
+const canvasPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
 it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal translation schema', async mode => {
     const arg = buildImageTranslationRequest(mode, 'Translate to {{slot}}', '한국어', canvasPng)
     let request
@@ -525,12 +295,9 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     else expect(schema.required).toEqual(text)
 })
 
-it.each([
-    ['another image input', 'data:,', ''],
-    ['a schema read through the stored extraction key', canvasPng, undefined],
-])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
-    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+it('keeps other image inputs on the TypeScript path even with a translation schema', async () => {
+    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', 'data:,')
+    await expect(requestChatData(arg, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 

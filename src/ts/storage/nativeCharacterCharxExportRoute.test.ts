@@ -198,12 +198,12 @@ describe('native character CharX export route', () => {
             }),
         }
 
-        const result = await exportNativeCharacterCharxFromPicker({ ...input, suggestedName: 'Android/character.charx' }, {}, dependencies)
+        const result = await exportNativeCharacterCharxFromPicker(input, {}, dependencies)
         expect(result?.revision).toBe(13)
         expect(result).not.toHaveProperty('handoffPath')
         const source = { kind: 'export-character-charx', characterId: 'android-character', expectedRevision: 13 }
         expect(calls).toEqual([
-            ['pick', 'Android_character.charx', 'risuSave'],
+            ['pick', 'Android character.charx', 'risuSave'],
             ['flush', 'native-character-charx-export'],
             ['native_file_job_start', { request: source }],
             ['native_file_job_status', { jobId: 'native-projection-job' }],
@@ -214,7 +214,7 @@ describe('native character CharX export route', () => {
             } }],
             ['bind', 'compatibility-job'],
             ['native_file_job_status', { jobId: 'compatibility-job' }],
-            ['publish', handoffPath, 'Android_character.charx'],
+            ['publish', handoffPath, 'Android character.charx'],
             ['native_character_charx_handoff_cleanup', { path: handoffPath }],
             ['native_file_job_forget', { jobId: 'compatibility-job' }],
             ['release'],
@@ -252,11 +252,11 @@ describe('native character CharX export route', () => {
 
         await expect(exportNativeCharacterCharxFromPicker({
             ...base,
-            suggestedName: 'Current:card.jpeg',
+            suggestedName: 'Current.jpeg',
             container: 'appended-charx-jpeg',
         })).resolves.toBeNull()
         expect(save).toHaveBeenLastCalledWith({
-            defaultPath: 'Current_card.jpeg',
+            defaultPath: 'Current.jpeg',
             filters: [{ name: 'CharX JPEG', extensions: ['jpeg'] }],
         })
 

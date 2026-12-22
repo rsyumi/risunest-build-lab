@@ -78,7 +78,7 @@ const everything = {
 describe('conversation context read', () => {
     it('reads every requested part of a named conversation from one revision', async () => {
         const { store } = await createStore()
-        const { context, revision, calls } = await read(store, {
+        const { context, revision } = await read(store, {
             characterId: 'char-plain',
             conversationId: 'conv-plain',
             include: everything,
@@ -152,15 +152,6 @@ describe('conversation context read', () => {
             presetRegex: [{ comment: 'preset regex', in: 'a', out: 'b', type: 'editoutput', ableFlag: false }],
             loreBookDepth: 7,
         })
-        // The root is read once, for the fields the requested parts use.
-        expect(calls.filter((call) => call.method.startsWith('readRoot'))).toEqual([{
-            method: 'readRootSelection',
-            args: [{ fields: [
-                'personas', 'selectedPersona', 'botPresetsId', 'modules', 'enabledModules', 'moduleIntergration',
-                'username', 'explicitGlobalChatVariables', 'globalChatVariables', 'disableToggleBinding',
-                'templateDefaultVariables', 'customPromptTemplateToggle', 'presetRegex', 'loreBookDepth',
-            ] }],
-        }])
     })
 
     it('keeps every part at the pinned revision while a commit lands during the read', async () => {
@@ -240,11 +231,9 @@ describe('conversation context read', () => {
             }],
         })
 
-        const { context, calls } = await read(store, { characterId: 'char-plain', conversationId: 'conv-plain' })
+        const { context } = await read(store, { characterId: 'char-plain', conversationId: 'conv-plain' })
         expect(context!.conversation.note).toBe('Shared note')
         expect(context!.conversation).not.toHaveProperty('authorNotePreset')
-        expect(calls.filter((call) => call.method.startsWith('readRoot')))
-            .toEqual([{ method: 'readRootSelection', args: [{ fields: ['authorNotePresets'] }] }])
     })
 
     it('reads a missing target, or no selection without a target, as null', async () => {
@@ -268,8 +257,7 @@ describe('conversation context read', () => {
         expect(context).not.toHaveProperty('persona')
         expect(context).not.toHaveProperty('globals')
         expect(context!.character).toMatchObject({ chaId: 'char-plain' })
-        // The active preset's module integration still applies to the lore.
-        expect(context!.lore!.modules.map((entry) => entry.id)).toEqual(expect.arrayContaining(['module-embedded', 'module-int']))
+        expect(context!.lore!.modules.map((entry) => entry.id)).toContain('module-embedded')
         expect(context!.chatVariables).toEqual({ $present: 'stored' })
     })
 

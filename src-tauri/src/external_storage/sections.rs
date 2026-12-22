@@ -268,16 +268,13 @@ fn capture_prepared_section(
 }
 
 fn device_error(error: crate::persistent_store::StoreError) -> ProviderError {
-    match error {
-        crate::persistent_store::StoreError::DiskFull { .. } => ProviderError::new(ErrorKind::LocalStorageFull).caused(&error),
-        _ => transient(error),
-    }
+    ProviderError::new(ErrorKind::Transient).caused(&error)
 }
 
 fn preparation_error(error: crate::persistent_store::StoreError) -> ProviderError {
     match error {
         crate::persistent_store::StoreError::Validation { .. } => corrupt(error),
-        _ => device_error(error),
+        _ => transient(error),
     }
 }
 
@@ -458,7 +455,7 @@ pub(crate) fn prepare_received_backup_sections(
         }
         prepared.push(prepare_section_source_rows(
             source,
-            SectionSpoolBuilder::new_backup(source.kind, scratch).map_err(device_error)?,
+            SectionSpoolBuilder::new_backup(source.kind, scratch).map_err(transient)?,
             false,
             cancel,
         )?);
@@ -519,13 +516,6 @@ mod scale_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn section_capture_and_preparation_report_local_storage_full() {
-        for map in [device_error, preparation_error] {
-            assert_eq!(map(std::io::Error::from(std::io::ErrorKind::StorageFull).into()).kind, ErrorKind::LocalStorageFull);
-        }
-    }
 
     #[test]
     fn ten_thousand_section_bodies_share_one_durable_file_and_exact_ranges() {
@@ -880,11 +870,9 @@ mod tests {
     /// the Windows MAX_PATH when the user name is long.
     #[test]
     fn backup_sections_are_captured_below_a_deep_job_directory() {
-        use crate::external_storage::runtime_restore::tests::{padded_root, resolved_root};
         let base = tempfile::tempdir().expect("create base");
-        for (length, root) in [47, 120].map(|length| (length, padded_root(base.path(), length)))
-            .into_iter().chain([(96, resolved_root(base.path(), 96, "데이터 😀 "))])
-        {
+        for length in [47, 120] {
+            let root = crate::external_storage::runtime_restore::tests::padded_root(base.path(), length);
             let mut store = PersistentStore::open(&root).expect("open store");
             store.device_store_mut().expect("open device store").write_setting(
                 "risuNestDeviceSettings", &serde_json::json!({"startup": "restore"}),

@@ -86,7 +86,8 @@ export async function exportNativeCharacterCharxFromPicker(
     return runNativeContentExport({
         suggestedName: input.suggestedName,
         flushReason: 'native-character-charx-export',
-        chooseDestination: name => dependencies.chooseDestination(name, input.container),
+        chooseDestination: () =>
+            dependencies.chooseDestination(input.suggestedName, input.container),
     }, options, dependencies, 'dialog', async (flow, options) => {
         const readCharacter = () => dependencies.readCharacter(input.characterId, flow.expectedRevision)
         const portraitCharacter = input.container === 'appended-charx-jpeg' && dependencies.preparePortrait ? await readCharacter() : undefined

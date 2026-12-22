@@ -1,7 +1,7 @@
-use super::{archive, commit, held_binary::HeldBinaries, lww, message_pages, query, record_fields, PersistentStore,
+use super::{archive, commit, held_binary::HeldBinaries, lww, message_pages, PersistentStore,
     RevisionResult, StoreError, StoreResult, WorkingSetCommit};
 use risunest_sync_wire::stamp::Stamp;
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -133,7 +133,7 @@ impl StagedChats {
             let recent = commit::conversation_recent_at(&detail, last_time.as_ref());
             let name = detail["name"].as_str().ok_or_else(|| invalid("Invalid imported chat name"))?;
             commit::put_conversation_record(tx, generation, character, &id, position, recent, name,
-                row.get(2)?, &serde_json::to_vec(&detail)?)?;
+                row.get(2)?, &serde_json::to_string(&detail)?)?;
             let mut pages = page_query.query([position])?;
             while let Some(page) = pages.next()? {
                 check()?;
@@ -167,13 +167,14 @@ impl PersistentStore {
             if generation != expected_generation { return Err(invalid("Selected library changed")); }
             check_cancelled()
         }, |tx, generation, ()| {
-            let owner = query::character_owner(character_id);
-            if !query::record_exists(tx, generation, owner)? { return Err(invalid("Selected character is missing")); }
-            if archive::is_archived(tx, generation, character_id)? { return Err(archive::archived_error(character_id)); }
-            let mut folders: Vec<Value> = commit::record_field(tx, generation, owner, "chatFolders")?
-                .map(|value| serde_json::from_slice(&value)).transpose()?.unwrap_or_default();
-            let selected = commit::record_field(tx, generation, owner, "chatPage")?
-                .map(|value| serde_json::from_slice::<Value>(&value)).transpose()?.and_then(|value| value.as_i64());
+            let (folders, selected, archived): (Option<String>, Option<i64>, Option<String>) = tx.query_row(
+                "SELECT detail -> '$.chatFolders', CASE WHEN json_type(detail,'$.chatPage')='integer'
+                        THEN detail ->> '$.chatPage' END, archived_object
+                 FROM characters WHERE generation=?1 AND character_id=?2",
+                params![generation, character_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).optional()?
+                .ok_or_else(|| invalid("Selected character is missing"))?;
+            if archived.is_some() { return Err(archive::archived_error(character_id)); }
+            let mut folders: Vec<Value> = serde_json::from_str(folders.as_deref().unwrap_or("[]"))?;
             let target = WorkingSetCommit::default();
             let orders = BTreeSet::from([character_id.to_owned()]);
             let capture = commit::LocalCapture::begin(tx, generation, &target, &[], orders)?;
@@ -184,9 +185,10 @@ impl PersistentStore {
             tx.execute("UPDATE conversations SET configured_index=configured_index+?3 WHERE generation=?1 AND character_id=?2",
                 params![generation, character_id, stage.count])?;
             stage.insert_chats(tx, generation, character_id, &remapped, &header, &stamp, &check_cancelled)?;
-            let (folders, selected) = (serde_json::to_vec(&folders)?, selected.map(|index| index.to_string()));
-            record_fields::write_catalog_fields(tx, generation, owner, selected.as_ref()
-                .map(|index| ("chatPage", Some(index.as_bytes()))).into_iter().chain([("chatFolders", Some(folders.as_slice()))]))?;
+            tx.execute("UPDATE characters SET detail=json_set(CASE WHEN ?4 IS NULL THEN detail
+                ELSE json_set(detail,'$.chatPage',?4) END,'$.chatFolders',json(?3))
+                WHERE generation=?1 AND character_id=?2",
+                params![generation, character_id, serde_json::to_string(&folders)?, selected])?;
             commit::refresh_character_summary(tx, generation, character_id)?;
             capture.record(tx, generation, &header, &stamp)?;
             check_cancelled()
