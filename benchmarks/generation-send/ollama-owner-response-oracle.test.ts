@@ -185,7 +185,6 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'number-without-thinking', 'text-cbs', 'continue-array', 'continue-high-unit',
     'output-order-modes', 'output-excluded', 'output-index-cbs', 'output-random',
     'output-tokens', 'output-move-newline', 'output-invalid-skip', 'output-dynamic-pattern',
-    'output-replacement-functions', 'output-replacement-captured-write', 'output-dynamic-pattern-forms',
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
     'script-emo', 'output-escaped-reply', 'output-incomplete-trim',
     'output-trigger-conditional-replacement',

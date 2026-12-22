@@ -394,9 +394,7 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         owner.reset();
     }
     native_script::input_host::reset();
-    native_generation::interaction::reset();
     native_generation::commands::reset_previews();
-    native_generation::embedding_search::reset();
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
         Some(RendererReset::Pending) => return,
@@ -1005,8 +1003,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_generation::commands::native_generation_aux_host_exchange,
         native_generation::commands::native_generation_aux_cancel,
         native_generation::commands::native_generation_preview_host_exchange,
-        native_generation::embedding_search::native_embedding_search,
-        native_generation::embedding_search::native_embedding_host_exchange,
         native_log::native_log_file_path,
         native_log::file_page::native_log_file_read,
         native_log::file_export::native_log_file_export,
@@ -1309,8 +1305,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
         native_script::input::native_script_input,
-        native_generation::interaction::native_script_interaction,
-        native_generation::interaction::native_script_interaction_status,
         lua_request,
         native_mcp::native_mcp_open,
         native_mcp::native_mcp_connect,
@@ -1326,7 +1320,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         native_media::ipc::native_media_persona_png,
         native_media::ipc::native_media_persona_png_finish,
         native_script::input_host::native_script_input_host_exchange,
-        native_script::lua_syntax::native_script_check_syntax,
     ]);
     #[cfg(all(test, target_os = "windows"))]
     let verification_handler = ollama_ui_verification::controller::handler();

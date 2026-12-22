@@ -140,17 +140,24 @@ impl RouteScripts {
         (self.0.processor().clone(), ResponseScripts(self.0, None))
     }
 
-    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget) -> Result<(), StageError> {
+    pub(super) fn admit_output(&mut self, chat_index: i64, budget: &Budget,
+        mut admit_pattern: impl FnMut(&[u16]) -> Result<(), StageError>,
+        mut admit_replacement: impl FnMut(&[u16]) -> Result<(), StageError>) -> Result<(), StageError> {
         self.0.admit_static(ScriptMode::EditOutput, chat_index, budget, |entry| {
             // The runner cannot compile a dynamic pattern yet, but the engine flags are already known.
             if entry.dynamic_pattern && entry.flags.contains('v') && !entry.flags.contains('u') {
                 return Err(StageError::Unsupported(Cow::Borrowed("regex.engine")));
             }
-            if directives::on_match(entry, chat_index) == Directive::Inject {
-                return Err(StageError::Unsupported(Cow::Borrowed("regex.inject")));
+            if entry.dynamic_pattern { admit_pattern(&entry.pattern)?; }
+            match directives::on_match(entry, chat_index) {
+                // Emotion names are literal, even when they contain CBS syntax.
+                Directive::Emotion => {}
+                Directive::Inject => return Err(StageError::Unsupported(Cow::Borrowed("regex.inject"))),
+                _ => admit_replacement(&entry.replacement)?,
             }
             Ok(())
-        }).map_err(static_error)
+        }).map_err(static_error)?;
+        self.0.static_output_cache_patterns().try_for_each(admit_pattern).map_err(static_error)
     }
 
     /// Screen stored rules against the current history. The prompt machine supplies the count again after start triggers.

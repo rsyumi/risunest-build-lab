@@ -11,9 +11,13 @@
     import { closeTextEditorPopup, openTextEditorPopup } from "src/ts/gui/textEditorPopup.svelte"
     import { forgetEditorPopup, type ChatEditorDraft, type ChatEditorPopup, type ChatEditorPopupHandlers } from "src/ts/chatEditorDrafts"
     import { getModelInfo } from "src/ts/model/modellist"
-    import { runChatInteraction } from 'src/ts/process/nativeInteraction'
+    import { runLuaInteractionTrigger } from 'src/ts/process/scriptings'
+    import { isConversationStop } from 'src/ts/process/conversationStop'
     import { risuChatParser } from "src/ts/process/scripts"
     import { DisplayReadRecord, recordChatVariableReads, registerDisplayRow } from 'src/ts/process/scriptVariableReads'
+    import { rebuildScriptDisplayRow } from 'src/ts/process/scriptDisplayRefresh'
+    import { holdScriptRun } from 'src/ts/process/generationBackground'
+    import { runTrigger } from 'src/ts/process/triggers'
     import { sayTTS } from "src/ts/process/tts"
     import { DBState, ReloadChatPointer, CurrentTriggerIdStore, popupStore } from 'src/ts/stores.svelte'
 
@@ -26,7 +30,7 @@
     import { alertCheckboxConfirm, alertClear, alertConfirm, alertError, alertInput, alertNormal, alertRequestData, alertWait, alertToast } from "../../ts/alert"
     import { conversationMutationBlockedByGeneration } from 'src/ts/chatBindings.svelte'
     import { ParseMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
-    import { getCurrentCharacter, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
+    import { getCurrentCharacter, getCurrentChat, setCurrentChat, type character as CharacterRecord, type Message, type MessageGenerationInfo, type StreamingDisplayOptimizationMode } from "../../ts/storage/database.svelte"
     import { selectedCharID } from "../../ts/stores.svelte"
     import { HideIconStore, ReloadGUIPointer, selIdState } from "../../ts/stores.svelte"
     import AutoresizeArea from "../UI/GUI/TextAreaResizable.svelte"
@@ -985,11 +989,15 @@
         const triggerId = origin.getAttribute('risu-id')
         const btnEvent = origin.getAttribute('risu-btn')
 
-        if (triggerName) {
-            await runChatInteraction({ kind: 'trigger', name: triggerName, id: triggerId || undefined }, () => idx, selectedConversationOperations)
-        } else if (btnEvent) {
-            await runChatInteraction({ kind: 'button', data: btnEvent }, () => idx, selectedConversationOperations)
-        }
+        await runMessageTrigger(async (currentChar, currentChat) => triggerName
+            ? runTrigger(currentChar, 'manual', {
+                chat: currentChat,
+                manualName: triggerName,
+                triggerId: triggerId || undefined,
+            })
+            : btnEvent
+                ? runLuaInteractionTrigger('button', currentChar, btnEvent)
+                : null)
 
         if(triggerName && triggerId) {
             setTimeout(() => {
@@ -1023,7 +1031,50 @@
             }
         }
 
-        await runChatInteraction({ kind: 'form', data: formEvent, meta: { data } }, () => idx, selectedConversationOperations)
+        await runMessageTrigger((currentChar) =>
+            runLuaInteractionTrigger('form', currentChar, formEvent, { data }))
+    }
+
+    async function runMessageTrigger(
+        runManualTrigger: (
+            currentChar: CharacterRecord,
+            currentChat: ReturnType<typeof getCurrentChat>,
+        ) => Promise<{ chat: ReturnType<typeof getCurrentChat> } | null | undefined>,
+    ) {
+        if (liveReplyMessage) return
+        await holdScriptRun(async () => {
+            if (selectedConversationOperations) {
+                try {
+                    await selectedConversationOperations.withCompleteSelectedConversation(
+                        'manual-chat-trigger',
+                        async (context) => {
+                            const authority = context.requireCurrent()
+
+                            const triggerResult = await runManualTrigger(
+                                authority.character,
+                                authority.conversation,
+                            )
+                            context.requireCurrent()
+                            if (triggerResult) setCurrentChat(triggerResult.chat)
+                            if (triggerResult) rebuildScriptDisplayRow(idx)
+                        },
+                    )
+                } catch (error) {
+                    if (!(error instanceof SelectedConversationPromotionStaleError)) throw error
+                }
+            } else {
+                const currentChar = getCurrentCharacter()
+                if(!currentChar) return
+                const triggerResult = await runManualTrigger(currentChar, getCurrentChat())
+                if(triggerResult) {
+                    setCurrentChat(triggerResult.chat)
+                    rebuildScriptDisplayRow(idx)
+                }
+            }
+        }).catch((error: unknown) => {
+            // Leaving or changing the conversation ends the script; that is not a failure to show.
+            if (!isConversationStop(error)) throw error
+        })
     }
 
     let isBookmarked = $derived.by(() => {
