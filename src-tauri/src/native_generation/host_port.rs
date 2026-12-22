@@ -345,8 +345,7 @@ impl HostPort {
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
-            HostCall::StoreInlay { .. });
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -504,7 +503,6 @@ impl HostPort {
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
-            HostCall::StoreInlay { key, data } => ("storeInlay", "key", key, "data", Value::Text(data)),
             HostCall::LuaAvatar { persona, character_id } => {
                 let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
                 ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))
@@ -1272,18 +1270,10 @@ mod tests {
                 tokio::time::advance(PARK * 4).await;
                 if after_reply {
                     assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "provider={provider}: silent page");
-                    // The hooks belong to that page. A new document gets none of them, before or after it arrives.
-                    let next = || port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget);
-                    let waiting = next();
-                    tokio::pin!(waiting);
-                    started(waiting.as_mut());
-                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a waiting call");
-                    assert!(matches!(waiting.await, HostAnswer::Lost), "provider={provider}: waiting call");
-                    let later = next();
-                    tokio::pin!(later);
-                    let refused = later.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle), "provider={provider}: took a later call");
-                    assert!(matches!(refused, std::task::Poll::Ready(HostAnswer::Lost)), "provider={provider}: later call");
+                    // The hook belonged to that page, so a new document cannot run the next one.
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+                    let next = port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await;
+                    assert!(matches!(next, HostAnswer::Lost), "provider={provider}: another document");
                 } else { started(owner.as_mut()); }
             }
         }

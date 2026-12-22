@@ -105,9 +105,6 @@ impl Default for Dependencies {
     fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false, page: false } }
 }
 
-/// Takes the display refreshes of a run as [`TriggerRun::take_refreshes`] names them.
-pub type RefreshSink = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
-
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
 /// to the end. `P` evaluates CBS against the trigger variables, `C` counts tokens, `E` compiles regular expressions,
 /// `R` is `Math.random` and `I` draws the ids of appended messages. Without [`TriggerRun::with_similarity`] a run that
@@ -124,7 +121,6 @@ pub struct TriggerRun<P, C, E, R, I> {
     effects: Vec<Effect>,
     console: Vec<Value>,
     refreshes: Vec<Option<Value>>,
-    refresh: Option<RefreshSink>,
     rejected: Option<(Text, Text)>,
     stop: Option<Arc<AtomicBool>>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
@@ -222,7 +218,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
-            refreshes: Vec::new(), refresh: None, rejected: None, stop: None,
+            refreshes: Vec::new(), rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None, records: false, page: false }
     }
@@ -288,13 +284,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self
     }
 
-    /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
-    /// behind [`TriggerRunner`].
-    pub fn with_refresh_sink(mut self, sink: RefreshSink) -> Self {
-        self.refresh = Some(sink);
-        self
-    }
-
     /// The display refreshes asked for since the last call: the message index of `v2UpdateChatAt`, or none for
     /// `v2UpdateGUI`. The page makes them.
     pub fn take_refreshes(&mut self) -> Vec<Option<Value>> { std::mem::take(&mut self.refreshes) }
@@ -315,9 +304,6 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     fn settle(&mut self, result: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
         if !matches!(result, Ok(Step::NeedsHost(_))) { self.running = None; }
-        if let Some(refresh) = &self.refresh {
-            for row in self.refreshes.drain(..) { refresh(row.as_ref()); }
-        }
         match result {
             Ok(Step::NeedsHost(request)) => {
                 let flush_variables = matches!(&request, HostRequest::Wait { .. }
@@ -550,8 +536,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
             Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
             Op::GetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
             Op::ExtractRegex { .. } | Op::RegexTest { .. } | Op::ReplaceString { .. } | Op::Tokenize { .. } |
-            Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. } |
-            Op::Refresh { .. })) {
+            Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. })) {
             return Err(unsupported("trigger-buffered-output"));
         }
     }

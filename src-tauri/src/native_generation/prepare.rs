@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, lua_models, memory, request_triggers, rng, scripts, send_mode, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 
@@ -146,8 +146,11 @@ pub(crate) struct PreparationAttempt {
     pub(super) dynamic_assets: bool,
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Preview)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
+    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
+    // A prompt preview ends before the request renders its schema.
+    if body { super::service::admit_schema(snapshot, true)?; }
+    Ok(admission)
 }
 
 /// Whether the page that captured the host state answers page calls.

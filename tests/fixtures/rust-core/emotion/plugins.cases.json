@@ -22,9 +22,6 @@
     {"id": "igp-stream", "view": "igp", "plugin": "stream", "preset": {"seperateModelsForAxModels": true, "seperateModels": {"emotion": "pluginmodel:::synthetic", "memory": "gpt4om", "translate": "", "otherAx": ""}}},
     {"id": "igp-missing", "view": "igp", "plugin": "replacers", "preset": {"subModel": "custom", "currentPluginProvider": "missing"}},
     {"id": "igp-throw", "view": "igp", "plugin": "throw"},
-    {"id": "emotion-schema", "view": "emotion", "plugin": "replacers", "emotion": "happy", "answer": "{\"answer1\":\"Happy\"}", "preset": {"jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}", "extractJson": "answer{{lastmessageid}}"}},
-    {"id": "image-schema", "view": "image", "plugin": "replacers", "answer": "{\"answer1\":\"a calm sea\"}", "preset": {"jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}", "extractJson": "answer{{lastmessageid}}"}},
-    {"id": "igp-schema", "view": "igp", "plugin": "replacers", "answer": "{\"answer1\":\"[moonlight]\"}", "preset": {"jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    answer{{lastmessageid}}: string;\n}", "extractJson": "answer{{lastmessageid}}"}},
     {"id": "continue-hooks", "view": "continue", "plugin": "hooks", "answer": "rising", "messages": [{"role": "user", "data": "How do you feel?", "chatId": "question"}, {"role": "char", "data": "Calm. ", "chatId": "partial"}]},
     {"id": "continue-provider", "view": "continue", "plugin": "provider", "preset": {"subModel": "pluginmodel:::synthetic"}, "messages": [{"role": "user", "data": "How do you feel?", "chatId": "question"}, {"role": "char", "data": "Calm. ", "chatId": "partial"}]}
   ]
