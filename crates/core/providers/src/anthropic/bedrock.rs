@@ -70,13 +70,26 @@ fn uses_global_profile(id: &[u8]) -> bool {
     }
 }
 
-/// `escapeUri`: `encodeURIComponent` that also escapes `!'()*`. The path holds ASCII only.
+/// `escapeUri`: `encodeURIComponent` that also escapes `!'()*`.
 fn escape_uri(segment: &str) -> String {
     let mut escaped = String::new();
     for byte in segment.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') { escaped.push(byte as char); } else { escaped.push_str(&format!("%{byte:02X}")); }
     }
     escaped
+}
+
+/// `SignatureV4.getCanonicalPath` for a path that starts with `/` and does not end with it.
+fn canonical_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => { segments.pop(); }
+            segment => segments.push(segment),
+        }
+    }
+    format!("/{}", segments.into_iter().map(escape_uri).collect::<Vec<_>>().join("/"))
 }
 
 /// `new Date(ms).toISOString()` as `SignatureV4` shortens it: `20260102T030405Z` and `20260102`.
@@ -139,14 +152,13 @@ fn sign(headers: &mut Vec<(String, String)>, path: &str, body: &[u8], credential
     sorted.sort_by(|left, right| left.0.cmp(&right.0));
     let mut canonical: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (name, value) in sorted {
-        let lower = name.to_ascii_lowercase();
+        let lower = name.to_lowercase();
         if ALWAYS_UNSIGNABLE.contains(&lower.as_str()) || lower.starts_with("proxy-") || lower.starts_with("sec-") { continue; }
         canonical.insert(lower, canonical_value(value));
     }
     let signed_headers = canonical.keys().cloned().collect::<Vec<_>>().join(";");
     let header_lines = canonical.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join("\n");
-    let canonical_path = path.split('/').map(escape_uri).collect::<Vec<_>>().join("/");
-    let canonical_request = format!("POST\n{canonical_path}\n\n{header_lines}\n\n{signed_headers}\n{payload_hash}");
+    let canonical_request = format!("POST\n{}\n\n{header_lines}\n\n{signed_headers}\n{payload_hash}", canonical_path(path));
 
     let scope = format!("{short_date}/{}/{SERVICE}/aws4_request", credentials.region);
     let string_to_sign = format!("AWS4-HMAC-SHA256\n{long_date}\n{scope}\n{}", hex(&sha256(canonical_request.as_bytes())));
@@ -173,13 +185,9 @@ pub(crate) fn build(
     };
     let text_of = |part: &[u16]| js::from_units(part, budget).map_err(BuildError::from).and_then(|text| utf8(&text));
     let (access_key_id, secret_access_key, region) = (text_of(id)?, text_of(secret)?, text_of(region)?);
-    if !region.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') { return Err(BuildError::Unsupported("bedrock-region-form")); }
 
     let Some(internal_id) = internal_id else { return Err(thrown("Cannot read properties of undefined (reading 'match')", budget)) };
     let model = url_text(internal_id);
-    if !model.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-')) {
-        return Err(BuildError::Unsupported("bedrock-model-form"));
-    }
     let profile = if uses_global_profile(model.as_bytes()) { "global." } else { "us." };
     let host = format!("bedrock-runtime.{region}.amazonaws.com");
     let path = format!("/model/{profile}{model}/invoke");
@@ -209,9 +217,7 @@ pub(crate) fn build(
     let mut flat: Vec<(String, String)> = Vec::new();
     for (name, value) in entries {
         let J::Str(value) = value else { return Err(BuildError::Unsupported("header-value-not-text")) };
-        let name = utf8(name)?;
-        if !name.is_ascii() { return Err(BuildError::Unsupported("header-name-non-ascii")); }
-        flat.push((name, utf8(value)?));
+        flat.push((utf8(name)?, utf8(value)?));
     }
     sign(&mut flat, &path, &body, &Credentials { access_key_id: &access_key_id, secret_access_key: &secret_access_key, region: &region }, now_ms)?;
 

@@ -33,16 +33,6 @@ export function noticeRegexTimeout(): void {
     alertToast(language.regexScriptTimeout)
 }
 
-let noticedConversation = ''
-
-/** Tells the user that the display of this conversation left out a regex script. Its other rows say nothing more. */
-export function noticeDisplayRegexTimeout(characterId: string, conversationId: string): void {
-    const conversation = JSON.stringify([characterId, conversationId])
-    if (conversation === noticedConversation) return
-    noticedConversation = conversation
-    noticeRegexTimeout()
-}
-
 /** Tells the user that the time limit stopped a Lua script. */
 export function noticeScriptTimeout(display: boolean): void {
     if (display && displayRuns > 0) {

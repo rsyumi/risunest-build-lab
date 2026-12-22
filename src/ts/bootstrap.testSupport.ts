@@ -355,7 +355,13 @@ export function nativeLocalUrlsModule() {
 }
 
 export function iosNativeModule() {
-    return { initializeIOSNative: vi.fn(), installIOSKeepRunning: vi.fn(), installIOSLiveActivity: vi.fn(), installIOSPersistenceLifecycle: vi.fn() } satisfies Partial<typeof import('./iosNative')>
+    return {
+        initializeIOSNative: vi.fn(), installIOSKeepRunning: vi.fn(), installIOSLiveActivity: vi.fn(), installIOSPersistenceLifecycle: vi.fn(),
+        // What the module answers where background generation is off.
+        beginIOSGeneration: vi.fn(async (signal?: AbortSignal) => ({
+            signal, admitted: () => false, expired: () => false, progress: () => {}, dispose: async () => {},
+        })),
+    } satisfies Partial<typeof import('./iosNative')>
 }
 
 export function externalStorageProductionModule(startup: BootstrapTestState) {

@@ -27,7 +27,7 @@ impl MessageFormat {
     pub fn project(id: &Text, source: &dyn catalog::Source, budget: &Budget) -> Result<Self, BuildError> {
         let reader = Reader { source, budget };
         Ok(Self {
-            flags: catalog::describe(id, source, budget)?.flags,
+            flags: catalog::model_flags(id, source),
             content: reader.optional_text("systemContentReplacement")?,
             role: reader.role("systemRoleReplacement")?,
         })
@@ -68,8 +68,8 @@ pub fn reformat(
             for first in formated.drain(..count) {
                 match system_prompt.as_mut() {
                     Some(prompt) => {
-                        prompt.content.append(&js::text("\n\n", budget)?)?;
-                        prompt.content.append(&first.content)?;
+                        prompt.append_content(&js::text("\n\n", budget)?)?;
+                        prompt.append_content(&first.content)?;
                     }
                     None => system_prompt = Some(first),
                 }
@@ -78,10 +78,10 @@ pub fn reformat(
         let replacement = settings.content.filter(|value| value.len_units() != 0);
         for message in formated.iter_mut() {
             if message.role != Role::System { continue; }
-            message.content = match replacement {
+            message.set_content(match replacement {
                 Some(template) => js::replace_first(template, "{{slot}}", &message.content, budget)?,
                 None => js::concat(&js::text("system: ", budget)?, &message.content, budget)?,
-            };
+            });
             message.role = settings.role.unwrap_or(Role::User);
         }
     }
@@ -90,9 +90,9 @@ pub fn reformat(
         let mut merged: Vec<PromptMessage> = Vec::new();
         for message in formated {
             let Some(last) = merged.last_mut() else { merged.push(message); continue };
-            if last.role != message.role { merged.push(message); continue; }
-            last.content.append(&js::text("\n", budget)?)?;
-            last.content.append(&message.content)?;
+            if !last.same_role(&message) { merged.push(message); continue; }
+            last.append_content(&js::text("\n", budget)?)?;
+            last.append_content(&message.content)?;
             if let Some(extra) = message.multimodals { last.multimodals.get_or_insert_with(Vec::new).extend(extra); }
             if let Some(extra) = message.thoughts { last.thoughts.get_or_insert_with(Vec::new).extend(extra); }
             if message.cache_point == Some(true) && last.cache_point != Some(true) { last.cache_point = Some(true); }

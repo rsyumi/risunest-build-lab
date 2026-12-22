@@ -431,6 +431,21 @@ async fn gemini_counts_through_the_google_count_api_and_keeps_its_answers() {
 }
 
 #[tokio::test]
+async fn a_google_count_past_a_request_limit_fails_the_send_as_a_count() {
+    let server = loopback::serve(Vec::new()).await;
+    let mut harness = super::output_harness(&server.origin, &json!({
+        "root":{"google":{"accessToken":"k".repeat(owner::MAX_URL_BYTES)},"googleClaudeTokenizing":true},
+        "preset":{"aiModel":"gemini-2.5-pro"}
+    }));
+    let ticket = harness.reserve();
+    let origin = url::Url::parse(&server.origin).unwrap();
+    let result = OPENAI_MEMORY_LOOPBACK.scope(origin, harness.prepare(&ticket)).await.unwrap();
+    let ReadyPreparation::Failed { error, status } = result else { panic!("{result:?}") };
+    assert_eq!((error, status.phase), (PreparationError::Tokenizer("google_count_failed".into()), Phase::Failed));
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn lua_google_counts_commit_the_memoized_total_gemma_fallback_and_caught_failure() {
     use crate::native_generation::{commands, prepare::PREPARATION_LIMITS};
     use crate::native_tokenizer::GenerationCounter;
@@ -497,7 +512,7 @@ async fn lua_google_counts_commit_the_memoized_total_gemma_fallback_and_caught_f
     assert_eq!(harness.messages().last().unwrap()["data"], COUNTED_REPLY);
     let budget = Budget::new(PREPARATION_LIMITS, Arc::default()).unwrap();
     let gemma = GenerationCounter::resolve(TokenizerId::Gemma).unwrap()
-        .evaluate(&Text::from_str(GEMMA, &budget).unwrap(), &budget, true).unwrap();
+        .evaluate(&Text::from_str(GEMMA, &budget).unwrap(), &budget).unwrap();
     let stored = harness.conversation();
     assert_eq!(stored["scriptstate"]["$fallback"], gemma.to_string());
     assert_eq!(stored["scriptstate"]["$counts"], "37/37");

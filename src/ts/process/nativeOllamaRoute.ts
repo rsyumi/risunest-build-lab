@@ -3,7 +3,9 @@ import { Sha256 } from '@aws-crypto/sha256-js'
 import { language } from 'src/lang'
 import { alertError, alertStore, alertToast } from '../alert'
 import { CharEmotion, hypaV3ProgressStore } from '../stores.svelte'
-import { getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
+import { getCurrentCharacter, getDatabase, type Message, type MessageGenerationInfo } from '../storage/database.svelte'
+import { pluginStartupGate } from '../plugins/pluginStartupGate'
+import { waitForPluginStart } from '../plugins/pluginStartWait'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import { nativeGenerationPreparationGuardKeys, watchNativeGenerationBans } from '../storage/nativeGenerationPort'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
@@ -20,11 +22,14 @@ import {
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
+import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
+import { unsupportedReplyMessage } from './nativeRefusalMessage'
+import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
 function initializeHost(): Promise<void> {
@@ -50,7 +55,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
         return language.risuNest.nativeGeneration.requestHeader
     }
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return language.risuNest.nativeGeneration.unsupported
+        return unsupportedReplyMessage(field)
     }
     return null
 }
@@ -98,9 +103,11 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
+    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
-    return unsupportedMessage(category, field ?? null, 'preparation')
+    return nativeGenerationFailureMessage({ category, field: field ?? null, stage: 'preparation', httpStatus: null, sdkMessage: null })
+        ?? unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 /** Resolve script `@@emo` names against the stored character for this page's `CharEmotion` history. */
@@ -282,7 +289,7 @@ function watchPreparationBans(ticket: NativeGenerationTicket, options: NativeOll
 export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): Promise<
     | { completed: true; message: string; messageId?: string; continuedIndex?: number; chatOutputSampled: boolean; resendChat?: boolean;
         ownsEmptyChoices?: () => Promise<boolean>; viewRow?: Message | null;
-        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket };
+        followUp?: NonNullable<NativeGenerationStatus['followUp']> & { parentTicket: NativeGenerationTicket; messageId?: string; data: string };
         speech?: NonNullable<NativeGenerationStatus['speech']> }
     | { completed: false; stopped?: boolean }
     | { completed: false; error: string; errorResponse: boolean; generationInfo?: MessageGenerationInfo }
@@ -309,6 +316,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     let servePageCalls = false
     let providerPins: ReturnType<typeof pinNativeProviders>
     let shownToolAlerts = 0
+    let shownRedraws = 0
     let executing: Promise<NativeGenerationStatus> | undefined
     let openRequestPhase: (() => void) | undefined
     let serveBodyIntercepters = false
@@ -466,6 +474,14 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         return current
     }
+    // Follows an adoption, so the rows read what the scripts wrote. A later adoption refreshes the rows it changes.
+    const showRedraws = () => {
+        const redraw = status?.redraw
+        if (!redraw || redraw.count <= shownRedraws || !hasAuthority()) return
+        const unseen = redraw.rows.slice(shownRedraws - redraw.count)
+        shownRedraws = redraw.count
+        applyScriptRedraws(unseen)
+    }
     const readStatus = async () => {
         assertAuthority()
         if (signal?.aborted || (cancelReason && !cancellation)) abort()
@@ -526,9 +542,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     // A streamed Continue retains an imported ID that can occur earlier in the conversation.
     const readOutput = async ({ messageId, continuedMessageId, imageView }: NativeGenerationStatus) => {
         const replaced = messageId === continuedMessageId
-        const output = await store.readConversationWindow(replaced ? { ...target, limit: 1 }
-            : { ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
-                ...(imageView && { anchorOccurrence: 'last' as const }) })
+        const output = await store.readConversationWindow({ ...target, anchorMessageId: messageId, before: 0, after: 0, limit: 1,
+            ...((replaced || imageView) && { anchorOccurrence: 'last' as const }) })
         const row = output?.value.messages.find(row => row.chatId === messageId)
         return { row, continuedIndex: replaced && row ? output?.value.startIndex : undefined }
     }
@@ -592,6 +607,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
     try {
         // The reply could not be stored either, so end the send before its request.
         if (await runtime.receiveInterrupted()) throw new Error(language.risuNest.nativeGeneration.receiveInterrupted)
+        await waitForPluginStart(signal)
         noteNativeSend(target)
         await runtime.withPausedPersistentWrites('native-ollama-send', async token => {
             assertAuthority()
@@ -613,8 +629,9 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             const summaryAwareTotal = options.intent.kind === 'ordinary' && !options.historyWindow
                 ? options.captureSummaryAwareTotal?.(token.revision) : undefined
+            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
             const host = {
-                ...captureNativeHost(undefined, 'send', true),
+                ...captureStartedHost(undefined, 'send', true),
                 ...(summaryAwareTotal !== undefined && { summaryAwareTotal }),
                 ...(options.blockPlugins && { blockPlugins: true }),
                 monthNames: templateMonthNames(),
@@ -631,8 +648,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            // Native has no port for a view that reaches no plugin, which ends its host at once.
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0
@@ -650,11 +667,6 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
-            // Even a Send with no tools replaces the previous page selection.
-            if (pageStdio.size && !signal?.aborted) {
-                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
-                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
-            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))
@@ -761,6 +773,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         if (!terminal(status) && (initialProof.at !== 'issued' || initialProof.receipts.output)) await refreshStatus()
         await adopt(initialProof, terminal(status) ? undefined : refreshStatus)
+        showRedraws()
         openRequestPhase?.()
         options.onProgress?.(1)
         runtime.followNativeGenerationStream(status, receiveStreamEmotions)
@@ -791,6 +804,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
                         await adopt(saved)
                     }
                 }
+                showRedraws()
                 status = await readStatus()
                 runtime.followNativeGenerationStream(status, receiveStreamEmotions)
             }
@@ -805,6 +819,7 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         }
         assertAuthority()
         const settlement = await settle(status)
+        showRedraws()
         if (settlement !== 'released') throw new Error('Native generation requires recovery before editing can continue')
         if (choiceFailure) throw choiceFailure.error
         // The names belong to the adopted reply, even when the send then fails or stops.
@@ -819,6 +834,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             && status.output === 'committed' && speech?.some(item => !item.streamed)) {
             await options.speakBufferedOutput?.(speech)
         }
+        // Without a reply, TS ends a send whose output trigger removed the last message in silence.
+        if (status.phase === 'stale' && status.output === 'emptyChoices') return { completed: false }
         // TS alerts a reply the conversation lost, and reports these failures, without rejecting the send.
         const info = status.phase === 'failed' ? status.errorInfo : undefined
         if (!signal?.aborted && (status.phase === 'stale'
@@ -857,11 +874,13 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
         const presented = primary && !status.resendChat && !status.followUp ? primary : undefined
         if (presented && !status.emotionPending) return { completed: true, ...presented, chatOutputSampled: false }
         const { row, continuedIndex } = await readOutput(status)
+        // The next Continue takes the last message, which an output trigger may have added after the reply.
+        const tail = status.followUp && (await store.readConversationWindow({ ...target, limit: 1 }))?.value.messages[0]
         return { completed: true, message: presented?.message ?? row?.data ?? '', messageId: row?.chatId, continuedIndex,
             chatOutputSampled: !primary && chatOutputSampled,
             ...(status.emotionPending && { viewRow: row }),
             ...(status.resendChat && { resendChat: true }),
-            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket } }),
+            ...(status.followUp && { followUp: { ...status.followUp, parentTicket: ticket, messageId: tail?.chatId, data: tail?.data ?? '' } }),
             ...(!primary && speech && { speech }) }
     } catch (error) {
         if (ticket && (!status || !terminal(status))) {
@@ -931,6 +950,7 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             runtime.assertPersistentMutationAllowed(options.authorityEpoch)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
         }
+        await waitForPluginStart()
         const preview = await runtime.withPausedPersistentWrites('native-ollama-preview', async token => {
             assertTarget()
             if (!store.readLibraryIdentity || !store.lwwBindingState) throw new Error('Native generation storage is unavailable')
@@ -940,7 +960,8 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
             const { captureNativePreviewHooks, serveNativePreview } = await import('./nativePluginHost')
             runtime.assertNativeGenerationPreparationCurrent(token)
             assertTarget()
-            const host = captureNativeHost(undefined, 'send')
+            if (pluginStartupGate.holding) throw new Error(language.risuNest.pluginStartup.requestRefused)
+            const host = captureStartedHost(undefined, 'send', true)
             const hooks = captureNativePreviewHooks(host.plugins, options.kind)
             let { revision, mutationGeneration } = token
             const assertCurrent = () => {
@@ -969,10 +990,11 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                             monthNames: templateMonthNames(),
                             hanuraiContextLimitError: language.errors.toomuchtoken,
                             localMiniLM: true,
+                            localDistilBart: true,
                             pageCalls: true,
                         },
                     }), {
-                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true,
+                        ...hooks, target, assertTarget, assertCurrent, afterHook, localMiniLM: true, localSummary: true,
                         recordProcessEmotions: async (names, assertLive) => {
                             const images = await readEmotionImages(runtime, target.characterId)
                             assertLive()
@@ -983,8 +1005,11 @@ export async function runNativeOllamaPreview(options: NativeOllamaPreviewOptions
                     return result
                 } finally { pin?.release() }
             }
-            // A plugin can await a write on this same queue. Start its preview only after releasing the pause.
-            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.summary ? run : run()
+            const triggers = getCurrentCharacter()?.triggerscript?.length || getModuleTriggers().length
+            const tools = options.kind === 'body' && getModuleMcps().length
+            if (tools) serveNativeMcpPage()
+            // A plugin, trigger or tool client can await a write on this same queue. Start its preview only after releasing the pause.
+            return hooks.editProcess || hooks.beforeRequest || hooks.afterRequest || hooks.preparing || triggers || tools ? run : run()
         })
         reply = typeof preview === 'function' ? await preview() : preview
     } catch (error) {

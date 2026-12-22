@@ -452,7 +452,7 @@
       }
     },
     {
-      "id": "additional-receiver-declines",
+      "id": "additional-receiver-throws",
       "model": "instructgpt35",
       "messages": [
         {
@@ -472,8 +472,7 @@
           ]
         ],
         "applyAdditionalParamsToAll": true
-      },
-      "declines": "additional-parameter-receiver"
+      }
     },
     {
       "id": "reverse-proxy-key-and-url",
@@ -486,6 +485,214 @@
         {
           "role": "user",
           "content": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "foreign-roles",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_1",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Sunny.",
+          "tool_call_id": "call_1"
+        },
+        {
+          "role": "developer",
+          "content": "Aside."
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "foreign-role-first",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "developer",
+          "content": "Aside."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        }
+      ]
+    },
+    {
+      "id": "foreign-role-last",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "tool",
+          "content": "Sunny.",
+          "tool_call_id": "call_1"
+        }
+      ]
+    },
+    {
+      "id": "content-lists",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "And?"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content-lists-merged",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Hey."
+        },
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Again"
+        }
+      ]
+    },
+    {
+      "id": "content-list-first",
+      "model": "instructgpt35",
+      "messages": [
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "Look."
+            },
+            {
+              "type": "image_url",
+              "image_url": {
+                "url": "data:image/png;base64,AAAA"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "Hi"
         }
       ]
     }

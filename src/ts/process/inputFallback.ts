@@ -1,3 +1,4 @@
+import { isTauri } from '../platform'
 import type { character, Chat } from '../storage/database.svelte'
 import type { CommandGeneration } from './command'
 import type { ConversationCommitObserver } from './conversationOperationContext'
@@ -5,8 +6,12 @@ import type { SelectedHistoryWindow } from './index.svelte'
 import { createPromptScriptOperationScope, processScript } from './scripts'
 import { runTrigger } from './triggers'
 
-// The input trigger and the `editinput` scripts of a send in TypeScript. The native app uses them with the native send
-// off and for what the native input stage declines.
+// The input trigger and the `editinput` scripts of a send in TypeScript. The app uses them for scripts the native
+// engine declines.
+
+export function usesTypeScript(declined = false): boolean {
+    return declined || !isTauri
+}
 
 export function runInputTrigger(char: character, chat: Chat, generation: CommandGeneration,
     onConversationCommit: ConversationCommitObserver) {

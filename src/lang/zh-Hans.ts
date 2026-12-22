@@ -387,6 +387,8 @@ export const languageChinese = {
     "errors": {
         urlOpenFailed: "无法打开 URL。",
         "toomuchtoken": "错误：所需的 Token 数超过了可用的最大上下文大小",
+        chatTooLong: "聊天内容过长，无法发送消息。请删除较早的消息，或在新聊天中重试。",
+        requestTooLarge: "请求过大，无法发送。请缩短聊天或文本，或将附件总大小控制在 45MB 以内，然后重试。",
         "unknownModel": "错误：无法识别所选的模型",
         "httpError": "错误：请求发生错误：",
         unexpectedToolUse: "模型请求了未提供的工具。",

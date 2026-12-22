@@ -1,4 +1,4 @@
-import { get, writable, type Writable } from 'svelte/store'
+import { get, writable, type Readable, type Writable } from 'svelte/store'
 import { isLibraryFileOperationReserved } from '../storage/libraryFileOperation'
 import { createRegexTimeoutScope, type RegexTimeoutScope } from './regexTimeoutScope'
 
@@ -47,15 +47,48 @@ export const isGenerationReserved = () => activeReservation !== null
 
 export const isNativeGenerationNavigationAllowed = () => activeReservation?.nativeNavigationOwner !== undefined
 
+const nativeNavigationState = writable(false)
+const publishNativeNavigation = () => nativeNavigationState.set(isNativeGenerationNavigationAllowed())
+/** `isNativeGenerationNavigationAllowed` for the screens that follow it. */
+export const nativeGenerationNavigation: Readable<boolean> = { subscribe: nativeNavigationState.subscribe }
+
 /** Called only after native preparation commits have been adopted and the save pause ends. */
 export function allowNativeGenerationNavigation(reservation: GenerationReservation): () => void {
     const token = activeReservation
     if (!token || !reservation.isCurrent()) return () => {}
     const owner = Symbol('native-generation-navigation')
     token.nativeNavigationOwner = owner
+    publishNativeNavigation()
     return () => {
-        if (activeReservation === token && token.nativeNavigationOwner === owner) delete token.nativeNavigationOwner
+        if (activeReservation !== token || token.nativeNavigationOwner !== owner) return
+        delete token.nativeNavigationOwner
+        publishNativeNavigation()
     }
+}
+
+export const isNavigationClosedByGeneration = () => get(doingChatState) && !isNativeGenerationNavigationAllowed()
+
+const NAVIGATION_REOPEN_WAIT_MS = 5_000
+let waitingSwitches = 0
+
+/** A switch waits for navigation to open again. A newer click takes its place instead of being refused. */
+export const isSwitchWaitingForGeneration = () => waitingSwitches > 0
+export const isNavigationRefusedByGeneration = () => isNavigationClosedByGeneration() && !isSwitchWaitingForGeneration()
+
+/**
+ * The end of a native reply closes navigation until its send is released. A switch that began before waits
+ * for that instead of getting lost. False when it is no longer current or navigation stays closed.
+ */
+export async function navigationReopened(isCurrent: () => boolean, waitMs = NAVIGATION_REOPEN_WAIT_MS): Promise<boolean> {
+    const end = Date.now() + waitMs
+    waitingSwitches++
+    try {
+        while (isCurrent() && isNavigationClosedByGeneration()) {
+            if (Date.now() >= end) return false
+            await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        return isCurrent()
+    } finally { waitingSwitches-- }
 }
 
 /** The reserved generation runs in the app core, from its preparation to its last automatic Continue. */
@@ -65,6 +98,14 @@ export function noteNativeSend({ characterId, conversationId }: { characterId: s
 
 export const isNativeSendReserved = (characterId: string, conversationId: string) =>
     activeReservation?.nativeSend?.characterId === characterId && activeReservation.nativeSend.conversationId === conversationId
+
+/** Waits until no native send, of this page or an earlier one, is reserved any more, or for `waitMs`. */
+export async function nativeGenerationReleased(waitMs: number): Promise<void> {
+    const end = Date.now() + waitMs
+    while ((activeReservation?.nativeSend || isNativeGenerationNavigationAllowed()) && Date.now() < end) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+    }
+}
 
 /** Waits until the reservation of a native send into the conversation is released. */
 export async function nativeSendReleased(characterId: string, conversationId: string): Promise<void> {
@@ -141,6 +182,7 @@ export function reserveGeneration(cancel?: () => void, origin?: GenerationReserv
             void background?.end()
             if (activeReservation !== token) return
             activeReservation = null
+            publishNativeNavigation()
             generationCancellationState.set(null)
             if (!options?.preserveBusy) doingChat.set(false)
         },

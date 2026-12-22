@@ -4,7 +4,6 @@ use risunest_ir::{
     Budget, Error, OwnedVec, Text, Value,
 };
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
-use risunest_regex::engine::JsPatternEngine;
 use std::{fmt, sync::{Arc, Mutex, PoisonError}};
 
 /// Input and generation have different shared random sources. Keep the same draws as the job's CBS processor.
@@ -71,7 +70,7 @@ pub(crate) fn load((input, max_context, rng): (LoreInput, f64, LoreRng), reserve
     write: impl FnMut(&Effect) -> Result<(), String>,
     mut count: impl FnMut(&Text) -> Result<u32, String>) -> Result<Text, String> {
     let mut selector = LoreSelection::with_policy(input, LiveCbs { expand: expand_count, write },
-        OwnerCounter(&mut count), JsPatternEngine::default(), rng, LorePolicy::Owned);
+        OwnerCounter(&mut count), super::lore::KeyPatterns::default(), rng, LorePolicy::Owned);
     let Step::Done(LoreOutput { fragments, .. }) = selector.select(budget).map_err(failure)? else {
         return Err("lua-host-error:loadLoreBooksMain".into());
     };
@@ -88,9 +87,7 @@ pub(crate) fn load((input, max_context, rng): (LoreInput, f64, LoreRng), reserve
             if data.len_units() == 0 { continue; }
             total += f64::from(count(&data).map_err(host)?);
             if total > room { break; }
-            let role = match book.role {
-                Role::Assistant => "char", Role::User => "user", Role::System => "system", Role::Function => "function",
-            };
+            let role = if book.role == Role::Assistant { "char" } else { book.role.name() };
             let mut row = Value::Object(OwnedVec::new(budget)?);
             row.define(Text::from_str("data", budget)?, Value::Text(data), budget)?;
             row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;

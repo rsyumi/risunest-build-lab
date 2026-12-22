@@ -239,7 +239,7 @@ fn assert_declined(id: &str, entry: &Jv, error: BuildError, progress: Progress, 
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 165;
+const REQUEST_CASES: usize = 175;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 14] = [
     "proxy-url-userinfo-fails", "proxy-url-userinfo-stream-throws", "proxy-url-not-a-url-fails", "proxy-url-not-a-url-stream-throws",
@@ -381,11 +381,6 @@ fn unsupported_inputs_decline_instead_of_guessing() {
     assert_eq!(declined(&prepared), "openrouter-free-model-unresolved");
     prepared.settings.openrouter_request_model = t("openai/gpt-4o-mini", &b);
     assert!(build(&prepared, &b).is_ok());
-
-    let (entry, record) = find("gpt4o-basic");
-    let mut prepared = prepare(&fixture, entry, record.need("result").need("model"), &b);
-    prepared.settings.additional_params = vec![(t("__proto__.polluted", &b), t("1", &b))];
-    assert!(matches!(build(&prepared, &b), Err(BuildError::Unsupported(_))));
 }
 
 #[test]

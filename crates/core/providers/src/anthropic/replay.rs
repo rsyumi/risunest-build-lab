@@ -148,7 +148,7 @@ fn sent_headers(request: &Jv) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-const REQUEST_CASES: usize = 115;
+const REQUEST_CASES: usize = 124;
 /// The URLs `fetch` rejects before any request.
 const REQUEST_REFUSED: [&str; 4] = [
     "proxy-empty-url-fails", "custom-model-empty-url-fails", "custom-model-userinfo-url-fails", "custom-model-userinfo-url-stream-throws",
@@ -216,7 +216,7 @@ fn request_bytes_match_the_typescript_requests() {
         sent += 1;
     }
     assert_eq!(failed, ["legacy-no-input-fails", "legacy-function-only-fails"]);
-    assert_eq!(thrown, ["first-system-only-throws"]);
+    assert_eq!(thrown, ["first-system-only-throws", "foreign-roles", "content-lists"]);
     assert_eq!(refused, REQUEST_REFUSED, "the request cases `fetch` refuses changed");
     assert_eq!(sent + failed.len() + thrown.len() + refused.len(), REQUEST_CASES);
 }
@@ -608,11 +608,8 @@ fn debug_output_keeps_secrets_and_prompts_out() {
 // ---------------------------------------------------------------------------------------------------------------
 // Bedrock: the signed request at a fixed clock, and the reply read by the Bedrock branch.
 
-const BEDROCK_CASES: usize = 128;
-const BEDROCK_DECLINED: [&str; 8] = [
-    "model-slash-declines", "model-space-declines", "model-percent-declines", "model-non-ascii-declines", "region-with-dot-declines",
-    "region-with-slash-declines", "param-header-lone-surrogate-declines", "param-header-non-ascii-name-declines",
-];
+const BEDROCK_CASES: usize = 129;
+const BEDROCK_DECLINED: [&str; 1] = ["param-header-lone-surrogate-declines"];
 
 #[test]
 fn bedrock_requests_and_replies_match_the_typescript_run() {
