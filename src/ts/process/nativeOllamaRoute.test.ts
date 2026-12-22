@@ -4143,7 +4143,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { activeModel: 'echo', boundModel: 'nanogpt', boundFormat: LLMFormat.Anthropic, active: 'unavailable', bound: 'native' },
+        { activeModel: 'hf:::synthetic/model', boundModel: 'nanogpt', boundFormat: LLMFormat.Anthropic, active: 'unavailable', bound: 'native' },
         { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTResponses, active: 'native', bound: 'unavailable' },
         { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTMessages, active: 'native', bound: 'unavailable' },
         { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTLegacy, active: 'native', bound: 'unavailable' },
@@ -4170,13 +4170,10 @@ describe('ordinary native Send', () => {
         expect(h.reserveRequests).toEqual([])
     })
 
-    it.each([
-        ['deepseek-v4-pro', 'deepseek-unregistered'], ['deepseek-v4-flash', 'deepseek-unregistered'],
-        ['deepseek-chat', 'deepseek-unregistered'], ['deepseek-reasoner', 'deepseek-unregistered'],
-        ['deepinfra_deepseek-ai/DeepSeek-V3', 'deepinfra_unregistered/model'], ['deepinfra_google/gemma-2-9b-it', 'deepinfra_unregistered/model'],
-    ])(
-        'routes stock %s for active and bound presets',
-        async (model, unregistered) => {
+    it.each(['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-chat', 'deepseek-reasoner', 'deepseek-unregistered',
+        'deepinfra_deepseek-ai/DeepSeek-V3', 'deepinfra_google/gemma-2-9b-it', 'deepinfra_unregistered/model', 'dynamic_google_synthetic'])(
+        'routes %s for active and bound presets',
+        async model => {
             const h = await fixture({ messageCount: 2 })
             const { getNativeOllamaSendRoute } = await import('./index.svelte')
             const selectedPreset = h.database.botPresets[h.database.botPresetsId]
@@ -4186,7 +4183,7 @@ describe('ordinary native Send', () => {
                 preset.deepseekReasoningEffort = 'max'
             })
             await h.current.database.updatePresetById(selectedPreset.id, preset => {
-                preset.aiModel = unregistered
+                preset.aiModel = 'hf:::synthetic/model'
             })
             const chat = h.current.selected().chats[0]
             const intent = { nativeIntent: 'ordinary' as const }
@@ -4215,7 +4212,7 @@ describe('ordinary native Send', () => {
             if (format !== undefined) preset.customAPIFormat = format
         })
         await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
+            preset.aiModel = 'hf:::synthetic/model'
         })
         const chat = h.current.selected().chats[0]
         const intent = { nativeIntent: 'ordinary' as const }
@@ -4234,7 +4231,7 @@ describe('ordinary native Send', () => {
             preset.aiModel = model
         })
         await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
+            preset.aiModel = 'hf:::synthetic/model'
         })
         const chat = h.current.selected().chats[0]
         const intent = { nativeIntent: 'ordinary' as const }
@@ -4258,7 +4255,7 @@ describe('ordinary native Send', () => {
             if (format !== undefined) preset.customAPIFormat = format
         })
         await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'command-r'
+            preset.aiModel = 'hf:::synthetic/model'
         })
         const chat = h.current.selected().chats[0]
         const intent = { nativeIntent: 'ordinary' as const }

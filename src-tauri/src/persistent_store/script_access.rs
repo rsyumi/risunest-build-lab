@@ -302,13 +302,6 @@ impl PersistentStore {
                         .map_err(|_| error("invalid-target"))?, value: note.clone(),
                 });
             }
-            // A script's note is the chat's own, so the chat no longer reads a preset.
-            if effects.note.is_some() && view.metadata.get("authorNotePreset").is_some() {
-                mutations.get_or_insert_with(Vec::new).push(super::lww::UnitMutation::Delete {
-                    key: risunest_sync_wire::unit::UnitKey::new(&["conversation", &target.character_id, &target.conversation_id, "authorNotePreset"])
-                        .map_err(|_| error("invalid-target"))?,
-                });
-            }
             for record in effects.records {
                 if let Some(mutation) = super::generation::record_mutation(record, &target.character_id, &target.conversation_id)? {
                     mutations.get_or_insert_with(Vec::new).push(mutation);

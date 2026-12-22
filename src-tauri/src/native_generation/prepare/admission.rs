@@ -116,7 +116,7 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
     if matches!(stage, AdmissionStage::Preview)
-        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
+        && targets.iter().any(|target| target.uses_responses(snapshot)) {
         super::tool_entries::admit_model_tools(db)?;
     }
     let banned = BannedScripts::compile(db)?;

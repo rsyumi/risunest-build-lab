@@ -267,8 +267,7 @@ pub enum ConversationRead {
 #[non_exhaustive]
 pub enum HostRequest {
     /// `payload` is the string or prompt array the listener receives, and `Value::Undefined` for a trigger effect, which
-    /// TS calls without data. A call the user started passes the texts its handler receives after the key (none for a
-    /// manual trigger), and the owner shows the error its handler throws.
+    /// TS calls without data.
     Lua { trigger: LuaTrigger, mode: LuaMode, payload: Value, view: LuaView },
     /// The payload is the input to this hook call site. A driver can yield once and let the host run the
     /// registered handlers in order.

@@ -19,10 +19,10 @@ use super::{
     novelai_transport::NovelAiConfig,
     novellist_transport::NovelListConfig,
 };
-use risunest_ir::{provider::LlmFlag, Budget, Error, OwnedVec, Text, Value as Ir};
+use risunest_ir::{provider::{LlmFlag, LlmFormat}, Budget, Error, OwnedVec, Text, Value as Ir};
 use risunest_providers::{
     anthropic::project as anthropic,
-    catalog::{self, Source},
+    catalog::{self, Reported, Source},
     cohere::project as cohere,
     google::project as gemini,
     horde::project as horde,
@@ -95,7 +95,7 @@ pub(super) fn targets_for<'a>(preset: &'a Value, root: &'a Value, host: Option<&
             || (!truth(&preset["enableCustomFlags"]) && catalog::is_gemini_image_model(id)));
         let streaming = profile.check_streaming(mode, root, !bedrock && !gemini_image_output && (stream || batch))?;
         Ok(SendTarget { id, explicit: named.is_some(), blocked_plugin, profile, streaming, batch, gemini_image_output,
-            multi_gen: multi_gen(id, root, mode) })
+            multi_gen: profile == Profile::OpenAiCompatible && !responses(id, preset, root, host) && multi_gen(id, root, mode) })
     }).collect()
 }
 
@@ -119,6 +119,14 @@ pub(super) fn uses_responses(id: &str, preset: &Value, root: &Value) -> bool {
     }
 }
 
+fn responses(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> bool {
+    match host.and_then(|host| host.reported_model(id)) {
+        Some(Reported::Live(model)) => model.format == LlmFormat::OpenAIResponseAPI,
+        Some(Reported::Unlisted) => false,
+        None => uses_responses(id, preset, root),
+    }
+}
+
 impl Profile {
     #[cfg(test)]
     fn select(preset: &Value, root: &Value) -> Result<Self, PreparationError> {
@@ -131,13 +139,20 @@ impl Profile {
     }
 
     fn select_target(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> Result<Self, PreparationError> {
-        if is_plugin_model(id) {
-            // An unregistered V3 id falls through to an OpenAI-compatible request in TypeScript.
-            let provider = host.and_then(|host| host.provider_for(id, preset, root)).ok_or_else(|| unsupported("model"))?;
+        if let Some(provider) = host.filter(|_| is_plugin_model(id)).and_then(|host| host.provider_for(id, preset, root)) {
             if provider.tokenizer_function { return Err(unsupported("tokenizer")); }
             return Ok(Self::Plugin);
         }
-        Self::select_model(Some(id), preset, root)
+        match host.and_then(|host| host.reported_model(id)) {
+            Some(Reported::Live(model)) => match model.format {
+                LlmFormat::OpenAICompatible | LlmFormat::OpenAIResponseAPI => Ok(Self::OpenAiCompatible),
+                LlmFormat::Anthropic | LlmFormat::AnthropicLegacy => Ok(Self::Anthropic),
+                LlmFormat::GoogleCloud => Ok(Self::Gemini),
+                _ => Err(unsupported("model")),
+            },
+            Some(Reported::Unlisted) => Ok(Self::OpenAiCompatible),
+            None => Self::select_model(Some(id), preset, root),
+        }
     }
 
     /// The profile of `model` read with the effective preset's format and routing settings.
@@ -148,7 +163,11 @@ impl Profile {
             Some("ollama-cloud") => Ok(Self::OllamaCloud),
             Some(id) if id == "reverse_proxy" || id.starts_with("xcustom:::") => {
                 let format = if id == "reverse_proxy" { &preset["customAPIFormat"] } else {
-                    &custom_model(id, root).ok_or_else(|| unsupported("model"))?["format"]
+                    match custom_model(id, root) {
+                        Some(record) => &record["format"],
+                        // `getModelInfo` answers its OpenAI-compatible record for a deleted model.
+                        None => return Ok(Self::OpenAiCompatible),
+                    }
                 };
                 match format.as_f64() {
                     Some(0.0 | 18.0) => Ok(Self::OpenAiCompatible),
@@ -160,7 +179,7 @@ impl Profile {
                     _ => Err(unsupported("model")),
                 }
             }
-            Some("openrouter" | "nanogpt") => Ok(Self::OpenAiCompatible),
+            Some("" | "openrouter" | "nanogpt") => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_openai_chat(id) || catalog::is_direct_openai_responses(id)
                 || catalog::is_direct_deepseek(id) || catalog::is_direct_deepinfra(id) => Ok(Self::OpenAiCompatible),
             Some(id) if catalog::is_direct_anthropic(id) || catalog::is_bedrock_claude(id) => Ok(Self::Anthropic),
@@ -219,8 +238,11 @@ impl SendTarget<'_> {
     pub(super) fn can_stream(self) -> bool { self.streaming || (self.profile == Profile::Plugin && !self.blocked_plugin) }
 
     pub(super) fn uses_chat(self, snapshot: &PreparationSnapshot) -> bool {
-        self.profile.transport(&snapshot.root) == Profile::OpenAiCompatible
-            && !uses_responses(self.id, &snapshot.preset, &snapshot.root)
+        self.profile.transport(&snapshot.root) == Profile::OpenAiCompatible && !self.uses_responses(snapshot)
+    }
+
+    pub(super) fn uses_responses(self, snapshot: &PreparationSnapshot) -> bool {
+        responses(self.id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
     }
 
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
@@ -269,7 +291,7 @@ impl SendTarget<'_> {
         let instruct = uses_instruct(Some(id), &snapshot.preset);
         let mut selected = request_fields(snapshot, id, fields);
         if instruct { selected.extend_from_slice(&chat_template::FIELDS); }
-        if uses_responses(id, &snapshot.preset, &snapshot.root) { selected.extend_from_slice(openai::RESPONSES_FIELDS); }
+        if self.uses_responses(snapshot) { selected.extend_from_slice(openai::RESPONSES_FIELDS); }
         let fields = selected.as_slice();
         let capture_error = |_| unsupported("requestBudget");
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
@@ -460,19 +482,22 @@ fn text_config(profile: Profile, source: &dyn Source, snapshot: &PreparationSnap
 
 #[cfg(test)]
 fn route_tokenizer(model: &Value, root: &Value, budget: &Budget) -> Result<TokenizerId, PreparationError> {
-    select_tokenizer(model, root, None, budget)
+    select_tokenizer(model, root, None, None, budget)
 }
 
-fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvider>, budget: &Budget)
+fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvider>, host: Option<&HostCapture>, budget: &Budget)
     -> Result<TokenizerId, PreparationError>
 {
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
     let descriptor = custom_model(model, root).or_else(|| provider.and_then(|provider| provider.model_for(model)));
+    let reported = host.and_then(|host| host.reported_model(model));
     let invalid = |_| unsupported("requestBudget");
     let model = Text::from_str(model, budget).map_err(invalid)?;
-    let model_tokenizer = match descriptor {
-        Some(meta) => meta["tokenizer"].as_f64().unwrap_or_default(),
-        None => f64::from(catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?),
+    let model_tokenizer = match (descriptor, reported) {
+        (Some(meta), _) => meta["tokenizer"].as_f64().unwrap_or_default(),
+        (None, Some(Reported::Live(model))) => f64::from(model.tokenizer),
+        (None, Some(Reported::Unlisted)) => 0.0,
+        (None, None) => f64::from(catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?),
     };
     let option = provider.and_then(|provider| provider.tokenizer.as_deref())
         .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
@@ -491,7 +516,7 @@ fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvide
 
 pub(super) fn snapshot_tokenizer(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<TokenizerId, PreparationError> {
     let provider = snapshot.host.as_ref().and_then(HostCapture::provider);
-    select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, budget)
+    select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, snapshot.host.as_ref(), budget)
 }
 
 pub(super) fn resolve_counter(id: TokenizerId) -> Result<crate::native_tokenizer::GenerationCounter, PreparationError> {
@@ -517,7 +542,7 @@ pub(super) fn script_tokenizer_provider(snapshot: &PreparationSnapshot) -> Resul
 pub(super) fn counter_with_provider(snapshot: &PreparationSnapshot, provider: Option<&PluginProvider>, budget: &Budget)
     -> Result<crate::native_tokenizer::GenerationCounter, PreparationError>
 {
-    let id = select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, budget)?;
+    let id = select_tokenizer(&snapshot.preset["aiModel"], &snapshot.root, provider, snapshot.host.as_ref(), budget)?;
     resolve_counter(id)
 }
 
@@ -540,10 +565,10 @@ impl Source for NoFields {
 /// `tokenizeGoogleCloud` uses the device's Google service even when a custom model selects this tokenizer.
 /// Its answers are kept for the session, as TypeScript keeps its count cache.
 pub(super) fn google_count(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<Option<GoogleCloud>, PreparationError> {
-    google_count_for(&snapshot.preset["aiModel"], db, snapshot.host.as_ref().and_then(HostCapture::provider), budget)
+    google_count_for(&snapshot.preset["aiModel"], db, snapshot.host.as_ref(), budget)
 }
 
-fn google_count_for(model: &Value, db: &Value, provider: Option<&PluginProvider>, budget: &Budget)
+fn google_count_for(model: &Value, db: &Value, host: Option<&HostCapture>, budget: &Budget)
     -> Result<Option<GoogleCloud>, PreparationError> {
     static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
     if !truth(&db["googleClaudeTokenizing"]) { return Ok(None); }
@@ -552,9 +577,12 @@ fn google_count_for(model: &Value, db: &Value, provider: Option<&PluginProvider>
     let internal_id = if let Some(record) = custom_model(name, db) {
         if ModelTokenizer::from_number(record["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
         Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(invalid)?
-    } else if let Some(meta) = provider.and_then(|p| p.model_for(name)) {
+    } else if let Some(meta) = host.and_then(|host| host.provider()?.model_for(name)) {
         if ModelTokenizer::from_number(meta["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
         Text::from_str(meta["internalID"].as_str().unwrap_or(name), budget).map_err(invalid)?
+    } else if let Some(Reported::Live(model)) = host.and_then(|host| host.reported_model(name)) {
+        if ModelTokenizer::from_number(f64::from(model.tokenizer)) != ModelTokenizer::GoogleCloud { return Ok(None); }
+        Text::from_str(&model.internal_id, budget).map_err(invalid)?
     } else if catalog::is_direct_gemini(name) {
         let model = Text::from_str(name, budget).map_err(invalid)?;
         let tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
@@ -646,7 +674,7 @@ fn plugin_profile_uses_the_effective_provider_for_metadata_and_counts() {
     assert!(profile == Profile::Plugin);
     assert!(!profile.uses_body_interceptors());
     assert_eq!(profile.check_streaming(SendMode::Ordinary, &snapshot.root, true), Ok(false));
-    assert_eq!(select_tokenizer(&json!(id), &snapshot.root, host.provider(), &budget), Ok(TokenizerId::Gemma));
+    assert_eq!(select_tokenizer(&json!(id), &snapshot.root, host.provider(), None, &budget), Ok(TokenizerId::Gemma));
     let google = google_count(&snapshot, &json!({"googleClaudeTokenizing":true}), &budget).unwrap().unwrap();
     assert_eq!(google.internal_id.as_unicode(), Some("fixture-v2"));
     let input = super::prepare::prompt_input(&snapshot, &budget).unwrap();
@@ -720,7 +748,7 @@ fn plugin_profile_legacy_tokenizer_options_count_custom_without_a_callback() {
         (Some("unknown"), TokenizerId::O200kBase), (Some("custom"), TokenizerId::PluginMissing),
     ] {
         provider.tokenizer = option.map(String::from);
-        assert_eq!(select_tokenizer(&json!("custom"), &Value::Null, Some(&provider), &budget), Ok(expected), "{option:?}");
+        assert_eq!(select_tokenizer(&json!("custom"), &Value::Null, Some(&provider), None, &budget), Ok(expected), "{option:?}");
     }
     host.plugins = Some(super::cbs::PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
     intent.host = Some(host);
@@ -1060,6 +1088,7 @@ pub(super) struct ProviderSource<'a> {
     defaults: Ir,
     ai_model: Option<Ir>,
     main_plugin_flags: Option<Vec<LlmFlag>>,
+    host: Option<&'a HostCapture>,
     max_tokens: Option<Ir>,
 }
 
@@ -1071,13 +1100,16 @@ impl<'a> ProviderSource<'a> {
         for &name in fields {
             if let Some(value) = settings.get(name, budget)? { values.push((name, value)); }
         }
-        Ok(Self { settings: values, defaults: Ir::Undefined, ai_model: None, main_plugin_flags: None, max_tokens: None })
+        Ok(Self { settings: values, defaults: Ir::Undefined, ai_model: None, main_plugin_flags: None, host: None, max_tokens: None })
     }
 
-    pub(super) fn with_main_plugin(mut self, snapshot: &PreparationSnapshot) -> Self {
+    /// Answers the ids outside the catalog with what the page reported.
+    pub(super) fn with_models(self, host: Option<&'a HostCapture>) -> Self { Self { host, ..self } }
+
+    pub(super) fn with_main_plugin(mut self, snapshot: &'a PreparationSnapshot) -> Self {
         self.main_plugin_flags = snapshot.host.as_ref().and_then(HostCapture::provider)
             .and_then(|provider| provider.model_for(snapshot.preset["aiModel"].as_str()?)).map(PluginProvider::flags);
-        self
+        self.with_models(snapshot.host.as_ref())
     }
 
     pub(super) fn for_target(mut self, profile: Profile, id: &str, max_tokens: Option<f64>, budget: &Budget) -> Result<Self, Error> {
@@ -1097,6 +1129,8 @@ impl<'a> ProviderSource<'a> {
 
 impl Source for ProviderSource<'_> {
     fn main_plugin_flags(&self) -> Option<&[LlmFlag]> { self.main_plugin_flags.as_deref() }
+
+    fn reported_model(&self, id: &Text) -> Option<Reported<'_>> { self.host?.reported_model(id.as_unicode()?) }
 
     fn get(&self, name: &str) -> Option<&Ir> {
         match name {
@@ -1178,10 +1212,10 @@ fn cloud_format(root: &Value) -> CloudFormat {
     }
 }
 
-/// `arg.multiGen` of a direct Chat Completions send (`db.genTime > 1 && aiModel.startsWith('gpt') && !continue`), with
+/// `arg.multiGen` of a Chat Completions send (`db.genTime > 1 && aiModel.startsWith('gpt') && !continue`), with
 /// `genTime` read as the request build reads it.
 fn multi_gen(model: &str, root: &Value, mode: SendMode) -> bool {
-    if !catalog::is_direct_openai_chat(model) || !model.starts_with("gpt") { return false; }
+    if !model.starts_with("gpt") { return false; }
     let count = match &root["genTime"] {
         Value::Number(count) => count.as_f64(),
         Value::Bool(flag) => Some(f64::from(u8::from(*flag))),

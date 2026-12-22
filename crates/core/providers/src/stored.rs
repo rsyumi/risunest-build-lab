@@ -104,10 +104,11 @@ impl Reader<'_> {
             return Ok(Target { key: Some(self.text("proxyKey")?), custom_url: Some(self.text("forceReplaceUrl")?),
                 internal_id: Some(self.text("customProxyRequestModel")?) });
         }
-        if let Some(record) = crate::catalog::custom_model(id, self.source) {
-            // A configured custom endpoint receives only its own credential, including an empty one.
-            let custom_url = text(named(Some(record), "url"), self.budget)?;
-            let key = Some(text(named(Some(record), "key"), self.budget)?.unwrap_or(Text::from_str("", self.budget)?));
+        if crate::common::js::starts_with(id, "xcustom:::") {
+            // A configured custom endpoint receives only its own credential, including an empty one. A deleted model has none.
+            let record = crate::catalog::custom_model(id, self.source);
+            let custom_url = text(named(record, "url"), self.budget)?;
+            let key = Some(text(named(record, "key"), self.budget)?.unwrap_or(Text::from_str("", self.budget)?));
             return Ok(Target { key, custom_url, internal_id: None });
         }
         Ok(Target::default())

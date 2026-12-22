@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/text-service.oracle.test.ts",
-  "fixtureSha256": "9437f6fd17421eaea9fd266eabf7b1aa348217062ebea9567beb99c939b44e9f",
+  "fixtureSha256": "6ee04b2bd4b3f8ed2a9b6bedc69e33ee33e6df30f5144e3b6afece920877cc5b",
   "tsSourceSha256": {
-    "src/ts/text/textService.ts": "ffe64e66b5ac42d7a5334b45ff77244927d8426fb6f8259ffe2a8b39617a0283",
+    "src/ts/text/textService.ts": "7c2f0ea63f772df2835acfd2f80b2972ea0882e811f580c1d70c1452ea491688",
     "src/ts/text/webEngine.ts": "4ebba679f3df47befd8a7aaf12096b0c6b9b7c602ce69f80e466f4fe170f1277",
-    "src/ts/parser/parser.svelte.ts": "51721110cb84e38eca9686f2cc1d37a9fde422abf3dc61d1cf4cc3c7634e615d",
+    "src/ts/parser/parser.svelte.ts": "182c692e4623f4f679de782c4f3fdbe1106434d2878d603db7dcf781d0d5633f",
     "src/ts/parser/chatVar.svelte.ts": "088681988e19bc278e0a0b28b44ae1e0ba6f1efdf63565242b8f442fb536fd3c",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
-    "src/ts/process/scripts.ts": "8d18525e7863141661c4e84dc3a8f3970a025ac6981b7ecc9af6009da96ab9b2",
+    "src/ts/process/scripts.ts": "93a6a10198a7aab339a3ea321d4821dc0170f8af8dd7ac1896547301c66c7188",
     "src/ts/process/lorebook.svelte.ts": "7a9b630ab8cea7423d7f7ab510f00eac92e31a766d9ba98d665b75ee676b60f3",
     "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
     "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956"
@@ -487,209 +487,6 @@
             },
             {
               "text": "scripted mood",
-              "writes": []
-            }
-          ]
-        },
-        "draws": 0
-      }
-    },
-    {
-      "id": "tokenize-accurate-consistent",
-      "result": {
-        "request": {
-          "host": {
-            "viewportWidth": 1024,
-            "viewportHeight": 768,
-            "browserLanguage": "en-US",
-            "appVersion": "2026.1.7",
-            "currentTime": 1768480496789,
-            "timeZone": {
-              "transitions": [
-                [
-                  -31536000000,
-                  0
-                ]
-              ],
-              "end": 1830297600000
-            },
-            "triggerId": null
-          },
-          "consistentChar": true,
-          "tokenizeAccurate": true,
-          "texts": [
-            {
-              "text": "{{user}}|{{char}}|{{persona}}|{{getvar::mood}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            }
-          ],
-          "target": {
-            "characterId": "character",
-            "conversationId": "conversation",
-            "presetId": "preset-a"
-          }
-        },
-        "unsaved": {
-          "settings": {},
-          "character": {},
-          "conversation": {}
-        },
-        "result": {
-          "texts": [
-            {
-              "text": "username|botname|Rin persona.|scripted mood",
-              "writes": []
-            }
-          ]
-        },
-        "draws": 0
-      }
-    },
-    {
-      "id": "tokenize-accurate-constants",
-      "result": {
-        "request": {
-          "host": {
-            "viewportWidth": 1024,
-            "viewportHeight": 768,
-            "browserLanguage": "en-US",
-            "appVersion": "2026.1.7",
-            "currentTime": 1768480496789,
-            "timeZone": {
-              "transitions": [
-                [
-                  -31536000000,
-                  0
-                ]
-              ],
-              "end": 1830297600000
-            },
-            "triggerId": null
-          },
-          "consistentChar": false,
-          "tokenizeAccurate": true,
-          "texts": [
-            {
-              "text": "{{random::a,b,c}}|{{pick::a,b,c}}|{{roll::6}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            },
-            {
-              "text": "{{time}}|{{date}}|{{isotime}}|{{isodate}}|{{messagetime}}|{{messagedate}}|{{idleduration}}|{{messageidleduration}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            },
-            {
-              "text": "{{lastmessage}}|{{lastmessageid}}|{{previouscharchat}}|{{previoususerchat}}|{{role}}|{{history}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            }
-          ],
-          "target": {
-            "characterId": "character",
-            "conversationId": "conversation",
-            "presetId": "preset-a"
-          }
-        },
-        "unsaved": {
-          "settings": {},
-          "character": {},
-          "conversation": {}
-        },
-        "result": {
-          "texts": [
-            {
-              "text": "a|a|6",
-              "writes": []
-            },
-            {
-              "text": "12:34:56|2026-1-15|12:34:56|2026-1-15|00:00:00|00:00:00|00:00:00|00:00:00",
-              "writes": []
-            },
-            {
-              "text": "Good to hear.|4|Quiet today.||null|[\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"Welcome, Rin.\\\"}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Hello there.\\\",\\\"chatId\\\":\\\"m0\\\",\\\"time\\\":1768477496789}\",\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"Hi, traveler.\\\",\\\"chatId\\\":\\\"m1\\\",\\\"time\\\":1768478096789}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"How is the harbor?\\\",\\\"chatId\\\":\\\"m2\\\",\\\"time\\\":1768478696789}\",\"{\\\"role\\\":\\\"char\\\",\\\"data\\\":\\\"Quiet today.\\\",\\\"chatId\\\":\\\"m3\\\",\\\"time\\\":1768479296789}\",\"{\\\"role\\\":\\\"user\\\",\\\"data\\\":\\\"Good to hear.\\\",\\\"chatId\\\":\\\"m4\\\",\\\"time\\\":1768480196789}\"]",
-              "writes": []
-            }
-          ]
-        },
-        "draws": 2
-      }
-    },
-    {
-      "id": "tokenize-accurate-no-character",
-      "result": {
-        "request": {
-          "host": {
-            "viewportWidth": 1024,
-            "viewportHeight": 768,
-            "browserLanguage": "en-US",
-            "appVersion": "2026.1.7",
-            "currentTime": 1768480496789,
-            "timeZone": {
-              "transitions": [
-                [
-                  -31536000000,
-                  0
-                ]
-              ],
-              "end": 1830297600000
-            },
-            "triggerId": null
-          },
-          "consistentChar": false,
-          "tokenizeAccurate": true,
-          "texts": [
-            {
-              "text": "{{user}}|{{char}}|{{bot}}|{{persona}}|{{role}}|{{chatindex}}|{{isfirstmsg}}|{{lastmessageid}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            },
-            {
-              "text": "{{mainprompt}}|{{jb}}|{{model}}",
-              "role": null,
-              "charaName": null,
-              "runVar": false,
-              "rmVar": false,
-              "visualize": false,
-              "chatRole": null
-            }
-          ],
-          "target": {
-            "presetId": "preset-a"
-          }
-        },
-        "unsaved": {
-          "settings": {}
-        },
-        "result": {
-          "texts": [
-            {
-              "text": "Rin|bot|bot|Rin persona.|null|-1|0|",
-              "writes": []
-            },
-            {
-              "text": "Main prompt text.|Jailbreak text.|claude-sonnet-4-6",
               "writes": []
             }
           ]
@@ -9589,8 +9386,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": []
@@ -9636,8 +9432,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -9748,37 +9543,7 @@
           }
         },
         "unsaved": {
-          "settings": {
-            "modules": [
-              {
-                "id": "module-a",
-                "name": "Alpha",
-                "description": "",
-                "namespace": "alpha",
-                "lorebook": [
-                  {
-                    "key": "quiet",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "Module.",
-                    "mode": "normal",
-                    "alwaysActive": false,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "alpha-asset",
-                    "path-alpha",
-                    "png"
-                  ]
-                ],
-                "customModuleToggle": "flavor=Flavor"
-              }
-            ]
-          },
+          "settings": {},
           "character": {
             "globalLore": [
               {
@@ -9870,387 +9635,6 @@
       }
     },
     {
-      "id": "lore-module-scopes",
-      "result": {
-        "request": {
-          "host": {
-            "viewportWidth": 1024,
-            "viewportHeight": 768,
-            "browserLanguage": "en-US",
-            "appVersion": "2026.1.7",
-            "currentTime": 1768480496789,
-            "timeZone": {
-              "transitions": [
-                [
-                  -31536000000,
-                  0
-                ]
-              ],
-              "end": 1830297600000
-            },
-            "triggerId": null
-          },
-          "target": {
-            "characterId": "character",
-            "conversationId": "conversation",
-            "presetId": "preset-a"
-          }
-        },
-        "unsaved": {
-          "settings": {
-            "username": "Mika",
-            "personaPrompt": "Mika persona.",
-            "personas": [
-              {
-                "id": "persona-b",
-                "name": "Mika",
-                "personaPrompt": "Mika persona.",
-                "note": "",
-                "icon": "",
-                "embeddedModule": {
-                  "id": "of-persona",
-                  "name": "Beta",
-                  "description": "",
-                  "namespace": "of-persona-space",
-                  "lorebook": [
-                    {
-                      "key": "",
-                      "secondkey": "",
-                      "insertorder": 100,
-                      "comment": "",
-                      "content": "of-persona.",
-                      "mode": "normal",
-                      "alwaysActive": true,
-                      "selective": false,
-                      "useRegex": false
-                    }
-                  ],
-                  "assets": [
-                    [
-                      "beta-asset",
-                      "path-beta",
-                      "webp"
-                    ]
-                  ]
-                }
-              }
-            ],
-            "enabledModules": [
-              "everywhere"
-            ],
-            "moduleIntergration": "of-preset",
-            "modules": [
-              {
-                "id": "everywhere",
-                "name": "Beta",
-                "description": "",
-                "namespace": "everywhere-space",
-                "lorebook": [
-                  {
-                    "key": "",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "everywhere.",
-                    "mode": "normal",
-                    "alwaysActive": true,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "beta-asset",
-                    "path-beta",
-                    "webp"
-                  ]
-                ]
-              },
-              {
-                "id": "of-character",
-                "name": "Beta",
-                "description": "",
-                "namespace": "of-character-space",
-                "lorebook": [
-                  {
-                    "key": "",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "of-character.",
-                    "mode": "normal",
-                    "alwaysActive": true,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "beta-asset",
-                    "path-beta",
-                    "webp"
-                  ]
-                ]
-              },
-              {
-                "id": "of-chat",
-                "name": "Beta",
-                "description": "",
-                "namespace": "of-chat-space",
-                "lorebook": [
-                  {
-                    "key": "",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "of-chat.",
-                    "mode": "normal",
-                    "alwaysActive": true,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "beta-asset",
-                    "path-beta",
-                    "webp"
-                  ]
-                ]
-              },
-              {
-                "id": "of-preset",
-                "name": "Beta",
-                "description": "",
-                "namespace": "of-preset-space",
-                "lorebook": [
-                  {
-                    "key": "",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "of-preset.",
-                    "mode": "normal",
-                    "alwaysActive": true,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "beta-asset",
-                    "path-beta",
-                    "webp"
-                  ]
-                ]
-              }
-            ]
-          },
-          "character": {
-            "globalLore": [],
-            "modules": [
-              "of-character-space"
-            ]
-          },
-          "conversation": {
-            "localLore": [],
-            "modules": [
-              "of-chat"
-            ],
-            "bindedPersona": "persona-b"
-          }
-        },
-        "result": {
-          "actives": [
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "of-persona.",
-              "role": "system",
-              "order": 100,
-              "tokens": 3,
-              "priority": 100,
-              "source": "lorebook 4",
-              "inject": null
-            },
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "of-preset.",
-              "role": "system",
-              "order": 100,
-              "tokens": 3,
-              "priority": 100,
-              "source": "lorebook 3",
-              "inject": null
-            },
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "of-chat.",
-              "role": "system",
-              "order": 100,
-              "tokens": 2,
-              "priority": 100,
-              "source": "lorebook 2",
-              "inject": null
-            },
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "of-character.",
-              "role": "system",
-              "order": 100,
-              "tokens": 4,
-              "priority": 100,
-              "source": "lorebook 1",
-              "inject": null
-            },
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "everywhere.",
-              "role": "system",
-              "order": 100,
-              "tokens": 3,
-              "priority": 100,
-              "source": "lorebook 0",
-              "inject": null
-            }
-          ],
-          "matchLog": [],
-          "written": {}
-        },
-        "draws": 0
-      }
-    },
-    {
-      "id": "lore-module-embedded-twice",
-      "result": {
-        "request": {
-          "host": {
-            "viewportWidth": 1024,
-            "viewportHeight": 768,
-            "browserLanguage": "en-US",
-            "appVersion": "2026.1.7",
-            "currentTime": 1768480496789,
-            "timeZone": {
-              "transitions": [
-                [
-                  -31536000000,
-                  0
-                ]
-              ],
-              "end": 1830297600000
-            },
-            "triggerId": null
-          },
-          "target": {
-            "characterId": "character",
-            "conversationId": "conversation",
-            "presetId": "preset-a"
-          }
-        },
-        "unsaved": {
-          "settings": {
-            "username": "Mika",
-            "personaPrompt": "Mika persona.",
-            "personas": [
-              {
-                "id": "persona-b",
-                "name": "Mika",
-                "personaPrompt": "Mika persona.",
-                "note": "",
-                "icon": "",
-                "embeddedModule": {
-                  "id": "everywhere",
-                  "name": "Beta",
-                  "description": "",
-                  "namespace": "everywhere-space",
-                  "lorebook": [
-                    {
-                      "key": "",
-                      "secondkey": "",
-                      "insertorder": 100,
-                      "comment": "",
-                      "content": "Repeated.",
-                      "mode": "normal",
-                      "alwaysActive": true,
-                      "selective": false,
-                      "useRegex": false
-                    }
-                  ],
-                  "assets": [
-                    [
-                      "beta-asset",
-                      "path-beta",
-                      "webp"
-                    ]
-                  ]
-                }
-              }
-            ],
-            "enabledModules": [
-              "everywhere"
-            ],
-            "modules": [
-              {
-                "id": "everywhere",
-                "name": "Beta",
-                "description": "",
-                "namespace": "everywhere-space",
-                "lorebook": [
-                  {
-                    "key": "",
-                    "secondkey": "",
-                    "insertorder": 100,
-                    "comment": "",
-                    "content": "everywhere.",
-                    "mode": "normal",
-                    "alwaysActive": true,
-                    "selective": false,
-                    "useRegex": false
-                  }
-                ],
-                "assets": [
-                  [
-                    "beta-asset",
-                    "path-beta",
-                    "webp"
-                  ]
-                ]
-              }
-            ]
-          },
-          "character": {
-            "globalLore": []
-          },
-          "conversation": {
-            "localLore": [],
-            "bindedPersona": "persona-b"
-          }
-        },
-        "result": {
-          "actives": [
-            {
-              "depth": 0,
-              "pos": "",
-              "prompt": "everywhere.",
-              "role": "system",
-              "order": 100,
-              "tokens": 3,
-              "priority": 100,
-              "source": "lorebook 0",
-              "inject": null
-            }
-          ],
-          "matchLog": [],
-          "written": {}
-        },
-        "draws": 0
-      }
-    },
-    {
       "id": "lore-decorators",
       "result": {
         "request": {
@@ -10279,8 +9663,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -10448,8 +9831,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -10559,8 +9941,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -10649,8 +10030,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -10772,8 +10152,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -10884,8 +10263,7 @@
         "unsaved": {
           "settings": {
             "enabledModules": [],
-            "loreBookToken": 12,
-            "modules": []
+            "loreBookToken": 12
           },
           "character": {
             "globalLore": [
@@ -11007,8 +10385,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -11120,8 +10497,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -11221,8 +10597,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
@@ -11300,8 +10675,7 @@
         "unsaved": {
           "settings": {
             "enabledModules": [],
-            "loreBookDepth": 3,
-            "modules": []
+            "loreBookDepth": 3
           },
           "character": {
             "globalLore": [
@@ -11434,8 +10808,7 @@
         },
         "unsaved": {
           "settings": {
-            "enabledModules": [],
-            "modules": []
+            "enabledModules": []
           },
           "character": {
             "globalLore": [
