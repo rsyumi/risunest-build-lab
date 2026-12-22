@@ -339,8 +339,7 @@ fn effect_error(error: GenerationError) -> StoreError {
 }
 
 // The chat variables, author note, summaries, record writes and message edits share a write guarded by the values
-// preparation read. A variable, note or record another writer changed after that read keeps the live value, and the
-// other writes still land. The effect's fence holds the `count` history rows unchanged until the write. `root` is the current
+// preparation read. The effect's fence holds the `count` history rows unchanged until the write. `root` is the current
 // root, which a persona write reads.
 fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &PreparedVariablePlan, keys: &SendEffectKeys, target: &Target,
     count: i64) -> StoreResult<EffectPlan> {
@@ -348,30 +347,24 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
     let written: BTreeSet<_> = plan.assignments.iter().map(|(name, _)| format!("${name}")).collect();
     if written.len() != plan.original.len() || written.iter().any(|key| !plan.original.contains_key(key)) { return Err(invalid("variable-plan")); }
     let note = history.conversation.get("note");
+    if plan.note.as_ref().is_some_and(|planned| note != planned.original.as_ref()) { return Ok(EffectPlan::Stale); }
     let mut mutations = Vec::new();
     if !plan.assignments.is_empty() {
         let stored = history.conversation.get("scriptstate");
         let malformed = stored.filter(|state| !state.is_null() && !state.is_object());
         let stored_map = stored.and_then(Value::as_object);
-        if stored_map.is_some() || malformed == plan.malformed_scriptstate.as_ref() {
-            let before = stored_map.cloned().unwrap_or_default();
-            let mut current = before.clone();
-            let unchanged = |key: &String| plan.original.get(key).is_some_and(|expected| before.get(key) == expected.as_ref());
-            for (name, value) in &plan.assignments {
-                let key = format!("${name}");
-                if unchanged(&key) { current.insert(key, value.clone()); }
-            }
-            // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
-            for name in &plan.removed {
-                let key = format!("${name}");
-                if unchanged(&key) { current.shift_remove(&key); }
-            }
-            if malformed.is_some() || current != before {
-                mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) });
-            }
+        if stored_map.is_none() && malformed != plan.malformed_scriptstate.as_ref() { return Ok(EffectPlan::Stale); }
+        let mut current = stored_map.cloned().unwrap_or_default();
+        if plan.original.iter().any(|(key, expected)| current.get(key) != expected.as_ref()) { return Ok(EffectPlan::Stale); }
+        let before = current.clone();
+        for (name, value) in &plan.assignments { current.insert(format!("${name}"), value.clone()); }
+        // A variable whose last write is `undefined` is left out, as TS's next save leaves it out; the others keep their order.
+        for name in &plan.removed { current.shift_remove(&format!("${name}")); }
+        if malformed.is_some() || current != before {
+            mutations.push(UnitMutation::Set { key: keys.variables.clone(), value: Value::Object(current) });
         }
     }
-    if let Some(planned) = plan.note.as_ref().filter(|planned| note == planned.original.as_ref() && note != Some(&planned.value)) {
+    if let Some(planned) = plan.note.as_ref().filter(|planned| note != Some(&planned.value)) {
         mutations.push(UnitMutation::Set { key: keys.note.clone(), value: planned.value.clone() });
     }
     for (field, key, planned) in [
@@ -385,6 +378,7 @@ fn variable_mutation(history: &StoredHistory, root: Option<&Value>, plan: &Prepa
         if current != planned.original.as_ref() { return Ok(EffectPlan::Stale); }
         if let Some(mutation) = memory_mutation(key, current, planned.value.as_ref()) { mutations.push(mutation); }
     }
+    // A record another writer changed after the script read it keeps the live value. The other writes still land.
     for record in &plan.records {
         let current = match &record.unit {
             RecordUnit::Character(field) => history.character.get(*field),
@@ -627,24 +621,10 @@ struct StreamPartial<'a> {
     prepared_inlays: Option<Cow<'a, [String]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph: Option<StreamGraph<'a>>,
-    // Only a complete buffered reply has them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    choices: Option<SavedChoices<'a>>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedChoices<'a> {
-    role: MessageRole,
-    #[serde(default)]
-    variants: Cow<'a, [String]>,
 }
 
 impl StreamPartial<'_> {
     fn validate(&self) -> StoreResult<()> {
-        if self.choices.as_ref().is_some_and(|choices| choices.variants.len() == 1
-            || choices.variants.iter().any(|text| text.len() > MAX_OUTPUT_BYTES)) {
-            return Err(invalid("stream-partial-limit"));
-        }
         if let Some(graph) = &self.graph {
             if graph.value.len() > MAX_STREAM_GRAPH_UNITS && graph.value.encode_utf16().count() > MAX_STREAM_GRAPH_UNITS {
                 return Err(invalid("stream-partial-limit"));
@@ -825,12 +805,9 @@ struct RerollClaim {
 
 enum CheckpointWrite<'a> {
     Strict(&'a [String]),
-    // A complete reply that arrived before the Stop now recorded, while its write was held up.
-    Late(&'a [String]),
     Partial { closing: bool, prepared_inlays: &'a [String] },
 }
 
-#[derive(Clone)]
 pub(crate) enum CheckpointRows {
     Reply { role: MessageRole, variants: Vec<String> },
     FirstChoice { first: Option<OutputReceipt>, role: MessageRole, variants: Vec<String> },
@@ -1634,8 +1611,8 @@ fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Re
         }
     }
     journal.records.insert(sequence, stored);
-    // The oldest send can settle after a full terminal history. Preserve its acknowledgement.
-    journal.prune_except(Some(sequence));
+    // The oldest pending output can settle after a full terminal history. Preserve its acknowledgement.
+    journal.prune_except(next.reroll.as_ref().map(|_| sequence));
     // The journal validates first, so a refused write deletes nothing.
     write_journal(tx, journal)?;
     if ended {
@@ -1724,16 +1701,6 @@ fn pending_dispatch(record: &Record) -> Option<&Execution> {
             && execution.dispatch_id.is_some() && execution.cancel.is_none() && execution.terminal.is_none()
             && execution.output_receipt.is_none()
     })
-}
-
-// A Stop, a failure or a refused output write can already be recorded.
-fn rowless_dispatch(record: &Record) -> Option<&Execution> {
-    record.execution.as_ref().filter(|execution| record.phase == Phase::Running && record.checkpoint == 0 && execution.dispatch_id.is_some())
-}
-
-// A complete reply can also wait to join its stored first choice.
-fn awaits_choices(record: &Record) -> bool {
-    record.phase == Phase::Running && record.staged_choices && record.checkpoint == 1
 }
 
 fn stream_partial_execution(record: &Record) -> Option<&Execution> {
@@ -2706,18 +2673,6 @@ impl PersistentStore {
         Ok((root, preset))
     }
 
-    // A reply is processed with the settings of its moment, as on the page. A send that used the GUI selection follows
-    // it, and a deleted preset leaves the selected one, so no settings change can drop the reply.
-    fn generation_response_records(&self, captured: &str, followed: Option<&str>, lease: &str) -> StoreResult<(Value, Value)> {
-        let root = self.read_root(Some(lease))?.value;
-        let selected = self.generation_selected_preset_at_lease(&root, lease)?;
-        let live = followed.and(selected.as_deref()).filter(|id| Some(*id) != followed);
-        for id in [live, Some(captured), selected.as_deref()].into_iter().flatten() {
-            if let Some(preset) = self.read_preset(id, Some(lease))? { return Ok((root, preset.value)); }
-        }
-        Err(invalid("missing-preset"))
-    }
-
     fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
         let (root, preset) = self.generation_bound_provider_records(intent, lease)?;
         self.generation_preparation_with_records(intent, lease, history, max_messages, max_bytes, root, preset)
@@ -2822,22 +2777,6 @@ impl PersistentStore {
         let mut next = previous.clone();
         next.preparation.as_mut().unwrap().reroll_document = Some(document.to_owned());
         self.generation_replace_record(ticket, &previous, &next)
-    }
-
-    /// Takes back a reservation whose page never received its ticket, so the reply it continued can be continued again.
-    pub(crate) fn generation_withdraw_reservation(&mut self, ticket: &Ticket, parent: Option<&Ticket>) -> StoreResult<()> {
-        let tx = self.device_store_mut()?.transaction()?;
-        let mut journal = read_journal(&tx)?.ok_or_else(|| invalid("expired-ticket"))?;
-        if journal.record(ticket)?.phase != Phase::Reserved { return Err(invalid("stale-ticket")); }
-        journal.records.remove(&ticket.sequence.0);
-        if let Some(parent) = parent.and_then(|parent| journal.records.get_mut(&parent.sequence.0)) {
-            if let Some(preparation) = &mut parent.preparation { preparation.follow_up_claimed = false; }
-            // Only a pending claim could reserve this child.
-            if let Some(claim) = &mut parent.reroll { claim.disposition = RerollDisposition::Pending; }
-        }
-        write_journal(&tx, &journal)?;
-        tx.commit()?;
-        Ok(())
     }
 
     pub(crate) fn generation_reroll_pending(&self, ticket: &Ticket) -> StoreResult<bool> {
@@ -3303,10 +3242,10 @@ impl PersistentStore {
         Ok(Start::Started { owner, history, status: status(ticket, &previous) })
     }
 
-    fn generation_preparation_for_record(&mut self, record: &Record, history_for_card: Option<fn(&Value) -> bool>, followed: Option<&str>)
+    fn generation_preparation_for_record(&mut self, record: &Record, history_for_card: Option<fn(&Value) -> bool>)
         -> StoreResult<(PreparationSnapshot, Fence)> {
-        use crate::native_generation::service::{hypa_v3_boundary_settings, hypa_v3_boundary_sources, hypa_v3_window_settings,
-            plan_hypa_v3_boundary};
+        use crate::native_generation::service::{hypa_v3_boundary_response_allowed, hypa_v3_boundary_settings,
+            hypa_v3_boundary_sources, hypa_v3_window_settings, plan_hypa_v3_boundary};
 
         let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
         let lease = self.generation_current_lease(&record.target)?;
@@ -3325,10 +3264,8 @@ impl PersistentStore {
             } else { HistoryRead::recorded(record) };
             // A new card rule can require the recorded window. Check the card on the same lease as its rows.
             let initial = if history_for_card.is_some() { HistoryRead::Metadata } else { history };
-            let (root, preset) = if preparation.ready { self.generation_response_records(&preparation.preset_id, followed, &lease)? }
-                else { self.generation_bound_provider_records(&intent, &lease)? };
-            let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
-                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, root, preset)?;
+            let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, initial,
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
                 snapshot.history = self.generation_snapshot_at_lease(&intent.target, history,
                     MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?.0;
@@ -3343,6 +3280,11 @@ impl PersistentStore {
                 return Err(invalid("stale-target"));
             }
             if !reroll_matches(record, &snapshot.history.conversation) { return Err(invalid("stale-target")); }
+            // Preparation may have replaced the summary. A new output hook still cannot consume the omitted prefix.
+            if preparation.ready && preparation.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_sources.is_some())
+                && !hypa_v3_boundary_response_allowed(&snapshot).map_err(|_| invalid("stale-target"))? {
+                return Err(invalid("stale-target"));
+            }
             if let Some(window) = hypa_v3_window.filter(|_| fence == record.fence) {
                 let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
                 let settings = if let Some(sources) = &window.boundary_sources {
@@ -3398,7 +3340,7 @@ impl PersistentStore {
     // target ends Stale. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
     // and the character's `lastInteraction`, which admission does not read.
     fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
-        let (snapshot, fence) = match self.generation_preparation_for_record(previous, None, None) {
+        let (snapshot, fence) = match self.generation_preparation_for_record(previous, None) {
             Ok(value) => value,
             Err(StoreError::Validation { .. }) => return Ok(Err(self.generation_stale(ticket, previous)?)),
             Err(error) => return Err(error.into()),
@@ -3766,21 +3708,15 @@ impl PersistentStore {
 
     // Tool calls read settings and variables without paging the conversation's messages into every request.
     pub(crate) fn generation_owned_tool_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<PreparationSnapshot>> {
-        Ok(self.generation_owned_response_snapshot_with_history(owner, Some(|_| false), None)?.map(|(snapshot, _)| snapshot))
+        Ok(self.generation_owned_response_snapshot_with_history(owner, Some(|_| false))?.map(|(snapshot, _)| snapshot))
     }
 
     pub(crate) fn generation_owned_response_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
-        self.generation_owned_response_snapshot_with_history(owner, None, None)
+        self.generation_owned_response_snapshot_with_history(owner, None)
     }
 
-    /// `followed` is the GUI selection the send was issued with, when the send used it.
-    pub(crate) fn generation_live_response_snapshot(&mut self, owner: &Owner, followed: Option<&str>)
+    pub(crate) fn generation_owned_response_snapshot_with_history(&mut self, owner: &Owner, history_for_card: Option<fn(&Value) -> bool>)
         -> StoreResult<Option<(PreparationSnapshot, u64)>> {
-        self.generation_owned_response_snapshot_with_history(owner, None, followed)
-    }
-
-    pub(crate) fn generation_owned_response_snapshot_with_history(&mut self, owner: &Owner, history_for_card: Option<fn(&Value) -> bool>,
-        followed: Option<&str>) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3792,7 +3728,7 @@ impl PersistentStore {
         if !previous.preparation.as_ref().is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) {
             return Err(invalid("normalization-pending"));
         }
-        match self.generation_preparation_for_record(&previous, history_for_card, followed) {
+        match self.generation_preparation_for_record(&previous, history_for_card) {
             Ok((snapshot, fence)) if fence == previous.fence => Ok(Some((snapshot, previous.message_time))),
             Ok(_) | Err(StoreError::Validation { .. }) => { self.generation_stale(&owner.ticket, &previous)?; Ok(None) }
             Err(error) => Err(error),
@@ -3945,10 +3881,8 @@ impl PersistentStore {
             let mut previous = self.generation_resolve_attempt(ticket, &previous)?;
             if let Some((owner, stream)) = closing {
                 // A second Stop may have frozen an older snapshot. Only the owner can extend the acknowledged write.
-                // During a receive the Stop is recorded alone, and the owner writes the rest when it settles.
                 if previous.phase == Phase::Running && previous.checkpoint == 0 && stopped_stream(&previous)
-                    && previous.tool_unit_receipt().is_none() && (!stream.records().is_empty() || stream.variables.is_some())
-                    && self.generation_blocking_receive()?.is_none() {
+                    && previous.tool_unit_receipt().is_none() && (!stream.records().is_empty() || stream.variables.is_some()) {
                     if &owner.ticket != ticket { return Err(invalid("stale-owner")); }
                     require_owner(&previous, owner)?;
                     previous = self.generation_commit_tool_calls(owner, previous, stream.records(), stream.variables.as_deref())?;
@@ -4008,13 +3942,6 @@ impl PersistentStore {
         tx.commit()?;
         let owner = Owner { ticket: ticket.clone(), session: runtime_session_id().to_owned(), token: next.owner.clone().unwrap() };
         Ok(Start::Started { owner, history, status: status(ticket, &next) })
-    }
-
-    /// The receive that refuses every other commit until its last step. A plain read, since each step takes
-    /// admission without waiting.
-    pub(crate) fn generation_blocking_receive(&self) -> StoreResult<Option<String>> {
-        Ok(super::receive_batches::read_coordinator(self.device_store()?.connection())?
-            .and_then(|state| state.active_producer).map(|receive| receive.nonce))
     }
 
     fn generation_device_lock(&self) -> StoreResult<Connection> {
@@ -4292,30 +4219,19 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_begin_batch_stream(&mut self, owner: &Owner, lifecycle_id: &str, info: &OutputInfo) -> StoreResult<bool> {
-        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(""), info: Cow::Borrowed(info), prepared_inlays: None, graph: None,
-            choices: None };
-        self.generation_store_partial(owner, lifecycle_id, partial, None, Some(now_millis()?), false)
+        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(""), info: Cow::Borrowed(info), prepared_inlays: None, graph: None };
+        self.generation_store_partial(owner, lifecycle_id, partial, None, Some(now_millis()?))
     }
 
     pub(crate) fn generation_save_stream_partial(&mut self, owner: &Owner, lifecycle_id: &str, sequence: u64,
         output: &ClosingOutput, variables: Option<&PreparedVariablePlan>) -> StoreResult<bool> {
         let partial = StreamPartial { sequence, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
-            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None, choices: None };
-        self.generation_store_partial(owner, lifecycle_id, partial, variables, None, false)
-    }
-
-    /// Saves the last text of a reply while its commit is still refused, for a process that ends first. A buffered
-    /// reply adds its role and response variants.
-    pub(crate) fn generation_save_reply(&mut self, owner: &Owner, lifecycle_id: &str, output: &ClosingOutput,
-        variables: Option<&PreparedVariablePlan>, choices: Option<(MessageRole, &[String])>) -> StoreResult<bool> {
-        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
-            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None,
-            choices: choices.map(|(role, variants)| SavedChoices { role, variants: Cow::Borrowed(variants) }) };
-        self.generation_store_partial(owner, lifecycle_id, partial, variables, None, true)
+            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None };
+        self.generation_store_partial(owner, lifecycle_id, partial, variables, None)
     }
 
     fn generation_store_partial<'a>(&mut self, owner: &Owner, lifecycle_id: &str, mut partial: StreamPartial<'a>,
-        variables: Option<&'a PreparedVariablePlan>, created_at: Option<u64>, complete: bool) -> StoreResult<bool> {
+        variables: Option<&'a PreparedVariablePlan>, created_at: Option<u64>) -> StoreResult<bool> {
         if owner.session != runtime_session_id() { return Ok(false); }
         partial.graph = variables.map(StreamGraph::from_plan).transpose()?;
         partial.validate()?;
@@ -4327,11 +4243,9 @@ impl PersistentStore {
         let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
         if ticket.epoch != journal.epoch { return Ok(false); }
         let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
-        let execution = if partial.choices.is_some() && awaits_choices(record) { record.execution.as_ref() }
-            else if complete { rowless_dispatch(record) } else { stream_partial_execution(record) };
         if require_owner(record, owner).is_err()
             || created_at.is_some() && continues(record)
-            || !execution.is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
+            || !stream_partial_execution(record).is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
             || super::lww::authority(&tx)? != record.target.binding_authority
             || super::active_generation(library)? != record.target.library_identity
             || capture_fence(library, &record.target, record.fence.count)? != record.fence {
@@ -4339,7 +4253,7 @@ impl PersistentStore {
         }
         if variables.is_some_and(|plan| retired_graph(&tx, ticket, record, plan)) { partial.graph = None; }
         let key = stream_partial_key(ticket);
-        if !complete && read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= partial.sequence
+        if read_stream_partial(&tx, &key)?.is_some_and(|stored| stored.sequence >= partial.sequence
             || stored.text == partial.text && stored.info.tool_calls == partial.info.tool_calls
                 && stored.prepared_inlays == partial.prepared_inlays && stored.graph == partial.graph) {
             return Ok(false);
@@ -4594,20 +4508,17 @@ impl PersistentStore {
     #[cfg(test)]
     pub(crate) fn generation_output_commit_with_variants(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
         info: &OutputInfo, rows: CheckpointRows) -> StoreResult<Status> {
-        self.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, &[], false)
+        self.generation_output_commit_with_inlays(owner, checkpoint, effects, info, rows, &[])
     }
 
     /// The buffered output, with the texts of its response variants when a `multiline` result gave two or more.
-    /// A `late` reply is stored after a Stop too.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generation_output_commit_with_inlays(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: &PreparedVariablePlan,
-        info: &OutputInfo, rows: CheckpointRows, inlays: &[String], late: bool) -> StoreResult<Status> {
+        info: &OutputInfo, rows: CheckpointRows, inlays: &[String]) -> StoreResult<Status> {
         rows.validate_offer(checkpoint.sequence)?;
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
-        let write = if late { CheckpointWrite::Late(inlays) } else { CheckpointWrite::Strict(inlays) };
-        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, write)
+        self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, CheckpointWrite::Strict(inlays))
     }
 
     fn generation_write_checkpoint(&mut self, owner: &Owner, checkpoint: &Checkpoint, effects: Option<&PreparedVariablePlan>, info: Option<&OutputInfo>) -> StoreResult<Status> {
@@ -4667,12 +4578,7 @@ impl PersistentStore {
         if let Some(execution) = &previous.execution {
             if execution.dispatch_id.is_none() { return Err(invalid("dispatch-required")); }
             // A decision admitted before this segment closes output; one admitted after it retains this output.
-            let closed = match write {
-                CheckpointWrite::Late(_) => execution.terminal.is_some(),
-                CheckpointWrite::Partial { closing, .. } => !closing && (execution.cancel.is_some() || execution.terminal.is_some()),
-                CheckpointWrite::Strict(_) => execution.cancel.is_some() || execution.terminal.is_some(),
-            };
-            if closed { return Err(invalid("execution-closed")); }
+            if execution.cancel.is_some() || execution.terminal.is_some() { return Err(invalid("execution-closed")); }
         }
         if previous.output_hash.as_deref() == Some(&empty_choices_hash()) { return Err(invalid("checkpoint-sequence")); }
         if !refresh && previous.checkpoint.checked_add(1) != Some(checkpoint.sequence) { return Err(invalid("checkpoint-sequence")); }
@@ -4697,13 +4603,10 @@ impl PersistentStore {
                 return self.checkpoint_stale(owner, &previous, closing);
             }
             // Retry from the displayed text so a Gallery edit can remove or restore a marker between attempts.
-            let (mut text, mut variants) = (Cow::Borrowed(checkpoint.text.as_str()), Cow::Borrowed(variants));
+            let mut text = Cow::Borrowed(checkpoint.text.as_str());
             if let CheckpointWrite::Partial { prepared_inlays, .. } = write {
                 self.missing_generation_markers(prepared_inlays, |marker| {
                     if text.contains(marker) { text = Cow::Owned(text.replace(marker, "")); }
-                    if variants.iter().any(|text| text.contains(marker)) {
-                        for text in variants.to_mut() { *text = text.replace(marker, ""); }
-                    }
                     Ok(())
                 })?;
             }
@@ -4832,9 +4735,7 @@ impl PersistentStore {
                 rows.push(message);
             }
             if !rows.is_empty() { ranges.push(range(start, delete_count, rows)); }
-            if let CheckpointWrite::Strict(inlays) | CheckpointWrite::Late(inlays) = write { self.validate_generation_inlays(inlays, &ranges)?; }
-            // A receive refuses the commit, and an attempt it left behind could not resolve until the receive ends.
-            if self.generation_blocking_receive()?.is_some() { return Err(StoreError::CommitBusy); }
+            if let CheckpointWrite::Strict(inlays) = write { self.validate_generation_inlays(inlays, &ranges)?; }
             // Even a no-op needs a fenced request and its durable receipt for recovery.
             let request_id = uuid::Uuid::new_v4().to_string();
             let commit = WorkingSetCommit {
@@ -4910,29 +4811,12 @@ impl PersistentStore {
             return Ok(previous);
         }
         let checkpoint = Checkpoint { sequence: 1, text: output.text.to_string() };
-        // On an unavailable write, retain any issued attempt and still record the requested end. The owner writes the
-        // output again when it settles.
+        // On an unavailable write, retain any issued attempt and still record the requested end.
         let _ = self.generation_write_checkpoint_held(owner, previous, &checkpoint, variables, Some(&output.info),
             CheckpointWrite::Partial { closing: true, prepared_inlays: output.prepared_inlays.as_deref().unwrap_or_default() });
         let resolved = self.generation_record(&owner.ticket)?;
         require_owner(&resolved, owner)?;
         Ok(resolved)
-    }
-
-    // The end is durable before its closing output, so a refused write leaves the text with the owner alone. A busy
-    // store keeps the owner's obligation, and any other refusal ends the send without the output.
-    fn generation_retry_closing_output_held(&mut self, owner: &Owner, previous: Record, output: &ClosingOutput,
-        variables: Option<&PreparedVariablePlan>) -> StoreResult<Record> {
-        if rowless_dispatch(&previous).is_none() || previous.attempt.is_some() || previous.tool_unit_receipt().is_some()
-            || !previous.execution.as_ref().is_some_and(|run| matches!(run.terminal, Some(TerminalDecision::Cancelled { .. } | TerminalDecision::Failed { .. }))) {
-            return Ok(previous);
-        }
-        let checkpoint = Checkpoint { sequence: 1, text: output.text.to_string() };
-        let write = CheckpointWrite::Partial { closing: true, prepared_inlays: output.prepared_inlays.as_deref().unwrap_or_default() };
-        if let Err(StoreError::CommitBusy) = self.generation_write_checkpoint_held(owner, previous, &checkpoint, variables, Some(&output.info), write) {
-            return Err(StoreError::CommitBusy);
-        }
-        self.generation_record(&owner.ticket)
     }
 
     pub(crate) fn generation_finish(&mut self, owner: &Owner, cancelled: bool) -> StoreResult<Status> {
@@ -5209,7 +5093,7 @@ impl PersistentStore {
             return Ok(status(ticket, &self.generation_finish_preparing_record(ticket, &previous, true)?));
         }
         if previous.phase == Phase::Running && previous.execution.is_some() {
-            if foreign && (rowless_dispatch(&previous).is_some() || awaits_choices(&previous)) {
+            if foreign && stream_partial_execution(&previous).is_some() {
                 previous = self.generation_recover_stream_partial(ticket, previous, &[], None)?;
             }
             return Ok(status(ticket, &self.generation_finalize_execution(ticket, &previous, Settlement::Recovery { foreign })?));
@@ -5225,12 +5109,9 @@ impl PersistentStore {
 
     // Replay only the saved semantic snapshot through the normal output commit. A pending attempt
     // was resolved above, and a failed or unacknowledged write remains a recovery obligation.
-    // A recorded end closed this output before its text could be written.
     fn generation_recover_stream_partial(&mut self, ticket: &Ticket, previous: Record, records: &[(String, Value)],
         variables: Option<&PreparedVariablePlan>) -> StoreResult<Record> {
-        let first = previous.execution.as_ref().filter(|_| awaits_choices(&previous)).and_then(|run| run.output_receipt.clone());
-        let Some(mut partial) = read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))?
-            .filter(|partial| previous.checkpoint == 0 || first.is_some() && partial.choices.is_some()) else {
+        let Some(mut partial) = read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))? else {
             return Ok(previous);
         };
         let owner = Owner { ticket: ticket.clone(),
@@ -5239,21 +5120,9 @@ impl PersistentStore {
         };
         if !records.is_empty() { partial.info.to_mut().tool_calls = records.to_vec(); }
         let saved = partial.graph.map(StreamGraph::into_plan);
-        let (role, variants) = partial.choices.map_or((MessageRole::Char, Vec::new()), |choices| (choices.role, choices.variants.into_owned()));
-        let stored = first.is_some();
-        let rows = match first {
-            Some(first) => CheckpointRows::FinalChoices { first, role, variants },
-            None => CheckpointRows::Reply { role, variants },
-        };
-        let checkpoint = Checkpoint { sequence: previous.checkpoint + 1, text: partial.text.into_owned() };
-        let closing = previous.execution.as_ref().is_some_and(|run| run.cancel.is_some() || run.terminal.is_some());
-        // An end before any text stores no row, as it does in the process that sent the request.
-        if closing && checkpoint.text.is_empty() { return Ok(previous); }
-        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
-            rows, CheckpointWrite::Partial { closing, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() }) {
-            Err(StoreError::Validation { .. }) if closing || stored => {}
-            written => { written?; }
-        }
+        let checkpoint = Checkpoint { sequence: 1, text: partial.text.into_owned() };
+        self.generation_write_checkpoint_held(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
+            CheckpointWrite::Partial { closing: false, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() })?;
         self.generation_record(ticket)
     }
 
@@ -5410,7 +5279,6 @@ impl PersistentStore {
             return Ok(None);
         }
         let written = self.generation_write_checkpoint_with_variants(owner, previous, checkpoint, Some(effects), Some(info), rows, CheckpointWrite::Strict(inlays));
-        if matches!(written, Err(StoreError::CommitBusy)) { return Ok(Some(OutputResolution::Unresolved)); }
         // A rejected refresh can leave a valid receipt for the old text at sequence one.
         if replacing && written?.phase != Phase::Running { return Ok(Some(OutputResolution::Uncommitted)); }
         self.generation_resolve_output_held(owner, checkpoint.sequence, output_hash).map(Some)
@@ -5482,12 +5350,14 @@ impl PersistentStore {
                 let keys = send_effect_unit_keys(target)?;
                 if record.tool_variable_request().is_some() {
                     // An in-flight writeMemory may extend the graph after Stop. The plan still has
-                    // the first read's guard, so only our own frozen write may replace that guard. A graph
-                    // another writer changed since stays.
+                    // the first read's guard, so only our own frozen write may replace that guard.
                     let [(name, value)] = plan.assignments.as_slice() else { return Err(invalid("tool-variables")); };
                     let key = format!("${name}");
                     let state = &mut snapshot.conversation["scriptstate"];
-                    if state.get(&key) != Some(value) && state.is_object() && record.owns_tool_variables(&store.connection)? {
+                    if state.get(&key) != Some(value) {
+                        if !record.owns_tool_variables(&store.connection)? || !state.is_object() {
+                            return Ok(None);
+                        }
                         state[key] = value.clone();
                         mutations.push(UnitMutation::Set { key: keys.variables, value: state.take() });
                     }
@@ -5671,7 +5541,6 @@ impl PersistentStore {
             previous = next;
         }
         let mut previous = self.generation_resolve_attempt(&owner.ticket, &previous)?;
-        if let Some(output) = closing { previous = self.generation_retry_closing_output_held(owner, previous, output, variables)?; }
         if has_tools && previous.phase == Phase::Running
             && (matches!(previous.tool_write, Some(ToolWrite::Pending))
                 || streaming && stopped_stream(&previous) && !previous.staged_choices) {

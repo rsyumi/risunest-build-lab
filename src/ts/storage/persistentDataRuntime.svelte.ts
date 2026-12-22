@@ -659,6 +659,8 @@ export const waitForNativeGenerationTarget = (target: Parameters<PersistentDataR
 export const captureSelectedConversationAuthority = ():
     WindowedConversationPersistenceAuthority | null =>
     getPersistentDataRuntime().captureSelectedConversationAuthority()
+export const peekSelectedConversationAuthority = (): WindowedConversationPersistenceAuthority | null =>
+    productionRuntime?.captureSelectedConversationAuthority() ?? null
 export const recordSelectedCharacterLastInteraction = (
     authority: WindowedConversationPersistenceAuthority,
     before: number | undefined,
