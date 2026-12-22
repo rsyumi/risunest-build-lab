@@ -15,7 +15,8 @@ use risunest_ir::{
     Budget, Text, Value as Ir,
 };
 use risunest_providers::{
-    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, openai_compatible::project as openai, plugin,
+    anthropic::project as anthropic, google::project as gemini, mistral::project as mistral, novellist::project as novellist,
+    openai_compatible::project as openai, plugin,
 };
 use risunest_records::preset::{MIRRORS, PROTECTED};
 use risunest_regex::engine::{CompiledPattern, DEFAULT_MATCH_LIMITS};
@@ -30,14 +31,14 @@ pub(super) fn settings(snapshot: &PreparationSnapshot) -> serde_json::Result<Str
 }
 
 fn expected_settings(snapshot: &PreparationSnapshot, renamed: Option<&Text>) -> serde_json::Result<String> {
-    let fields: [&[&str]; 9] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, plugin::FIELDS,
+    let fields: [&[&str]; 10] = [openai::FIELDS, anthropic::FIELDS, gemini::FIELDS, mistral::FIELDS, novellist::FIELDS, plugin::FIELDS,
         openai::OLLAMA_CLOUD_FIELDS, anthropic::OLLAMA_CLOUD_FIELDS, &risunest_services::image::DATABASE_KEYS,
         &["subModel", "customModels", "ollamaURL", "ollamaModel", "ollamaThinkingMode", "banCharacterset",
             "requestRetrys", "claudeRetrivalCaching", "jsonSchema", "cipherChat", "modelTools", "protectedPresetValues",
             "moduleIntergration", "enabledModules", "ollamaRequestFormat", "ollamaApiKey", "ollamaCloudModel", "localStopStrings"]];
     // The text transports only use a persona's name. Pin the selected and bound names below.
     let text = [Profile::TextTemplate(TextModel::Horde), Profile::TextTemplate(TextModel::Kobold),
-        Profile::TextTemplate(TextModel::Ooba), Profile::NovelAi, Profile::LegacyInstruct, Profile::Echo, Profile::Cohere]
+        Profile::TextTemplate(TextModel::Ooba), Profile::TextTemplate(TextModel::Page), Profile::NovelAi, Profile::LegacyInstruct, Profile::Echo, Profile::Cohere]
         .into_iter().flat_map(profile::text_fields).filter(|key| !matches!(*key, "personas" | "selectedPersona"));
     let mut root = BTreeMap::new();
     let mut preset = BTreeMap::new();
