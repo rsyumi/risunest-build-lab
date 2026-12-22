@@ -8,6 +8,7 @@
 
 mod google;
 mod graphmem;
+mod listing;
 
 pub(super) use graphmem::GraphMem;
 use super::host_port::{HostAnswer, HostCall, HostPort, McpAction};
@@ -140,6 +141,8 @@ impl Tools {
 
     #[cfg(test)]
     pub(super) fn empty_for_tests() -> Self { Self::with_executors(McpOwner::default(), Vec::new(), Vec::new()) }
+
+    pub(super) fn has_entries(&self) -> bool { !self.slots.is_empty() }
 
     pub(super) fn has_selected_entries(&self) -> bool {
         self.slots.iter().any(|slot| !self.call_only.contains(&slot.key))
@@ -451,6 +454,7 @@ impl Executor for McpExecutor {
                 check_cancel(&self.cancel)?;
                 reply = self.owner.entry_tools(&self.entry).await;
             }
+            if reply.as_ref().is_some_and(Reply::login_required) { return Ok(Ok(json::parse_json("[]", budget)?)); }
             Self::settle(reply, budget)
         })
     }

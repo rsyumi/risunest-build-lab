@@ -2,11 +2,13 @@
 //! before the `editinput` plugin handlers, CBS over the input, the `editinput` regex scripts, then the
 //! user row, or the `*says nothing*` row for a blank input. The whole stage commits once unless handlers run.
 //! Then `trigger` commits first so the page can adopt its writes, `handlers` calls the WebView with writes
-//! unpaused, and `chained` runs the rest over their text and the updated store. Each commit is fenced by the
-//! revision the WebView saved, and replaying its request id returns its first reply.
+//! unpaused, and `chained` runs the rest over their text and the updated store. Scripts that need the page, a model
+//! or token counts run as an interaction before the same later calls. Each commit is fenced by the revision the
+//! WebView saved, and replaying its request id returns its first reply.
 
 use crate::native_generation::cbs::{LuaSeed, OLLAMA_CLOUD, OLLAMA_HOSTED};
 use crate::native_generation::inputs::{HistoryWindowRequest, PreparationError, PreparationSnapshot, SendMode};
+use crate::native_generation::interaction::input_request;
 use crate::native_generation::operation::{history_id_vacant, StoredHistory, StoredWindow};
 use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
@@ -40,9 +42,7 @@ use std::sync::{atomic::AtomicBool, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-/// Every name a request declines with besides those of Lua screening and the `input` trigger's admission, which keep the runner's names
-/// (`trigger-effect-<type>` and the like) and add [`TOKENIZE`]. Each is decided before any effect, and the TypeScript
-/// input stage then runs.
+/// Every name a request declines with. Each is decided before any effect, and the TypeScript input stage then runs.
 pub(crate) const DECLINES: [&str; 7] = [
     // Input that starts with `/` runs `processMultiCommand` first.
     "command",
@@ -94,7 +94,8 @@ pub(crate) struct InputHost {
 }
 
 /// The part of the stage a call runs. An input the `editinput` plugin handlers see takes `trigger`, `handlers`, then `chained`
-/// over their text, or `stopped` when the send stopped or left the conversation while they ran.
+/// over their text, or `stopped` when the send stopped or left the conversation while they ran. An interaction takes the
+/// place of the trigger call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum InputPhase {
@@ -105,7 +106,7 @@ pub(crate) enum InputPhase {
     Trigger,
     /// Validate the target, then call the handlers through the WebView. Nothing is written.
     Handlers,
-    /// The stage after the handlers, over their text: an empty text is not a blank input.
+    /// The stage after the scripts and the handlers, over their text: an empty text is not a blank input.
     Chained,
     /// As `chained`, without the commit: only the `@@emo` matches the WebView records.
     Stopped,
@@ -164,6 +165,9 @@ pub(crate) enum InputReply {
     Unchanged { revision: i64, #[serde(flatten)] lua: InputLua },
     /// Decided before any effect: the TypeScript input stage runs instead.
     Declined { name: Cow<'static, str> },
+    /// Decided before any effect: the scripts need what `name` says, so they run as an interaction, which has the page
+    /// and the network. `chained` or `handlers` follows over the text it returns.
+    Interactive { name: Cow<'static, str> },
     /// The target moved past the request's revision, or a native generation owns it.
     Stale { reason: String, #[serde(flatten)] lua: InputLua },
     /// Found while running: nothing was written. `message` is the text TypeScript shows in place of the name.
@@ -353,17 +357,11 @@ fn modules(input: &PromptInput, budget: &Budget) -> Result<SelectedModules, Stag
     crate::script_records::selected_modules(input, budget)
 }
 
-/// `runTrigger(char, 'input', { chat })`, as `sendMain` runs it for a nonblank input.
-fn input_trigger() -> TriggerRequest {
-    TriggerRequest { mode: TriggerMode::Input, display: None, manual_name: None, display_mode: false, temp_vars: None,
-        trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope }
-}
-
 /// Only the initial, nonblank call admits scripts. Subsequent calls may see different settings after plugins run.
 fn admit_input(records: &Records, budget: &Budget) -> Result<Option<Vec<(Text, bool)>>, StageError> {
     let modules = modules(&records.input, budget)?;
     let triggers = crate::native_generation::trigger_input(&records.input, &modules, budget)?;
-    let request = input_trigger();
+    let request = input_request();
     admit(&triggers, &request, Dependencies { lua: true, records: true, ..Dependencies::default() }, budget)?;
     if reaches_tokenize(&triggers, &request, budget)? { return Err(StageError::Unsupported(Cow::Borrowed(TOKENIZE))); }
     lua_admission::screen_input(&records.snapshot, &triggers, &request, budget)
@@ -451,7 +449,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let listeners = listeners.unwrap_or_default();
     let text = Processor::with_clock(cbs, rng.clone(), clock);
     let mut run = TriggerRun::new(input, text, SkippedCounts, JsPatternEngine::default(), rng, Ids(new_id)).with_lua().with_records();
-    let mut step = run.run(input_trigger(), budget)?;
+    let mut step = run.run(input_request(), budget)?;
     let mut effects = Vec::new();
     loop {
         match step {
@@ -810,7 +808,8 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
     let valid = match request.phase {
         InputPhase::Whole => request.text.is_empty() || request.host.plugins.edit_input == 0,
         InputPhase::Trigger => !request.text.is_empty() && request.host.plugins.edit_input > 0,
-        InputPhase::Handlers | InputPhase::Chained | InputPhase::Stopped => request.host.plugins.edit_input > 0,
+        InputPhase::Handlers => request.host.plugins.edit_input > 0,
+        InputPhase::Chained | InputPhase::Stopped => true,
     };
     if !valid { return Ok(failed("invalid.phase")); }
     let target = Target { character_id: request.character_id.clone(), conversation_id: request.conversation_id.clone(),
@@ -837,7 +836,7 @@ fn run_request<R: Rng + Send + 'static>(store: &mut PersistentStore, request: &I
                 Some(listeners)
             }
             Ok(None) => None,
-            Err(StageError::Unsupported(name)) => return Ok(InputReply::Declined { name }),
+            Err(StageError::Unsupported(name)) => return Ok(InputReply::Interactive { name }),
             Err(_) => return Ok(declined("records")),
         }
     } else { None };

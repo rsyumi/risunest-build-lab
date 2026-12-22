@@ -7,7 +7,9 @@ import { beginDisplayScriptRun } from './scriptTimeoutNotice'
 
 export { exportRegex } from './editorJsonExport'
 export { importRegex } from './regexImport'
-export { resetScriptCache } from './scriptResultCache'
+
+/** The page holds no script results here. */
+export const resetScriptCache: typeof engine.resetScriptCache = () => {}
 
 export const processScriptFull: typeof engine.processScriptFull = async (char, data, mode, _chatID, _cbsConditions, options = {}) => {
     options.signal?.throwIfAborted()

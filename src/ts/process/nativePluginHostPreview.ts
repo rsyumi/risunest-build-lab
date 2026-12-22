@@ -16,13 +16,15 @@ export function captureNativePreviewHooks(plugins: NativePluginParticipation | u
     const afterRequest = plugins?.settled && plugins.replacerAfterRequest > 0 ? new Set(pluginV2.replacerafterRequest) : undefined
     const intercepters = plugins?.settled && plugins.bodyIntercepters > 0
         ? bodyIntercepterStore.map(interceptor => ({ interceptor, callback: interceptor.callback })) : undefined
-    const providers = new Map(plugins?.settled ? plugins.auxProviders?.map(({ name, registered }) =>
-        [name, registered ? pluginV2.providers.get(name) : undefined] as const) : undefined)
+    const selected = plugins?.settled ? [...plugins.auxProviders ?? [], ...plugins.scriptProviders ?? []] : []
+    const providers = new Map(selected.map(({ name, registered }) =>
+        [name, registered ? pluginV2.providers.get(name) : undefined] as const))
     return {
         editProcess: plugins?.settled && plugins.editProcess > 0 ? new Set(pluginV2.editprocess) : undefined,
         beforeRequest: kind === 'body' ? beforeRequest : undefined,
         afterRequest: kind === 'body' ? afterRequest : undefined,
-        summary: beforeRequest || afterRequest || intercepters || providers.size
+        // The requests of memory and start triggers run before either preview is ready.
+        preparing: beforeRequest || afterRequest || intercepters || providers.size
             ? { beforeRequest, afterRequest, intercepters, providers } : undefined,
     }
 }
@@ -88,6 +90,8 @@ export async function serveNativePreview(operation: string, reply: Promise<Nativ
     }
     const host = startPump(JSON.stringify(['preview', operation]), exchange, lost.signal, undefined, {
         preview: { ...preview, checkBody },
+        target: preview.target,
+        avatarTarget: { characterId: preview.target.characterId, assertCurrent: preview.assertTarget },
     })
     const losePage = () => lost.abort()
     window.addEventListener('pagehide', losePage, { once: true })

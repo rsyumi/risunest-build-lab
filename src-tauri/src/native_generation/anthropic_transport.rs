@@ -10,7 +10,7 @@ use risunest_providers::{
     anthropic::{
         owner::{read_buffered, BufferedReply},
         project::Projected,
-        request::{build_request, requests_streaming, requests_tools, BuiltRequest},
+        request::{build_request, requests_streaming, BuiltRequest},
         response::{Buffered, ParseContext},
         stream::StreamSession,
         tool_loop::{ClaudeLoopOptions, ClaudeToolLoop},
@@ -79,9 +79,11 @@ impl AnthropicConfig {
         self
     }
 
-    pub(super) fn serves_tool_loop(&self) -> bool {
-        !self.is_streaming() && !self.bedrock()
-    }
+    /// The Bedrock body never names tools.
+    pub(super) fn offers_tools(&self) -> bool { !self.bedrock() }
+
+    // A streamed or batched reply shows its text and skips the calls.
+    fn answers_calls(&self) -> bool { self.offers_tools() && !self.is_streaming() }
 
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
 
@@ -175,7 +177,6 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
-    if !config.offered.is_empty() && !config.serves_tool_loop() { return Err(BuildError::Unsupported("tools")); }
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: tool_driver::copy_tools(&config.offered, budget)?, schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
@@ -184,9 +185,8 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
     let mut inputs = projected.http_inputs();
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
-    if !config.bedrock() {
-        if !preview && !config.is_batch() && requests_streaming(&request) != config.streaming { return Err(BuildError::Unsupported("useStreaming")); }
-        if config.offered.is_empty() && requests_tools(&request) { return Err(BuildError::Unsupported("tools")); }
+    if !config.bedrock() && !preview && !config.is_batch() && requests_streaming(&request) != config.streaming {
+        return Err(BuildError::Unsupported("useStreaming"));
     }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {
@@ -262,7 +262,7 @@ impl FollowUpSend<ClaudeToolLoop> for ClaudeSender<'_> {
 async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: Option<&mut ToolSession>, limits: TransportLimits,
     context: &TransportContext, overloaded: &mut bool) -> Result<Text, Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build_inner(messages, config, budget, false).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
     {
         assert_test_origin(&built);
@@ -271,13 +271,11 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
     config.keep_alive(&built, limits);
     http::global_fetch_url_refusal(&built)?;
     let reply_keys = config.reply_keys(&built.spec.headers, budget)?;
-    if !config.offered.is_empty() && tools.is_none() {
-        return Err(http::diagnostic("unsupported", Stage::Request, Some("tools"), None, None));
-    }
     // A charset retry keeps the original offers, but cannot run a tool again.
-    let mut tools = tools.filter(|session| config.serves_tool_loop() && !session.tools_ran());
+    let mut tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
     let risu_access = tools.as_mut().is_some_and(|session| session.tools_mut().has_risu_access());
-    if let Some(session) = tools.filter(|_| risu_access || !config.offered.is_empty()) {
+    // The reply alone starts a round. Claude can call a tool that the request does not declare.
+    if let Some(session) = tools {
         let stage = Stage::BufferedJson;
         let at = |error| transport::at(Stage::Request, error);
         let options = ClaudeLoopOptions {
@@ -287,7 +285,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
         };
         let mut machine = ClaudeToolLoop::new(built, options, budget).map_err(at)?;
         // With RisuAccess, resolve even unlisted calls against the registry, whether or not the module was selected.
-        if !risu_access { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
+        if !risu_access && !config.offered.is_empty() { machine.restrict_to_listed(&config.offered, budget).map_err(at)?; }
         let reply_keys = Arc::new(reply_keys);
         machine.set_reply_filter(http::tool_reply_filter(&reply_keys));
         let mut sender = ClaudeSender { config, limits };
@@ -367,7 +365,7 @@ async fn publish_streamed(text: Text, reply_keys: &DiagnosticSecrets, delivery: 
 async fn execute_streamed(messages: Vec<PromptMessage>, config: &AnthropicConfig, limits: TransportLimits,
     context: &TransportContext, delivery: &mut Delivery<'_>, allow_retry: &mut bool) -> Result<(), Failure> {
     let budget = &context.budget;
-    let mut built = build(messages, config, budget).map_err(|error| build_failure(error, config, budget))?;
+    let mut built = build_inner(messages, config, budget, false).map_err(|error| build_failure(error, config, budget))?;
     #[cfg(test)]
     assert_test_origin(&built);
     if config.is_batch() {

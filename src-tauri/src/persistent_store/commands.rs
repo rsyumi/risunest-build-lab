@@ -1061,9 +1061,8 @@ fn admit_for_read(
     store.recover_intents_holding(false, &admission)
 }
 
-/// Runs a read, which a receive in progress does not refuse.
 #[track_caller]
-pub(crate) fn with_store_for_read<T>(
+fn with_store_for_read<T>(
     state: &PersistentStoreState,
     operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
 ) -> StoreResult<T> {
@@ -2046,45 +2045,16 @@ impl ReceiveRenderer<'_> {
     /// commit together on the connection that accepts renderer plugin writes.
     pub(crate) fn with_receive_step<T, E: From<StoreError>>(
         &self, store: &PersistentStore, request: &receive::AdvanceRequest,
-        check: impl Fn() -> Result<(), E>, apply: impl Fn(&PersistentStore) -> StoreResult<T>,
+        apply: impl FnOnce(&PersistentStore) -> Result<T, E>,
     ) -> Result<T, E> {
-        if !store.native_receive_device_step(request)? {
-            check()?;
-            return Ok(apply(store)?);
-        }
-        // The probe released both SQLite guards. Advance checks the same
-        // progress token again before touching the selected partition.
-        with_store_between_commits(self.state, self.permit, check, apply)
-    }
-}
-
-/// Runs one receive step on the renderer store once no other connection holds device admission.
-/// Other commands can use the store while the step waits.
-fn with_store_between_commits<T, E: From<StoreError>>(
-    state: &PersistentStoreState, permit: &RendererOperationGuard,
-    check: impl Fn() -> Result<(), E>, step: impl Fn(&PersistentStore) -> StoreResult<T>,
-) -> Result<T, E> {
-    let mut backoff = state.admission_wait.start();
-    loop {
-        check()?;
-        match with_store_mutex_admitted(state, permit, &step) {
-            Err(StoreError::CommitBusy) if backoff.pause() => {}
-            result => return Ok(result?),
+        if store.native_receive_device_step(request)? {
+            // The probe released both SQLite guards. Advance checks the same
+            // progress token again before touching the selected partition.
+            with_store_mutex_admitted(self.state, self.permit, |current| Ok(apply(current)))?
+        } else {
+            apply(store)
         }
     }
-}
-
-fn receive_log(store: &PersistentStore, mode: receive::Mode) -> StoreResult<Option<crate::server_sync::lww_client::OperationLog>> {
-    if mode != receive::Mode::Stored { return Ok(None); }
-    crate::server_sync::lww_client::OperationLog::open(store.repository_root()).map(Some)
-        .map_err(|error| StoreError::Store { message: error.code })
-}
-
-fn with_receive_settlement<T>(
-    state: &PersistentStoreState, step: impl Fn(&PersistentStore) -> StoreResult<T>,
-) -> StoreResult<T> {
-    let permit = state.admit_renderer_operation()?;
-    with_store_between_commits(state, &permit, || Ok(()), step)
 }
 
 /// Archive and transport work may block. Keep the renderer permit but release its
@@ -2100,8 +2070,7 @@ async fn receive_operation<R: tauri::Runtime, T: Send + 'static>(
         let state = app.state::<PersistentStoreState>();
         let permit = state.admit_renderer_operation_dispatched_at(epoch).map_err(ReceiveError::Store)?;
         let mut store = state.open_admitted_native_job_store(&permit).map_err(ReceiveError::Store)?;
-        store.waiting_for_admission(|store|
-            operation(&app, store, transport_epoch, ReceiveRenderer { state: &state, permit: &permit }))
+        operation(&app, &mut store, transport_epoch, ReceiveRenderer { state: &state, permit: &permit })
     }).await;
     logged(command, joined.unwrap_or_else(|_| Err(ReceiveError::Store(StoreError::Store {
         message: "native-receive-worker-unavailable".into(),
@@ -2141,7 +2110,7 @@ pub(super) async fn native_receive_advance<R: tauri::Runtime>(
         if request.capability.mode == receive::Mode::Stored {
             crate::server_sync::commands::advance_stored_receive(app, store, &request, epoch, renderer).map_err(ReceiveError::Transport)
         } else {
-            renderer.with_receive_step(store, &request, || Ok(()), |current| current.advance_local_native_receive(&request))
+            renderer.with_receive_step(store, &request, |current| current.advance_local_native_receive(&request))
                 .map_err(ReceiveError::Store)
         }
     }).await
@@ -2158,26 +2127,18 @@ pub(crate) fn pds_native_receive_read_page(
 pub(crate) fn pds_native_receive_acknowledge_delivery(
     state: State<'_, PersistentStoreState>, request: receive::DeliveryRequest,
 ) -> Result<receive::OperationState, StoreError> {
-    logged("pds_native_receive_acknowledge_delivery", with_receive_settlement(&state, |store| store.acknowledge_native_receive_delivery(&request)))
-}
-
-/// Ends a receive that cannot go on, so that ordinary commits are admitted again.
-#[tauri::command(async)]
-pub(crate) fn pds_native_receive_release(
-    state: State<'_, PersistentStoreState>, request: receive::ReleaseRequest,
-) -> Result<receive::AdvanceResult, StoreError> {
-    logged("pds_native_receive_release", with_receive_settlement(&state, |store| {
-        let log = receive_log(store, request.capability.mode)?;
-        store.release_native_receive(log.as_ref().map(|log| &log.0), &request)
-    }))
+    logged("pds_native_receive_acknowledge_delivery", with_store(state, |store| store.acknowledge_native_receive_delivery(&request)))
 }
 
 #[tauri::command(async)]
 pub(crate) fn pds_native_receive_retire(
     state: State<'_, PersistentStoreState>, request: receive::RetireRequest,
 ) -> Result<receive::RetireResult, StoreError> {
-    logged("pds_native_receive_retire", with_receive_settlement(&state, |store| {
-        let log = receive_log(store, request.capability.mode)?;
+    logged("pds_native_receive_retire", with_store(state, |store| {
+        let log = if request.capability.mode == receive::Mode::Stored {
+            Some(crate::server_sync::lww_client::OperationLog::open(store.repository_root())
+                .map_err(|error| StoreError::Store { message: error.code })?)
+        } else { None };
         store.retire_native_receive(log.as_ref().map(|log| &log.0), &request)
     }))
 }
@@ -2186,7 +2147,7 @@ pub(crate) fn pds_native_receive_retire(
 pub(crate) fn pds_native_receive_cleanup(
     state: State<'_, PersistentStoreState>, request: receive::Capability,
 ) -> Result<bool, StoreError> {
-    logged("pds_native_receive_cleanup", with_receive_settlement(&state, |store| store.cleanup_native_receive(&request)))
+    logged("pds_native_receive_cleanup", with_store(state, |store| store.cleanup_native_receive(&request)))
 }
 
 pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<String>> {

@@ -86,12 +86,6 @@ export function nativeReceiveIpc(options: {
                     progressToken: '5'.repeat(64), roots: { library, device: empty } }
                 return { status: 'advanced', state, fence }
             }
-            case 'pds_native_receive_release':
-                if (state.phase !== 'producing') throw new Error('Unexpected release')
-                // Steps that already ran stay stored without a precise list of what they changed.
-                state = { ...state, revision: await options.revision(), outcome: 'superseded', phase: 'sealed', progressToken: '8'.repeat(64),
-                    roots: { library: empty, device: empty }, foreign: { ...state.foreign, scope: true } }
-                return { status: 'advanced', state, fence: { keys: [], unknownLibrary: false, unknownDevice: false } }
             case 'pds_native_receive_read_page': {
                 const { partition, ordinal, previousDigest } = request as NativeReceivePageRequest
                 if (partition !== 'library' || ordinal !== '0' || previousDigest !== emptyDigest) throw new Error('Unexpected effect page')
