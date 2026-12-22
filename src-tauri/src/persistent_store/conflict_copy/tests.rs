@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 fn fixture() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
-    store.seed_previous_binding();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &json!({"username":"synthetic","modules":[],"plugins":[]})).unwrap();
     store.replace_put_presets(&staging, &[]).unwrap();
@@ -46,7 +45,7 @@ fn copy_uses_captured_history_and_only_selected_scope_without_restoring_original
     let unrelated = store.read_character("unrelated", None).unwrap();
     store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), conversations: Some(vec![ConversationMutation::ReplaceRange {
         character_id:"source".into(), conversation_id:"selected".into(), start:0, delete_count:0,
-        messages:vec![json!({"data":"received insertion"})], conversation:None, configured_index:None, patch: None,
+        messages:vec![json!({"data":"received insertion"})], conversation:None, configured_index:None,
     }]), ..Default::default() }).unwrap();
     store.archive_character("source", store.revision().unwrap(), 123).unwrap();
     let archived = archive::read_archived_object(&store.connection, &super::super::active_generation(&store.connection).unwrap(), "source").unwrap();
@@ -97,7 +96,7 @@ fn copy_target_proof_requires_current_lease_exact_receipt_and_ordered_history() 
     store.commit(&WorkingSetCommit { expected_revision:store.revision().unwrap(), conversations:Some(vec![ConversationMutation::ReplaceRange {
         character_id:"copy".into(), conversation_id:"copied-chat".into(), start:0, delete_count:2,
         messages:vec![json!({"chatId":"duplicate","data":"edited"}), json!({"chatId":"duplicate","data":"first"})],
-        conversation:None, configured_index:None, patch: None,
+        conversation:None, configured_index:None,
     }]), ..Default::default() }).unwrap();
     let revision = store.revision().unwrap();
     let changed = store.acquire_revision(revision).unwrap().lease;
@@ -112,8 +111,7 @@ fn copy_receipt_precedes_expired_lease_revision_and_changed_selection() {
     store.copy_conflicted_conversation(&request, &|| false).unwrap();
     store.release_revision(&request.source.lease).unwrap();
     drop(store);
-    // The next process start forgets this receipt, so a repeated request finds it only before that.
-    let mut store = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
     assert!(matches!(store.copy_conflicted_conversation(&request, &|| true).unwrap(), ConflictCopyResult::Replayed {
         committed_revision, current_identity_matches:true, requires_current_recovery:true, .. } if committed_revision == request.expected_revision + 1));
     store.connection.execute("UPDATE library_sync_selection SET selection_epoch='different-selection' WHERE singleton=1", []).unwrap();

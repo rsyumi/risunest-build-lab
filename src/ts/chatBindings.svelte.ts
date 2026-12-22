@@ -241,11 +241,11 @@ export async function finishOnboarding(
     if (authority) {
         let blocked = false
         const revision = await runtime.commitPreparedUnitIntent('chat-binding', async (reader) => {
-            const stored = await reader.readConversationSelection(selection.characterId, selection.conversationId, [], [])
+            const stored = await reader.readConversationMetadata(selection.characterId, selection.conversationId)
             blocked = conversationMutationBlockedByGeneration(target.conversationId)
             if (blocked || !stored || !target.isCurrent() ||
                 runtime.captureSelectedConversationAuthority()?.sessionToken !== authority.sessionToken) return null
-            return prepareOnboardingBinding(selection.characterId, selection.conversationId, stored, answers)
+            return prepareOnboardingBinding(stored.value, answers)
         })
         if (revision === null) return blocked ? 'blocked' : 'stale'
         refreshSelectedConversationRows(target.characterId, target.conversationId, target.conversation)

@@ -3,7 +3,7 @@
   "generator": "benchmarks/rust-core-oracles/response.oracle.test.ts",
   "fixtureSha256": "33471874ba1b9bfd7a3dc5ae9e2eb9e957c910ccf6a9dacefaeb5538dda7e3a6",
   "tsSourceSha256": {
-    "src/ts/responseVariants.ts": "1a96cb31fb5f7b7bd33cfa9c37f934621732452c72f62252de614c6062472ece",
+    "src/ts/responseVariants.ts": "c47052c58da117c9a93c5b37e128f2816bf906a28bb8ca384717c1d1b12ff8a7",
     "src/ts/safeStructuredClone.ts": "817736dc93fdacaee3b601f8612bac43a0c86019b870c94ddaba126d00851650"
   },
   "node": "v24.12.0",

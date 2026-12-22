@@ -1,5 +1,4 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
-import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get, writable } from 'svelte/store'
@@ -192,69 +191,6 @@ it('admits only one send while input processing is pending', async () => {
     expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
 })
 
-it('holds a send until the plugin reload its input started has loaded, then sends it once', async () => {
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        send()
-        await domSettled()
-        expect(DBState.db.characters[0].chats[0].message).toEqual([])
-        expect(get(doingChat)).toBe(false)
-        finishReload()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        send()
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
-    } finally { finishReload() }
-})
-
-it('drops a held send when another conversation opens before the plugins reload', async () => {
-    DBState.db.characters[0].chats.push({ id: 'other', message: [] } as any)
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        await domSettled()
-        DBState.db.characters[0].chatPage = 1
-        await domSettled()
-        finishReload()
-        await reload
-        await domSettled()
-        expect(mocks.trigger).not.toHaveBeenCalled()
-        // The dropped send released its guard, so the next one goes ahead.
-        DBState.db.characters[0].chatPage = 0
-        await domSettled()
-        type('Again')
-        send()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats.map(chat => chat.message.map(message => message.data))).toEqual([['Again'], []])
-    } finally { finishReload() }
-})
-
-it('holds a reroll until the plugin reload its input started has loaded', async () => {
-    DBState.db.characters[0].chats[0].message = [{ role: 'user', data: 'Question' }, { role: 'char', data: 'Answer' }] as any
-    await domSettled()
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
-        await domSettled()
-        expect(get(doingChat)).toBe(false)
-        expect(mocks.generate).not.toHaveBeenCalled()
-        finishReload()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-    } finally { finishReload() }
-})
-
 it('sends the submitted text and preserves the next draft typed during input processing', async () => {
     type('Submitted')
     send()
@@ -294,59 +230,19 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it.each(['picker', 'paste'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    let finish!: (items: unknown[]) => void
-    mocks.postFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const first = type('First')
-    if (source === 'paste') {
-        const clipboardData = new DataTransfer()
-        clipboardData.items.add(new File(['image'], 'photo.png', { type: 'image/png' }))
-        first.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
-    } else {
-        document.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
-        await domSettled()
-        const fileItem = [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
-        fileItem!.parentElement!.click()
-    }
-    character.chatPage = 1
-    await domSettled()
-    const second = type('Second')
-    await vi.waitFor(() => expect(finish).toBeDefined())
-    const image = { type: 'asset', data: 'image-a' }
-    finish(source === 'paste' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
-    await domSettled()
-    expect(second.value).toBe('Second')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value)
-        .toBe(source === 'paste' ? 'First' : 'First{{file::note.txt::test}}')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
-})
-
-it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
+it('retains attachments on input failure and preserves files added for the next send', async () => {
     async function attach(id: string) {
         mocks.postFile.mockResolvedValueOnce([{ type: 'asset', data: id }])
         const fileItem = () => [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
         if (!fileItem()) {
-            const menu = document.querySelector<HTMLButtonElement>('.button-icon-send + button, button[aria-labelledby="cancel"] + button')
-            menu!.click()
+            const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+            menu.click()
             await domSettled()
         }
         fileItem()!.parentElement!.click()
         await domSettled()
     }
     await attach('file-a')
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    character.chatPage = 1
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
     mocks.trigger.mockRejectedValueOnce(new Error('Synthetic input failure'))
     type('Submitted')
     send()

@@ -1,6 +1,5 @@
 import { importMessageNameSettings, exportMessageNameSettings } from './upstreamImport'
 import { get } from 'svelte/store';
-import isEqual from 'lodash/isEqual';
 import { checkNullish, decryptBuffer, encryptBuffer, selectSingleFile } from '../util';
 import { changeLanguage, language } from '../../lang';
 import type { RisuPlugin } from '../plugins/plugins.svelte';
@@ -13,9 +12,7 @@ import { defaultColorScheme, type ColorScheme } from '../gui/colorscheme';
 import type { PromptItem, PromptSettings } from '../process/prompt';
 import type { OobaChatCompletionRequestParams } from '../model/ooba';
 import type { PersistentDataRuntime } from './persistentDataRuntime';
-import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type RootMemberField } from './persistentDataStore';
-import { crossFieldRootGroup } from './persistentRootFields';
-import { defineOwnEnumerableProperty } from './ownEnumerableProperty';
+import type { PersistentDataStore } from './persistentDataStore';
 import { type HypaV3Settings, type HypaV3Preset, createHypaV3Preset } from '../process/memory/hypav3'
 import { normalizeTranslatorPresetState, type TranslatorPreset } from '../translator/presets'
 import { isTauri } from "src/ts/platform"
@@ -778,20 +775,11 @@ export function fillRootFieldDefaults(data: Database, fields: readonly string[])
     const target = data as unknown as Record<string, unknown>
     const received = fields.filter((field) => field !== 'characters' && field !== 'botPresets' && field !== 'pluginCustomStorage')
     if (received.length === 0) return
-    // Defaults edit nested values in place, so they run on copies of the received fields and of the
-    // fields their defaults read; another collection read only for its size stands in as its names.
-    const root: Record<string, unknown> = {}
-    for (const field of new Set(received.flatMap((field) => crossFieldRootGroup.get(field) ?? [field]))) {
-        if (!Object.hasOwn(target, field)) continue
-        const identity = Object.hasOwn(ROOT_MEMBER_IDENTITIES, field) ? ROOT_MEMBER_IDENTITIES[field as RootMemberField] : null
-        defineOwnEnumerableProperty(root, field, identity && !received.includes(field) && Array.isArray(target[field])
-            ? (target[field] as Record<string, unknown>[]).map((member) => ({ [identity]: member?.[identity] }))
-            : $state.snapshot(target[field]))
-    }
-    const loaded = normalizeDatabaseDefaults({ ...root, characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
+    // Defaults read other root fields and edit nested values in place, so they run on a copy.
+    const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _pluginCustomStorage, ...root } = data
+    const loaded = normalizeDatabaseDefaults({ ...$state.snapshot(root), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
     for (const field of received) {
-        // An unchanged field keeps its live objects, which open editors still hold.
-        if (!checkNullish(loaded[field]) && !isEqual(target[field], loaded[field])) target[field] = loaded[field]
+        if (!checkNullish(loaded[field])) target[field] = loaded[field]
     }
 }
 
@@ -2351,7 +2339,7 @@ const presetWorkingSetController = createPresetWorkingSetController({
         identity.adoptEffectivePresetSelection(getDatabase(), applyEffectivePreset)
     },
     applyPreset(root, preset) {
-        setPreset(root as unknown as Database, preset)
+        setPreset(root as Database, preset)
     },
     async mutatePersistentPresets(reason, mutate, bodies) {
         const runtime = await import('./persistentDataRuntime.svelte')
@@ -2371,8 +2359,8 @@ export function changeToPreset(id = 0, savecurrent = true, expectedNames?: Prese
     return presetWorkingSetController.changeToPreset(id, savecurrent, expectedNames)
 }
 
-export function addPreset(preset: botPreset, activate = false, reason?: 'add-preset' | 'import-preset', signal?: AbortSignal): Promise<number> {
-    return presetWorkingSetController.addPreset(preset, activate, reason, signal)
+export function addPreset(preset: botPreset, activate = false, signal?: AbortSignal): Promise<number> {
+    return presetWorkingSetController.addPreset(preset, activate, signal)
 }
 
 export function appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number> {
@@ -2697,7 +2685,7 @@ export async function importPreset(f:{
         pr.NAISettings.mirostat_tau = pre.parameters.mirostat_tau
         pr.name = pre.name ?? "Imported"
         signal?.throwIfAborted()
-        return await addPreset(pr, false, 'import-preset', signal)
+        return await addPreset(pr, false, signal)
     }
 
     if(Array.isArray(pre?.prompt_order?.[0]?.order) && Array.isArray(pre?.prompts)){
@@ -2803,12 +2791,12 @@ export async function importPreset(f:{
         pr.promptTemplate = normalizePromptTemplate(pr.promptTemplate)
         pr.name = "Imported ST Preset"
         signal?.throwIfAborted()
-        return await addPreset(pr, false, 'import-preset', signal)
+        return await addPreset(pr, false, signal)
     }
     importMessageNameSettings(pre)
     pre.name ??= "Imported"
     signal?.throwIfAborted()
-    return await addPreset(pre, false, 'import-preset', signal)
+    return await addPreset(pre, false, signal)
 }
 
 function normalizePromptRole(role: unknown): 'user'|'bot'|'system'|null {

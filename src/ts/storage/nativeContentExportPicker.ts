@@ -1,4 +1,3 @@
-import { normalizeDownloadFileName } from '../downloadFileName'
 import {
     reserveAndroidSafDestination,
     withAndroidSafDestination,
@@ -30,7 +29,7 @@ export interface NativeContentExportPickerInput {
     suggestedName: string
     flushReason: string
     androidSourceKind?: AndroidSafExportKind
-    chooseDestination(suggestedName: string): Promise<string | null>
+    chooseDestination(): Promise<string | null>
 }
 
 export interface NativeContentExportReady {
@@ -57,16 +56,21 @@ export async function prepareNativeContentExportFromPicker(
     options: { signal?: AbortSignal },
     dependencies: NativeContentExportPickerDependencies,
 ): Promise<NativeContentExportPickerFlow> {
-    const desktop = dependencies.isDesktop()
-    const ios = !desktop && dependencies.isIOS?.() === true
-    if (!desktop && !dependencies.isAndroid() && !ios) return { kind: 'unsupported' }
-    const suggestedName = normalizeDownloadFileName(input.suggestedName, ios)
-    const destination = desktop ? await input.chooseDestination(suggestedName) : undefined
-    if (desktop && !destination) return { kind: 'cancelled' }
+    if (
+      !dependencies.isDesktop() &&
+      !dependencies.isAndroid() &&
+      !dependencies.isIOS?.()
+    )
+      return { kind: "unsupported" };
+    const destination = dependencies.isDesktop()
+        ? await input.chooseDestination()
+        : undefined
+    if (dependencies.isDesktop() && !destination) return { kind: 'cancelled' }
+    const ios = !destination && dependencies.isIOS?.() === true
     const reservation = destination || ios
         ? undefined
         : await (dependencies.reserveAndroidDestination ?? reserveAndroidSafDestination)(
-            suggestedName, input.androidSourceKind ?? 'risuSave', options.signal)
+            input.suggestedName, input.androidSourceKind ?? 'risuSave', options.signal)
             .catch((error: unknown) => {
                 // Backing out of the save picker cancels like a desktop picker; a cancelled job still rejects.
                 if (!options.signal?.aborted && error instanceof DOMException && error.name === 'AbortError') return null
@@ -84,8 +88,8 @@ export async function prepareNativeContentExportFromPicker(
           destination: destination
             ? { type: "desktopPath", path: destination }
             : ios
-              ? { type: "iosFiles", suggestedName }
-              : { type: "androidSaf", suggestedName, reservation },
+              ? { type: "iosFiles", suggestedName: input.suggestedName }
+              : { type: "androidSaf", suggestedName: input.suggestedName, reservation },
           expectedRevision: runtime.revision,
         };
     } catch (error) {

@@ -1,7 +1,6 @@
 import { advancePluginStorageRemoteChanges, type PluginStorageWriteCheck } from './pluginStorageProtection'
 const PLUGIN_ACCESS_OWNER = 'test-plugin'
 import { describe, expect, it, vi } from 'vitest'
-import { safeStructuredClone } from '../safeStructuredClone'
 import type { Database } from '../storage/database.svelte'
 import type {
     CharacterPage,
@@ -13,7 +12,6 @@ import type {
 import { RevisionConflictError } from '../storage/persistentDataStore'
 import { createLeaseStub, createStoreStub } from '../storage/persistentDataStore.testSupport'
 import { getPersistentDataStore } from '../storage/persistentDataStoreFactory'
-import { projectRootSelection } from '../storage/storeSelectors'
 import {
     createCatalogCharacterStub,
     createCatalogPresetWorkingSet,
@@ -110,7 +108,11 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
         pluginStorageValues?: Array<{ owner: string; key: string; value: unknown }>
     }> = []
     let lastPinnedDatabase: Database | undefined
-    const rootSelections: unknown[] = []
+    const readRoot = vi.fn(async () => {
+        const database = pinnedDatabases[0] ?? lastPinnedDatabase ?? authoritativeSnapshots[0]?.database ?? compatibilityDatabase
+        const { characters, botPresets, pluginCustomStorage, ...root } = database
+        return { revision: 4, value: root }
+    })
     const acquireRevision = vi.fn(async (revision: number) => {
         const database = pinnedDatabases.shift() ?? lastPinnedDatabase ?? authoritativeSnapshots[0]?.database ?? compatibilityDatabase
         lastPinnedDatabase = database
@@ -121,14 +123,9 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
         releasedLeases.push(release)
         return createLeaseStub({
             revision,
-            readRootSelection: async (selection) => {
-                rootSelections.push(selection)
+            readRoot: async () => {
                 const { characters: _characters, botPresets, pluginCustomStorage, ...root } = database
-                const result = projectRootSelection(root, revision, selection)
-                // Member sizes, as the native store returns them for members it keeps apart.
-                const sizes = Object.fromEntries((selection.sizes ?? []).flatMap((field) => result.orders[field]
-                    ? [[field, (root as unknown as Record<string, unknown[]>)[field].map((member) => JSON.stringify(member).length)]] : []))
-                return selection.sizes ? { ...result, sizes } as typeof result : result
+                return { revision, value: root }
             },
             queryPresets: async () => ({
                 revision,
@@ -253,7 +250,7 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
         queryConversations: vi.fn(async () => conversationPage),
         readConversationWindow: vi.fn(async () => ({ revision: 4, value: conversationWindow })),
         materializeDatabase: vi.fn(async () => materializedDatabases.shift()!),
-        readRevision: vi.fn(async () => 4),
+        readRoot,
         readCharacter: vi.fn(),
         readConversation: vi.fn(),
         commit: vi.fn(),
@@ -354,7 +351,6 @@ function createHarness(options: { unitIntent?: boolean; revisionAdmission?: bool
         invalidatePluginStorage,
         pinnedDatabases,
         pinnedCharacterQueries,
-        rootSelections,
         messageWindowReads,
         fullConversationReads,
         releasedLeases,
@@ -681,8 +677,8 @@ describe('plugin database access', () => {
             revision: 4, totalMessages: 3, rowBudget: 1,
         })
         try {
-            const project = createProductionPluginChatOutputProjector(safeStructuredClone, () => ({
-                chat: createMetadataOnlySelectedConversation({ ...chat, scriptstate: { $key: 'value' } }), source, messageIndex: 1,
+            const project = createProductionPluginChatOutputProjector(structuredClone, () => ({
+                chat: createMetadataOnlySelectedConversation(chat), source, messageIndex: 1,
                 adoptRevision: async () => { throw new Error('unexpected revision') },
             }))
             const event = await project({
@@ -690,7 +686,6 @@ describe('plugin database access', () => {
                 liveConversation: { ...chat, message: [chat.message[1]] }, windowStart: 1, history: 'full',
             })
             expect(event.messageIndex).toBe(1)
-            expect(structuredClone(event).chat.scriptstate).toEqual({ $key: 'value' })
             expect(event.chat.message).toEqual([first, ...chat.message.slice(1)])
             expect(event.char.chats[0].message).toEqual(event.chat.message)
         } finally {
@@ -823,7 +818,6 @@ describe('plugin database access', () => {
             'active-c',
         ])
         expect(JSON.stringify(result)).not.toContain('archived-b')
-        expect(harness.rootSelections).toEqual([])
     })
 
     it('streams full snapshot message rows without assembling host characters', async () => {
@@ -859,73 +853,7 @@ describe('plugin database access', () => {
             'active-b',
         ])
         expect(harness.snapshot).not.toHaveBeenCalled()
-        expect(harness.rootSelections).toEqual([])
         expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()
-    })
-
-    it('streams the requested root keys in budgeted member reads without the complete root', async () => {
-        const harness = createHarness({ unitIntent: true })
-        const modules = ['m1', 'm2', 'm3'].map((id) => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] }))
-        harness.pinnedDatabases.push({
-            ...makeFullObjectDatabase([makeCharacter('active')]),
-            modules,
-            personas: [{ id: 'p1', name: 'Persona' }],
-            customCSS: 'stored styles',
-            unrequested: 'unrelated root body',
-        } as unknown as Database)
-        // A setting comes from the working copy, as a subset read takes it.
-        harness.compatibilityDatabase.customCSS = null as never
-        const keys = ['characters', 'modules', 'username', 'personas', 'customCSS', 'plugins', 'absent']
-
-        const chunks = []
-        for await (const frame of await harness.access.getDatabaseSnapshotStream('all', keys) as any) {
-            chunks.push(...(frame.type === 'batch' ? frame.chunks : [frame]))
-        }
-
-        expect(chunks.filter((chunk) => chunk.key !== undefined && !['characterStart', 'conversationStart', 'message'].includes(chunk.type))).toStrictEqual([
-            { type: 'arrayStart', key: 'characters' },
-            { type: 'arrayStart', key: 'modules' },
-            ...modules.map((value) => ({ type: 'arrayPush', key: 'modules', value })),
-            { type: 'set', key: 'username', value: 'Live user' },
-            { type: 'arrayStart', key: 'personas' },
-            { type: 'arrayPush', key: 'personas', value: { id: 'p1', name: 'Persona' } },
-            { type: 'set', key: 'customCSS', value: null },
-            { type: 'set', key: 'plugins', value: undefined },
-            { type: 'set', key: 'absent', value: undefined },
-        ])
-        // No complete root, no unrequested field, no stored setting and no collection read whole:
-        // one read of the orders, then the members of each collection in reads within the budget.
-        expect(harness.rootSelections).toEqual([
-            { orders: ['modules', 'personas', 'plugins'], sizes: ['modules', 'personas', 'plugins'] },
-            { fields: ['plugins'] },
-            { members: { modules: ['m1', 'm2', 'm3'] } },
-            { members: { personas: ['p1'] } },
-        ])
-        expect(harness.releasedLeases[0]).toHaveBeenCalledOnce()
-
-        // The streamed read is the baseline of a later write, member by member.
-        const copy = { modules: structuredClone(modules), username: 'Live user' }
-        await harness.access.setDatabase(copy, keys)
-        expect(harness.commitPersistentUnitIntent.mock.calls.at(-1)?.[1]).toEqual([])
-        copy.modules[1].name = 'Edited'
-        await harness.access.setDatabase(copy, keys)
-        expect(harness.commitPersistentUnitIntent.mock.calls.at(-1)?.[1]).toEqual([
-            { key: '["exists","modules","m2"]', type: 'set', value: true },
-            { key: '["record","modules","m2"]', type: 'set', value: copy.modules[1] },
-        ])
-    })
-
-    it('reads a collection the root keeps as another value whole, as the complete root holds it', async () => {
-        const harness = createHarness()
-        harness.pinnedDatabases.push({ ...makeFullObjectDatabase([]), personas: 'text' } as unknown as Database)
-        const chunks = []
-        for await (const frame of await harness.access.getDatabaseSnapshotStream(['personas', 'username'], ['characters', 'personas', 'username']) as any) {
-            chunks.push(...(frame.type === 'batch' ? frame.chunks : [frame]))
-        }
-        expect(chunks.slice(0, -1)).toStrictEqual([
-            { type: 'set', key: 'personas', value: 'text' },
-            { type: 'set', key: 'username', value: 'Live user' },
-        ])
     })
 
     it('preserves current plugin records when an approved update reaches a newer database snapshot', () => {
@@ -1601,6 +1529,7 @@ describe('plugin database access', () => {
         ).toEqual({ ...conversationWindow, revision: 4 })
         expect(harness.snapshot).not.toHaveBeenCalled()
         expect(harness.store.open).toHaveBeenCalledTimes(3)
+        expect(harness.store.readRoot).not.toHaveBeenCalled()
         expect(harness.store.readCharacter).not.toHaveBeenCalled()
         expect(harness.store.readConversation).not.toHaveBeenCalled()
         expect(harness.store.materializeDatabase).not.toHaveBeenCalled()
@@ -2022,8 +1951,7 @@ describe('plugin database access', () => {
             harness.access.getDatabaseSnapshot('all', ['characters', 'username', 'unknown']),
         ).resolves.toEqual({
             characters: pinned.characters,
-            // A setting comes from the working copy, as a subset read takes it.
-            username: 'Live user',
+            username: 'Persisted user from the same revision',
             unknown: undefined,
         })
         expect(harness.flushPendingData).toHaveBeenCalledWith('plugin-full-database-snapshot')
@@ -2052,7 +1980,7 @@ describe('plugin database access', () => {
         await expect(harness.access.getDatabaseSnapshot(
             ['characters', 'username'],
             ['characters', 'username'],
-        )).resolves.toEqual({ characters: [], username: 'Live user' })
+        )).resolves.toEqual({ characters: [], username: 'Pinned user' })
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(2)
     })
 
@@ -2067,29 +1995,24 @@ describe('plugin database access', () => {
             characters: [{ type: 'character', chaId: 'current', name: 'Current', chats: [] }],
         } as unknown as Database
         harness.pinnedDatabases.push(stale, current)
-        vi.mocked(harness.store.readRevision)
-            .mockResolvedValueOnce(4)
-            .mockResolvedValueOnce(5)
+        vi.mocked(harness.store.readRoot)
+            .mockResolvedValueOnce({ revision: 4, value: { username: 'Stale' } as never })
+            .mockResolvedValueOnce({ revision: 5, value: { username: 'Current' } as never })
         const acquireRevision = vi.mocked(harness.store.acquireRevision)
         const acquirePinnedReader = acquireRevision.getMockImplementation()!
         acquireRevision
             .mockImplementationOnce(async () => {
                 harness.pinnedDatabases.shift()
-                harness.compatibilityDatabase.username = 'Edit at revision 5'
                 throw new RevisionConflictError(4, 5)
             })
-            .mockImplementationOnce(async (revision) => {
-                const reader = await acquirePinnedReader(revision)
-                harness.compatibilityDatabase.username = 'Edit after pinning'
-                return reader
-            })
+            .mockImplementationOnce(acquirePinnedReader)
 
         await expect(harness.access.getDatabaseSnapshot(
             ['characters', 'username'],
             ['characters', 'username'],
         )).resolves.toEqual({
             characters: current.characters,
-            username: 'Edit at revision 5',
+            username: 'Current',
         })
         expect(acquireRevision.mock.calls.map(([revision]) => revision)).toEqual([4, 5])
         expect(harness.releasedLeases[0]).toHaveBeenCalledTimes(1)
@@ -2097,7 +2020,10 @@ describe('plugin database access', () => {
 
     it('bounds scalable character snapshot revision acquisition retries', async () => {
         const harness = createHarness()
-        vi.mocked(harness.store.readRevision).mockResolvedValue(4)
+        vi.mocked(harness.store.readRoot).mockResolvedValue({
+            revision: 4,
+            value: { username: 'Racing' } as never,
+        })
         vi.mocked(harness.store.acquireRevision).mockRejectedValue(
             new RevisionConflictError(4, 5),
         )
@@ -2307,18 +2233,11 @@ describe('plugin database access', () => {
 
     it('routes lite and async root-only setters through the same unit commit path', async () => {
         const harness = createHarness()
-        // A setting write compares the submitted keys only, so it never copies the rest of the working copy.
-        Object.defineProperty(harness.compatibilityDatabase, 'modules', {
-            enumerable: true,
-            get() { throw new Error('a setting write copied the working copy') },
-        })
         await harness.access.setDatabaseLite({ username: 'Lite' }, ['username'])
         await harness.access.setDatabase({ username: 'Async' }, ['username'])
-        await harness.access.setDatabase({ maxContext: 8192 }, ['maxContext'])
         expect(harness.commitPersistentUnitIntent.mock.calls.map(call => [call[0], call[1]])).toEqual([
             ['plugin-setDatabaseLite', [{ key: '["root","username"]', type: 'set', value: 'Lite' }]],
             ['plugin-setDatabase', [{ key: '["root","username"]', type: 'set', value: 'Async' }]],
-            ['plugin-setDatabase', []],
         ])
         expect(harness.applyCompatibilityDatabaseLite).not.toHaveBeenCalled()
         expect(harness.materializeDatabaseSnapshot).not.toHaveBeenCalled()

@@ -119,8 +119,7 @@ impl ReadView {
         let record = match record {
             "character" => query::read_character(&self.lease.connection, &target.character_id, &self.lease.target)?
                 .ok_or_else(|| error("missing-character"))?.value,
-            "root" if field == "account" => return Ok(project(None)),
-            "root" => return Ok(project(query::read_root_fields(&self.lease.connection, &self.lease.target.generation, &[field])?.get(field))),
+            "root" => query::read_root(&self.lease.connection, &self.lease.target)?.value,
             "conversation" => return Ok(project(self.metadata.get(field))),
             _ => return Err(error("invalid-record")),
         };
@@ -130,7 +129,7 @@ impl ReadView {
     pub(crate) fn defaults(&self, target: &Target) -> StoreResult<Vec<(String, String)>> {
         let character = query::read_character(&self.lease.connection, &target.character_id, &self.lease.target)?
             .ok_or_else(|| error("missing-character"))?.value;
-        let root = query::read_root_fields(&self.lease.connection, &self.lease.target.generation, &["templateDefaultVariables"])?;
+        let root = query::read_root(&self.lease.connection, &self.lease.target)?.value;
         let mut defaults = Vec::new();
         for source in [character.get("defaultVariables"), root.get("templateDefaultVariables")] {
             if let Some(source) = source.and_then(Value::as_str) {
@@ -272,7 +271,7 @@ impl PersistentStore {
             if view.read(target, index, 1)?.first() == Some(value) { continue; }
             ranges.push(ConversationMutation::ReplaceRange {
                 character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                start: index, delete_count: 1, messages: vec![value.clone()], conversation: None, configured_index: None, patch: None,
+                start: index, delete_count: 1, messages: vec![value.clone()], conversation: None, configured_index: None,
             });
         }
         // The edits address stored rows; the splices follow them.
@@ -283,7 +282,7 @@ impl PersistentStore {
             count = count - splice.delete_count + splice.messages.len() as i64;
             ranges.push(ConversationMutation::ReplaceRange {
                 character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
-                start: splice.start, delete_count: splice.delete_count, messages: splice.messages.clone(), conversation: None, configured_index: None, patch: None,
+                start: splice.start, delete_count: splice.delete_count, messages: splice.messages.clone(), conversation: None, configured_index: None,
             });
         }
         let messages_changed = !ranges.is_empty();

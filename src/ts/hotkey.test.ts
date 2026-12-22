@@ -90,7 +90,6 @@ vi.mock('./process/index.svelte', () => ({
     previewBody: '{}',
     sendChat: vi.fn(),
 }))
-vi.mock('./process/chatPreview', () => ({ showChatPreview: vi.fn() } satisfies typeof import('./process/chatPreview')))
 vi.mock('./dragTypes', () => ({ RISU_SIDEBAR_DRAG_TYPE: 'character' }))
 
 import { hotkeyMatches, initHotkey, initMobileGesture } from './hotkey'
@@ -116,20 +115,14 @@ describe('character hotkeys', () => {
         })
         initHotkey()
 
-        async function navigate(key: string) {
-            const event = new KeyboardEvent('keydown', { key, cancelable: true })
-            const navigation = keydown(event)
-            expect(event.defaultPrevented).toBe(true)
-            await navigation
-        }
-        await navigate('p')
-        await navigate('n')
+        await keydown(new KeyboardEvent('keydown', { key: 'p' }))
+        await keydown(new KeyboardEvent('keydown', { key: 'n' }))
 
         expect(mocks.changeChar).toHaveBeenNthCalledWith(1, 0)
         expect(mocks.changeChar).toHaveBeenNthCalledWith(2, 2)
         expect(mocks.events).toEqual([])
 
-        await navigate('h')
+        await keydown(new KeyboardEvent('keydown', { key: 'h' }))
 
         expect(mocks.events).toEqual(['deactivate', 'select:-1'])
         listener.mockRestore()

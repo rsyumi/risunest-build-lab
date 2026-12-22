@@ -301,15 +301,10 @@ internal class SafSpoolStore(
     }
   }
 
-  /**
-   * Removes spools older than [staleAfterMillis]. An unpublished spool created before
-   * [abandonedStagingBeforeMillis] belongs to an ended process and is removed whatever its age.
-   */
   fun cleanupStale(
     nowMillis: Long = System.currentTimeMillis(),
     staleAfterMillis: Long = DEFAULT_STALE_AFTER_MILLIS,
     activeTokens: Set<String> = emptySet(),
-    abandonedStagingBeforeMillis: Long = Long.MIN_VALUE,
   ): List<String> {
     if (!root.isDirectory) return emptyList()
     val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return emptyList()
@@ -341,8 +336,7 @@ internal class SafSpoolStore(
       }.getOrNull()
       val createdAtMillis = ownership?.createdAtMillis ?: candidate.lastModified()
       if ((!isStaging && ownership == null) || ownership?.token?.let { it != token } == true) continue
-      val abandoned = isStaging && createdAtMillis < abandonedStagingBeforeMillis
-      if (!abandoned && nowMillis - createdAtMillis < staleAfterMillis) continue
+      if (nowMillis - createdAtMillis < staleAfterMillis) continue
       val cleanupDirectory = root.resolve("$SPOOL_CLEANUP_PREFIX$token")
       if (cleanupDirectory.exists()) {
         val cleanupOwnership = runCatching {

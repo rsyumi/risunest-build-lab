@@ -320,55 +320,30 @@ pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Resul
 // RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
 // Recheck the active transports on reopen. After preparation the owner uses the captured schema.
 fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTarget<'_>]) -> bool {
+    use super::inputs::truth;
     use risunest_cbs_experimental::cbs::parser::has_cbs_syntax;
+    use risunest_ir::{Budget, Text};
+
+    let preset = &snapshot.preset;
+    if !truth(&preset["jsonSchemaEnabled"]) { return false; }
     let dynamic = |text: &str| has_cbs_syntax(&text.encode_utf16().collect::<Vec<_>>());
-    let Some(sources) = SchemaSources::select(&snapshot.preset, dynamic) else { return false };
-    sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
-}
-
-/// Refuse a stored schema the request would render through a registration this route does not serve. It would
-/// otherwise fail at dispatch, after the summaries and plugin hooks.
-pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
-    let host = snapshot.host.as_ref();
-    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
-    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
-    // A body preview has no reply to extract.
-    if preview { (sources.extract, sources.claude) = (false, false); }
-    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
-    Ok(())
-}
-
-/// The stored schema texts a request can render, by what renders them.
-struct SchemaSources { extract: bool, interface: bool, claude: bool }
-
-impl SchemaSources {
-    /// The sources whose text `matches`, or none when no request can render one.
-    fn select(preset: &Value, matches: impl Fn(&str) -> bool) -> Option<Self> {
-        use super::inputs::truth;
-        use risunest_ir::{Budget, Text};
-        if !truth(&preset["jsonSchemaEnabled"]) { return None; }
-        let extract = preset["extractJson"].as_str().is_some_and(&matches);
-        let schema = preset["jsonSchema"].as_str().filter(|text| matches(text));
-        let interface = schema.is_some_and(|text| {
-            let Ok(budget) = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()) else { return true };
-            let Ok(input) = Text::from_str(text, &budget) else { return true };
-            risunest_prompt::templates::json_schema::is_interface(&input)
-        });
+    let extract = preset["extractJson"].as_str().is_some_and(dynamic);
+    let schema = preset["jsonSchema"].as_str().filter(|text| dynamic(text));
+    let interface = schema.is_some_and(|text| {
+        let Ok(budget) = Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default()) else { return true };
+        let Ok(input) = Text::from_str(text, &budget) else { return true };
+        risunest_prompt::templates::json_schema::is_interface(&input)
+    });
+    let mut records = None;
+    targets.iter().any(|target| match target.profile.transport(&snapshot.root) {
+        Profile::Gemini => extract || interface,
+        Profile::OpenAiCompatible => extract || interface && !matches!(target.capture_provider(snapshot, &mut records),
+            Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
         // Buffered Claude renders jsonSchema itself as the extraction key, even for a non-interface.
-        let claude = truth(&preset["extractJson"]) && schema.is_some();
-        (extract || interface || claude).then_some(Self { extract, interface, claude })
-    }
-
-    fn reach(&self, snapshot: &PreparationSnapshot, targets: &[SendTarget<'_>]) -> bool {
-        let mut records = None;
-        targets.iter().any(|target| match target.profile.transport(&snapshot.root) {
-            Profile::Gemini => self.extract || self.interface,
-            Profile::OpenAiCompatible => self.extract || self.interface && !matches!(target.capture_provider(snapshot, &mut records),
-                Ok(Some(CapturedProvider { provider: CompatibleProvider::OpenAiCompatible(config), .. })) if !config.sends_schema()),
-            Profile::Anthropic => !target.streaming && !target.batch && self.claude,
-            _ => false,
-        })
-    }
+        Profile::Anthropic => !target.streaming && !target.batch && truth(&preset["extractJson"]) && schema.is_some(),
+        _ => false,
+    }) || (extract || interface || truth(&preset["extractJson"]) && schema.is_some())
+        && super::memory::hypa_v3_summary_needs_history(snapshot, db)
 }
 
 // A live response may see newly enabled scripts. Recheck only those consumers, independently

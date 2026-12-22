@@ -1,5 +1,5 @@
 import type { OutputPluginDispatch } from "../request/request";
-import { approveLocalMCP, forgetLocalMCPApproval } from './stdioApproval';
+import { approveLocalMCP } from './stdioApproval';
 import { getCurrentCharacter, getCurrentChat, getDatabase } from "src/ts/storage/database.svelte";
 import { assertPersistentMutationAllowed, commitPreparedUnitIntent, peekActiveConversationSession, subscribeActiveConversationViewportSource, waitForNativeGenerationTarget } from "src/ts/storage/persistentDataRuntime.svelte";
 import { generatingConversations } from "src/ts/storage/generatingConversationRegistry";
@@ -538,7 +538,6 @@ export async function importMCPModule(){
         alertError('Invalid URL');
         return;
     }
-    let registered = false
     try {
         if (x.startsWith('stdio:')) {
             const config = parseStdioEntry(x);
@@ -575,17 +574,10 @@ export async function importMCPModule(){
                 selective: false
             }]
         })
-        registered = true
         alertNormal(`MCP module imported successfully!\nName: ${meta.serverInfo.name}`);
 
     } catch (error) {
         alertError(error)
-    } finally {
-        // A local command approved for a module that was not added has no owner.
-        if (!registered) {
-            await forgetLocalMCPApproval(x, getDatabase().modules.flatMap((module) => module.mcp?.url ? [module.mcp.url] : []))
-                .catch((error) => console.error('Failed to remove the local MCP approval:', error))
-        }
     }
 }
 
@@ -623,10 +615,10 @@ async function recordLateToolCall(target: ToolCallTarget, call: toolCallData) {
         if (outcome === 'fenced') return
         await commitPreparedUnitIntent('generation-tool-call', async reader => {
             assertPersistentMutationAllowed(authorityEpoch)
-            const stored = await reader.readConversationSelection(characterId, conversationId, ['toolCalls'], [])
+            const stored = await reader.readConversationMetadata(characterId, conversationId)
             assertPersistentMutationAllowed(authorityEpoch)
             if (!stored) return null
-            const records = (stored.fields.toolCalls ?? {}) as Record<string, toolCallData>
+            const records = stored.value.conversation.toolCalls ?? {}
             if (Object.hasOwn(records, call.call.id)) return null
             if (!target.ownsReservation() && generatingConversations.snapshot().some(entry =>
                 entry.characterId === characterId && entry.conversationId === conversationId)) {

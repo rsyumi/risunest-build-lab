@@ -9,7 +9,6 @@ import {
   type CommitEnvelope,
 } from "../../src/ts/storage/nativeCommitTransport";
 import { ANDROID_COMMIT_CHUNK_BYTES } from "../../src/ts/storage/androidCommitTransport";
-import { SqlitePersistentDataStore } from "../../src/ts/storage/sqlitePersistentDataStore";
 import {
   ANDROID_BINARY_CHUNK_BYTES,
   binaryCommitSender,
@@ -21,7 +20,6 @@ import syntheticDatabase from "../../src-tauri/fixtures/persistent-fixture.json"
 const benchmarkPluginOwner = "streaming-persistence-benchmark";
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const readStoredRoot = (): Promise<any> => new SqlitePersistentDataStore().readRoot();
 
 export async function runPersistenceSpike() {
   const cases: Record<string, unknown>[] = [];
@@ -309,7 +307,7 @@ export async function runPersistenceSuite(api: {
               revision = saved!.revision;
               const read =
                 scope === "root"
-                  ? await readStoredRoot()
+                  ? await invoke<any>("pds_read_root")
                   : scope === "plugin"
                     ? await invoke<any>("pds_read_plugin_storage", {
                         owner: benchmarkPluginOwner,
@@ -365,7 +363,7 @@ export async function runPersistenceSuite(api: {
       }
     }
     progress("persistence-protocol");
-    const before = await readStoredRoot();
+    const before = await invoke<any>("pds_read_root");
     const id = crypto.randomUUID();
     await invoke("pds_commit_android_open", {
       id,
@@ -456,7 +454,7 @@ export async function runPersistenceSuite(api: {
     }
     check(conflict, "stale-revision");
     check(
-      JSON.stringify(await readStoredRoot()) === JSON.stringify(before),
+      JSON.stringify(await invoke("pds_read_root")) === JSON.stringify(before),
       "failed-save-is-atomic",
     );
     const final = "Synthetic final persisted answer 한글 🐿️";
@@ -470,7 +468,7 @@ export async function runPersistenceSuite(api: {
     await api.publish(final, false);
     check(api.sourceMatches(final), "final-display-source");
     check(
-      (await readStoredRoot()).value.username === final,
+      (await invoke<any>("pds_read_root")).value.username === final,
       "final-persisted-source",
     );
     // The runner reloads this page and confirms a stale partial producer was released.
@@ -512,7 +510,7 @@ export async function runPersistenceSuite(api: {
 
 export async function checkPersistenceReload() {
   await invoke("pds_open");
-  const root = await readStoredRoot();
+  const root = await invoke<any>("pds_read_root");
   check(
     root.value.username === "Synthetic final persisted answer 한글 🐿️",
     "reload-durable-source",
