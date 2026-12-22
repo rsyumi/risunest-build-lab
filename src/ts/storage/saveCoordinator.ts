@@ -1,6 +1,7 @@
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
+import { fillShownDetail, hasShownDefaults, omitShownDefaults, restoreShownDefaults, storeFirstChat, storeWrittenFirstChats, withShownConversationDefaults } from './shownDefaults'
 import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
@@ -2228,6 +2229,7 @@ export class SaveCoordinator {
         patch = clonePatch()
         if (expected) expected = cloneBinding(expected)
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations('chat-binding', true)
             const committed = await this.commitConversationBinding(characterId, conversationId, patch, expected)
             if (!committed) return
@@ -2736,6 +2738,7 @@ export class SaveCoordinator {
         const { expectedRevision } = options
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             if (expectedRevision !== undefined && expectedRevision !== this.revision)
                 throw new RevisionConflictError(expectedRevision, this.revision)
@@ -2986,7 +2989,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return canonicalClone(value.value)
+            const detail = canonicalClone(value.value)
+            fillShownDetail(detail)
+            return detail
         })
     }
 
@@ -2998,6 +3003,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readCharacter(characterId)
@@ -3006,7 +3012,9 @@ export class SaveCoordinator {
             if (value.value.chaId !== characterId) {
                 throw new Error(`Character ${characterId} returned mismatched detail`)
             }
-            return this.readCompleteCharacter(characterId, revision, value.value)
+            const complete = await this.readCompleteCharacter(characterId, revision, value.value)
+            restoreShownDefaults(complete)
+            return complete
         })
     }
 
@@ -3019,6 +3027,7 @@ export class SaveCoordinator {
         this.assertPersistentMutationAllowed()
         this.cancelDebounce()
         return this.enqueue(async () => {
+            storeFirstChat(characterId)
             await this.flushIterations(reason, true)
             const revision = this.revision
             const value = await this.dependencies.store.readConversation(
@@ -3030,7 +3039,7 @@ export class SaveCoordinator {
             if (value.value.id !== conversationId) {
                 throw new Error(`Conversation ${conversationId} returned mismatched content`)
             }
-            return cloneConversationByMessage(value.value)
+            return withShownConversationDefaults(characterId, cloneConversationByMessage(value.value))
         })
     }
 
@@ -3532,7 +3541,7 @@ export class SaveCoordinator {
                 }
             } else if (windowedCapture) {
                 if (conversationProjection?.character) {
-                    commit.character = conversationProjection.character
+                    commit.character = await this.withoutShownDefaults(conversationProjection.character)
                 }
                 if (recordedConversations) commit.conversations = recordedConversations
             } else if (detached) {
@@ -4342,7 +4351,9 @@ export class SaveCoordinator {
             stored = { ...stored }
             restoreStreamingConversationState(stored as Chat)
         }
-        const resident = this.dependencies.captureSelectedCharacter()?.chats.find((chat) => chat.id === stored.id)
+        const owner = this.dependencies.captureSelectedCharacter()
+        stored = withShownConversationDefaults(owner?.chaId, stored)
+        const resident = owner?.chats.find((chat) => chat.id === stored.id)
         if (resident) {
             const local = cloneOwnPropertiesExcept(resident as unknown as Record<string, unknown>, 'message') as WindowedMetadata
             // Reapply the in-flight keys first, then merge newer edits against that
@@ -5505,6 +5516,13 @@ export class SaveCoordinator {
         return mutations
     }
 
+    /** A whole detail stores every field it holds, so the defaults only the page shows are left out of it. */
+    private async withoutShownDefaults(detail: CharacterDetail): Promise<CharacterDetail> {
+        if (!hasShownDefaults(detail.chaId)) return detail
+        const stored = await this.dependencies.store.readCharacter(detail.chaId)
+        return stored ? omitShownDefaults(detail, stored.value) : detail
+    }
+
     private async captureMaterializedChanges(commit: WorkingSetCommit, windowedId?: string): Promise<Map<string, CompleteCharacter>> {
         const captured = new Map<string, CompleteCharacter>()
         const canonicalCharacters = this.dependencies.canonicalCapture?.materializedCharacters ? undefined : this.dependencies.canonicalCapture?.characters?.()
@@ -5962,6 +5980,8 @@ export class SaveCoordinator {
         const ranges = canonicalClone([...conversations])
         const messages = canonicalClone([...wholeMessages])
         return this.enqueue(async () => {
+            storeWrittenFirstChats(mutations)
+            for (const { characterId } of [...ranges, ...messages]) storeFirstChat(characterId)
             await this.flushForWrite(reason, check?.saveFailed)
             if (!mutations.length && !ranges.length && !messages.length) return this.revision
             return (await this.commitUnitIntentAttempts(async (revision) => {
