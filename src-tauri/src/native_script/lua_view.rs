@@ -28,6 +28,8 @@ pub(crate) struct ConversationSnapshot {
     pub root: Json,
     pub module_lore: Arc<[Value]>,
     pub lore_rng: LoreRng,
+    /// The stored texts a model call renders with the conversation when it is made.
+    pub model_texts: Vec<Text>,
 }
 
 /// The deepest a chat variable's value may nest for TS's next save, which refuses a value past `MAX_NATIVE_VALUE_DEPTH`
@@ -254,6 +256,7 @@ pub(super) trait Conversation {
     fn refresh_persona_history(&self, _processor: &PersonaProcessor, _budget: &Budget) -> Result<(), String> { Ok(()) }
     fn has_processor(&self) -> bool { false }
     fn module_lore(&self) -> &[Value] { &[] }
+    fn model_texts(&self) -> &[Text] { &[] }
     fn lore_input(&self, _budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
         Err("lua-host-capability:loadLoreBooksMain".into())
     }
@@ -1172,6 +1175,8 @@ impl Conversation for Overlay {
     fn has_processor(&self) -> bool { self.processor.is_some() }
 
     fn module_lore(&self) -> &[Value] { &self.snapshot.module_lore }
+
+    fn model_texts(&self) -> &[Text] { &self.snapshot.model_texts }
 
     fn lore_input(&self, budget: &Budget) -> Result<(LoreInput, f64, LoreRng, Charge), String> {
         let state = self.state.borrow();

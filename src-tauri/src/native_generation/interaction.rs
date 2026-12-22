@@ -625,7 +625,6 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
         if needs.request && env.host.lua_request.is_none() { return Err(StageError::Unsupported("lua-host:request".into())); }
         if needs.similarity { search(true)?; }
         super::lua_models::admit(&needs.models, snapshot, budget).map_err(admission_error)?;
-        if needs.tokens { super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?; }
         records.set_seed(LuaSeed::capture(&input, &modules, runtime.rng.clone(), runtime.clock.clone(), host, budget)?);
         Ok(())
     };
@@ -658,17 +657,14 @@ fn admit(env: &Env, action: &Action, runtime: RunEntropy) -> Result<Program, Sta
                 let key = (lossy(mode), streaming);
                 if seen.contains(&key) { return Ok(()); }
                 if seen.is_empty() { super::aux_request::screen_request(snapshot, &env.db, budget).map_err(admission_error)?; }
-                let plan = triggers::llm_plan(snapshot, &env.db, mode, streaming, env.host.user_agent())?;
-                // The request of a press is sent without a schema that is rendered from the conversation.
-                if plan.defers_schema() { return Err(StageError::Unsupported("jsonSchema".into())); }
+                triggers::llm_plan(snapshot, &env.db, mode, streaming, env.host.user_agent())?;
                 seen.push(key);
                 Ok(())
             })?;
             let sources = runner::lua_sources(&trigger, &first, budget)?;
             screen(&sources, first.manual_name.as_ref())?;
             let counter = if runner::reaches_tokenize(&trigger, &first, budget)? {
-                super::profile::script_tokenizer_provider(snapshot).map_err(admission_error)?;
-                Counter::Counted(Box::new(prepare::lua_counter(snapshot, budget).map_err(admission_error)?))
+                Counter::Counted(Box::new(prepare::script_counter(snapshot, budget).map_err(admission_error)?))
             } else { Counter::Skipped };
             let ran = trigger.lists.iter().any(|list| !list.triggers.stored_list().is_empty());
             let text = super::cbs::scoped_processor(&input, budget, runtime.rng.clone(), runtime.clock.clone(), host)?;
@@ -842,6 +838,9 @@ impl Thread {
             _ => None,
         });
         if let Some(name) = renamed { plan.set_template_names(&name, &self.env.user_name); }
+        // The conversation reads what this run has stored of it so far.
+        let writes = self.ledger.writes.iter().map(|(effect, _)| effect).filter(|effect| early_key(effect).is_some()).collect::<Vec<_>>();
+        plan.capture_schema(&self.env.snapshot, &Draws::Fresh, &writes, budget).map_err(admission_error)?;
         AuxConfig::new(&Text::from_str(&self.env.user_name, budget)?, plan, budget)
     }
 

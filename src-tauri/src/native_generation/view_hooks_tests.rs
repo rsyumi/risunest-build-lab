@@ -3,7 +3,7 @@
 use super::{buffered_oracle, buffered_oracle_database, setup_database, Harness as Records};
 use super::loopback::{serve, Reply, Server};
 use crate::native_generation::{
-    aux_request::tests::numbers_as_f64,
+    aux_request::tests::{body_intercepter, numbers_as_f64},
     commands::{self, OpenAiTestUrl, Reservation, RouteOutput, RouteStatus},
     host_port::{HostAnswerPart, HostExchange},
     operation::{Phase, Ticket},
@@ -16,7 +16,7 @@ use tauri::{test::MockRuntime, AppHandle, Manager};
 
 const REPLY: &str = "The tide is low.";
 
-fn oracle() -> (Value, Value) {
+pub(super) fn oracle() -> (Value, Value) {
     buffered_oracle(
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.cases.json"),
         include_bytes!("../../../tests/fixtures/rust-core/emotion/plugins.expected.json"),
@@ -24,7 +24,7 @@ fn oracle() -> (Value, Value) {
 }
 
 // The recorded database with the custom model of the nested request on the owned server.
-fn database(records: &[Value], result: &Value, server: &Server) -> Value {
+pub(super) fn database(records: &[Value], result: &Value, server: &Server) -> Value {
     let mut database = buffered_oracle_database(&records[0]["result"], result, &server.origin);
     database["customModels"][0]["url"] = json!(format!("{}/v1/chat/completions", server.origin));
     database
@@ -48,19 +48,19 @@ fn plugins(case: &Value) -> Value {
     plugins
 }
 
-async fn bounded<T>(future: impl Future<Output = T>) -> T {
+pub(super) async fn bounded<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), future).await.expect("the send did not progress")
 }
 
-fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
+pub(super) fn part(id: DecimalU64, value: Value) -> Option<HostAnswerPart> {
     Some(serde_json::from_value(json!({"id":id,"index":0,"last":true,"text":value.to_string()})).unwrap())
 }
 
 // A send driven through the commands of the page.
-struct Page { app: crate::test_app::MockApp, records: Records, ticket: Ticket, consumer: String }
+pub(super) struct Page { app: crate::test_app::MockApp, pub(super) records: Records, pub(super) ticket: Ticket, consumer: String }
 
 impl Page {
-    async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
+    pub(super) async fn reserve(id: &str, database: Value, server: &Server, intent: Value, plugins: Value) -> Self {
         let records = setup_database(database);
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(records.store.open_native_job_store().unwrap()));
@@ -78,7 +78,7 @@ impl Page {
         Self { app, records, ticket, consumer: uuid::Uuid::new_v4().to_string() }
     }
 
-    fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
+    pub(super) fn handle(&self) -> AppHandle<MockRuntime> { self.app.handle().clone() }
 
     async fn exchange(&self, view: bool, holding: Option<DecimalU64>, answer: Option<HostAnswerPart>) -> HostExchange {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
@@ -89,7 +89,7 @@ impl Page {
     }
 
     // The next call of a plugin, past the checkpoint at which the page shows the stored reply.
-    async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
+    pub(super) async fn plugin_call(&self, view: bool) -> Option<(DecimalU64, Value)> {
         let mut next = self.exchange(view, None, None).await;
         loop {
             match next {
@@ -106,14 +106,14 @@ impl Page {
         }
     }
 
-    async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
+    pub(super) async fn answer(&self, view: bool, id: DecimalU64, value: Value) {
         let (handle, ticket, consumer) = (self.handle(), self.ticket.clone(), self.consumer.clone());
         let ack = if view { commands::emotion_host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }
             else { commands::host_exchange(handle, ticket, consumer, true, Some(id), part(id, value), None).await }.unwrap();
         assert!(matches!(ack, HostExchange::Idle | HostExchange::Closed), "{ack:?}");
     }
 
-    async fn settled(&self) -> RouteStatus {
+    pub(super) async fn settled(&self) -> RouteStatus {
         bounded(async {
             loop {
                 let status = commands::status(self.handle(), self.ticket.clone(), Some(1_000)).await.unwrap();
@@ -122,7 +122,7 @@ impl Page {
         }).await
     }
 
-    fn view(&self) -> tokio::task::JoinHandle<Value> {
+    pub(super) fn view(&self) -> tokio::task::JoinHandle<Value> {
         let (handle, ticket) = (self.handle(), self.ticket.clone());
         tokio::spawn(async move { json!(commands::emotion(handle, ticket, Some(Vec::new())).await.unwrap()) })
     }
@@ -136,7 +136,13 @@ fn recorded(event: &Value, call: &Value, mode: &str, nested: &str) -> Value {
     let mut expected = match event["kind"].as_str().unwrap() {
         "before" => json!({"kind":"replacerBeforeRequest","mode":event["mode"],"messages":event["input"]}),
         "after" => json!({"kind":"replacerAfterRequest","mode":event["mode"],"text":event["input"]}),
-        "body" => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+        // The send itself selects no tools here.
+        "body" if main => json!({"kind":"bodyIntercepter","label":event["mode"],"body":event["input"]}),
+        "body" => {
+            let (call, answer) = body_intercepter(event);
+            output = answer;
+            call
+        }
         "provider" => {
             let mut argument = event["input"].clone();
             argument["mode"] = json!(mode);
@@ -269,9 +275,16 @@ async fn stop_or_a_lost_page_during_a_plugin_step_keeps_the_stored_reply() {
             if lost {
                 if on_view { page.app.state::<PersistentStoreState>().reset_renderer_session().unwrap(); }
                 else {
-                    // Another document takes over the send. The hook of the first cannot run again there.
-                    commands::host_exchange(page.handle(), page.ticket.clone(), uuid::Uuid::new_v4().to_string(), true, None, None, None)
-                        .await.unwrap();
+                    // Another document takes over the send. It gets neither the hook of the first nor a later one.
+                    let other = uuid::Uuid::new_v4().to_string();
+                    loop {
+                        match bounded(commands::host_exchange(page.handle(), page.ticket.clone(), other.clone(), true, None, None, Some(25_000)))
+                            .await.unwrap() {
+                            HostExchange::Closed => break,
+                            call @ HostExchange::Call { .. } => panic!("{id}: another document took {call:?}"),
+                            _ => {}
+                        }
+                    }
                 }
             } else {
                 bounded(commands::cancel(page.handle(), page.ticket.clone(), CancelReason::User)).await.unwrap();

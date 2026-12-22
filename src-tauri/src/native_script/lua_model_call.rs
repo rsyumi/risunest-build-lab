@@ -32,6 +32,8 @@ pub(crate) struct ModelCall {
     pub messages: Vec<ModelMessage>,
     /// The character's name as the script has left it.
     pub character_name: Option<Text>,
+    /// The stored texts the request renders, each before what the script's conversation makes of it.
+    pub rendered: Vec<(Text, Text)>,
 }
 
 pub(super) enum Arguments {
@@ -66,7 +68,7 @@ pub(super) fn simple(argument: &GateArgument, budget: &Budget) -> Result<Argumen
         GateArgument::Nil => return Ok(Arguments::Thrown("Cannot read properties of null (reading 'replace')")),
         _ => return Ok(Arguments::Thrown(NOT_TEXT)),
     }
-    Ok(Arguments::Call(ModelCall { mode: "model", streaming: false, form: ModelReplyForm::Object, character_name: None,
+    Ok(Arguments::Call(ModelCall { mode: "model", streaming: false, form: ModelReplyForm::Object, character_name: None, rendered: Vec::new(),
         messages: vec![ModelMessage { role: Role::User, content: host_text(argument, budget)?, inlays: Vec::new() }] }))
 }
 
@@ -128,7 +130,7 @@ pub(super) fn chat(prompt: Value, multimodal: &GateArgument, options: &GateArgum
         }
     } else { "model" };
     let streaming = matches!(options.get(b"streaming", budget)?, Some(Value::Bool(true)));
-    Ok(Arguments::Call(ModelCall { mode, streaming, form: ModelReplyForm::Json, messages, character_name: None }))
+    Ok(Arguments::Call(ModelCall { mode, streaming, form: ModelReplyForm::Json, messages, character_name: None, rendered: Vec::new() }))
 }
 
 fn invalid_mode(mode: &Value, budget: &Budget) -> Result<Arguments, IrError> {

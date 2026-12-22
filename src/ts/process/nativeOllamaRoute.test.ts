@@ -1818,7 +1818,7 @@ describe('ordinary native Send', () => {
         { name: 'native, supported binding with different root mirrors', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'openai' },
         { name: 'native, Anthropic Messages Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'anthropic' },
         { name: 'native, Mistral Custom API binding', complete: false, historyLimit: true, nativeReply: true, triesNative: true, cbs: false, boundFormat: 'mistral' },
-        { name: 'TypeScript, unsupported binding with supported root mirrors', complete: false, historyLimit: false, nativeReply: false, triesNative: false, cbs: false, boundFormat: 'nanogpt' },
+        { name: 'TypeScript after native declines a binding to a format no screen offers', complete: false, historyLimit: false, nativeReply: false, triesNative: true, cbs: false, boundFormat: 'nanogpt' },
     ])('stores the user row and reply from the screen Send button ($name)', async ({ complete, historyLimit, nativeReply, triesNative, cbs, openAi, claude, boundFormat, summary }) => {
         const messageCount = 96
         const h = await fixture({ messageCount, hypaV3: cbs || summary, hypaV3Summary: summary })
@@ -1933,30 +1933,6 @@ describe('ordinary native Send', () => {
             expect(h.reserveRequests[0].host.summaryAwareTotal).toBeUndefined()
         },
     )
-    it.each(['claude-2.1', 'anthropic.claude-opus-4-6-v1', 'anthropic.claude-3-opus-20240229-v1:0'])('routes %s natively', async model => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.aiModel = model
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const chat = h.current.selected().chats[0]
-
-        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
-            .resolves.toBe('native')
-    })
-    it.each([
-        { model: 'anthropic.claude-unknown', format: LLMFormat.AWSBedrockClaude },
-        { model: 'reverse_proxy', format: LLMFormat.AWSBedrockClaude },
-        { model: 'reverse_proxy', format: LLMFormat.AnthropicLegacy },
-        { model: 'reverse_proxy', format: '2' },
-    ])('uses the existing input path for $model with unsupported format $format', async ({ model, format }) => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.aiModel = model
-        h.database.customAPIFormat = format as LLMFormat
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const chat = h.current.selected().chats[0]
-
-        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
-            .resolves.toBe('unavailable')
-    })
     it('refuses the screen message editor while the native Send its button started runs, then saves the draft', async () => {
         const h = await fixture({ realChat: true })
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
@@ -2336,7 +2312,7 @@ describe('ordinary native Send', () => {
             await vi.waitFor(() => expect(answers).toHaveLength(1))
             const plugins = h.reserveRequests[0].host.plugins
             if (selection === 'base') {
-                expect(plugins.provider).toEqual({ name: 'missing', registered: false, tokenizerFunction: false })
+                expect(plugins.provider).toEqual({ name: 'missing', registered: false })
             } else if (selection === 'fallback') {
                 expect(plugins.fallbackProviders).toEqual([{ name: 'missing', registered: false }])
             } else {
@@ -3659,9 +3635,10 @@ describe('ordinary native Send', () => {
                 screenWidth: window.innerWidth, screenHeight: window.innerHeight,
                 appVersion: h.current.database.appVer, language: h.database.language, browserLanguage: navigator.language,
                 triggerId: 'clicked-button',
+                localeFormats: { time: expect.any(Object), date: expect.any(Object) },
             },
             monthNames: expectedMonthNames(),
-            timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
+            timeZone: localTimeZone(),
             regexExcluded: false,
             hanuraiContextLimitError,
             httpErrorPrefix,
@@ -3833,7 +3810,7 @@ describe('ordinary native Send', () => {
         { name: 'default OpenAI format on the bound preset', selectedModel: 'gpt4o', selectedFormat: LLMFormat.Mistral, boundFormat: undefined, native: true },
         { name: 'Responses on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.OpenAIResponseAPI, native: true },
         { name: 'Mistral on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.Mistral, native: true },
-        { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: false },
+        { name: 'NanoGPT format on the bound preset', selectedModel: 'reverse_proxy', selectedFormat: LLMFormat.OpenAICompatible, boundFormat: LLMFormat.NanoGPT, native: true },
         { name: 'the OpenAI-compatible bound preset on web', selectedModel: 'ollama-hosted', selectedFormat: LLMFormat.Mistral, boundFormat: LLMFormat.OpenAICompatible, native: false, web: true },
     ])('uses $name even when the selected preset points to a different route', async ({ selectedModel, selectedFormat, boundFormat, native, web }) => {
         const h = await fixture({ messageCount: 2 })
@@ -3999,327 +3976,21 @@ describe('ordinary native Send', () => {
         expect(JSON.parse(String(disabled.result)).headers['x-api-key']).toBe('unused-claude')
     }, 30_000)
 
-    it('routes by the main model override of the selected, bound or protected settings', async () => {
+    it('sends a model that runs in this page through the app core, which can ask the page for it', async () => {
         const h = await fixture({ messageCount: 2 })
         const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const active = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(active.id, preset => {
-            preset.aiModel = 'ollama-hosted'
-            preset.seperateModelsForAxModels = true
-            const models = { memory: '', emotion: '', translate: '', otherAx: '', model: 'unwired-model' }
-            preset.seperateModels = models
-        })
-        const chat = h.current.selected().chats[0]
-        const route = (continuing = false) => getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)
-        h.database.aiModel = 'unwired-model'
-        const models = { ...h.database.seperateModels, model: 'mistral-small-latest' }
-        h.database.seperateModels = models
-        h.database.seperateModelsForAxModels = false
-        await expect(route()).resolves.toBe('unavailable')
-        h.database.seperateModelsForAxModels = true
-        await expect(route()).resolves.toBe('native')
-        await expect(route(true)).resolves.toBe('native')
-        chat.promptPresetId = bound
-        await expect(route()).resolves.toBe('unavailable')
-        h.database.fallbackModels = { ...h.database.fallbackModels, model: ['ollama-hosted'] }
-        h.database.doNotChangeFallbackModels = true
-        await expect(route()).resolves.toBe('native')
-        h.database.doNotChangeFallbackModels = false
-        await expect(route()).resolves.toBe('unavailable')
-        h.database.doNotChangeSeperateModels = true
-        await expect(route()).resolves.toBe('native')
-        Object.assign(h.database.seperateModels, { model: '' })
-        await expect(route(true)).resolves.toBe('native')
-    })
-
-    it('uses the bound custom model record to choose a native request format', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const id = 'xcustom:::bound'
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const chat = h.current.selected().chats[0]
-        chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = id })
-        const route = (continuing = false) => getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)
-        await expect(route()).resolves.toBe('unavailable')
-        for (const format of [LLMFormat.OpenAICompatible, LLMFormat.OpenAIResponseAPI, LLMFormat.Anthropic,
-            LLMFormat.GoogleCloud, LLMFormat.Mistral, LLMFormat.Cohere, LLMFormat.AWSBedrockClaude]) {
-            h.database.customModels = [{ id, format, name: 'Synthetic', internalId: 'synthetic', flags: [], tokenizer: 0,
-                url: 'https://synthetic.invalid/', key: '', params: '' }]
-            const expected = format === LLMFormat.AWSBedrockClaude ? 'unavailable' : 'native'
-            await expect(route()).resolves.toBe(expected)
-            await expect(route(true)).resolves.toBe(expected)
-        }
-    })
-
-    it.each([
-        { format: LLMFormat.Ollama, continuing: false, expected: 'native' },
-        { format: undefined, continuing: false, expected: 'native' },
-        { format: LLMFormat.Ollama, continuing: true, expected: 'native' },
-        { format: LLMFormat.OpenAICompatible, continuing: false, expected: 'native' },
-        { format: LLMFormat.OpenAIResponseAPI, continuing: false, expected: 'native' },
-        { format: LLMFormat.Anthropic, continuing: false, expected: 'native' },
-        { format: LLMFormat.Anthropic, continuing: true, expected: 'native' },
-        { format: LLMFormat.Mistral, continuing: false, expected: 'native' },
-    ])('uses the bound Cloud preset and root format $format for Continue=$continuing', async ({ format, continuing, expected }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = 'ollama-cloud'
-        })
-        h.database.aiModel = 'ollama-hosted'
-        Object.assign(h.database, { ollamaRequestFormat: format })
-        const chat = h.current.selected().chats[0]
-        chat.promptPresetId = bound
-
-        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
-        { model: 'gpt-5.5', continuing: false, expected: 'native' },
-        { model: 'gpt-5-mini', continuing: false, expected: 'native' },
-        { model: 'gpt41-mini', continuing: false, expected: 'native' },
-        { model: 'gpt-5.5-response-api', continuing: false, expected: 'native' },
-        { model: 'gpt41-mini-response-api', continuing: false, expected: 'native' },
-        { model: 'gpt-unregistered-response-api', continuing: false, expected: 'unavailable' },
-        { model: 'gpt-5.5-response-api', continuing: true, expected: 'native' },
-        { model: 'instructgpt35', continuing: false, expected: 'native' },
-        { model: 'gpt-5.5', continuing: true, expected: 'native' },
-        { model: 'gemini-flash-latest', continuing: false, expected: 'native' },
-        { model: 'gemini-flash-lite-latest', continuing: false, expected: 'native' },
-        { model: 'gemini-2.5-flash-lite', continuing: false, expected: 'native' },
-        { model: 'gemini-2.5-pro', continuing: false, expected: 'native' },
-        { model: 'gemini-2.5-pro', continuing: true, expected: 'native' },
-        { model: 'gemini-flash-latest', continuing: true, expected: 'native' },
-        { model: 'gemini-flash-lite-latest', continuing: false, remoteCount: true, expected: 'native' },
-        { model: 'gemini-flash-latest-vertex', continuing: false, remoteCount: true, expected: 'native' },
-        { model: 'gemini-flash-latest-vertex', continuing: true, expected: 'native' },
-        { model: 'gemini-unregistered-flash-vertex', continuing: false, expected: 'unavailable' },
-        { model: 'gemini-unregistered-flash', continuing: false, expected: 'unavailable' },
-        { model: 'gemini-2.5-flash-image', continuing: false, expected: 'native' },
-        { model: 'gemini-2.5-flash-image', continuing: true, expected: 'native' },
-        { model: 'gemini-2.5-flash-image-vertex', continuing: true, expected: 'native' },
-        { model: 'instructgpt35', continuing: true, expected: 'native' },
-        { model: 'novelai', continuing: false, expected: 'native' },
-        { model: 'novelai_kayra', continuing: false, expected: 'native' },
-        { model: 'novelai_kayra', continuing: true, expected: 'native' },
-        { model: 'novellist', continuing: false, expected: 'native' },
-        { model: 'novellist_damsel', continuing: false, expected: 'native' },
-        { model: 'novellist', continuing: true, expected: 'native' },
-        { model: 'novellist_damsel', continuing: true, expected: 'native' },
-        { model: 'echo_model', continuing: false, expected: 'native' },
-        { model: 'echo_model', continuing: true, expected: 'native' },
-        { model: 'anthropic.claude-opus-4-6-v1', continuing: true, expected: 'native' },
-        { model: 'custom', continuing: true, expected: 'native' },
-        { model: 'pluginmodel:::synthetic', continuing: false, expected: 'native' },
-        { model: 'pluginmodel:::synthetic', continuing: true, expected: 'native' },
-    ])('routes bound direct model $model for Continue=$continuing and API count=$remoteCount', async ({ model, continuing, remoteCount, expected }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-            preset.customAPIFormat = LLMFormat.Anthropic
-        })
-        h.database.googleClaudeTokenizing = remoteCount ?? false
-        const chat = h.current.selected().chats[0]
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each(['', '-vertex'])('routes exactly the Google models of the native Gemini catalog with suffix "%s"', async (suffix) => {
-        const catalog = JSON.parse(readFileSync('tests/fixtures/rust-core/providers/google/catalog.expected.json', 'utf8'))
-        const entries: { record: { id: string } }[] = catalog.cases[0].result.entries
-        const native = new Set(entries.map(({ record }) => record.id))
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const { GoogleModels } = await import('../model/providers/google')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const chat = h.current.selected().chats[0]
-        const routes: [string, string][] = []
-        for (const model of GoogleModels) {
-            const id = model.id + suffix
-            chat.promptPresetId = await h.current.database.addPresetFrom(selectedPreset.id, preset => { preset.aiModel = id })
-            routes.push([id, await getNativeOllamaSendRoute({ nativeIntent: 'ordinary' }, chat)])
-        }
-        expect(native.size).toBe(49)
-        expect(routes, 'Gemini native image route').toEqual(GoogleModels.map(model => [model.id + suffix, native.has(model.id) ? 'native' : 'unavailable']))
-        expect(h.reserveRequests).toEqual([])
-    }, 30_000)
-
-    it.each([
-        { continuing: false, expected: 'native' },
-        { continuing: true, expected: 'native' },
-    ])('routes the bound Custom API in the Gemini format for Continue=$continuing', async ({ continuing, expected }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = 'reverse_proxy'
-            preset.customAPIFormat = LLMFormat.GoogleCloud
-        })
-        const chat = h.current.selected().chats[0]
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continuing }, chat)).resolves.toBe(expected)
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
-        { selectedModel: 'openrouter/auto', boundModel: 'risu/free', boundInstruct: false, continuing: false, selected: 'native', bound: 'native' },
-        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: true, continuing: false, selected: 'native', bound: 'native' },
-        { selectedModel: 'risu/free', boundModel: 'openai/gpt-4o-mini', boundInstruct: false, continuing: false, selected: 'native', bound: 'native' },
-        { selectedModel: 'openrouter/auto', boundModel: 'openai/gpt-4o-mini', boundInstruct: false, continuing: true, selected: 'native', bound: 'native' },
-    ])('routes OpenRouter using the selected or bound model for Continue=$continuing', async ({
-        selectedModel, boundModel, boundInstruct, continuing, selected, bound,
-    }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const activePreset = h.database.botPresets[h.database.botPresetsId]
-        const boundId = await h.current.database.addPresetFrom(activePreset.id, preset => {
-            preset.aiModel = 'openrouter'
-            preset.openrouterRequestModel = boundModel
-            preset.useInstructPrompt = boundInstruct
-        })
-        await h.current.database.updatePresetById(activePreset.id, preset => {
-            preset.aiModel = 'openrouter'
-            preset.openrouterRequestModel = selectedModel
-            preset.useInstructPrompt = false
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const, continue: continuing }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe(selected)
-        chat.promptPresetId = boundId
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe(bound)
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
-        { activeModel: 'echo', boundModel: 'nanogpt', boundFormat: LLMFormat.Anthropic, active: 'unavailable', bound: 'native' },
-        { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTResponses, active: 'native', bound: 'unavailable' },
-        { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTMessages, active: 'native', bound: 'unavailable' },
-        { activeModel: 'nanogpt', boundModel: 'reverse_proxy', boundFormat: LLMFormat.NanoGPTLegacy, active: 'native', bound: 'unavailable' },
-    ])('routes stock NanoGPT for the active or bound preset ($boundFormat)', async ({
-        activeModel, boundModel, boundFormat, active, bound,
-    }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const boundId = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = boundModel
-            preset.customAPIFormat = boundFormat
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = activeModel
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe(active)
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe(active)
-        chat.promptPresetId = boundId
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe(bound)
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe(bound)
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
-        ['deepseek-v4-pro', 'deepseek-unregistered'], ['deepseek-v4-flash', 'deepseek-unregistered'],
-        ['deepseek-chat', 'deepseek-unregistered'], ['deepseek-reasoner', 'deepseek-unregistered'],
-        ['deepinfra_deepseek-ai/DeepSeek-V3', 'deepinfra_unregistered/model'], ['deepinfra_google/gemma-2-9b-it', 'deepinfra_unregistered/model'],
-    ])(
-        'routes stock %s for active and bound presets',
-        async (model, unregistered) => {
-            const h = await fixture({ messageCount: 2 })
-            const { getNativeOllamaSendRoute } = await import('./index.svelte')
-            const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-            const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-                preset.aiModel = model
-                preset.deepseekThinkingType = 'enabled'
-                preset.deepseekReasoningEffort = 'max'
-            })
-            await h.current.database.updatePresetById(selectedPreset.id, preset => {
-                preset.aiModel = unregistered
-            })
-            const chat = h.current.selected().chats[0]
-            const intent = { nativeIntent: 'ordinary' as const }
-            await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-            chat.promptPresetId = bound
-            await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-            await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('native')
-            chat.promptPresetId = undefined
-            await h.current.database.updatePresetById(selectedPreset.id, preset => {
-                preset.aiModel = model
-            })
-            await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-            expect(h.reserveRequests).toEqual([])
-        },
-    )
-
-    it.each([
-        { model: 'mistral-small-latest' }, { model: 'mistral-medium-latest' }, { model: 'mistral-large-2411' },
-        { model: 'open-mistral-nemo' }, { model: 'mistral-large-latest' }, { model: 'reverse_proxy', format: LLMFormat.Mistral },
-    ])('routes Mistral $model for the bound preset', async ({ model, format }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-            if (format !== undefined) preset.customAPIFormat = format
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('native')
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each(['kobold', 'ooba', 'mancer', 'horde:::worker/Model', 'horde:::auto'])('routes chat-template model %s for the bound preset', async model => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'mistral-tiny'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('native')
-        expect(h.reserveRequests).toEqual([])
-    })
-
-    it.each([
-        { model: 'cohere-command-r' }, { model: 'cohere-command-r-plus' }, { model: 'cohere-command-r-08-2024' },
-        { model: 'cohere-command-r-03-2024' }, { model: 'cohere-command-r-plus-08-2024' }, { model: 'cohere-command-r-plus-04-2024' },
-        { model: 'reverse_proxy', format: LLMFormat.Cohere },
-    ])('routes Cohere $model for the bound preset', async ({ model, format }) => {
-        const h = await fixture({ messageCount: 2 })
-        const { getNativeOllamaSendRoute } = await import('./index.svelte')
-        const selectedPreset = h.database.botPresets[h.database.botPresetsId]
-        const bound = await h.current.database.addPresetFrom(selectedPreset.id, preset => {
-            preset.aiModel = model
-            if (format !== undefined) preset.customAPIFormat = format
-        })
-        await h.current.database.updatePresetById(selectedPreset.id, preset => {
-            preset.aiModel = 'command-r'
-        })
-        const chat = h.current.selected().chats[0]
-        const intent = { nativeIntent: 'ordinary' as const }
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('unavailable')
-        chat.promptPresetId = bound
-        await expect(getNativeOllamaSendRoute(intent, chat)).resolves.toBe('native')
-        await expect(getNativeOllamaSendRoute({ ...intent, continue: true }, chat)).resolves.toBe('native')
-        expect(h.reserveRequests).toEqual([])
+        h.database.aiModel = 'hf:::synthetic/model'
+        await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, h.current.selected().chats[0]))
+            .resolves.toBe('native')
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        const served = h.commands.indexOf('native_mcp_page_next')
+        expect(served).toBeGreaterThanOrEqual(0)
+        expect(served).toBeLessThan(h.commands.indexOf('native_generation_reserve_ollama'))
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        expect(h.reserveRequests).toHaveLength(1)
+        expect(await h.storedReply()).toBe('Synthetic native reply')
     })
 
     it.each<{ name: string; model: string; override?: string; prefix: 'httpError' | null; format?: LLMFormat }>([
@@ -8006,7 +7677,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it('preview summary uses only the captured Prompt body interceptor', async () => {
+    it.each(['bodyIntercepter', 'toolRoundIntercepter'] as const)('preview summary uses only the captured Prompt body interceptor (%s)', async kind => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
         const send = await import('./index.svelte')
@@ -8017,8 +7688,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 return { prompt: body.prompt + ' ' + label }
             })
             settlePlugin()
-            previewPort(h, { kind: 'bodyIntercepter', preparing: true, label: 'openai', body: { prompt: 'Synthetic' } },
-                answer => ({ prompt: [{ role: 'system', content: JSON.parse(answer.text).value.prompt }] }))
+            previewPort(h, { kind, preparing: true, label: 'openai', body: { prompt: 'Synthetic' } }, answer => {
+                const { value } = JSON.parse(answer.text)
+                return { prompt: [{ role: 'system', content: (kind === 'toolRoundIntercepter' ? value.replacement : value).prompt }] }
+            })
             await expect(h.sendChat({ preview: true }), 'Prompt accepts the captured interceptor').resolves.toBe(true)
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()

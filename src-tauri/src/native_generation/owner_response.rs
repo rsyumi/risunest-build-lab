@@ -5,7 +5,6 @@ use risunest_prompt::response::{self, OutputTriggers, PassPolicy, Reply, Respons
 use crate::persistent_store::generation::FailureDescriptor;
 use crate::native_script::lua_thread::RequestListenerNoticeSink;
 use crate::native_tokenizer::GenerationCountError;
-use risunest_tokenizer::id::TokenizerId;
 use super::{inputs::SendMode, live_output::LiveOutput, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort, ScriptProgress, ScriptVariables, StreamRow};
 use super::redraw::RedrawSink;
@@ -100,7 +99,7 @@ pub(super) struct AutoContinue {
     minimum: f64,
     unfinished: bool,
     carried: u64,
-    tokenizer: TokenizerId,
+    tokenizer: super::profile::SelectedTokenizer,
     budget: Budget,
 }
 
@@ -148,7 +147,7 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
             "seperateModels":{"model":"ollama-hosted"}}}));
     let (_directory, mut store, mut intent) = stored(&card);
     // A custom plugin tokenizer without a callback counts the whole reply as one token.
-    let provider = PluginProvider { name: "fixture".into(), registered: true, tokenizer_function: false,
+    let provider = PluginProvider { name: "fixture".into(), registered: true,
         tokenizer: Some("custom".into()), model: None };
     let mut host = HostCapture::new(Vec::new(), 0);
     host.plugins = Some(PluginCapture { settled: true, provider: Some(provider), ..Default::default() });
@@ -897,6 +896,10 @@ impl Response {
                     });
                     image_failed = image && matches!(next, Err(StageError::Host(_)));
                     next
+                }
+                HostRequest::Http(request) if trigger => {
+                    let count = |cancel| super::output_count::answer_trigger(request, self.lua_transport, cancel, #[cfg(test)] self.count_origin.clone());
+                    hosts.ok_or(StageError::Cancelled).and_then(|(_, cancel)| count(cancel)).and_then(|reply| stage.resume(reply, budget))
                 }
                 // RepeatBackSource is handled by the stage itself.
                 request => stage.resume(HostReply::Unsupported(prepare::host_refusal(&request).into()), budget),
