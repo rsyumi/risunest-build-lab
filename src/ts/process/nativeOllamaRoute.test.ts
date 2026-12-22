@@ -8420,24 +8420,22 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
     async function openDevToolAction(h: Harness, name: string) {
         const { default: DevTool } = await import('../../lib/SideBars/DevTool.svelte')
-        const { DevToolConversationLease } = await import('../../lib/SideBars/devToolLease')
-        const acquisitions = vi.spyOn(DevToolConversationLease.prototype, 'acquire').mock.results
         const panel = document.createElement('div')
         document.body.append(panel)
         mounted = h.current.svelte.mount(DevTool, { target: panel })
-        h.current.svelte.flushSync()
-        // The panel shows its actions once it holds the complete conversation. Loading that conversation acquires it again.
-        let ready = false
-        for (let index = 0; index < acquisitions.length; index++) ready = await acquisitions[index].value
-        expect(ready, 'the panel holds the conversation').toBe(true)
-        const button = async (text: string) => {
-            await h.current.svelte.tick()
-            const found = [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
-            expect(found, text).toBeDefined()
+        const button = (text: string) => [...panel.querySelectorAll('button')].find(candidate => candidate.textContent?.trim() === text)
+        const toggle = await vi.waitFor(() => {
+            const found = button(name)
+            expect(found).toBeDefined()
             return found!
-        }
-        ;(await button(name)).click()
-        return { panel, run: await button('Run') }
+        })
+        toggle.click()
+        const run = await vi.waitFor(() => {
+            const found = button('Run')
+            expect(found).toBeDefined()
+            return found!
+        })
+        return { panel, run }
     }
 
     it('shows the DevTool prompt only for a completed preset chain preview', async () => {

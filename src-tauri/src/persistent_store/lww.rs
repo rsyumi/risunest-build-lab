@@ -932,37 +932,6 @@ pub(super) struct ReceiveProjection {
     pub update_unit: bool,
     pub project: bool,
 }
-/// Whether an archive that waited for its character found one that only sync wrote. Such a
-/// character has nothing here to keep, so the sender's archive becomes its own instead of one
-/// packed here, which would hold only what has arrived of it.
-pub(super) fn archive_preceded_character(db: &Connection, change: &Change) -> StoreResult<bool> {
-    let parts = change.key.components();
-    let id = parts[1].as_str();
-    let waited: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE status='held' AND key=?1 AND stamp=?2)",
-        params![change.key.as_str(), serde_json::to_string(&change.stamp)?],
-        |row| row.get(0),
-    )?;
-    if !waited { return Ok(false); }
-    let written_here = |from: String, to: String| -> StoreResult<bool> {
-        Ok(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM lww_units WHERE key>=?1 AND key<?2 AND version NOT LIKE 'receive:%')",
-            params![from, to],
-            |row| row.get(0),
-        )?)
-    };
-    for owner in [&["exists", "character", id][..], &["order", "conversations", id]] {
-        let key = serde_json::to_string(owner)?;
-        if written_here(key.clone(), format!("{key} "))? { return Ok(false); }
-    }
-    for owner in [&["character", id][..], &["conversation", id], &["messages", id], &["exists", "conversation", id]] {
-        let key = serde_json::to_string(owner)?;
-        let stem = &key[..key.len() - 1];
-        // Every key below this owner continues with a comma, and `-` follows it.
-        if written_here(format!("{stem},"), format!("{stem}-"))? { return Ok(false); }
-    }
-    Ok(true)
-}
 pub(super) fn receive_projection(db: &Connection, change: &Change, was_unprojected: bool) -> StoreResult<ReceiveProjection> {
     let decision = if let Some((stamp, value)) = read_unit(db, &change.key)? {
         wire({
@@ -3178,9 +3147,6 @@ impl PersistentStore {
         let generation = active_generation(&self.connection)?;
         let archived = super::archive::is_archived(&self.connection, &generation, &p[1])?;
         let restore = matches!(change.value, UnitValue::Deleted);
-        if !restore && !archived && archive_preceded_character(&self.connection, change)? {
-            return Ok(None);
-        }
         Ok((restore == archived).then_some(restore))
     }
     /// The stored bodies the archives and restores in `changes` read on this device and that
@@ -3404,8 +3370,7 @@ impl PersistentStore {
             let mut ready_archives = BTreeSet::new();
             if !device {
                 for (_, change, _) in &changes {
-                    if change.key.components()[0] == "archive" && parent_status(&tx, &change.key)? == "ready"
-                        && !archive_preceded_character(&tx, change)? {
+                    if change.key.components()[0] == "archive" && parent_status(&tx, &change.key)? == "ready" {
                         ready_archives.insert(change.key.as_str().to_owned());
                     }
                 }
