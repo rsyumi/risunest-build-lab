@@ -64,9 +64,9 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     let scripts = edit_process_scripts(snapshot, db)?;
     plugin_participation(db, snapshot.host.as_ref())?;
     super::memory::eligibility(snapshot, db)?;
-    if stage.has_reply() { admit_view_screen(snapshot)?; }
-    let banned = BannedScripts::compile(db);
-    Ok((scripts, streaming, banned))
+    if !stage.has_reply() { return Ok((scripts, streaming, BannedScripts::default())); }
+    admit_view_screen(snapshot)?;
+    Ok((scripts, streaming, BannedScripts::compile(db)?))
 }
 
 pub(super) fn additional_model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<super::trigger_similarity::Model>, StageError> {

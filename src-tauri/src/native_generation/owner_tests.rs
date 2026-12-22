@@ -4478,7 +4478,7 @@ async fn charset_banned_echo_waits_for_stop_without_redispatch() {
     let server = serve(vec![]).await;
     let mut harness = output_harness(&server.origin, &json!({
         "preset":{"aiModel":"echo_model"},
-        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["NotAScript","Hangul"]}
+        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]}
     }));
     let original = harness.messages();
     let ready = harness.ready().await;

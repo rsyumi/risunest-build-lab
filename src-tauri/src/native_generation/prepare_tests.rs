@@ -410,6 +410,13 @@ fn effective_unsupported_options_are_rejected_before_any_reservation() {
     assert!(matches!(store.generation_preview_snapshot(&intent, true),
         Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "requestBuild"),
         "preview must also decline the invalid hosted fallback");
+
+    // TypeScript throws on a script it does not know only after the reply. A preview has no reply to check.
+    let (_directory, mut store, intent) = stored(&database(&json!({"root":{"banCharacterset":["Hangul","NotAScript"]}})));
+    assert!(matches!(service::reserve_ollama(&mut store, &intent),
+        Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "banCharacterset"));
+    assert!(service::active_generations(&store).unwrap().is_empty());
+    for body in [false, true] { store.generation_preview_snapshot(&intent, body).unwrap(); }
 }
 
 #[test]

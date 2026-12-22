@@ -570,7 +570,8 @@ export function previewHook(preview: NativePreviewHost, call: NativeHostCall): b
 export function previewPageCall(call: NativeHostCall): boolean {
     if (call.kind === 'mcp') return call.action !== 'call'
     // Native marks no dialog as `preparing`.
-    return call.kind === 'dialog' || !!call.preparing && (call.kind === 'image' || call.kind === 'luaAvatar')
+    return call.kind === 'dialog'
+        || !!call.preparing && (call.kind === 'image' || call.kind === 'luaAvatar' || call.kind === 'storeInlay')
 }
 
 export type PreviewBodyCall = Extract<NativeHostCall, { kind: 'previewBody' }>

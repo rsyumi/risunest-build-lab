@@ -253,10 +253,9 @@ impl Request {
             direct_plan(mode, &self.options, snapshot, &db, user_agent, &budget)?
         } else {
             screen_request(snapshot, &db)?;
-            let mut plan = resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false)?;
             // The page's own list can be newer than the stored one.
-            plan.banned = BannedScripts::from_names(&self.options.ban_characterset);
-            plan
+            let banned = BannedScripts::from_names(&self.options.ban_characterset).map_err(|message| Response::fail(message, true))?;
+            resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, false, banned)?
         };
         plan.progress = self.progress.take();
         let mut messages = Vec::new();

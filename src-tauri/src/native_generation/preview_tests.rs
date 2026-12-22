@@ -617,13 +617,22 @@ pub(super) fn page_calls() -> Value {
 async fn previews_answer_start_trigger_page_calls_without_native_writes() {
     let start = |effects: Value| json!([{"comment":"","type":"start","conditions":[],"effect":effects}]);
     let prompt = |name: &str| json!({"type":"v2SystemPrompt","location":"start","value":format!("Got {{{{getvar::{name}}}}}."),"valueType":"value","indent":0});
-    let (root, preset, character) = case_records("ollama-hosted");
+    let (mut root, mut preset, character) = case_records("ollama-hosted");
     let calls = page_calls();
+    let reply = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"Low tide."},
+        {"inlineData":{"mimeType":"image/png","data":calls["drawn"]["data"]}}]}}]}).to_string();
+    let server = serve(|_, _| (0..2).map(|_| respond("200 OK", &[("content-type", "application/json")],
+        vec![reply.clone().into_bytes()], End::Finish)).collect()).await;
+    root["customModels"] = json!([{"id":"xcustom:::drawing","internalId":"drawing","format":5,"url":format!("{}/drawing", server.origin),
+        "key":"synthetic-drawing","flags":[1]}]);
+    preset["subModel"] = json!("xcustom:::drawing");
     for (label, effects, answer, shown) in [
         ("avatar", json!([{"type":"triggerlua","code":r#"onStart = async(function(id) setChatVar(id, "pic", getCharacterImage(id)) end)"#}, prompt("pic")]),
             "{{inlayed::avatar}}", "Got {{inlayed::avatar}}."),
         ("image", json!([{"type":"v2ImgGen","value":"sky","valueType":"value","negValue":"clouds","negValueType":"value","outputVar":"pic","indent":0}, prompt("pic")]),
             "null", "Got null."),
+        ("drawn", json!([{"type":"v2RunLLM","model":"submodel","value":"Draw.","valueType":"value","outputVar":"pic","indent":0}, prompt("pic")]),
+            "", "Got Low tide."),
         ("input", json!([{"type":"v2GetAlertInput","display":"Where?","displayType":"value","outputVar":"place","indent":0}, prompt("place")]),
             "Harbor", "Got Harbor."),
         ("question", json!([{"type":"triggerlua","code":r#"onStart = async(function(id) setChatVar(id, "place", alertInput(id, "Where?"):await()) end)"#}, prompt("place")]),
@@ -639,7 +648,10 @@ async fn previews_answer_start_trigger_page_calls_without_native_writes() {
             host["pageCalls"] = json!(true);
             let mut served = 0;
             let preview = hooked(&harness, kind, host, |request| {
-                assert_eq!(*request, calls[label], "{label} {kind}");
+                let mut request = request.clone();
+                // Native picks the key of a stored image.
+                if label == "drawn" { request["key"] = json!("drawn"); }
+                assert_eq!(request, calls[label], "{label} {kind}");
                 served += 1;
                 Some(json!({"ok":true,"value":answer}))
             }).await.unwrap();
@@ -653,6 +665,7 @@ async fn previews_answer_start_trigger_page_calls_without_native_writes() {
         }
         assert_eq!(harness.stored().await, before, "{label}");
     }
+    assert_eq!(server.requests().len(), 2, "each preview asks the image model once");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

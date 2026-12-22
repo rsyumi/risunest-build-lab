@@ -12,6 +12,7 @@ import type {
     NativeGenerationFailure, NativeGenerationFinishRerollResult, NativeGenerationPreview, NativeGenerationPreviewReply, NativeGenerationStatus, NativeGenerationStreamUpdate, NativeGenerationTicket,
     NativeHostAnswerPart, NativeHostCall, NativeHostExchange, NativeHypaProgress,
 } from '../storage/nativeGeneration'
+import type { BlobStore } from '../storage/blobStore'
 import type { PersistentRevisionLease } from '../storage/persistentDataStore'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { conversationPatchKeys } from '../storage/displayedDataChanges'
@@ -829,7 +830,7 @@ async function processEmotionFixture(messageCount = 2) {
 }
 
 /** The calls the native preview tests expect native to write. */
-const pageCalls = (): Record<'avatar' | 'image' | 'input' | 'question' | 'initialize' | 'list', NativeHostCall> =>
+const pageCalls = (): Record<'avatar' | 'image' | 'drawn' | 'input' | 'question' | 'initialize' | 'list', NativeHostCall> =>
     JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-calls.json', 'utf8'))
 
 function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCall,
@@ -7754,7 +7755,13 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         settlePlugin()
         const answers: unknown[] = []
         const calls = pageCalls()
-        const order = [calls[dialog], { ...calls.avatar, characterId } as NativeHostCall, calls.image]
+        const order = [calls[dialog], { ...calls.avatar, characterId } as NativeHostCall, calls.image, calls.drawn]
+        const stored: string[] = []
+        const { configureActiveBlobStore } = await import('../storage/platformBlobStore')
+        const { createStorageMutationGate } = await import('../storage/storageMutationGate')
+        configureActiveBlobStore(createStorageMutationGate(), {
+            putNewInlayImage: async (key: string) => { stored.push(key); return {} },
+        } as unknown as BlobStore)
         previewPort(h, order[0], answer => {
             answers.push(JSON.parse(answer.text))
             return order[answers.length] ?? { prompt: [{ role: 'system', content: 'Synthetic' }] }
@@ -7767,7 +7774,8 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             alertStore.set({ type: 'none', msg: 'Typed name' })
             await expect(preview).resolves.toBe(true)
             // The synthetic character has no image, and no image provider is set.
-            expect(answers).toEqual([{ ok: true, value: 'Typed name' }, { ok: true, value: '' }, { ok: true, value: 'null' }])
+            expect(answers).toEqual([{ ok: true, value: 'Typed name' }, { ok: true, value: '' }, { ok: true, value: 'null' }, { ok: true }])
+            expect(stored).toEqual(['drawn'])
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic' }])
         } finally {
             if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
