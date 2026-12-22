@@ -14,7 +14,7 @@ import { holdScriptRun } from './generationBackground'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { captureNativeHost, capturePreparingProviders, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
-import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
+import { rebuildScriptDisplayRow, requestScriptDisplayRefresh } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import type { CommandGeneration } from './command'
 
@@ -185,7 +185,10 @@ async function runNative(runtime: PersistentDataRuntime, selection: Selection, i
 /** Shows what the end of a run leaves to the page, and throws what TypeScript throws. */
 function finish(end: InteractionEnd, isCurrent: () => boolean): Outcome {
     if (isCurrent()) {
-        applyScriptRedraws(end.redraw ?? [])
+        for (const row of end.redraw ?? []) {
+            if (row === null) requestScriptDisplayRefresh({ all: true })
+            else rebuildScriptDisplayRow(row)
+        }
         if (end.timedOut) noticeScriptTimeout(false)
     }
     if (end.error !== undefined) throw new Error(end.error)

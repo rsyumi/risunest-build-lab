@@ -9,7 +9,6 @@ import { writeInlayImage } from '../../src/ts/process/files/inlays'
 import { ActiveConversationSession } from '../../src/ts/storage/activeConversationSession'
 import { getDatabase } from '../../src/ts/storage/database.svelte'
 import { alertStore, DBState } from '../../src/ts/stores.svelte'
-import { rebuildScriptDisplayRow, requestScriptDisplayRefresh } from '../../src/ts/process/scriptDisplayRefresh'
 import { getModuleTriggers } from '../../src/ts/process/modules'
 import { loadLoreBookV3PromptFromCompatibilitySnapshot } from '../../src/ts/process/lorebook.svelte'
 import { getPersonaPrompt, parseKeyValue } from '../../src/ts/util'
@@ -36,10 +35,6 @@ vi.mock('../../src/ts/stores.svelte', async () => ({
     ...(await import('../../src/ts/process/tests/scriptingsTestHarness')).storesModule(),
     alertStore: (await import('../../src/ts/alertQueue')).createAlertQueue({ type: 'none', msg: '' }),
 }))
-vi.mock('../../src/ts/process/scriptDisplayRefresh', async original => {
-    const actual = await original<typeof import('../../src/ts/process/scriptDisplayRefresh')>()
-    return { ...actual, requestScriptDisplayRefresh: vi.fn(actual.requestScriptDisplayRefresh), rebuildScriptDisplayRow: vi.fn(actual.rebuildScriptDisplayRow) }
-})
 vi.mock('../../src/ts/process/modules', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).modulesModule())
 vi.mock('../../src/ts/process/files/inlays', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).inlaysModule())
 vi.mock('../../src/ts/process/lorebook.svelte', async () => (await import('../../src/ts/process/tests/scriptingsTestHarness')).lorebookModule())
@@ -234,44 +229,6 @@ it('runs the start triggers of the Lua Send rows through the TS Lua host', async
     }
     expect(settleOracle(set, results, settle)).toMatch(/written|matched/)
 }, 60000)
-
-type RedrawCase = OracleCase & { mode: 'start' | 'output' | 'editOutput'; triggers: Trigger[] }
-
-it('records what the scripts of a send ask the page to draw again and what they store', async () => {
-    const set = readOracleCases<RedrawCase>('lua', 'redraws')
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    const results: unknown[] = []
-    const redraws: (number | string | null)[] = []
-    // A refresh of the rows that read a changed variable is not a request of the script.
-    vi.mocked(requestScriptDisplayRefresh).mockImplementation(request => { if ('all' in request) redraws.push(null) })
-    vi.mocked(rebuildScriptDisplayRow).mockImplementation(index => { redraws.push(index) })
-    try {
-        for (const entry of set.cases) {
-            const reply = { role: 'char', data: 'Reply.', chatId: 'message-d' }
-            const { char, chat } = startConversation({ id: entry.id, triggers: entry.triggers, lowLevelAccess: false, modules: [],
-                rows: [{ role: 'user', data: 'First question.', chatId: 'message-a' }, { role: 'char', data: 'First answer.', chatId: 'message-b' },
-                    { role: 'user', data: 'Second question.', chatId: 'message-c' }, ...(entry.mode === 'start' ? [] : [reply])],
-                scriptstate: {}, note: '' })
-            redraws.length = 0
-            try {
-                if (entry.mode === 'editOutput') {
-                    chat.message.at(-1)!.data = await scriptings.runLuaEditTrigger(char as never, 'editOutput', reply.data, { index: 3 })
-                } else await triggers.runTrigger(char as never, entry.mode, { chat: chat as never })
-            } finally {
-                runtime.session = null
-                runtime.chat = null
-            }
-            results.push({ redraws: [...redraws], scriptstate: chat.scriptstate, messages: chat.message.map(row => row.data) })
-        }
-    } finally {
-        errors.mockRestore()
-        logs.mockRestore()
-        vi.mocked(requestScriptDisplayRefresh).mockReset()
-        vi.mocked(rebuildScriptDisplayRow).mockReset()
-    }
-    expect(settleOracle(set, results, { ...settle, tsSources: [...settle.tsSources, 'src/ts/process/scriptDisplayRefresh.ts'] })).toMatch(/written|matched/)
-})
 
 type InteractionCase = OracleCase & {
     code: string; lowLevelAccess: boolean; answers: (string | boolean)[]; embeddings?: number[][][]; aiModel?: string

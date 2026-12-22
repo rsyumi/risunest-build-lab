@@ -1170,8 +1170,7 @@
                             data: preset
                         }), 'utf-8')
                         
-                        await downloadFile(`hypaV3_export_${preset.name}.json`, bytesExport)
-                        alertNormal(language.successExport)
+                        if (await downloadFile(`hypaV3_export_${preset.name}.json`, bytesExport)) alertNormal(language.successExport)
                     } catch (error) {
                         alertError(`${error}`)
                     }

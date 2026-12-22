@@ -173,11 +173,8 @@ pub(crate) fn prepare_png_portrait(
         .map_err(|error| invalid_input(format!("character portrait is invalid: {error}")))?;
     let format = reader.format().ok_or_else(|| invalid_input("character portrait format is unsupported"))?;
     // WebP metadata is allocated at its declared size before the decoder reads it.
-    if format == image::ImageFormat::WebP
-        && crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true)
-    {
-        return Err(invalid_input("character portrait contains an invalid WebP chunk"));
-    }
+    let has_metadata = format != image::ImageFormat::WebP
+        || !crate::native_media::webp_declares_past_end(&mut Cursor::new(bytes.as_slice())).unwrap_or(true);
     let mut image_limits = image::Limits::default();
     image_limits.max_image_width = Some(limits.max_dimension);
     image_limits.max_image_height = Some(limits.max_dimension);
@@ -187,8 +184,11 @@ pub(crate) fn prepare_png_portrait(
         .into_decoder()
         .map_err(portrait_decode_error)?;
     limits.check_dimensions(decoder.dimensions())?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let icc = decoder.icc_profile().ok().flatten();
+    let (orientation, icc) = if has_metadata {
+        (decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms), decoder.icc_profile().ok().flatten())
+    } else {
+        (image::metadata::Orientation::NoTransforms, None)
+    };
     let decoded = image::DynamicImage::from_decoder(decoder)
         .map_err(portrait_decode_error)?;
     if is_cancelled() {
@@ -1098,7 +1098,9 @@ mod tests {
 
         for kind in [b"ICCP", b"EXIF"] {
             let truncated = crate::native_media::tests::extended_webp_ending_in(kind, 4096);
-            assert!(prepare_png_portrait(truncated, PngExportLimits::default(), || false).is_err());
+            let png = prepare_png_portrait(truncated, PngExportLimits::default(), || false).unwrap();
+            let drawn = image::load_from_memory(&png).unwrap();
+            assert_eq!((drawn.width(), drawn.height()), (8, 4));
         }
     }
 

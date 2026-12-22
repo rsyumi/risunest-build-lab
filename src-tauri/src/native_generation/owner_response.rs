@@ -8,7 +8,6 @@ use crate::native_tokenizer::GenerationCountError;
 use risunest_tokenizer::id::TokenizerId;
 use super::{inputs::SendMode, live_output::LiveOutput, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort, ScriptProgress, ScriptVariables, StreamRow};
-use super::redraw::RedrawSink;
 use super::scripts::dynamic_assets::{self, AssetMatches, DynamicAssets};
 use risunest_ir::stage::PluginHookKind;
 use risunest_ir::stage::ScriptRunner;
@@ -207,7 +206,6 @@ pub(super) struct Response {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     pub(super) lua_request: Option<super::lua_admission::LuaRequest>,
-    pub(super) redraw: Option<RedrawSink>,
     pub(super) lua_embedding: Option<Arc<HostPort>>,
     pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
     pub(super) lua_transport: super::ollama_transport::TransportLimits,
@@ -226,7 +224,7 @@ impl Response {
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            lua_request: None, redraw: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            lua_request: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
             asset_matches: OnceLock::new() }
     }
@@ -428,9 +426,8 @@ impl Response {
         Draws::Fresh
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn answer_lua(&self, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut super::lua_admission::LuaRecords,
-        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>, redraw: Option<&RedrawSink>,
+        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>,
         hosts: Option<(Option<&HostPort>, &Cancellation)>, mut output: Option<OutputWait<'_>>)
         -> Result<(HostReply, bool), StageError> {
         use crate::native_script::lua_thread::{HostAnswer as LuaAnswer, HostCall as LuaCall};
@@ -438,7 +435,7 @@ impl Response {
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
         let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
-            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw };
+            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport };
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
             let call = match call {
                 LuaCall::OutputWait(call, effects) => {
@@ -625,8 +622,7 @@ impl Response {
             .then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
-                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
-                self.redraw.clone().map(super::redraw::from_triggers), budget).map_err(stage_error)?;
+                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -839,7 +835,7 @@ impl Response {
                             Ok(())
                         };
                         let response = self.answer_lua(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                            self.output_listener_notice.clone(), self.redraw.as_ref(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
+                            self.output_listener_notice.clone(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
                         if let Some(error) = failure { return Err(error); }
                         response.map_err(stage_error)?.0
                     };
@@ -870,7 +866,7 @@ impl Response {
                         })
                     };
                     let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
-                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
+                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), hosts,
                             Some(OutputWait { publish: &mut publish, inlays }))
                     });
                     if let Some(error) = failure { return Err(error); }

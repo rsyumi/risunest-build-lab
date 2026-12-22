@@ -399,7 +399,6 @@ impl ReadyOllama {
         if let Some(notice) = &host.regex_notice { self.response.set_regex_notice(notice.clone()); }
         self.response.set_speech(host.speech.clone());
         self.response.lua_request = host.lua_request.clone();
-        self.response.redraw = host.redraw.clone();
         self.response.user_agent = host.user_agent.clone();
     }
 

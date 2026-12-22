@@ -2,8 +2,7 @@
 //! the static screen that runs before reservation and the owned run's answers through the process's Lua workers.
 
 use super::{host_port::{self, DialogReply, HostPort}, inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot},
-    ollama_decode::Cancellation, ollama_transport::TransportLimits, operation::StoredHistory, owner::OutputLua,
-    redraw::RedrawSink};
+    ollama_decode::Cancellation, ollama_transport::TransportLimits, operation::StoredHistory, owner::OutputLua};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use futures::{executor::block_on, future::LocalBoxFuture, FutureExt};
 use crate::native_script::lua_thread::{history_projection, ConversationSnapshot, Deadlines, Gate, HostAnswer, HostCall, LuaFailure, LuaJob,
@@ -186,15 +185,15 @@ fn profile(low_level: bool, route: &Route) -> &'static Profile {
     static SEND: OnceLock<[Profile; 2]> = OnceLock::new();
     static INPUT: OnceLock<[Profile; 2]> = OnceLock::new();
     static PRESS: OnceLock<[Profile; 2]> = OnceLock::new();
-    let (profiles, interactions) = match route {
-        Route::Input => (&INPUT, false),
-        Route::Send { .. } => (&SEND, true),
-        Route::Press => (&PRESS, true),
+    let (profiles, interactions, redraws) = match route {
+        Route::Input => (&INPUT, false, false),
+        Route::Send { .. } => (&SEND, true, false),
+        Route::Press => (&PRESS, true, true),
     };
     let build = |low_level: bool| {
         let mut declined: HashMap<&'static str, &'static str> = HOST_API.iter()
             .filter(|(name, _, gate)| {
-                let owner = *name == "sleep" || REDRAW_API.contains(name) || (interactions && OWNER_API.contains(name));
+                let owner = *name == "sleep" || (interactions && OWNER_API.contains(name)) || (redraws && REDRAW_API.contains(name));
                 !(route_serves(*gate, low_level) || owner)
             })
             .map(|(name, ..)| (*name, *name)).collect();
@@ -913,8 +912,6 @@ pub(super) struct Services<'a> {
     pub embedding: Option<&'a HostPort>,
     pub cache: Option<&'a NativeCache>,
     pub transport: TransportLimits,
-    /// None where nothing the script changes is stored, so there is nothing to draw again.
-    pub redraw: Option<&'a RedrawSink>,
 }
 
 fn page_reply(answer: host_port::HostAnswer) -> Result<HostAnswer, StageError> {
@@ -939,10 +936,7 @@ impl<'a> Services<'a> {
             HostCall::Page(page) => page,
             HostCall::Sleep { .. } => return serve_timers(call),
             HostCall::OutputWait(..) => return Served::Failed(StageError::Invalid("lua-output-wait".into())),
-            HostCall::Redraw(row) => {
-                if let Some(redraw) = self.redraw { redraw(row); }
-                return Served::Now(HostAnswer::Elapsed);
-            }
+            HostCall::Redraw(_) => return Served::Failed(StageError::Invalid("lua-redraw".into())),
             HostCall::Tokens(text) => return Served::Pending(Box::pin(super::lua_tokens::count(
                 self.snapshot, text, self.budget, self.cancel, self.transport))),
             HostCall::Request(url) => {
@@ -993,9 +987,8 @@ impl<'a> Services<'a> {
 /// `setTimeout` would run.
 pub(super) fn serve_timers(call: HostCall) -> Served<'static> {
     match call {
-        HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::OutputWait(..) =>
+        HostCall::Page(_) | HostCall::Similarity { .. } | HostCall::Tokens(_) | HostCall::Request(_) | HostCall::Redraw(_) | HostCall::OutputWait(..) =>
             Served::Failed(StageError::Cancelled),
-        HostCall::Redraw(_) => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } if due <= Instant::now() => Served::Now(HostAnswer::Elapsed),
         HostCall::Sleep { due } => Served::At(due, HostAnswer::Elapsed),
     }
@@ -1015,11 +1008,8 @@ pub(super) fn answer<'a>(request: HostRequest, snapshot: &PreparationSnapshot, r
 }
 
 pub(crate) fn answer_input(request: HostRequest, snapshot: &PreparationSnapshot, records: &mut LuaRecords,
-    listeners: &[(Text, bool)], budget: &Budget, notice: RequestListenerNoticeSink, redraw: &RedrawSink) -> Result<HostReply, StageError> {
-    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut |call| {
-        if let HostCall::Redraw(row) = call { redraw(row); return Served::Now(HostAnswer::Elapsed); }
-        serve_timers(call)
-    }).map(|(reply, _)| reply)
+    listeners: &[(Text, bool)], budget: &Budget, notice: RequestListenerNoticeSink) -> Result<HostReply, StageError> {
+    answer_on(registry(), request, snapshot, records, listeners, budget, Some(notice), false, &mut serve_timers).map(|(reply, _)| reply)
 }
 
 /// The call of a trigger, button or form the user started, whose timeout `notice` reports.
@@ -1253,8 +1243,7 @@ mod tests {
             (json!({"type": "runtrigger", "value": null}), Ok(())),
             (json!({"type": "runtrigger", "value": "cbs"}), Ok(())),
             (json!({"type": "runtrigger", "value": "alertNormal"}), Ok(())),
-            (json!({"type": "v2RunTrigger", "target": "reloadDisplay"}), Ok(())),
-            (json!({"type": "v2RunTrigger", "target": "LLMMain"}), declined("lua-host:LLMMain")),
+            (json!({"type": "v2RunTrigger", "target": "reloadDisplay"}), declined("lua-host:reloadDisplay")),
             (json!({"type": "v2RunTrigger", "target": "getLoreBooks"}), Ok(())),
             (json!({"type": "runtrigger", "value": "collectgarbage"}), Err(lua_std("collectgarbage"))),
             (json!({"type": "runtrigger", "value": "load"}), declined("lua-host:load")),
@@ -1263,7 +1252,7 @@ mod tests {
         ] {
             assert_eq!(screen(&beside_lua(&effect)), expected, "{effect}");
         }
-        let alone = json!({"triggerscript": [{"type": "start", "effect": [{"type": "runtrigger", "value": "LLMMain"}]}]});
+        let alone = json!({"triggerscript": [{"type": "start", "effect": [{"type": "runtrigger", "value": "reloadDisplay"}]}]});
         assert_eq!(screen(&alone), Ok(()));
         // A code that is not text is screened, and the `editRequest` batch runs it, in its string form, or as empty text
         // for an object or array.
@@ -1326,7 +1315,7 @@ mod tests {
         let host = super::super::owner::OwnerHost::new("Synthetic").unwrap().with_lua_request(app.handle().clone());
         let services = Services { snapshot: &snapshot, budget: &budget, cancel: &cancel, request: host.lua_request.as_ref(),
             page: None, embedding: None, cache: None,
-            transport: super::super::owner::OwnerLimits::production().transport, redraw: None };
+            transport: super::super::owner::OwnerLimits::production().transport };
         let mut served = [0; 2];
         for low_level in [false, true] {
             let thread = Mutex::new(spawn().ok());
@@ -1576,7 +1565,7 @@ mod tests {
             temp_vars: None, trigger_id: None, cbs_variables: TriggerCbsVariables::TriggerScope };
         let empty = parse_json("{}", &budget).unwrap();
         let card = parse_json(&json!({"triggerscript": [
-            {"type": "output", "effect": [{"type": "v2Header"}, {"type": "triggerlua", "code": "LLMMain()"}]},
+            {"type": "output", "effect": [{"type": "v2Header"}, {"type": "triggerlua", "code": "reloadDisplay()"}]},
             {"type": "input", "effect": [{"type": "v2RunTrigger", "target": "nested"}]},
             {"type": "manual", "effect": [{"type": "triggerlua", "code":
                 "function onInput(id) setName(id, 'seen') end listenEdit('editOutput', function(id, s) return s end)"}]},

@@ -3738,7 +3738,8 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
         const igpFormated = parseChatML(igp)
         const rq = await requestChatData({
             formated: igpFormated,
-            bias: {}
+            bias: {},
+            noMultiGen: true,
         },'emotion', abortSignal)
 
         const outputStillOwned = rq.type === 'success'
@@ -3938,6 +3939,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                 bias: emobias,
                 currentChar: currentChar,
                 maxTokens: 30,
+                noMultiGen: true,
             }, 'emotion', abortSignal)
 
             if(rq.type === 'fail'){
@@ -3959,10 +3961,11 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     return a[0]
                 })
                 try {
-                    const emotion:string = rq.result.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const comparable = (text:string) => text.replace(/ |\n/g,'').trim().toLocaleLowerCase()
+                    const emotion = comparable(rq.result)
                     let emotionSelected = false
                     for(const emo of currentEmotion){
-                        if(emo[0] === emotion){
+                        if(comparable(emo[0]) === emotion){
                             const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                             tempEmotion.push(emos)
                             charemotions[currentChar.chaId] = tempEmotion
@@ -3973,7 +3976,7 @@ conversationResources: GenerationConversationResources, preparedPreset?: () => b
                     }
                     if(!emotionSelected){
                         for(const emo of currentEmotion){
-                            if(emotion.includes(emo[0])){
+                            if(emotion.includes(comparable(emo[0]))){
                                 const emos:[string, string,number] = [emo[0], emo[1], Date.now()]
                                 tempEmotion.push(emos)
                                 charemotions[currentChar.chaId] = tempEmotion

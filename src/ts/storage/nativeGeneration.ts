@@ -248,8 +248,6 @@ export interface NativeGenerationStatus {
     emotionLocalEmbedding?: true
     /** The `alertError` texts of the Send's tool rounds, in order. */
     toolAlerts?: string[]
-    /** What scripts asked to draw again: how often, and each message index once, the latest last. `null` is every message. */
-    redraw?: { count: number; rows: (number | string | null)[] }
     /** Buffered results in order, or the final first-choice snapshot of a stream, once the reply is committed. */
     speech?: { text: string; streamed: boolean }[]
 }
@@ -258,7 +256,7 @@ export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
     | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
     | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice' | 'regexTimeoutNotice'>
-    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number; redraw?: number }
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
     return {
@@ -267,7 +265,6 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         preparationReady: status.preparationReady, output: status.output,
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
-        ...(status.redraw && { redraw: status.redraw.count }),
         ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
         ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
         ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),

@@ -142,8 +142,8 @@
                         fileName,
                     });
                     if (result === null) return;
-                } else {
-                    await downloadFile(fileName, await encodeTranslatorPresetFile(preset));
+                } else if (!await downloadFile(fileName, await encodeTranslatorPresetFile(preset))) {
+                    return;
                 }
                 alertNormal(language.successExport);
             } catch (error) {

@@ -6,7 +6,7 @@ import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc, type loreBook, getDatabase, getCharacterByIndex, setCharacterByIndex } from "./storage/database.svelte";
-import { alertAddCharacter, alertCheckboxConfirm, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
+import { alertAddCharacter, alertCheckboxConfirm, alertClear, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
 import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
@@ -326,6 +326,7 @@ export async function exportChat(page:number){
         await task?.dispose()
     }
     try {
+        let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
         const plainText = mode === '1'
@@ -404,6 +405,7 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
+        const greeting = (chat.fmIndex === -1 ? undefined : char.alternateGreetings?.[chat.fmIndex ?? 0]) ?? char.firstMessage
 
         if(mode === '0'){
             let folders = []
@@ -417,7 +419,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            await downloadFile(fileName(char.name, date, '.json'), stringl)
+            saved = await downloadFile(fileName(char.name, date, '.json'), stringl)
     
         }
         else if(mode === '2'){
@@ -476,9 +478,7 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(
-                                    (chat.fmIndex === -1 ? char.firstMessage : char.alternateGreetings?.[chat.fmIndex ?? 0]) ?? '', char.name
-                                )}</div>
+                                <div>${await htmlChatParse(greeting, char.name)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
@@ -490,7 +490,7 @@ export async function exportChat(page:number){
 
 
             await endTranslation()
-            await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -514,7 +514,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(char.firstMessage, char.name)}</td>
+                        <td>${await htmlChatParse(greeting, char.name)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -543,12 +543,13 @@ export async function exportChat(page:number){
                 }
             }).join('\n\n')
 
-            stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl
+            stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
 
         }
-        alertNormal(language.successExport)
+        if (saved) alertNormal(language.successExport)
+        else alertClear()
     } catch (error) {
         alertError(error)
     } finally {
@@ -799,8 +800,7 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        await downloadFile(fileName(char.name), stringl)
-        alertNormal(language.successExport)
+        if (await downloadFile(fileName(char.name), stringl)) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }

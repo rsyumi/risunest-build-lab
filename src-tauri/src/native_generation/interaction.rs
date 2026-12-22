@@ -19,7 +19,6 @@ use super::{
     preparation_effects::{converted, edit_rows, replacement, saved_text, stored, PreparedRecord, RecordUnit},
     preparation_owner::{self, AuxConfig, EmbeddingCaller, OwnerError},
     prepare,
-    redraw::trigger_row,
     rng::{Dependency, DependencyCut, RunEntropy},
     trigger_similarity::{self, Model, Search},
     triggers,
@@ -773,7 +772,10 @@ impl Thread {
         run = run.with_stop(Arc::clone(&self.run.halt));
         let mut step = run.run(request, budget);
         loop {
-            self.ledger.redraw.extend(run.take_refreshes().iter().filter_map(|row| trigger_row(row.as_ref())));
+            self.ledger.redraw.extend(run.take_refreshes().into_iter().filter_map(|row| match row {
+                None => Some(None),
+                Some(index) => stored(&index).filter(|index| !index.is_null()).map(Some),
+            }));
             let call = match step {
                 Ok(Step::Done(output)) => return self.ingest(output.effects),
                 Ok(Step::NeedsHost(call)) => { self.ingest(run.take_effects())?; call }
@@ -883,7 +885,7 @@ impl Thread {
         });
         let env = &*env;
         let services = Services { snapshot: &env.snapshot, budget, cancel: env.operation.cancel(), request: env.host.lua_request.as_ref(),
-            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport, redraw: None };
+            page: Some(&env.page), embedding: Some(env.port.as_ref()), cache: env.cache.as_ref(), transport: env.transport };
         let mut handed = Vec::new();
         lua_admission::answer_press(call, &env.snapshot, records, budget, notice, &mut |call| {
             let call = match call {

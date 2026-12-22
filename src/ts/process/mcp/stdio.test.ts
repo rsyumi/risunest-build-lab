@@ -512,6 +512,31 @@ describe('desktop MCP stdio framing', () => {
         expect(mocks.spawn).toHaveBeenCalledOnce()
     })
 
+    it('completes the handshake with a server that sends nothing after it', async () => {
+        const { start } = await pageShell()
+        const client = await start()
+        mocks.write.mockImplementation(async (line: string) => {
+            const { method, id } = JSON.parse(line)
+            const result = method === 'initialize'
+                ? { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'Local', version: '1' } } : undefined
+            if (result) mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id, result }))
+        })
+        let connected: unknown
+        void client.handshake().then(info => { connected = info })
+
+        await vi.waitFor(() => expect(connected).toMatchObject({ serverInfo: { name: 'Local' } }))
+    })
+
+    it('stops a local process that does not answer while it starts', async () => {
+        const kill = vi.fn()
+        const { start } = await pageShell()
+        mocks.spawn.mockResolvedValue({ write: mocks.write, kill })
+        mocks.write.mockImplementation(async () => {})
+
+        await expect(start()).rejects.toThrow('MCP did not respond')
+        expect(kill).toHaveBeenCalledOnce()
+    })
+
     it.each(['spawn ENOENT', 'No such file or directory (os error 2)', 'The system cannot find the file specified.'])
     ('explains an unavailable executable without trying another command: %s', async detail => {
         const cause = new Error(detail)

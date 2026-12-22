@@ -328,7 +328,7 @@ pub(crate) const RECORD_WRITE_API: [(&str, &str); 5] = [("setName", "name"), ("s
 pub(crate) const OWNER_API: [&str; 13] = ["sleep", "request", "generateImage", "alertNormal", "alertError", "alertInput", "alertSelect",
     "alertConfirm", "similarity", "getTokens", "loadLoreBooksMain", "getCharacterImageMain", "getPersonaImageMain"];
 
-/// Calls that only ask the page to draw again.
+/// Calls that only ask the page to draw again. They are served in a call the user started and decline elsewhere.
 pub(crate) const REDRAW_API: [&str; 2] = ["reloadDisplay", "reloadChat"];
 
 /// A call the running Lua makes of the request's owner.
@@ -388,6 +388,8 @@ struct Bridge {
     budget: Budget,
     pending: Vec<(u32, mpsc::Receiver<HostAnswer>)>,
     output: Option<OutputWrites>,
+    /// The user started this call.
+    press: bool,
 }
 
 struct OutputWrites {
@@ -409,6 +411,7 @@ impl OutputWrites {
 fn bridge(calls: &Option<(HostCalls, bool)>, shutdown: &Cancellation, budget: &Budget) -> Option<Bridge> {
     calls.clone().map(|(calls, interactions)| Bridge {
         calls, handler: Arc::new(()), interactions, shutdown: shutdown.clone(), budget: budget.clone(), pending: Vec::new(), output: None,
+        press: false,
     })
 }
 
@@ -445,7 +448,7 @@ fn host_text(arg: &GateArgument, budget: &Budget) -> Result<Text, IrError> {
 
 fn redraw(bridge: &Rc<RefCell<Option<Bridge>>>, name: &str, arguments: &[GateArgument]) -> Gated {
     let Ok(bridge) = bridge.try_borrow() else { return Gated::Declined };
-    let Some(current) = bridge.as_ref() else { return Gated::Declined };
+    let Some(current) = bridge.as_ref().filter(|current| current.press) else { return Gated::Declined };
     let row = (name == "reloadChat").then(|| match arguments.get(1) {
         Some(GateArgument::Number(index)) if index.fract() == 0.0 && index.abs() < 9e15 => serde_json::json!(*index as i64),
         Some(GateArgument::String(bytes)) => String::from_utf8_lossy(bytes).into_owned().into(),
@@ -1882,6 +1885,7 @@ impl LuaHost {
             if let (Some(current), Some(prior)) = (&mut bridge, prior) {
                 current.output = Some(OutputWrites::new(&journal, Some(prior)));
             }
+            if let Some(current) = &mut bridge { current.press = press.is_some(); }
             let engine = self.engine(&key)?;
             let run = engine.run(call.source, permissions, &journal, |runtime, access_key| {
                 let access_key = utf16(access_key);

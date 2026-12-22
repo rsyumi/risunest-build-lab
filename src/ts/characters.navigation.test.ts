@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
     alertSelect: vi.fn(async () => '0'),
     presentAlert: vi.fn((_alert: { type: string, msg: string, onSelect?(index: number): void }) => {}),
     alertAddCharacter: vi.fn(async () => 'createfromScratch'),
+    alertClear: vi.fn(),
     alertError: vi.fn(),
     alertNormal: vi.fn(),
     alertToast: vi.fn(),
@@ -85,11 +86,11 @@ vi.mock('./alert', () => ({
     alertCheckboxConfirm: async (options: unknown) => ({ confirmed: await mocks.alertConfirm(options), checked: true }),
     alertError: mocks.alertError,
     alertToast: mocks.alertToast,
+    alertClear: mocks.alertClear,
     alertNormal: mocks.alertNormal,
     alertSelect: mocks.alertSelect,
     alertStore: { set: mocks.presentAlert },
     alertWait: vi.fn(),
-    alertClear: vi.fn(),
 }))
 vi.mock('./platform', async importOriginal => ({
     ...await importOriginal<typeof import('./platform')>(),
@@ -1918,9 +1919,9 @@ describe('chat list operations', () => {
         source.chaId = 'txt-character'
         source.name = '主役 🧭'
         source.firstMessage = 'first\r\nline'
-        source.alternateGreetings = ['unused alternative']
+        source.alternateGreetings = ['alternate\r\nline']
         source.chats[0].id = history === 'empty' ? 'txt-empty' : 'txt-clicked'
-        source.chats[0].fmIndex = 0
+        source.chats[0].fmIndex = history === 'empty' ? -1 : 0
         source.chats[source.chatPage].id = 'txt-selected'
         source.chats[source.chatPage].bindedPersona = 'active-persona'
         Object.assign(mocks.database, { username: 'Fallback', personas: [{ id: 'active-persona', name: 'Persona Ω' }] })
@@ -1951,7 +1952,7 @@ describe('chat list operations', () => {
         expect(source.chats[source.chatPage].id).toBe('txt-selected')
         const [fileName, bytes] = mocks.downloadFile.mock.calls[0]
         expect(fileName).toMatch(/^主役 🧭_\d{4}-\d{2}-\d{2}T\d{9}Z_chat\.txt$/)
-        const greeting = '--主役 🧭\nfirst\r\nline\n\n'
+        const greeting = `--主役 🧭\n${history === 'empty' ? 'first' : 'alternate'}\r\nline\n\n`
         const expected = history === 'empty' ? greeting : greeting + [
             '--主役 🧭\nfirst reply\nraw <tag>',
             '--Persona Ω\nuser reply\r\nline',
@@ -2026,6 +2027,68 @@ describe('chat list operations', () => {
         expect(exported).not.toContain('onerror')
         expect(exported).toContain('<h2>&lt;b&gt;A&amp;B&lt;/b&gt;</h2>')
         expect(exported).not.toContain('<b>A')
+    })
+
+    it.each(['1', '2', '3'])('exports the greeting the chat uses in mode %s', async (mode) => {
+        const character = buildCharacter()
+        character.firstMessage = 'default greeting'
+        character.alternateGreetings = ['other greeting', 'chosen greeting']
+        mocks.database.characters.push(character)
+        selectedCharID.set(0)
+        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex: 1 })
+        mocks.alertSelect.mockResolvedValueOnce(mode)
+        if (mode !== '1') mocks.alertSelect.mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+        mocks.downloadFile.mockResolvedValueOnce(true)
+
+        await exportChat(0)
+        if (mode === '3') {
+            const offer = mocks.presentAlert.mock.lastCall![0]
+            offer.onSelect!(offer.msg.split('||').findIndex(choice => choice.endsWith('(.html)')))
+        }
+
+        const exported = await vi.waitFor(() => Buffer.from(mocks.downloadFile.mock.calls[0][1]).toString())
+        expect(exported).toContain('chosen greeting')
+        expect(exported).not.toContain('default greeting')
+    })
+
+    it.each([true, false])('says an exported chat was saved only when it was (%s)', async (saved) => {
+        const character = buildCharacter()
+        mocks.database.characters.push(character)
+        selectedCharID.set(0)
+        mocks.readPersistentConversation.mockResolvedValue({ ...character.chats[0], fmIndex: -1 })
+        mocks.readPersistentCompleteCharacter.mockResolvedValue(character)
+        for (const mode of ['0', '1', '2']) {
+            mocks.alertNormal.mockClear()
+            mocks.alertClear.mockClear()
+            mocks.alertSelect.mockResolvedValueOnce(mode)
+            if (mode === '2') mocks.alertSelect.mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+            mocks.downloadFile.mockResolvedValueOnce(saved)
+            await exportChat(0)
+            expect(mocks.alertNormal.mock.calls, mode).toEqual(saved ? [[language.successExport]] : [])
+            // The progress of an HTML export goes away with a cancelled save.
+            expect(mocks.alertClear, mode).toHaveBeenCalledTimes(saved ? 0 : 1)
+        }
+        mocks.alertNormal.mockClear()
+        mocks.downloadFile.mockResolvedValueOnce(saved)
+        await exportAllChats()
+        expect(mocks.alertNormal.mock.calls).toEqual(saved ? [[language.successExport]] : [])
+    })
+
+    it('imports the chat of its own HTML export with an empty note and entity text', async () => {
+        const character = buildSelectedCharacter()
+        const chat = { ...character.chats[0], fmIndex: -1, name: '', note: '', localLore: [],
+            message: [{ role: 'user', data: 'Type &quot;&amp;lt;&quot; for <b> & "quotes"', chatId: 'entity' }] }
+        mocks.readPersistentConversation.mockResolvedValue(chat)
+        mocks.alertSelect.mockResolvedValueOnce('2').mockResolvedValueOnce('1').mockResolvedValueOnce('0')
+        mocks.downloadFile.mockResolvedValueOnce(true)
+        await exportChat(0)
+
+        mocks.editWindowedChatList.mockReturnValue({ kind: 'unsupported' })
+        mocks.selectSingleFile.mockResolvedValueOnce({ name: 'synthetic.html', data: mocks.downloadFile.mock.calls[0][1] })
+        await importChat()
+
+        expect(character.chats[0]).toMatchObject({ name: '', note: '', message: chat.message })
+        expect(character.chats[0].id).not.toBe(chat.id)
     })
 
     it.each([
