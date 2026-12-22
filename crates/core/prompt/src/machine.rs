@@ -641,12 +641,9 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let empty = Value::Object(OwnedVec::new(&budget)?);
     let prompt_settings = db.object("promptSettings", &budget)?.unwrap_or(Fields::new(&empty, "promptSettings")?);
     let max_thought_depth = history::max_thought_depth(prompt_settings, &budget)?;
-    // A saved summary skips stored messages, but only an explicit limit skips the greeting and numbers rows for scripts
-    // by their stored position.
-    let covered = ctx.stages.memory.summary_boundary();
-    let explicit_window = input.history_start.is_some() && covered.is_none();
-    let history_offset = input.history_start.unwrap_or_default();
-    let greeting_outside_window = explicit_window && history_offset > 0 && !input.history_ended_at_all_before;
+    // A saved summary skips stored messages, but only an explicit limit skips the greeting.
+    let explicit_window_start = input.history_start.filter(|_| !ctx.stages.memory.uses_summary_boundary());
+    let greeting_outside_window = explicit_window_start.is_some_and(|start| start > 0) && !input.history_ended_at_all_before;
     let greeting = if selection.reset_by_all_before || greeting_outside_window { None }
         else { Some(history::greeting_source(character, conversation, &budget)?) };
     history::parse_current_chat(ctx, &rows, input.history_start)?;
@@ -701,7 +698,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     // TS adopts the trigger's chat (`currentChat = triggerResult.chat`, `index.svelte.ts:1861-1882`) and selects the
     // history again over it (`beginPromptHistoryOperation` and `selectPromptHistory`, `:1910-1921`).
     let budget = ctx.budget();
-    let adopted = adopted_messages(ctx, conversation, history_offset, &budget)?;
+    let adopted = adopted_messages(ctx, conversation, input.history_start.unwrap_or(0), &budget)?;
     let (rows, selection) = match &adopted {
         Some(adopted) => {
             let rows = Conversation::new(adopted)?.messages(&budget)?;
@@ -712,8 +709,7 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     };
     let mut raw_memos = OwnedVec::new(&budget)?;
     let history = history::ScriptHistory { conversation, character, adopted: adopted.as_ref(),
-        offset: history_offset, ordinal_start: (!explicit_window).then(|| covered.unwrap_or_default()),
-        effects_start: ctx.effects.len() };
+        history_start: explicit_window_start, effects_start: ctx.effects.len() };
     let history_start_index = chats.len();
     tokens += history::messages(ctx, &mut prompt, &mut chats, &mut raw_memos, &rows, &selection, history, &db, &template,
         prompt_settings, max_thought_depth, modules.map(SelectedModules::records).unwrap_or_default()).await?;
@@ -1887,14 +1883,7 @@ pub(crate) mod tests {
 
     #[test]
     fn process_injection_updates_later_script_cbs() {
-        struct Covered(usize);
-        impl MemoryStage for Covered {
-            fn summary_boundary(&self) -> Option<usize> { Some(self.0) }
-            fn run(&mut self, _: MemoryInput, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { panic!("memory is off") }
-            fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<MemoryOutput>, StageError> { panic!("memory is off") }
-        }
-        // A saved summary keeps the ordinals of the complete history: four of the six skipped rows are enabled.
-        for (start, covered, target, script_index, thinks) in [(Some(6), None, 7, 7, false), (None, None, 1, 0, false), (Some(6), Some(4), 7, 4, true)] {
+        for (start, target, script_index) in [(Some(6), 7, 7), (None, 1, 0)] {
             let (mut replay, budget) = base_replay(|character, conversation, budget| {
                 set(character, "customscript", &format!(r#"[
                     {{"type":"editprocess","in":"WRITE:","out":"STORED:"}},
@@ -1903,25 +1892,14 @@ pub(crate) mod tests {
                 ]"#), budget);
                 set(conversation, "message", r#"[
                     {"role":"user","data":"OLD","chatId":"hidden","disabled":true},
-                    {"role":"user","data":"WRITE:first"},
-                    {"role":"char","data":"<Thoughts>Earlier.</Thoughts>Reply.","chatId":"two"}
+                    {"role":"user","data":"WRITE:first","chatId":"one"}
                 ]"#, budget);
             });
-            set(replay.input.preset.as_mut().unwrap(), "promptSettings", r#"{"maxThoughtTagDepth":5}"#, &budget);
             replay.input.history_start = start;
-            if let Some(covered) = covered { replay.stages.memory = Box::new(Covered(covered)); }
             replay.stages.scripts = window_scripts(&replay.input, &budget);
             let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
             let messages = contents(&outcome);
             assert!(messages.contains(&format!("user:read=STORED:first/{script_index}")), "{messages:?}");
-            let PromptOutcome::Ready(output) = outcome else { unreachable!() };
-            let edited: Vec<f64> = output.effects.iter().filter_map(|effect| match effect {
-                Effect::Message(MessageEdit::SetId { index, .. } | MessageEdit::SetData { index, .. }) => Some(*index),
-                _ => None,
-            }).collect();
-            assert_eq!(edited, [target as f64; 2]);
-            let reply = output.messages.iter().find(|message| message.content.equals_ascii(b"Reply.")).unwrap();
-            assert_eq!(reply.thoughts.as_ref().is_some_and(|thoughts| !thoughts.is_empty()), thinks);
         }
     }
 
@@ -2183,7 +2161,7 @@ pub(crate) mod tests {
     fn a_saved_summary_receives_the_greeting_and_the_prompt_position_of_the_first_tail_row() {
         struct Boundary;
         impl MemoryStage for Boundary {
-            fn summary_boundary(&self) -> Option<usize> { Some(4100) }
+            fn uses_summary_boundary(&self) -> bool { true }
             fn run_with_history(&mut self, input: MemoryInput, _: OwnedVec<(usize, Value)>, start: usize, budget: &Budget)
                 -> Result<Step<MemoryOutput>, StageError> {
                 assert_eq!(start, 3);

@@ -18,9 +18,7 @@ impl Drop for StoreFixture { fn drop(&mut self) { self.state.close_for_test(); }
 impl StoreFixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let store = PersistentStore::open(directory.path()).unwrap();
-        store.seed_previous_binding();
-        let state = Arc::new(PersistentStoreState::with_test_store(store));
+        let state = Arc::new(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
         let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let notifications = Arc::new(AtomicUsize::new(0));
         let count = notifications.clone();
