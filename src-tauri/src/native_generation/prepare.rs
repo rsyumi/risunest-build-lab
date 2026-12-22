@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, send_mode, service, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, service, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 

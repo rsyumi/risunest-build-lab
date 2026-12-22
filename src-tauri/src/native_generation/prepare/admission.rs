@@ -78,10 +78,6 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
                 }
             }
         }
-        // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
-        if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
-            return Err(unsupported("autoContinue.reroll"));
-        }
     }
     Ok(())
 }
@@ -155,16 +151,30 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
+pub(super) fn admit_continue_base(snapshot: &PreparationSnapshot, input: &PromptInput, row: &Value, budget: &Budget)
+    -> Result<(), StageError> {
+    let Some(source) = row["data"].as_str() else { return Ok(()); };
+    let _charge = budget.reserve_owned(source.len().saturating_mul(2))?;
+    let units = source.encode_utf16().collect::<Vec<_>>();
+    if !risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) { return Ok(()); }
+    super::cbs::admit_output_source(input, snapshot.host.as_ref(), &units, budget).map_err(|error| match error {
+        StageError::Unsupported(_) => StageError::Unsupported(Cow::Borrowed("continue.base")),
+        error => error,
+    })
+}
+
 pub(super) fn qualify_continue_edits(snapshot: &PreparationSnapshot, plan: &PreparedVariablePlan) -> Result<(), PreparationError> {
     let Some(edits) = plan.messages.as_ref().filter(|_| snapshot.mode.is_continue()) else { return Ok(()); };
     let offset = snapshot.history.offset();
     // The failure still keeps the writes that removed the target.
     if edits.count() <= offset { return Err(PreparationError::Invalid("continue-empty-conversation".into())); }
     if edits.start + edits.delete_count != edits.base_count { return Ok(()); }
-    edits.rows.last().or_else(|| {
+    let row = edits.rows.last().or_else(|| {
         edits.start.checked_sub(offset + 1).and_then(|index| snapshot.history.messages.get(index))
     }).ok_or_else(|| PreparationError::Invalid("continue-empty-conversation".into()))?;
-    Ok(())
+    let (budget, evaluation) = evaluation(snapshot)?;
+    admit_continue_base(snapshot, &evaluation.input, row, &budget)
+        .map_err(|error| preparation_error(error, &TokenizerFailure::default()))
 }
 
 // A machine refusal found after its first host request ends the run as a failed outcome; both forms refuse here.

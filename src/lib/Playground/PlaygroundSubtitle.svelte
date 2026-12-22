@@ -94,7 +94,6 @@
         const reply = await readSingleReply(v, text => { outputText = text })
         if(reply.type === 'fail'){
             alertError(reply.result)
-            outputText = ''
             return
         }
         outputText = reply.result
@@ -156,7 +155,6 @@
             })
             if(isNaN(duration)){
                 alertError('This video does not have a duration')
-                outputText = ''
                 return
             }
 
@@ -285,11 +283,6 @@
                 body: formData
 
             })
-            if(!d.ok){
-                alertError(await d.text())
-                outputText = ''
-                return
-            }
             outputText = await d.text()
         }
 
@@ -308,7 +301,6 @@
         const reply = await readSingleReply(v, text => { outputText = text })
         if(reply.type === 'fail'){
             alertError(reply.result)
-            outputText = ''
             return
         }
         outputText = reply.result
@@ -415,9 +407,7 @@
 
 {#if mode === 'whisperLocal'}
     <span class="text-textcolor text-lg mt-4">{language.sourceLanguage}</span>
-    <SelectInput value={sourceLang ?? 'auto'} onchange={(e) => {
-        sourceLang = e.currentTarget.value === 'auto' ? null : e.currentTarget.value
-    }}>
+    <SelectInput value={sourceLang === null ? 'auto' : sourceLang}>
         <OptionInput value="auto">Auto</OptionInput>
         {#each getLanguageCodes() as lang}
             <OptionInput value={lang.code}>{lang.name}</OptionInput>

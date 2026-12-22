@@ -362,7 +362,7 @@ export async function initializeMCPs(additionalMCPs?:string[]) {
                                 method: "ping"
                             })
                             await sleep(1000)
-                            if(gotPong || handoff.signal.aborted){
+                            if(gotPong){
                                 break;
                             }
                         }

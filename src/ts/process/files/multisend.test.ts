@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
     navigation: 1,
     session: null as ActiveConversationSession | null,
     sendChat: vi.fn<() => Promise<boolean>>(),
-    embedding: { addText: async (_texts: string[]) => {}, similaritySearch: async (_query: string): Promise<string[]> => [] },
     downloadFile: vi.fn(async () => undefined),
     selectedTarget: null as any,
     acquireCompleteConversation: vi.fn(),
@@ -53,8 +52,8 @@ vi.mock('src/ts/storage/iosFiles', () => ({
 }))
 vi.mock('../memory/hypamemory', () => ({
     HypaProcesser: class {
-        addText(texts: string[]) { return mocks.embedding.addText(texts) }
-        similaritySearch(query: string) { return mocks.embedding.similaritySearch(query) }
+        addText() {}
+        async similaritySearch() { return [] }
     },
 }))
 vi.mock('src/ts/util', () => ({
@@ -147,14 +146,6 @@ describe('postChatFile PO append', () => {
             { signal: expect.any(AbortSignal), nativeIntent: 'ordinary' },
             expect.objectContaining({ isCurrent: expect.any(Function) }),
         )
-    })
-
-    it('sends the speaker and the note of an entry with its text', async () => {
-        const input = new TextEncoder().encode('#. Note = formal\n#. Speaker = Mina\nmsgid "hello"\nmsgstr ""\n\n')
-
-        await postChatFile({ name: 'input.po', data: input })
-
-        expect(mocks.dbState.db!.characters[0].chats[0].message[1].data).toBe('Note: formal\nSpeaker: Mina\nhello')
     })
 
     it('refreshes the target between owned PO session appends', async () => {
@@ -404,54 +395,41 @@ describe('postChatFile PO save destination', () => {
         expect(mocks.downloadFile).not.toHaveBeenCalled()
     })
 
-    describe.each<[string, PlatformShape]>([
-        ['Android', { runtime: 'tauri', os: 'android' }],
-        ['web', { runtime: 'web', os: 'windows' }],
-    ])('of a run that ends early (%s)', (_name, platform) => {
+    it('keeps the finished messages in the Android file when the run stops partway', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'android' }
+        vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
         const failure = new Error('provider failed')
-        const stop = async (arg?: { signal?: AbortSignal }) => {
+        mocks.sendChat.mockImplementationOnce(adoptTranslation).mockRejectedValueOnce(failure)
+
+        await expect(postChatFile({ name: 'input.po', data: input })).rejects.toBe(failure)
+
+        expect(vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data))).toEqual([afterFirst])
+    })
+
+    it.each([false, true])('keeps the prior file checkpoint after a failed send with a partial reply (%s)', async partial => {
+        mocks.platform = { runtime: 'tauri', os: 'android' }
+        vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
+        mocks.sendChat.mockImplementationOnce(adoptTranslation).mockImplementationOnce(async () => {
+            if (partial) mocks.session!.append({ role: 'char', data: 'unfinished' })
+            return false
+        })
+
+        await expect(postChatFile({ name: 'input.po', data: input })).resolves.toEqual([{ type: 'void' }])
+
+        expect(vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data))).toEqual([afterFirst])
+    })
+
+    it('keeps the prior file checkpoint when Stop wins before the next checkpoint', async () => {
+        mocks.platform = { runtime: 'tauri', os: 'android' }
+        vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
+        mocks.sendChat.mockImplementationOnce(adoptTranslation).mockImplementationOnce(async () => {
+            await adoptTranslation()
             get(generationCancellation)?.()
-            expect(arg?.signal?.aborted).toBe(true)
-            return adoptTranslation()
-        }
-        const saved = () => [
-            ...vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data)),
-            ...(mocks.downloadFile.mock.calls as unknown[][]).map(([, text]) => text),
-        ]
-
-        beforeEach(() => {
-            mocks.platform = platform
-            vi.mocked(save).mockResolvedValue('content://synthetic/translated.po')
+            return true
         })
-
-        const ends: [string, typeof stop][] = [
-            ['stop', stop],
-            ['a missing reply', async () => false],
-            ['a partial reply', async () => {
-                mocks.session!.append({ role: 'char', data: 'unfinished' })
-                return false
-            }],
-            ['a failed request', async () => { throw failure }],
-        ]
-
-        it.each(ends)('keeps the finished messages after %s', async (_end, second) => {
-            mocks.sendChat.mockImplementationOnce(adoptTranslation).mockImplementationOnce(second)
-
-            await postChatFile({ name: 'input.po', data: input }).catch(error => expect(error).toBe(failure))
-
-            expect(mocks.sendChat).toHaveBeenCalledTimes(2)
-            expect(saved()).toEqual([afterFirst])
-            expect(get(doingChat)).toBe(false)
-        })
-
-        it.each(ends)('saves nothing for %s at the first message', async (_end, first) => {
-            mocks.sendChat.mockImplementationOnce(first)
-
-            await postChatFile({ name: 'input.po', data: input }).catch(error => expect(error).toBe(failure))
-
-            expect(mocks.sendChat).toHaveBeenCalledOnce()
-            expect(saved()).toEqual([])
-        })
+        await expect(postChatFile({ name: 'input.po', data: input })).resolves.toEqual([{ type: 'void' }])
+        expect(vi.mocked(writeFile).mock.calls.map(([, data]) => decode(data))).toEqual([afterFirst])
+        expect(get(doingChat)).toBe(false)
     })
 
     it.each<[string, PlatformShape, () => void]>([
@@ -478,21 +456,6 @@ describe('postChatFile PO save destination', () => {
 
         expect(mocks.downloadFile.mock.calls).toEqual([['translated.po', translated]])
         expect(save).not.toHaveBeenCalled()
-    })
-})
-
-describe('postChatFile text', () => {
-    it('attaches the matching lines after they are embedded', async () => {
-        const stored: string[] = []
-        mocks.embedding.addText = async (texts) => {
-            await Promise.resolve()
-            stored.push(...texts)
-        }
-        mocks.embedding.similaritySearch = async () => [...stored]
-
-        const [result] = await postChatFile({ name: 'notes.txt', data: new TextEncoder().encode('tide table\nharbor log\n') })
-
-        expect(atob((result as { data: string }).data)).toBe('<File>\n\ntide table\nharbor log\n</File>\n')
     })
 })
 
