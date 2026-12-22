@@ -434,7 +434,7 @@ fn the_input_trigger_commits_its_writes_with_the_user_row_in_one_revision() {
 }
 
 #[test]
-fn every_trigger_admission_decline_is_named_before_any_effect() {
+fn a_script_that_needs_the_page_or_the_network_is_named_before_any_effect() {
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let value = |kind: &str| json!({"type": kind, "value": "x", "valueType": "value", "outputVar": "out", "indent": 0});
     let cases: Vec<(&str, bool, Value)> = vec![
@@ -461,7 +461,7 @@ fn every_trigger_admission_decline_is_named_before_any_effect() {
         });
         let revision = store.revision().unwrap();
         for request in [request(&store, "hello"), with_handlers(&store, "hello", InputPhase::Trigger)] {
-            assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
+            assert_eq!(run(&mut store, &request).unwrap(), InputReply::Interactive { name: Cow::Borrowed(name) }, "{name}");
         }
         let conversation = store.read_conversation("char-b", "conv-beta", None).unwrap().unwrap().value;
         assert_eq!((store.revision().unwrap(), conversation["message"].as_array().unwrap().len()), (revision, 3), "{name}");
@@ -584,7 +584,7 @@ fn the_call_after_the_handlers_runs_the_stage_over_their_text() {
     assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
     assert_eq!(rows(&store)[3]["data"], "hello");
     let next = with_handlers(&store, "again", InputPhase::Trigger);
-    assert_eq!(run(&mut store, &next).unwrap(), declined("lua-std:collectgarbage"));
+    assert_eq!(run(&mut store, &next).unwrap(), InputReply::Interactive { name: "lua-std:collectgarbage".into() });
 }
 
 #[test]

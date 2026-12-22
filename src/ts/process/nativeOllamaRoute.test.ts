@@ -817,22 +817,33 @@ async function processEmotionFixture(messageCount = 2) {
     return { h, history }
 }
 
+/** The calls the native preview tests expect native to write. */
+const pageCalls = (): Record<'avatar' | 'image' | 'input' | 'question' | 'initialize' | 'list', NativeHostCall> =>
+    JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-calls.json', 'utf8'))
+
 function previewPort(h: Awaited<ReturnType<typeof fixture>>, first: NativeHostCall,
     next: (answer: NativeHostAnswerPart) => NativeHostCall | NativeGenerationPreviewReply) {
     const result = deferred<NativeGenerationPreviewReply>()
     let observation = deferred<NativeHostExchange>()
+    let following: ReturnType<typeof deferred<NativeHostExchange>> | undefined
     h.options.onPreview = () => result.promise
     h.options.onPreviewClose = () => {
         observation.resolve({ state: 'closed' })
         result.resolve({ stopped: true })
     }
     h.options.onHostExchange = ({ serve, answer }) => {
-        if (!serve) return observation.promise
-        if (!answer) return { state: 'call', id: '1', call: first }
+        if (answer?.opened) {
+            following = deferred<NativeHostExchange>()
+            return { state: 'idle' }
+        }
+        if (!answer) return !serve ? observation.promise : following?.promise ?? { state: 'call', id: '1', call: first }
         const reply = next(answer)
-        if ('kind' in reply) return { state: 'call', id: String(Number(answer.id) + 1), call: reply }
-        result.resolve(reply)
-        return { state: 'closed' }
+        const exchange: NativeHostExchange = 'kind' in reply ? { state: 'call', id: String(Number(answer.id) + 1), call: reply } : { state: 'closed' }
+        if (!('kind' in reply)) result.resolve(reply)
+        if (serve) return exchange
+        // The answer of an opened question comes beside the page's next request.
+        following!.resolve(exchange)
+        return { state: 'idle' }
     }
     return {
         complete: result.resolve,
@@ -7992,6 +8003,94 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic openai' }])
             expect(late).not.toHaveBeenCalled()
         } finally {
+            await plugin.unload()
+        }
+    })
+
+    it.each(['input', 'question'] as const)('answers the page calls of a start trigger in a preview while plugins can still save (%s)', async dialog => {
+        const h = await fixture({ messageCount: 2 })
+        const { alertStore } = h.current.stores
+        const send = await import('./index.svelte')
+        h.database.characters[0].triggerscript = [{ comment: '', type: 'start', conditions: [], effect: [] }]
+        const plugin = await loadSendChatPlugin('replacer')
+        settlePlugin()
+        const answers: unknown[] = []
+        const calls = pageCalls()
+        const order = [calls[dialog], { ...calls.avatar, characterId } as NativeHostCall, calls.image]
+        previewPort(h, order[0], answer => {
+            answers.push(JSON.parse(answer.text))
+            return order[answers.length] ?? { prompt: [{ role: 'system', content: 'Synthetic' }] }
+        })
+        const preview = h.sendChat({ preview: true })
+        void preview.catch(() => {})
+        try {
+            await vi.waitFor(() => expect(get(alertStore)).toMatchObject({ type: 'input', msg: 'Where?' }))
+            await plugin.api._setPluginStorage('during', 'saved')
+            alertStore.set({ type: 'none', msg: 'Typed name' })
+            await expect(preview).resolves.toBe(true)
+            // The synthetic character has no image, and no image provider is set.
+            expect(answers).toEqual([{ ok: true, value: 'Typed name' }, { ok: true, value: '' }, { ok: true, value: 'null' }])
+            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic' }])
+        } finally {
+            if (alertStore.dialogVisible()) alertStore.set({ type: 'none', msg: '' })
+            await preview.catch(() => {})
+            await plugin.unload()
+        }
+    })
+
+    it('serves the model request of a start trigger in a preview', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const name = 'synthetic-trigger'
+        h.database.subModel = 'pluginmodel:::' + name
+        const plugin = await loadSendChatPlugin('provider')
+        const seen: unknown[] = []
+        plugin.api.addProvider(name, async ({ prompt_chat }) => {
+            seen.push(prompt_chat)
+            return { success: true, content: 'Synthetic answer' }
+        })
+        const edit = (messages: OpenAIChat[], mode: string) => messages.map(message => ({ ...message, content: message.content + ' ' + mode }))
+        const { pluginV2 } = await import('../plugins/plugins.svelte')
+        pluginV2.replacerbeforeRequest.add(edit)
+        settlePlugin()
+        try {
+            previewPort(h, { kind: 'replacerBeforeRequest', preparing: true, mode: 'submodel', messages: [{ role: 'user', content: 'Ask' }] }, answer => {
+                const { value } = JSON.parse(answer.text)
+                if (answer.id === '2') return { prompt: [{ role: 'system', content: value.value }] }
+                const call = summaryProvider(name, value) as Extract<NativeHostCall, { kind: 'provider' }>
+                return { ...call, argument: { ...call.argument!, mode: 'submodel' } }
+            })
+            await expect(h.sendChat({ preview: true })).resolves.toBe(true)
+            expect(h.previewRequests[0].host.plugins?.scriptProviders).toContainEqual(expect.objectContaining({ name, registered: true }))
+            expect(seen).toEqual([[{ role: 'user', content: 'Ask submodel' }]])
+            expect(send.previewFormated).toEqual([{ role: 'system', content: 'Synthetic answer' }])
+        } finally {
+            pluginV2.replacerbeforeRequest.delete(edit)
+            await plugin.unload()
+        }
+    })
+
+    it('lists the page tools of a Body preview while the listing plugin saves', async () => {
+        const h = await fixture({ messageCount: 2 })
+        const send = await import('./index.svelte')
+        const { registerMCPModule, unregisterMCPModule } = await import('./mcp/pluginmcp')
+        const calls = pageCalls()
+        const entry = 'plugin:synthetic'
+        h.database.modules = [{ name: 'Tools', description: '', id: 'synthetic-tools', mcp: { url: entry } }]
+        h.database.enabledModules = ['synthetic-tools']
+        const plugin = await loadSendChatPlugin('replacer')
+        settlePlugin()
+        await registerMCPModule({ identifier: entry, name: entry, version: '1', description: '' }, async () => {
+            await plugin.api._setPluginStorage('listing', 'saved')
+            return [{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }]
+        }, async () => { throw new Error('A preview ran a tool') })
+        try {
+            previewPort(h, calls.initialize, answer => answer.id === '1' ? calls.list
+                : { body: JSON.stringify(JSON.parse(answer.text).value) })
+            await expect(h.sendChat({ previewPrompt: true })).resolves.toBe(true)
+            expect(JSON.parse(send.previewBody)).toEqual([{ name: 'lookup', description: 'Synthetic', inputSchema: { type: 'object' } }])
+        } finally {
+            await unregisterMCPModule(entry)
             await plugin.unload()
         }
     })

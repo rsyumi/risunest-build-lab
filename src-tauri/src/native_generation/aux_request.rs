@@ -165,25 +165,22 @@ impl Overrides {
 pub(super) struct BannedScripts(Vec<risunest_regex::engine::CompiledPattern>);
 
 impl BannedScripts {
-    pub(super) fn compile(db: &Value) -> Result<Self, PreparationError> {
-        Self::from_scripts(array(&db["banCharacterset"]).iter().map(Value::as_str))
+    pub(super) fn compile(db: &Value) -> Self {
+        Self::from_scripts(array(&db["banCharacterset"]).iter().filter_map(Value::as_str))
     }
 
-    pub(super) fn from_names(names: &[String]) -> Result<Self, PreparationError> {
-        Self::from_scripts(names.iter().map(|name| Some(name.as_str())))
-    }
+    pub(super) fn from_names(names: &[String]) -> Self { Self::from_scripts(names.iter().map(String::as_str)) }
 
-    fn from_scripts<'a>(scripts: impl Iterator<Item = Option<&'a str>>) -> Result<Self, PreparationError> {
+    // The settings offer fixed names. Another one in a saved list bans nothing.
+    fn from_scripts<'a>(scripts: impl Iterator<Item = &'a str>) -> Self {
         let mut patterns = Vec::new();
         let mut seen = BTreeSet::new();
-        for entry in scripts {
-            let script = entry.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_'))
-                .ok_or_else(|| unsupported("banCharacterset"))?;
+        for script in scripts.filter(|script| script.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b'_')) {
             if !seen.insert(script) { continue; }
             let pattern = format!(r"\p{{Script={script}}}").encode_utf16().collect::<Vec<_>>();
-            patterns.push(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").map_err(|_| unsupported("banCharacterset"))?);
+            patterns.extend(risunest_regex::engine::CompiledPattern::compile(&pattern, "gu").ok());
         }
-        Ok(Self(patterns))
+        Self(patterns)
     }
 
     pub(super) fn is_empty(&self) -> bool { self.0.is_empty() }

@@ -104,7 +104,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
-                provider.offer_tools(&mut session);
+                provider.offer_tools(&mut session.offered);
                 if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
                 provider.attempts()
             }
@@ -257,7 +257,7 @@ pub(super) async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, contex
             };
             // A tool can have changed the library. Its request never moves on to another model.
             if advance && index + 1 < count && !session.tools_ran() {
-                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session); }
+                if let Attempt::Compatible(provider) = &mut target.attempt { provider.return_tools(&mut session.offered); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
                     return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });

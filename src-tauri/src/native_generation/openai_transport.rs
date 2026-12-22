@@ -128,6 +128,7 @@ impl OpenAiConfig {
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
 
     pub(super) fn take_offered(&mut self) -> Vec<ToolSpec> { std::mem::take(&mut self.offered) }
+    pub(super) fn rejects_tools(&self) -> bool { self.multi_gen() && !self.offered.is_empty() }
 
     fn chat_loop_options(&self, http_error_prefix: &Text, budget: &Budget) -> Result<ChatLoopOptions, Error> {
         // `arg.tools.find(t => t.name === name)` matches only a text name.
@@ -331,7 +332,7 @@ fn build_failure(failure: BuildError, config: &OpenAiConfig, budget: &Budget) ->
 
 // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
 pub(super) fn preview(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &Budget) -> Result<Text, Failure> {
-    build(messages, config, budget)?.preview(budget).map_err(|error| build_failure(error, config, budget))
+    build_for_send(messages, config, budget)?.preview(budget).map_err(|error| build_failure(error, config, budget))
 }
 
 /// A buffered reply: one text, or the texts of a `multiline` result in choice order.
@@ -341,7 +342,7 @@ fn build_for_send(messages: Vec<PromptMessage>, config: &OpenAiConfig, budget: &
     let (messages, prompt) = format_messages(messages, config, budget)?;
     build_formatted(messages, config, prompt, budget).map_err(|error| match error {
         // requestOpenAI returns this failure before globalFetch, without the localized HTTP error prefix.
-        BuildError::Fail(message) if config.multi_gen() && !config.offered.is_empty() =>
+        BuildError::Fail(message) if config.rejects_tools() =>
             http::diagnostic("decode", Stage::Request, Some("multi-gen-tools"), None, Some(message.units().collect())),
         error => build_failure(error, config, budget),
     })

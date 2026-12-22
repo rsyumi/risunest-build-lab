@@ -4478,7 +4478,7 @@ async fn charset_banned_echo_waits_for_stop_without_redispatch() {
     let server = serve(vec![]).await;
     let mut harness = output_harness(&server.origin, &json!({
         "preset":{"aiModel":"echo_model"},
-        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["Hangul"]}
+        "root":{"echoMessage":"안녕","echoDelay":0,"banCharacterset":["NotAScript","Hangul"]}
     }));
     let original = harness.messages();
     let ready = harness.ready().await;
@@ -6130,7 +6130,8 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
         if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
-            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline") {
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline"
+                | "trigger-decline-command" | "trigger-decline-request-type") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -6138,7 +6139,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 39);
+    assert_eq!(compared, 44);
 }
 
 #[tokio::test]
@@ -6362,7 +6363,8 @@ fn response_fixture_sequence(id: &str) -> u64 {
     match id {
         "output-trigger-select-image" | "output-lua-trigger-order" | "output-lua-trigger-windowed-error-prefix"
         | "output-lua-module-listener-selected" | "output-lua-module-trigger-selected" | "output-lua-module-trigger-only"
-        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" => 2,
+        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" | "output-trigger-nested-calls"
+        | "output-trigger-any-mode" => 2,
         _ => 1,
     }
 }
@@ -6375,7 +6377,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 33);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6580,11 +6582,11 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
+// Response revalidation keeps the same structural edit boundary as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_structural_output_lua() {
+fn response_admission_refuses_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
+    for (first, code, refusal) in [("triggercode", "synthetic", None),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
@@ -6597,7 +6599,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
             None => assert!(refused.is_ok(), "{code}: {refused:?}"),
         }
     }
-    // A writer added after dispatch cannot gain access to a unit the page is no longer guarding.
+    // A writer added after dispatch does not lose the reply's scripts. Its write of a unit that is not reserved fails.
     let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
         {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2SetCharacterDesc","valueType":"value","value":"reply","indent":0}]}
     ]}}));
@@ -6605,8 +6607,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
     snapshot.record_units = Some(vec![super::preparation_effects::RecordUnit::Character("desc")]);
     assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
     snapshot.record_units = Some(vec![]);
-    assert!(matches!(super::prepare::admit_response(&snapshot, &snapshot),
-        Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "triggers"));
+    assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
 }
 
 #[test]
@@ -6731,7 +6732,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 40);
+    assert_eq!(scoped.len(), 43);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6873,7 +6874,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 43);
 }
 
 #[test]
@@ -8036,7 +8037,7 @@ async fn send_inlay_preview_close_interrupts_the_pending_hydration() {
         })
     });
     let emotions = Mutex::new(Vec::new());
-    let preparing = preview::prepare(snapshot, PreviewKind::Prompt, &harness.host, Some(port.clone()),
+    let preparing = preview::prepare(snapshot, PreviewKind::Prompt, &harness.host, Some(port.clone()), Default::default(),
         harness.access.memory_cache().unwrap(), owner::MAX_REQUEST_BYTES, &emotions,
         async |_| unreachable!("prompt preview never reads schema variables"));
     let lose_page = async { started.notified().await; port.close(); };
@@ -8700,11 +8701,11 @@ async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_w
     let ticket = harness.reserve();
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
-        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some(vec![RootMutation::Set {
-            key: "banCharacterset".into(), value: json!(["NotAScript"]),
-        }]), ..Default::default() }).unwrap();
+        store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some([
+            ("doNotChangeSeperateModels", json!(true)), ("seperateModelsForAxModels", json!(true)), ("seperateModels", json!({"model":"unwired-target"})),
+        ].map(|(key, value)| RootMutation::Set { key: key.into(), value }).into()), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Unsupported("banCharacterset".into());
+    let original = PreparationError::Unsupported("model".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();

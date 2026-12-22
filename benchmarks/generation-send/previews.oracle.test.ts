@@ -3,7 +3,6 @@ import 'fake-indexeddb/auto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
-import { isDeepStrictEqual } from 'node:util'
 
 vi.mock('../../src/ts/appVersion', () => ({ appVer: '2026.1.7', appSubVer: '' }))
 const startup = vi.hoisted(() => ({ roots: [] as (() => void)[], ready: false, dispose: [] as (() => void)[] }))
@@ -29,7 +28,7 @@ import { captureNativeHost } from '../../src/ts/process/nativeHostCapture'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { getPersistentDataStore } from '../../src/ts/storage/persistentDataStoreFactory'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
-import { compactRoots, databaseFor, installCase, observeAlerts, readBase, storedRecords, tsSources, type Overrides } from './openaiOracleSupport'
+import { changedFields, compactRoots, databaseFor, installCase, observeAlerts, readBase, storedRecords, tsSources, type Overrides } from './openaiOracleSupport'
 
 type Case = Overrides & { id: string; family: string; image?: boolean; requestHooks?: boolean }
 const set = readOracleCases<Case>('native-generation/previews', 'preview')
@@ -61,7 +60,6 @@ function orderLuaFields(_key: string, value: unknown) {
     return value
 }
 
-type Records = Awaited<ReturnType<typeof storedRecords>>
 type Fields = Record<string, unknown>
 
 function captureRequestHooks() {
@@ -88,17 +86,6 @@ function captureRequestHooks() {
         pluginV2.replacerbeforeRequest.delete(before)
         pluginV2.replacerafterRequest.delete(after)
     } }
-}
-
-// The stored fields a preview changed, as `record.field`.
-function changedFields(before: Records, after: Records) {
-    const split = (records: Records) => {
-        const { chats, ...character } = records.character as Fields & { chats: Fields[] }
-        return { root: records.root, preset: records.preset, character, conversation: chats[0] } as Record<string, Fields>
-    }
-    const [from, to] = [split(before), split(after)]
-    return Object.keys(from).flatMap(record => [...new Set([...Object.keys(from[record]), ...Object.keys(to[record])])]
-        .filter(field => !isDeepStrictEqual(from[record][field], to[record][field])).map(field => `${record}.${field}`))
 }
 
 it('captures the prompt and request body each wired family previews in TypeScript, with the store unchanged', async () => {
