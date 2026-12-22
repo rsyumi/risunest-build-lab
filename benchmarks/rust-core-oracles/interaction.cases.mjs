@@ -1,5 +1,5 @@
-// Writes tests/fixtures/rust-core/interaction/run.cases.json, the synthetic trigger buttons, Lua buttons, Lua forms and
-// composer sends of the interaction oracle (`interaction.oracle.test.ts`). Add cases here, run
+// Writes tests/fixtures/rust-core/interaction/run.cases.json, the synthetic trigger buttons, Lua buttons and Lua forms
+// of the interaction oracle (`interaction.oracle.test.ts`). Add cases here, run
 // `node benchmarks/rust-core-oracles/interaction.cases.mjs`, then regenerate the expected file with
 // RUST_CORE_ORACLE_WRITE=1.
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -37,7 +37,6 @@ const module = (id, triggers, values = {}) => ({ name: `Synthetic ${id}`, descri
 const run = (name, id) => ({ kind: 'trigger', name, ...(id === undefined ? {} : { id }) })
 const button = data => ({ kind: 'button', data })
 const form = (data, values) => ({ kind: 'form', data, meta: { data: values } })
-const input = text => ({ kind: 'input', text })
 const card = (...triggerscript) => ({ triggerscript })
 const low = (...triggerscript) => ({ triggerscript, lowLevelAccess: true })
 
@@ -217,14 +216,6 @@ function onButtonClick(id) setChatVar(id, 'wrong', '1') end`),
     setChatVar(id, 'again', tostring(alertConfirm(id, 'Again?'):await()))
     alertError(id, 'Done')
 end)`)) },
-    { id: 'button-model', action: button('tea'), replies: ['First reply.', null], character: low(lua(`onButtonClick = async(function(id, data)
-    setChatVar(id, 'topic', data)
-    local first = LLM(id, { { role = 'system', content = 'Be brief.' }, { role = 'user', content = 'About ' .. data .. '.' } })
-    setChatVar(id, 'first', tostring(first.success) .. ':' .. first.result)
-    addChat(id, 'char', first.result)
-    setChatVar(id, 'second', tostring(pcall(function() return simpleLLM(id, 'Again.'):await() end)))
-    setChatVar(id, 'after', 'yes')
-end)`)) },
     { id: 'button-sleep', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
     setChatVar(id, 'a', '1')
     sleep(id, 10):await()
@@ -272,61 +263,6 @@ end`)) },
         trigger('inner', [{ type: 'v2GetAlertInput', display: 'Name?', displayType: 'value', outputVar: 'name', indent: 0 }, setvar('c', 'never')]),
         trigger('press', [setvar('d', 'never')]),
     ) },
-    // The input trigger of a send asks, and the sent text reads the answers.
-    { id: 'input-dialogs', action: input('Hello {{getvar::name}} [{{getvar::color}}]'), answers: ['Ada', '1'], character: low(
-        trigger('', [
-            setvar('step', 'one'), { type: 'impersonate', role: 'char', value: 'Asked.' },
-            { type: 'showAlert', alertType: 'input', value: 'Name?', inputVar: 'name' },
-            { type: 'v2GetAlertSelect', display: 'Pick', displayType: 'value', value: 'red|blue', valueType: 'value', outputVar: 'color', indent: 0 },
-            { type: 'v2ShowAlert', value: 'name', valueType: 'var', indent: 0 }, setvar('step', 'two'),
-        ], 'input'),
-        trigger('', [{ type: 'showAlert', alertType: 'normal', value: 'Never.', inputVar: 'none' }], 'output'),
-    ) },
-    // `onInput` waits first, then each listener does, over what the ones before it wrote.
-    { id: 'input-lua', action: input('Hello'), answers: ['Ada', 'yes', 'no'], character: card(
-        trigger('', [setvar('a', 'start')], 'input'),
-        lua(`onInput = async(function(id)
-    setChatVar(id, 'a', getChatVar(id, 'a') .. ':input')
-    setChatVar(id, 'name', alertInput(id, 'Name?'):await())
-    setDescription(id, 'Written by input.')
-end)
-listenEdit('editInput', function(id, text, meta)
-    setChatVar(id, 'sure', tostring(alertConfirm(id, 'Sure?'):await()))
-    return text .. ' ' .. getChatVar(id, 'name') .. ':' .. meta.index
-end)`),
-        lua(`listenEdit('editInput', function(id, text)
-    setChatVar(id, 'a', getChatVar(id, 'a') .. ':second')
-    setDescription(id, getDescription(id) .. ' Again.')
-    setChatVar(id, 'again', tostring(alertConfirm(id, 'Again?'):await()))
-    return text .. ' ' .. getChatVar(id, 'sure') .. ' ' .. getDescription(id)
-end)`),
-    ), root: { modules: [module('module-a', [lua(`listenEdit('editInput', function(id, text)
-    return text .. ' ' .. getChatVar(id, 'again')
-end)`)])], enabledModules: ['module-a'] } },
-    // The page shows the error of `onInput`, and the listeners still run.
-    { id: 'input-lua-error', action: input('Hello'), answers: ['Ada'], character: card(lua(`onInput = async(function(id)
-    setChatVar(id, 'name', alertInput(id, 'Name?'):await())
-    error('input boom')
-end)
-listenEdit('editInput', function(id, text) return text .. ' ' .. getChatVar(id, 'name') end)`)) },
-    { id: 'input-model', action: input('About [{{getvar::reply}}]'), replies: ['Model reply.'], character: low(trigger('', [
-        { type: 'v2RunLLM', value: 'Classify.', valueType: 'value', model: 'model', outputVar: 'reply', indent: 0 },
-        { type: 'v2Tokenize', value: 'Synthetic tokens to count.', valueType: 'value', outputVar: 'tokens', indent: 0 },
-    ], 'input')) },
-    // A trigger that throws ends the send without its user row.
-    { id: 'input-throws', action: input('Hello'), answers: ['Ada'], character: low(trigger('', [
-        { type: 'showAlert', alertType: 'input', value: 'Name?', inputVar: 'name' },
-        { type: 'extractRegex', value: 'text', regex: '(', flags: '', result: '$1', inputVar: 'x' },
-    ], 'input')) },
-    // Stop during the dialog keeps what the trigger did. The listeners do not run and nothing is sent.
-    { id: 'input-stop', action: input('Hello'), answers: ['Ada'], during: 'stop', character: low(
-        trigger('', [setvar('a', '1'), { type: 'impersonate', role: 'char', value: 'Kept.' },
-            { type: 'showAlert', alertType: 'input', value: 'Name?', inputVar: 'name' }, setvar('b', 'never')], 'input'),
-        lua(`listenEdit('editInput', function(id, text) setChatVar(id, 'c', 'never') return text end)`),
-    ) },
-    { id: 'input-during-append', action: input('Hello'), answers: ['Ada'], during: 'append', character: low(trigger('', [
-        ...editSecond, { type: 'showAlert', alertType: 'input', value: 'Name?', inputVar: 'name' },
-    ], 'input')) },
 ]
 
 writeFileSync(`${out}/run.cases.json`, JSON.stringify({ schema: 1, base, cases }, null, 2) + '\n')

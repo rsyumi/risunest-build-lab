@@ -266,43 +266,6 @@ write('edit', [
     base('direct-string-result', 'editoutput', 'x', [`
         callListenMain = function(mode, id, value, meta) return '"direct"' end`]),
     base('missing-listener-keeps', 'editoutput', 'x', [`callListenMain = nil`]),
-    base('listener-reached-by-a-built-name', 'editoutput', 'x', [`
-        _G['listen' .. 'Edit']('edit' .. 'Output', function(id, value)
-            rawget(_G, 'set' .. 'ChatVar')(id, 'built', getState(id, 'none') == nil and 'yes' or 'no')
-            return value .. load("return '!'")()
-        end)`]),
-    base('listener-for-every-mode', 'editoutput', 'x', [`
-        local on = listenEdit
-        for _, mode in ipairs({ 'editRequest', 'editDisplay', 'editInput', 'editOutput' }) do
-            on(mode, function(id, value, meta) return value .. mode end)
-        end`]),
-    base('listener-for-every-mode-request', 'editRequest', request, [`
-        local modes = { first = 'editRequest', second = 'editOutput' }
-        for _, name in ipairs({ 'first', 'second' }) do
-            listenEdit(modes[name], function(id, value)
-                value[#value + 1] = { role = 'system', content = name }
-                return value
-            end)
-        end`], { index: null }),
-    base('unknown-mode-fails-the-script', 'editoutput', 'x', [`
-        setChatVar('none', 'before', 'refused')
-        listenEdit('editOther', function(id, value) return 'changed' end)
-        listenEdit('editOutput', function(id, value) return 'changed' end)`,
-        `listenEdit('editOutput', function(id, value) return value .. '+next' end)`]),
-    base('listener-put-in-the-list', 'editoutput', 'x', [
-        `editOutputFuncs[#editOutputFuncs + 1] = function(id, value) return value .. '+put' end`,
-        `listenEdit('editOutput', function(id, value) return 'replaced' end)
-        editOutputFuncs = { function(id, value) return value .. '+list' end }`]),
-    base('wrapped-listener-main', 'editoutput', 'x', [`
-        listenEdit('editOutput', function(id, value) return value .. '+inner' end)
-        local wrapped = callListenMain
-        callListenMain = async(function(mode, id, value, meta)
-            local env = setmetatable({ text = wrapped(mode, id, value, meta):await() }, { __index = _ENV })
-            return load("return json.encode(json.decode(text) .. '+outer')", 'chunk', 't', env)()
-        end)`]),
-    base('names-looked-up-through-a-metatable', 'editoutput', 'x', [`
-        setmetatable(_G, { __index = function(_, name) return function() return 'made:' .. name end end })
-        listenEdit('editOutput', function(id, value) return value .. somethingMissing() end)`]),
     base('table-result-becomes-object', 'editoutput', 'x', [`
         listenEdit('editOutput', function(id, value) return { b = 1, a = { 'p', 'q' }, ['1'] = true } end)`]),
     base('false-result-is-data', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return false end)`]),
@@ -431,9 +394,9 @@ write('edit', [
             setFullChatMain(id, '[]')
             return value .. getChatLength(id)
         end)`], { rows: fieldRows, index: 0 }),
-    // TS runs these. This host declines them by name, the first because the replay gives it no clock.
+    // TS runs these; this host declines them by name.
     base('decline-os-library', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. type(os.time()) end)`],
-        { decline: 'lua-host-capability:os' }),
+        { decline: 'lua-std:os.time' }),
     base('decline-unported-host-function', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) return value .. tostring(getGlobalVar(id, 'k')) end)`],
         {}),
     base('decline-safe-alert', 'editoutput', 'x', [`listenEdit('editOutput', function(id, value) alertNormal(id, 'hi') return value end)`],

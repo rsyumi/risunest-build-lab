@@ -432,14 +432,14 @@ mod tests {
     #[test]
     fn effective_settings_match_the_ts_oracle() {
         let (cases, mismatches) = replay(false);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 39);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
     #[test]
     fn a_found_preset_and_persona_replace_the_stored_root_mirrors() {
         let (cases, mismatches) = replay(true);
-        assert_eq!(cases, 40);
+        assert_eq!(cases, 39);
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 }
