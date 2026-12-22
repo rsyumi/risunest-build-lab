@@ -36,9 +36,8 @@ vi.mock('src/ts/util', () => ({ selectSingleFile: vi.fn() }))
 vi.mock('src/ts/process/index.svelte', () => ({
     doingChat: writable(false), previewFormated: [], previewBody: '', sendChat: vi.fn(),
 }))
-vi.mock('src/ts/process/chatPreview', () => ({ showChatPreview: vi.fn() }))
 vi.mock('src/ts/conversationMutations', () => ({ appendCurrentConversationMessage: vi.fn() }))
-vi.mock('src/ts/text/chatTemplate', () => ({ renderChatTemplate: vi.fn(), chatTemplateNames: [] }))
+vi.mock('src/ts/process/templates/chatTemplate', () => ({ applyChatTemplate: vi.fn(), chatTemplates: {} }))
 vi.mock('src/ts/process/lorebook.svelte', () => ({ loadLoreBookV3PromptFromCompatibilitySnapshot: vi.fn() }))
 vi.mock('src/ts/process/modules', () => ({ getModules: vi.fn(() => []) }))
 
