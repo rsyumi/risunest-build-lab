@@ -2680,7 +2680,10 @@ pub(super) fn witness_native_finish(device: &Connection, library: &Connection, r
 impl PersistentStore {
     /// A released writer may have staged rows before the receive owner was
     /// admitted. Read that page one change at a time, without fetching bodies.
+    /// A done row needs no body again. An archive installed here would otherwise ask for
+    /// the sender's own archive and leave the rest of its page to the server.
     fn server_source_is_local(&self, device: &Connection, rowid: i64) -> StoreResult<bool> {
+        let request_id: String = device.query_row("SELECT request_id FROM lww_receive WHERE rowid=?1", [rowid], |row| row.get(0))?;
         let length = cell_length(device, "lww_receive", "body", rowid)?;
         let mut reader = SourceReader::new(device, rowid, length, 0)?;
         reader.changes_start()?;
@@ -2692,7 +2695,7 @@ impl PersistentStore {
         let cas = crate::asset_repository::PayloadCas::new(&self.repository_root)?;
         loop {
             let change: lww::Change = reader.value()?;
-            if !self.server_change_media_is_local(&cas, &change)? { return Ok(false); }
+            if !self.receive_row_done(&request_id, &change.key)? && !self.server_change_media_is_local(&cas, &change)? { return Ok(false); }
             match reader.nonspace()? {
                 Some(b',') => {}
                 Some(b']') => return Ok(true),
@@ -2727,9 +2730,12 @@ impl PersistentStore {
         if lww::authority(self.device_store()?.connection())? != header.binding_authority {
             return Err(lww::error("binding-authority-changed"));
         }
+        self.receive_row_done(&header.request_id, key)
+    }
+    fn receive_row_done(&self, request_id: &str, key: &UnitKey) -> StoreResult<bool> {
         let db = if lww::is_device_unit(key) { self.device_store()?.connection() } else { &self.connection };
         Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM lww_receive_rows WHERE request_id=?1 AND key=?2 AND status='done')",
-            params![header.request_id, key.as_str()], |row| row.get(0))?)
+            params![request_id, key.as_str()], |row| row.get(0))?)
     }
     /// Device value projection updates the renderer connection's temporary sequences.
     /// A racing partition change also changes the token checked by Advance.

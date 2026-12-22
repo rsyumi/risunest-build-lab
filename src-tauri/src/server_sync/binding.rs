@@ -169,7 +169,8 @@ pub(super) fn verify_ack_target(store: &PersistentStore, core: &LwwClient, heade
         if binding_target_id(&config.library_id, &active.epoch) != active.target_id {
             return Err(SyncError::new("server-epoch-changed", 409));
         }
-    } else if state.target != SyncTarget::None || state.library_id.is_some() {
+    } else if state.target != SyncTarget::None || state.library_id.as_deref() == Some(config.library_id.as_str()) {
+        // Disconnecting keeps the library it was bound to, and that library accepts no later acknowledgment.
         return Err(SyncError::new("binding-target-changed", 409));
     }
     assert_authority(store, header)
