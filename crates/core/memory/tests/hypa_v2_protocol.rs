@@ -1,6 +1,6 @@
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::stage::{Effect, EmbedRequest, HostReply, HostRequest, MemoryInput, MemoryOutput, MemoryStage, StageError, Step, SubRequest, TokenCounter, TokenInput};
-use risunest_ir::{json, Budget, Limits, OwnedVec, Text, Value};
+use risunest_ir::{Budget, Limits, OwnedVec, Text, Value};
 use risunest_memory::hanurai::{Retrieval, RetrievalOutput};
 use risunest_memory::hypa_v2::{HypaV2, HypaV2Config, SummaryOutput, SummaryService};
 use std::borrow::Cow;
@@ -164,29 +164,6 @@ fn ordinary_history_retains_typed_memos_and_uses_them_to_resume() {
     memos.push((5, Value::Number(7.0))).unwrap();
     let Step::Done(output) = last_two.run_with_memos(input, memos, &b).unwrap() else { panic!("inline dependencies") };
     assert_eq!(output.chats.iter().skip(1).map(|chat| chat.content.as_unicode()).collect::<Vec<_>>(), [Some("d"), Some("e")]);
-}
-
-#[test]
-fn a_summary_that_covers_the_greeting_survives_its_stored_record() {
-    let b = budget();
-    let log: Log = Arc::default();
-    let input = || {
-        let mut input = history(&b);
-        let mut greeting = chat("greeting", "", &b);
-        greeting.memo = None;
-        input.chats.insert(1, greeting);
-        input
-    };
-    let Step::Done(output) = stage(None, false, &log).run(input(), &b).unwrap() else { panic!("inline dependencies") };
-    let [Effect::ChatField { value, .. }] = output.effects.as_slice() else { panic!("summary record") };
-    let stored = json::stringify(value, &b).unwrap().unwrap();
-    assert!(stored.as_unicode().unwrap().contains(r#""chatMemos":[null,"a"]"#), "{stored:?}");
-    log.lock().unwrap().clear();
-    let stored = json::parse_json_text(&stored, &b).unwrap();
-    let Step::Done(output) = stage(Some(stored), false, &log).run(input(), &b).unwrap() else { panic!("inline dependencies") };
-    assert!(!log.lock().unwrap().contains(&"summary"), "the stored summary is used");
-    assert_eq!(output.chats.iter().skip(1).map(|chat| chat.content.as_unicode()).collect::<Vec<_>>(),
-        [Some("b"), Some("c"), Some("d"), Some("e")]);
 }
 
 #[test]

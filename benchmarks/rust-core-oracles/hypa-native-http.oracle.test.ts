@@ -64,7 +64,7 @@ dom.happyDOM.settings.fetch.interceptor = {
 }
 const previous = new Map<string, PropertyDescriptor | undefined>()
 const uiGlobals = ['window', 'self', 'document', 'location', 'localStorage', 'sessionStorage', 'Window', 'HTMLElement', 'Element', 'Node', 'Document',
-    'SVGElement', 'DOMParser', 'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'Image', 'FileReader', 'CustomEvent', 'MouseEvent',
+    'SVGElement', 'DOMParser', 'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'Image', 'FileReader', 'CustomEvent',
     'getComputedStyle', 'matchMedia', 'requestAnimationFrame', 'cancelAnimationFrame']
 for (const key of uiGlobals) {
     previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
