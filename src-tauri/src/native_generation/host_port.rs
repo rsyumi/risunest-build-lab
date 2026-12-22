@@ -232,10 +232,9 @@ impl Drop for DialogReply<'_> {
 }
 
 impl HostPort {
-    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch. The requests of
-    /// output scripts keep their own mark.
+    /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
     pub(super) fn preparing(&self) -> Self {
-        Self { preparing: !self.follow_up, mcp: false, ..self.clone() }
+        Self { preparing: true, mcp: false, ..self.clone() }
     }
 
     /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,
@@ -346,8 +345,7 @@ impl HostPort {
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
-            HostCall::StoreInlay { .. });
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -410,7 +408,7 @@ impl HostPort {
     pub(super) fn provider<'a>(&'a self, name: Text, argument: Value, read_stream: bool, cancel: &'a Cancellation, budget: &'a Budget)
         -> Result<ProviderReply<'a>, HostAnswer> {
         if cancel.is_cancelled() { return Err(HostAnswer::Cancelled); }
-        let call = HostCall::Provider { name, argument, collect_stream: (self.preparing || self.follow_up) && read_stream };
+        let call = HostCall::Provider { name, argument, collect_stream: self.preparing && read_stream };
         let (id, first) = self.offer(call, cancel, budget, MAX_REQUEST_BYTES, None, None)?;
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
@@ -505,7 +503,6 @@ impl HostPort {
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
-            HostCall::StoreInlay { key, data } => ("storeInlay", "key", key, "data", Value::Text(data)),
             HostCall::LuaAvatar { persona, character_id } => {
                 let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
                 ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))
@@ -526,7 +523,6 @@ impl HostPort {
                         display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
                         Value::Array(items)
                     }
-                    PageCall::Speak(text) => Value::Text(text),
                     _ => return Err(HostAnswer::Invalid),
                 };
                 ("dialog", "type", alert, "msg", message)

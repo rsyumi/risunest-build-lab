@@ -3,32 +3,32 @@
   "generator": "benchmarks/generation-send/previews.oracle.test.ts",
   "fixtureSha256": "e1c8bdbd53a1066d8464bcbd2ed7698c5c38bbda21f1737eea1458cce2cc5509",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "20f81579a9c996ce0cf18c7ddceddea7d3dd83f8198b82e2f92476870f6b0b28",
-    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
-    "src/ts/process/request/openAI/requests.ts": "1be39fec5356ed845d6a5db2fe376eb30cf11750c18b19a2adab84de75a63437",
+    "src/ts/process/index.svelte.ts": "a6e25203f3dc83011ef476d96fa296dcba0ed41cf155af127bd674d090834e7b",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/openAI/requests.ts": "5c4961dee306f23a91d51c1361881b20aa8b1efafc76ebf414c5f4fa341e62a9",
     "src/ts/process/request/openAI/shared.ts": "c5a595e64a72f2994dd4498129a9eb7e10380e545db07465999c16359cfb541a",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
-    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/process/models/modelString.ts": "caf7b7f75f596836f0f4bbd12429f2fc079f357b0f1e031c2c53b3377e46f311",
     "src/ts/process/generationResponseApplication.ts": "56781c5257b3cd42560539a195c86a6c2165ac8e24604a856737adc16457f153",
     "src/ts/alert.ts": "acd9d9c8472a249ecef9a2b0b1d3fac23696abb6ecadf197ec095336242d625a",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
-    "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
+    "src/ts/storage/database.svelte.ts": "e9b2f54559f37356325840cc27ba2b262e4e25d8251106c0f26b28164b08c331",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
-    "src/ts/process/nativeHostCapture.ts": "3fc5ada703748baf6a4237b068fabcc7610ed1201518e104ac6d1da0f0fc0467",
-    "src/ts/process/request/openAI/responses.ts": "3c56fb4d3f84448fa7ebaf8621ea9c6d39283ef5a80bea872a34ee550d2b0d7c",
-    "src/ts/process/request/anthropic.ts": "033ec8b0680438abed71430678f371954376ab9220ce66498dd02d843f04903f",
-    "src/ts/tokenizer.ts": "fa5312595090067a8dab61b73b621a7c2f82fb6503b932ea84f6766ac3f99bf0",
+    "src/ts/process/nativeHostCapture.ts": "a58464a92a7a45fe5202f88d52ace8f445013b95e0cc854b0376dc344f444820",
+    "src/ts/process/request/openAI/responses.ts": "5d627c12c6491e6cbfe41249645b974353b73ab810837ed14ddff899838463f3",
+    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
+    "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
     "src/ts/model/providers/openai.ts": "70d6d03f9c6088de40a5e662c01262a2697ee7f2f9f18ee5ff111f683e8ba00d",
-    "src/ts/process/files/inlays.ts": "981100fb465bc229d4d841e766ab422fb1143c3ce8d73947f72511b442639d45",
-    "src/ts/process/request/google.ts": "6e01c9a043b85e4c827317ee604c3a5d8353adbd873cd84c61f2c41fdf626876",
-    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7",
-    "src/ts/parser/parser.svelte.ts": "51721110cb84e38eca9686f2cc1d37a9fde422abf3dc61d1cf4cc3c7634e615d",
+    "src/ts/process/files/inlays.ts": "c441110a7ef639d9db569256e1937bd0b02ddcbc203239907ffc8d3071939aca",
+    "src/ts/process/request/google.ts": "f25544e78dedcc809aaee220eb6b8e00f88aa33a0c795fb0257a5949d4da9735",
+    "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238",
+    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/models/nai.ts": "575ee5f527a94bb3cbcbcdaead0aeec001c4ca9ad01ad9cd1e8aec8bbe151da8",
-    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
-    "src/ts/process/modules.ts": "2bda9385874148b88eae3baeaf143d7197dd98eda90f384ae3588c8ec584bcbc",
-    "src/ts/plugins/plugins.svelte.ts": "8395f941007a18e8ed7f81e257a6ca151a230f7ee71aa50c1a4371a0bf1837b7"
+    "src/ts/process/triggers.ts": "a740db2fc4b7d7e89b4538a78e729182b9a186a95b945da343db54d53107f797",
+    "src/ts/process/modules.ts": "d52c3b15ba4d871555469fc3f3088cf4ac5dc9b8dccd94fb808234315e5e24c3",
+    "src/ts/plugins/plugins.svelte.ts": "f78cac610190b1f5700154c208d2bcc7b961aac80123b93e483867801a6bac36"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -13317,10 +13317,7 @@
                     "type": "function",
                     "function": {
                       "name": "synthetic_picture",
-                      "arguments": {
-                        "query": "picture",
-                        "size": 2
-                      }
+                      "arguments": "{\"query\":\"picture\",\"size\":2}"
                     }
                   }
                 ]
@@ -14377,7 +14374,9 @@
                     "type": "tool_use",
                     "id": "call_text",
                     "name": "synthetic_lookup",
-                    "input": "{\"query\":\"cats\"}"
+                    "input": {
+                      "query": "cats"
+                    }
                   }
                 ]
               },
@@ -15071,116 +15070,16 @@
             "screenHeight": 844,
             "appVersion": "2026.1.7",
             "language": "ko",
-            "browserLanguage": "fr-FR",
-            "localeFormats": {
-              "time": {
-                "parts": [
-                  "hour",
-                  {
-                    "literal": ":"
-                  },
-                  {
-                    "minute": {
-                      "twoDigit": true
-                    }
-                  },
-                  {
-                    "literal": ":"
-                  },
-                  {
-                    "second": {
-                      "twoDigit": true
-                    }
-                  },
-                  {
-                    "literal": " "
-                  },
-                  "dayPeriod"
-                ],
-                "hours": [
-                  "12",
-                  "1",
-                  "2",
-                  "3",
-                  "4",
-                  "5",
-                  "6",
-                  "7",
-                  "8",
-                  "9",
-                  "10",
-                  "11",
-                  "12",
-                  "1",
-                  "2",
-                  "3",
-                  "4",
-                  "5",
-                  "6",
-                  "7",
-                  "8",
-                  "9",
-                  "10",
-                  "11"
-                ],
-                "dayPeriods": [
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "AM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM",
-                  "PM"
-                ]
-              },
-              "date": {
-                "parts": [
-                  {
-                    "month": {
-                      "twoDigit": false
-                    }
-                  },
-                  {
-                    "literal": "/"
-                  },
-                  {
-                    "day": {
-                      "twoDigit": false
-                    }
-                  },
-                  {
-                    "literal": "/"
-                  },
-                  "year"
-                ]
-              }
-            }
+            "browserLanguage": "fr-FR"
           },
           "timeZone": {
             "transitions": [
               [
-                -31536000000,
+                1733011200000,
                 0
               ]
             ],
-            "end": 1830297600000
+            "end": 1769904245678
           },
           "regexExcluded": false,
           "plugins": {

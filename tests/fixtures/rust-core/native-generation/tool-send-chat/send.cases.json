@@ -4,7 +4,7 @@
     { "id": "dice", "responses": ["roll", "rolled"] },
     { "id": "remote", "server": "lookup", "responses": ["lookup", "found"] },
     { "id": "malformed", "server": "bad-name", "responses": ["lookup", "missing"] },
-    { "id": "listing-error", "server": "bad-list", "responses": [] },
+    { "id": "listing-error", "server": "bad-list", "responses": ["found"] },
     { "id": "multigen", "server": "lookup", "genTime": 2, "responses": [] },
     { "id": "cancelled", "stop": true, "responses": ["roll"] },
     { "id": "partial", "responses": ["roll", "failure"] },

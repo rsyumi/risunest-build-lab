@@ -1,3 +1,4 @@
+import { refuseGenerationWhilePluginsWait } from '../plugins/pluginStartupRefusal'
 import { get } from "svelte/store";
 import { getCurrentCharacter, getCurrentChat, getDatabase, setCurrentChat, setDatabase } from "../storage/database.svelte";
 import { selectedCharID } from "../stores.svelte";
@@ -6,10 +7,15 @@ import { sayTTS } from "./tts";
 import { isTauri } from "../platform";
 import { hasCbsSyntax } from "../parser/cbsSyntax";
 import { risuChatParser } from "../text/webParser";
-import { multiSend } from "./multiSend";
+import { sendChat } from "./index.svelte";
 import { runTriggerCommandInTypeScript } from "./interactionFallback";
 import { setSelectedChatVariable } from './selectedChatVariables'
-import { getActiveConversationSession } from '../storage/persistentDataRuntime.svelte'
+import {
+    getActiveConversationSession,
+    getPersistentNavigationGeneration,
+    getPersistentStorageAuthorityEpoch,
+} from '../storage/persistentDataRuntime.svelte'
+import type { ActiveConversationPin } from '../storage/activeConversationSession'
 import type { ConversationOperationContext } from './conversationOperationContext'
 import type { OutputScriptConversation } from './outputScriptConversation'
 import type { GenerationReservation } from './generationState'
@@ -19,6 +25,10 @@ import {
     appendConversationMessage,
     captureConversationMutationTarget,
     cutConversationMessages,
+    isConversationMutationTargetCurrent,
+    rebindConversationMutationTarget,
+    refreshConversationMutationTarget,
+    resetConversationWithMessage,
     retainConversationDeleteSlice,
 } from '../conversationMutations'
 
@@ -93,6 +103,34 @@ async function processCommand(
         currentChat,
         getActiveConversationSession(),
     )
+    const mutationTargetIsCurrent = () => {
+        if (generation?.signal.aborted) return false
+        const currentDatabase = getDatabase()
+        const currentIndex = get(selectedCharID)
+        const character = currentDatabase.characters[currentIndex]
+        return isConversationMutationTargetCurrent(
+            getMutationTarget(),
+            character,
+            character?.chats[character.chatPage],
+            getActiveConversationSession(),
+        )
+    }
+    const refreshMutationTarget = (rebind?: { characterId: string, conversationId: string | undefined }) => {
+        const currentDatabase = getDatabase()
+        const currentIndex = get(selectedCharID)
+        const character = currentDatabase.characters[currentIndex]
+        const refreshedTarget = refreshConversationMutationTarget(
+            getMutationTarget(),
+            character,
+            character?.chats[character.chatPage],
+            getActiveConversationSession(),
+        ) ?? (rebind && rebindConversationMutationTarget(
+            rebind, character, character?.chats[character.chatPage], getActiveConversationSession(),
+        ))
+        if (!refreshedTarget) return false
+        mutationTarget = refreshedTarget
+        return true
+    }
     let {commandName, arg, namedArg} = commandParser(command, pipe)
 
     if(!arg){
@@ -205,10 +243,46 @@ async function processCommand(
             return pipe
         }
         case 'multisend':{
-            switch (await multiSend(arg, generation, source === 'composer')) {
-                case 'sent': return ''
-                case 'left': return false
-                default: return pipe
+            if (refuseGenerationWhilePluginsWait()) return pipe
+            const splited = arg.split('|||')
+            let clearMode = false
+            if(splited[0] && splited[0].trim() === 'clear'){
+                clearMode = true
+                splited.shift()
+            }
+            const composer = source === 'composer' && generation
+            const owner = composer && {
+                characterId: currentChar.chaId,
+                conversationId: currentChat.id,
+                navigation: getPersistentNavigationGeneration(),
+                authority: getPersistentStorageAuthorityEpoch(),
+            }
+            const ownerIsCurrent = () => !owner || (composer && composer.reservation.isCurrent() &&
+                getPersistentNavigationGeneration() === owner.navigation &&
+                getPersistentStorageAuthorityEpoch() === owner.authority)
+            let replacementPin: ActiveConversationPin | undefined
+            try {
+                for(const e of splited){
+                    if (generation?.signal.aborted) return pipe
+                    if (!ownerIsCurrent() || !mutationTargetIsCurrent()) return false
+                    const message = { role: 'user', data: e } as const
+                    if(clearMode) resetConversationWithMessage(getMutationTarget(), message)
+                    else appendConversationMessage(getMutationTarget(), message)
+                    if (!refreshMutationTarget()) return false
+                    const previousSession = mutationTarget.session
+                    const completed = generation ? await sendChat({
+                        signal: generation.signal,
+                        nativeIntent: composer ? 'ordinary' : undefined,
+                    }, generation.reservation) : await sendChat()
+                    if (!ownerIsCurrent() || !refreshMutationTarget(completed && owner ? owner : undefined)) return false
+                    if (mutationTarget.session !== previousSession) {
+                        replacementPin?.release()
+                        replacementPin = mutationTarget.session?.acquirePin('compatibility')
+                    }
+                }
+                return ''
+            } finally {
+                replacementPin?.release()
             }
         }
         case 'setvar':{

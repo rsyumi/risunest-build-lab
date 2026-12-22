@@ -320,7 +320,7 @@ function multigenRow(row: RecordValue) {
 it('captures direct Chat Completions with several choices and the response variants it stores', async () => {
     for (const method of ['log', 'debug', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation(() => {})
     type Hook = { text: string; latest: string; value: string }
-    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row?: unknown; history?: unknown;
+    const results: { database: { root?: RecordValue; rootChanges?: unknown }; request: unknown; row?: unknown; alert?: string;
         hooks?: Hook[]; speech?: string[] }[] = []
     for (const entry of multigenSet.cases) {
         const runtime = await installCase(databaseFor(base, {
@@ -370,22 +370,16 @@ it('captures direct Chat Completions with several choices and the response varia
             vi.unstubAllGlobals()
             await unload?.()
         }
+        const failed = entry.choices.length === 0
+        const shown = failed ? [{ type: 'error', msg: expect.any(String), submsg: null }] : []
         expect({ returned, unexpected, alerts: alerts.shown, requests: bodies.length }, entry.id)
-            .toEqual({ returned: true, unexpected: [], alerts: [], requests: 1 })
-        const { message: saved, scriptstate } = await storedConversation()
+            .toEqual({ returned: !failed, unexpected: [], alerts: shown, requests: 1 })
+        const { message: saved } = await storedConversation()
         const body = JSON.parse(bodies[0])
         const request = { model: body.model, stream: body.stream, n: body.n }
-        if (entry.choices.length === 0) {
-            expect(saved, entry.id).toHaveLength(before.length)
-            expect(body.n, entry.id).toBe(2)
-            const messages = structuredClone(saved)
-            const timing = messages.at(-1)?.generationInfo?.stageTiming
-            if (timing) {
-                expect(timing.stage3).toBeGreaterThanOrEqual(0)
-                expect(timing.stage4).toBeGreaterThanOrEqual(0)
-                Object.assign(timing, { stage3: '{measured}', stage4: '{measured}' })
-            }
-            results.push({ database, request, history: { messages, scriptstate: scriptstate ?? null } })
+        if (failed) {
+            expect(saved, entry.id).toEqual(before)
+            results.push({ database, request, alert: alerts.shown[0].msg })
             continue
         }
         expect(saved.slice(0, before.length), entry.id).toEqual(before)

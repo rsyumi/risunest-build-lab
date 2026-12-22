@@ -19,6 +19,8 @@ pub struct StreamSession {
     next_line: isize,
     pending_line_bytes: usize,
     thinking: bool,
+    retry_overload: bool,
+    overloaded: bool,
 }
 
 /// The value a JavaScript `a?.b` read gives: own members of an object only.
@@ -63,8 +65,17 @@ impl Default for StreamSession {
 impl StreamSession {
     pub fn new() -> Self {
         Self { decoder: Utf8Decoder::new(), text: Vec::new(), previous_len: 0, parser_data: Vec::new(), newlines: Vec::new(),
-            next_line: 0, pending_line_bytes: 0, thinking: false }
+            next_line: 0, pending_line_bytes: 0, thinking: false, retry_overload: false, overloaded: false }
     }
+
+    /// Stop at an overload error instead of showing it.
+    pub fn retrying_overload(mut self, retry: bool) -> Self {
+        self.retry_overload = retry;
+        self
+    }
+
+    /// The stream reported an overload, which discarded its text. The caller sends the request again.
+    pub fn overloaded(&self) -> bool { self.overloaded }
 
     fn open_thoughts(&mut self) {
         if !self.thinking { self.text.extend(js::utf16("<Thoughts>\n")); self.thinking = true; }
@@ -102,9 +113,10 @@ impl StreamSession {
             if let Some(value) = message.filter(|value| truthy(value)) {
                 // `errormsg.toLocaleLowerCase()` throws for anything but text, which drops the event.
                 let Value::Text(text) = value else { return Ok(()) };
-                // `db.antiServerOverloads` is read before the `const db` of `requestClaudeHTTP` is initialised, which throws
-                // and drops the event, so the retry is never reached and the setting makes no difference.
-                if super::response::overloaded(text) { return Ok(()); }
+                if self.retry_overload && super::response::overloaded(text) {
+                    self.overloaded = true;
+                    return Ok(());
+                }
             }
             self.text.extend(js::utf16("Error:"));
             self.text.extend(appended(message, false, budget)?);
@@ -157,6 +169,10 @@ impl StreamSession {
                 if line.starts_with(&js::utf16("data: ")) {
                     let source = String::from_utf16_lossy(&line[6..]);
                     self.event(&source, budget)?;
+                    if self.overloaded {
+                        *self = Self { overloaded: true, ..Self::new() };
+                        return Ok(());
+                    }
                 }
             }
             self.next_line += 1;

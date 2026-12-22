@@ -175,14 +175,6 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
             true
         }))
     });
-    let host = host.with_redraw({
-        let (scope, ticket) = (scope.clone(), ticket.clone());
-        Arc::new(move |row| update_operation(&scope, &ticket, claim_id, |operation| {
-            if operation.run != Run::Running { return false; }
-            operation.redraw.push(row);
-            true
-        }))
-    });
     let host = host.with_process_emotions({
         let (scope, ticket) = (scope.clone(), ticket.clone());
         Arc::new(move |names| update_operation(&scope, &ticket, claim_id, |operation| {
@@ -311,6 +303,8 @@ async fn supervise_ready<R: Runtime>(app: AppHandle<R>, ticket: Ticket, mut read
     ready.attach_host_port(|| plugins.clone());
     #[cfg(test)]
     if let Some(url) = app.try_state::<OpenAiTestUrl>() { ready.set_openai_direct_test_url(url.inner().0.clone()); }
+    #[cfg(test)]
+    if let Some(origin) = app.try_state::<NovelListTestOrigin>() { ready.set_novellist_test_origin(&origin.inner().0); }
     if let Some(registry) = app.try_state::<crate::native_mcp::McpOwner>() {
         ready.attach_tools(registry.inner().clone());
         let (scope, ticket, id) = (scope.clone(), ticket.clone(), claim.id);
