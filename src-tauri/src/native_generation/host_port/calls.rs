@@ -64,8 +64,6 @@ pub(crate) enum HostCall {
     Dialog(PageCall),
     LuaAvatar { persona: bool, character_id: Text },
     Image { prompt: Text, negative: Text, orientation: Option<Text>, v2: bool, character: Value },
-    /// Stores the base64 `data` of an image a model answered with, as the inlay `key`.
-    StoreInlay { key: Text, data: Text },
 }
 
 impl HostCall {
@@ -130,7 +128,6 @@ impl fmt::Debug for HostCall {
             Self::IgpPrimary { .. } => f.write_str("IgpPrimary"),
             Self::LuaAvatar { .. } => f.write_str("LuaAvatar"),
             Self::Image { .. } => f.write_str("Image"),
-            Self::StoreInlay { data, .. } => f.debug_struct("StoreInlay").field("data_units", &data.len_units()).finish(),
             Self::Dialog(call) => f.debug_struct("Dialog").field("type", &dialog_type(call)).finish(),
         }
     }

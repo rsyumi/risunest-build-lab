@@ -1,11 +1,10 @@
 //! The stored records `risuChatParser` reads outside its input, read into the CBS host database. The send's CBS stage
 //! and the display render read them alike and set what only they know on the result.
 
-use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, LocalePart, LocalePattern, LocalTime, Module,
-    Platform, Snapshot, Source, TimeZone};
+use risunest_cbs_experimental::cbs::processor::{text_units, Character as Card, Chat, Database, MetadataScope, Module, Platform, Snapshot, Source, TimeZone};
 use risunest_cbs_experimental::cbs::{units, Units};
 use risunest_ir::stage::StageError;
-use risunest_ir::{Budget, OwnedVec, Text, Value};
+use risunest_ir::{Budget, Value};
 use risunest_prompt::machine::PromptInput;
 use risunest_records::modules::{module_lorebooks, select_conversation_modules_with_integration, ModuleSources};
 use risunest_records::root::{copy, is_text, Root};
@@ -29,123 +28,34 @@ pub(crate) struct CbsHost {
     pub(crate) browser_language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) trigger_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) locale_formats: Option<LocaleFormats>,
 }
 
-/// `toLocaleTimeString()` and `toLocaleDateString()` in the page's default locale; a format the parts cannot express is
-/// left out.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocaleFormats {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) time: Option<LocaleFormat>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) date: Option<LocaleFormat>,
-}
+/// Registrations that need records or host state the Send and input stages do not yet serve.
+const UNPROVEN: [&str; 11] = ["lorebook", "messagetime", "messagedate", "messageunixtimearray",
+    "messageidleduration", "idleduration", "axmodel", "previouschatlog", "emotionlist", "assetlist",
+    "declare"];
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LocaleFormat {
-    pub(crate) parts: Vec<LocaleField>,
-    /// The hour and day period texts of each local hour.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) hours: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) day_periods: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
-pub(crate) enum LocaleField {
-    Literal(String),
-    Year,
-    Month { two_digit: bool },
-    Day { two_digit: bool },
-    Hour,
-    Minute { two_digit: bool },
-    Second { two_digit: bool },
-    DayPeriod,
-}
-
-impl LocaleFormat {
-    fn pattern(&self) -> Option<LocalePattern> {
-        let covered = |field: LocaleField, texts: &[String]| texts.len() == 24 || !self.parts.contains(&field);
-        if !covered(LocaleField::Hour, &self.hours) || !covered(LocaleField::DayPeriod, &self.day_periods) { return None; }
-        let texts = |texts: &[String]| texts.iter().map(|text| units(text)).collect();
-        Some(LocalePattern {
-            parts: self.parts.iter().map(|part| match part {
-                LocaleField::Literal(text) => LocalePart::Literal(units(text)),
-                LocaleField::Year => LocalePart::Year,
-                &LocaleField::Month { two_digit } => LocalePart::Month { two_digit },
-                &LocaleField::Day { two_digit } => LocalePart::Day { two_digit },
-                LocaleField::Hour => LocalePart::Hour,
-                &LocaleField::Minute { two_digit } => LocalePart::Minute { two_digit },
-                &LocaleField::Second { two_digit } => LocalePart::Second { two_digit },
-                LocaleField::DayPeriod => LocalePart::DayPeriod,
-            }).collect(),
-            hours: texts(&self.hours),
-            day_periods: texts(&self.day_periods),
-        })
-    }
-}
-
-/// `HH:MM:SS` and `YYYY-MM-DD`, for a locale whose own format the page could not express.
-fn plain_formats() -> (LocalePattern, LocalePattern) {
-    let literal = |text: &str| LocalePart::Literal(units(text));
-    let time = vec![LocalePart::Hour, literal(":"), LocalePart::Minute { two_digit: true }, literal(":"), LocalePart::Second { two_digit: true }];
-    let date = vec![LocalePart::Year, literal("-"), LocalePart::Month { two_digit: true }, literal("-"), LocalePart::Day { two_digit: true }];
-    (LocalePattern { parts: time, hours: (0..24).map(|hour| units(&format!("{hour:02}"))).collect(), ..LocalePattern::default() },
-        LocalePattern { parts: date, ..LocalePattern::default() })
-}
-
-/// The local time a send reads: the captured offsets, held before and after the captured span.
-fn send_time(time: LocalTime, formats: Option<&LocaleFormats>) -> LocalTime {
-    let LocalTime { mut zone, .. } = time;
-    if let Some(first) = zone.transitions.first_mut() { first.0 = f64::NEG_INFINITY; }
-    zone.end = f64::INFINITY;
-    let (time, date) = plain_formats();
-    let captured = |format: Option<&LocaleFormat>| format.and_then(LocaleFormat::pattern);
-    LocalTime {
-        zone,
-        time_format: Some(captured(formats.and_then(|formats| formats.time.as_ref())).unwrap_or(time)),
-        date_format: Some(captured(formats.and_then(|formats| formats.date.as_ref())).unwrap_or(date)),
-    }
-}
-
-/// `getModelInfo` of an id no model has, or of none.
-fn unknown_model(id: Option<&[u16]>, budget: &Budget) -> Result<Value, StageError> {
-    let id = id.unwrap_or_default();
-    let unknown = units("Unknown");
-    let name = if id.is_empty() { &unknown[..] } else { id };
-    let mut fields = OwnedVec::new(budget)?;
-    for (key, value) in [("id", id), ("name", name), ("shortName", name), ("internalID", id)] {
-        fields.push((Text::from_str(key, budget)?, Value::Text(Text::from_units(value, budget)?)))?;
-    }
-    // LLMProvider.AsIs, LLMFormat.OpenAICompatible and LLMTokenizer.Unknown.
-    for (key, value) in [("provider", 4.0), ("format", 0.0), ("tokenizer", 0.0)] {
-        fields.push((Text::from_str(key, budget)?, Value::Number(value)))?;
-    }
-    fields.push((Text::from_str("flags", budget)?, Value::Array(OwnedVec::new(budget)?)))?;
-    Ok(Value::Object(fields))
-}
-
-/// The registrations that read the page's environment.
+/// Metadata also depends on the stored model, checked when constructing the snapshot.
 pub(crate) fn send_declines(host: Option<&CbsHost>) -> Vec<&'static str> {
-    if host.is_some() { Vec::new() } else { vec!["screenwidth", "screenheight", "metadata"] }
+    let mut declined = Vec::new();
+    if host.is_none() { declined.extend(["screenwidth", "screenheight"]); }
+    declined.extend(UNPROVEN);
+    declined
 }
 
-/// What the input stage and a send read, with the page's environment and `getModelInfo` of a model without a record.
-pub(crate) fn send_snapshot(user: Units, mut database: Database, host: Option<&CbsHost>, budget: &Budget) -> Result<Snapshot, StageError> {
+pub(crate) fn send_snapshot(user: Units, mut database: Database, host: Option<&CbsHost>) -> Snapshot {
+    let mut declined = send_declines(host);
     if let Some(host) = host {
         database.viewport = (host.screen_width, host.screen_height);
         database.trigger_id = host.trigger_id.as_deref().map(units);
         database.language = Some(units(&host.language));
         database.platform = Platform { tauri: true, app_version: units(&host.app_version), browser_language: units(&host.browser_language) };
+        database.metadata_scope = MetadataScope::Send;
+    } else {
+        database.metadata_scope = MetadataScope::ModelOnly;
     }
-    if database.model_info.is_none() { database.model_info = Some(unknown_model(database.model.as_deref(), budget)?); }
-    database.local_time = database.local_time.map(|time| send_time(time, host.and_then(|host| host.locale_formats.as_ref())));
-    Ok(Snapshot { user, source: Source::Database(Box::new(database)), declined: send_declines(host), ..Snapshot::default() })
+    if host.is_none() && database.model_info.is_none() { declined.push("metadata"); }
+    Snapshot { user, source: Source::Database(Box::new(database)), declined, ..Snapshot::default() }
 }
 
 /// The most local offset changes a capture holds; a zone with more declines what reads it.
@@ -195,8 +105,8 @@ pub(crate) fn modules<'a>(selected: impl IntoIterator<Item = &'a Value>, budget:
 
 /// The records of `input` as the send's CBS reads them, with `getModelInfo(db.aiModel)` from `model_info`, which gets the
 /// resolved settings and the stored `aiModel`. The database leaves the host state at its defaults: no window size, no
-/// local time and no platform. `lore` also copies the lore entries of the character, the chat and the selected modules.
-pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
+/// local time, no character or chat lore and no platform. Only display reads the selected modules' lore.
+pub(crate) fn read(input: &PromptInput, include_module_lore: bool, budget: &Budget,
     model_info: impl FnOnce(&Settings<'_>, Option<&Value>) -> Result<Option<Value>, StageError>) -> Result<Records, StageError> {
     let root = Root::new(&input.root)?;
     let preset = input.preset.as_ref().map(Preset::new).transpose()?;
@@ -241,7 +151,6 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
         .iter().map(|row| copy(row, budget)).collect::<Result<_, _>>()?;
     let alternate_greetings = character.alternate_greetings(budget)?.iter()
         .map(|greeting| optional(Some(greeting), budget).map(Option::unwrap_or_default)).collect::<Result<_, _>>()?;
-    let entries = |value: Option<&Value>| if lore { values(value, budget).map(Option::unwrap_or_default) } else { Ok(Vec::new()) };
     let card = Card {
         id: field_text("chaId")?.unwrap_or_default(),
         name: field_text("name")?.unwrap_or_default(),
@@ -253,7 +162,7 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
         first_message: field_text("firstMessage")?,
         alternate_greetings,
         default_variables: field_text("defaultVariables")?.unwrap_or_default(),
-        global_lore: entries(field("globalLore")?)?,
+        global_lore: Vec::new(),
         emotion_images: values(field("emotionImages")?, budget)?,
         additional_assets: values(field("additionalAssets")?, budget)?,
         prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
@@ -266,7 +175,7 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
             unreadable_variables: Default::default(),
             local_variables: strings(conversation.get("GLGlobalVariables", budget)?, budget)?,
             messages,
-            local_lore: entries(conversation.get("localLore", budget)?)?,
+            local_lore: Vec::new(),
             window_start: input.history_start,
         },
     };
@@ -275,7 +184,7 @@ pub(crate) fn read(input: &PromptInput, lore: bool, budget: &Budget,
     let model_info = model_info(&settings, model_value)?;
     let sources = ModuleSources::for_conversation(&input.root, &input.character, &input.conversation, budget)?;
     let selected = select_conversation_modules_with_integration(&sources, setting("moduleIntergration")?, budget)?;
-    let module_lorebooks = if lore {
+    let module_lorebooks = if include_module_lore {
         module_lorebooks(&selected, budget)?.into_iter().map(|entry| copy(entry, budget)).collect::<Result<_, _>>()?
     } else { Vec::new() };
     let database = Database {

@@ -3,7 +3,7 @@
 //! Also the other prepared items of `sendChatInternal` that are not chat history: the main and jailbreak prompts, the
 //! description, the persona prompt, the inlay instructions and the biases, and the inputs the machine declines.
 
-use crate::machine::{invalid, js, message, Ctx, Prompt};
+use crate::machine::{invalid, js, message, unsupported, Ctx, Prompt};
 use risunest_ir::chat::Role;
 use risunest_ir::stage::{Effect, MessageEdit, StageError, Step};
 use risunest_ir::{Budget, OwnedVec, Text, TextBuilder, Value};
@@ -19,13 +19,13 @@ pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, convers
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
     let module_lua = match modules {
         Some(modules) => !admit_selected_modules(modules, budget)?.lua.as_slice().is_empty(),
-        None if modules_active(db, character, conversation, budget)? => return Err(invalid("modules")),
+        None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),
         None => false,
     };
     Ok(module_lua)
 }
 
-// A caller that did not capture the selected modules is wrong about this conversation.
+// Legacy constructors remain closed to every canonically selected module.
 fn modules_active(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>, budget: &Budget) -> Result<bool, StageError> {
     let sources = ModuleSources::for_conversation(db.root().value(), character.value(), conversation.value(), budget)?;
     Ok(!select_conversation_modules_with_integration(&sources, db.get("moduleIntergration", budget)?, budget)?.is_empty())
@@ -69,8 +69,7 @@ pub fn calls_trigger(triggers: &[Value], mode: &str, budget: &Budget) -> Result<
                 budget.work(text.len_units())?;
                 let units: Vec<u16> = text.units().collect();
                 let holds = |part: &[u8]| units.windows(part.len()).any(|window| window.iter().zip(part).all(|(&unit, &byte)| unit == u16::from(byte)));
-                // CBS and the name tags write the text a run reads.
-                if holds(b"trigger") || holds(b"{{") || holds(b"{#") || holds(b"<") { return Ok(true); }
+                if holds(b"trigger") || holds(b"{{") { return Ok(true); }
             }
         }
     }

@@ -194,8 +194,7 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
     'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
     'output-lua-module-listener-selected', 'output-lua-module-trigger-selected', 'output-lua-module-deselected',
-    'output-records-failure-prefix', 'output-records-order', 'output-trigger-cbs-forms',
-    'output-trigger-any-mode', 'output-trigger-pure-operations', 'output-trigger-nested-calls',
+    'output-records-failure-prefix', 'output-records-order', 'output-trigger-any-mode', 'output-trigger-pure-operations', 'output-trigger-nested-calls',
     'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
@@ -850,10 +849,6 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 }
                 if (entry.id === 'output-trigger-conditional-replacement' || entry.id === 'output-trigger-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $triggerSaw: entry.output })
-                }
-                if (entry.id === 'output-trigger-cbs-forms') {
-                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $picked: 'seed for Synthetic user',
-                        $rows: `${original.message.length} seed ${original.message[0].data}` })
                 }
                 if (entry.id === 'output-trigger-windowed-failure-prefix' || entry.id === 'output-records-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual(original.scriptstate)

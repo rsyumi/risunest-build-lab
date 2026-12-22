@@ -7,6 +7,7 @@ import {
     type NativeGenerationLiveReplyStatus, type NativeGenerationPort,
 } from '../storage/nativeGenerationPort'
 import type { NativeGenerationGuardTicket } from '../storage/nativeGenerationGuard'
+import { registerNativeStreamingConversation } from '../storage/streamingConversationRegistry'
 import { isPageHidden, subscribePageVisibility } from '../pageVisibility'
 import { STREAMING_DISPLAY_INTERVAL_MS } from './streamingDisplayScheduler'
 
@@ -84,6 +85,7 @@ export function startNativeLiveReply(
     const { characterId, conversationId } = status
     const key = targetKey(characterId, conversationId)
     readers.get(key)?.release()
+    const releaseResidency = registerNativeStreamingConversation(conversationId)
     const reader: ReplyReader = {
         key, read, onEmotions, seenEmotions: 0, closed: false, readBackoff: false,
         reply: { ...status, text: '', mode, sequence: '0' },
@@ -91,6 +93,7 @@ export function startNativeLiveReply(
             if (readers.get(key) !== reader) return
             readers.delete(key)
             replies.delete(key)
+            releaseResidency()
             requestLatest()
         },
     }

@@ -9,7 +9,6 @@ export const languageChineseTraditional = {
         dataHealth: {
             upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
         },
-        pluginStartup: { notReady: '部分外掛程式尚未準備就緒，本次將不使用這些外掛程式。' },
         serverSync: { localStorageFull: '裝置儲存空間不足。請釋出空間後再試一次。' },
         boot: {
             title: '無法啟動 RisuNest',
