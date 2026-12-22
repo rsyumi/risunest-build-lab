@@ -456,28 +456,30 @@ fn apply_stored_page_after_restart(f: &mut Server, first: FirstApply) {
             f.b.lww_drain_deferred(&ApplyReceive { header, generating: Vec::new() }).expect("drain");
         }
         FirstApply::AnotherReceive => {
-            // A page of an external storage, which has its own progress.
-            let writer = "00000000-0000-4000-8000-000000000002";
-            let change = Change {
-                key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(),
-                stamp: risunest_sync_wire::stamp::Stamp {
-                    physical_ms: (device_store::now_ms().unwrap() as u64).into(),
-                    logical: 0,
-                    writer_id: writer.into(),
-                },
-                value: lww::inline(&json!("ja")).unwrap(),
-            };
-            f.b.lww_stage_receive(&StageReceive {
-                header: header.clone(),
-                changes: vec![change],
-                progress: lww::Progress { kind: "external".into(), cursor: 1.into(), writer_id: Some(writer.into()) },
-                admitted_time_upper_ms: u64::MAX.into(),
-            })
-            .expect("store another receive");
+            f.b.lww_stage_receive(&external_language_page(header.clone())).expect("store another receive");
             f.b.lww_apply_receive(&ApplyReceive { header: header.clone(), generating: Vec::new() })
                 .expect("apply another receive");
             f.b.lww_finish_receive(&header).expect("finish another receive");
         }
+    }
+}
+
+fn external_language_page(header: lww::Header) -> StageReceive {
+    let writer = "00000000-0000-4000-8000-000000000002";
+    let change = Change {
+        key: risunest_sync_wire::unit::UnitKey::new(&["root", "language"]).unwrap(),
+        stamp: risunest_sync_wire::stamp::Stamp {
+            physical_ms: (device_store::now_ms().unwrap() as u64).into(),
+            logical: 0,
+            writer_id: writer.into(),
+        },
+        value: lww::inline(&json!("ja")).unwrap(),
+    };
+    StageReceive {
+        header,
+        changes: vec![change],
+        progress: lww::Progress { kind: "external".into(), cursor: 1.into(), writer_id: Some(writer.into()) },
+        admitted_time_upper_ms: u64::MAX.into(),
     }
 }
 
@@ -517,6 +519,76 @@ fn an_archive_a_drain_or_another_receive_reaches_first_after_a_restart_keeps_loc
     }
 }
 
+/// A drain and an external page can run while an older server page still awaits its media.
+fn finish_competing_batch(store: &PersistentStore, first: FirstApply) {
+    use crate::persistent_store::{commands::*, lww_commands, receive_batches::*};
+    use tauri::Manager;
+    let open = || {
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState::with_test_store(PersistentStore::open(store.repository_root()).unwrap()));
+        app
+    };
+    let app = open();
+    let header = header(store);
+    let source = match first {
+        FirstApply::Drain => Source::Drain { binding_authority: header.binding_authority },
+        FirstApply::AnotherReceive => {
+            lww_commands::pds_lww_stage_receive(app.state(), external_language_page(header.clone())).unwrap();
+            Source::Staged { header: header.clone() }
+        }
+    };
+    let candidate = pds_native_receive_prepare(app.state(), source.clone()).unwrap();
+    let request = BeginRequest { candidate: candidate.clone(), source: source.clone(), native_baseline: None };
+    run(native_receive_begin(app.handle().clone(), request)).unwrap();
+    drop(app); // Begin committed, but its caller never got the reply.
+
+    let app = open();
+    let recovered = pds_native_receive_recover(app.state()).unwrap();
+    let [slot] = recovered.as_slice() else { panic!("one pending producer") };
+    assert_eq!(slot.state.capability, candidate);
+    assert_eq!(serde_json::to_value(&slot.source).unwrap(), serde_json::to_value(&source).unwrap());
+    let mut state = slot.state.clone();
+    let binding = crate::persistent_store::sync_selection::pds_lww_binding_state(app.state()).unwrap();
+    assert_eq!(binding.target_authority, header.binding_authority);
+    let lease = pds_acquire_revision(app.state(), state.revision, None).expect("lease during receive recovery");
+    pds_release_revision(app.state(), lease.lease).unwrap();
+    for _ in 0..100 {
+        if state.phase == Phase::Sealed { break; }
+        let advance = AdvanceRequest { capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![] };
+        let AdvanceResult::Advanced { state: next, .. } = run(native_receive_advance(app.handle().clone(), advance)).unwrap()
+            else { panic!("the recovered producer owns the next step") };
+        state = next;
+    }
+    assert_eq!(state.outcome, Some(Outcome::Processed));
+    assert!(archived(store).is_none(), "{first:?} must leave the server archive pending");
+    let roots = state.roots.unwrap();
+    if let FirstApply::AnotherReceive = first {
+        assert_eq!(store.read_root(None).unwrap().value["language"], "ja");
+        let read = ReadPage { capability: candidate.clone(), partition: Partition::Library, kind: PageKind::Effects,
+            ordinal: 0.into(), previous_digest: "0".repeat(64) };
+        let HistoryPage::Effects { page, digest } = pds_native_receive_read_page(app.state(), read).unwrap()
+            else { panic!("external effect page") };
+        assert_eq!(digest, roots.library.root);
+        assert_eq!(page.effects.len(), 1);
+        assert_eq!(page.effects[0].key, r#"["root","language"]"#);
+    }
+    let lease = pds_acquire_revision(app.state(), state.revision, None).unwrap();
+    let projection = pds_read_native_receive_evidence(app.state(), lease.lease.clone()).unwrap();
+    pds_release_revision(app.state(), lease.lease).unwrap();
+    let delivery = DeliveryRequest { capability: candidate.clone(), roots: roots.clone(), projection };
+    pds_native_receive_acknowledge_delivery(app.state(), delivery).unwrap();
+    if let FirstApply::AnotherReceive = first {
+        let mut stale = candidate.clone();
+        stale.nonce = uuid::Uuid::new_v4().to_string();
+        assert!(lww_commands::pds_lww_finish_receive(app.state(), header.clone(), stale).is_err());
+        lww_commands::pds_lww_finish_receive(app.state(), header, candidate.clone()).unwrap();
+    }
+    let retire = RetireRequest { capability: candidate.clone(), roots };
+    assert!(matches!(pds_native_receive_retire(app.state(), retire).unwrap(), RetireResult::Retired));
+    assert!((0..100).any(|_| pds_native_receive_cleanup(app.state(), candidate.clone()).unwrap()));
+    assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
+}
+
 #[test]
 fn a_local_archive_waits_for_custody_of_a_shared_image_only_the_sender_has() {
     let mut f = Server::new();
@@ -540,6 +612,8 @@ fn a_local_archive_waits_for_custody_of_a_shared_image_only_the_sender_has() {
     let request = ApplyReceive { header: header(&f.b), generating: vec![] };
     f.b.lww_drain_deferred(&request).unwrap();
     assert!(archived(&f.b).is_none());
+    finish_competing_batch(&f.b, FirstApply::Drain);
+    finish_competing_batch(&f.b, FirstApply::AnotherReceive);
     f.cb.client.retry_transient = false;
     assert_eq!(f.receive_b().unwrap_err().code, "storage-io");
     assert!(archived(&f.b).is_none());

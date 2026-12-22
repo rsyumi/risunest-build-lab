@@ -238,8 +238,10 @@ export const languageEnglish = {
     errors: {
         urlOpenFailed: 'Could not open the URL.',
         toomuchtoken: "Error: The minimum required token is greater than the Max Context Size.",
+        chatTooLong: "The message could not be sent because this chat is too long. Delete older messages or try again in a new chat.",
         unknownModel: "Error: Unknown model selected",
         httpError: "Error: error in request:",
+        unexpectedToolUse: "The model requested a tool that was not provided.",
         noData: "The file is invalid, or it's data is corrupted.",
         onlyOneChat: "There must be least one chat",
         noUserIcon: "You must set your icon first.",
@@ -2043,6 +2045,7 @@ export const languageEnglish = {
         downloadThenConnect: "Download, then connect",
         downloadFailedNotConnected: "The files could not be downloaded, so the connection was not made. Try again, or connect without downloading.",
         previousStorageUnavailable: "Files kept only on the server or external storage used before could not be fetched, so sync stopped. Try again when it can be reached.",
+        disconnectServerFirst: "In Settings, select Disconnect under Personal sync server, then try connecting again.",
         registrationRevoked: "This device's registration was removed on the server, so it cannot sync. Register this device again on the server, then enter the new registration code.",
         registrationUsed: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",
         registrationUsedOnboarding: "This registration code has already been used. On the sync server, select 기기 등록 (Register device) to get a new code, then enter it here.",
