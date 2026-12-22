@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 fn fixture() -> (tempfile::TempDir, PersistentStore) {
     let directory = tempfile::tempdir().unwrap();
     let mut store = PersistentStore::open(directory.path()).unwrap();
-    store.seed_previous_binding();
     let staging = store.replace_begin().unwrap().staging_id;
     store.replace_put_root(&staging, &json!({"username":"synthetic","modules":[],"plugins":[]})).unwrap();
     store.replace_put_presets(&staging, &[]).unwrap();
@@ -112,8 +111,7 @@ fn copy_receipt_precedes_expired_lease_revision_and_changed_selection() {
     store.copy_conflicted_conversation(&request, &|| false).unwrap();
     store.release_revision(&request.source.lease).unwrap();
     drop(store);
-    // The next process start forgets this receipt, so a repeated request finds it only before that.
-    let mut store = PersistentStore::open_at_start_or_reopen(directory.path(), false).unwrap();
+    let mut store = PersistentStore::open(directory.path()).unwrap();
     assert!(matches!(store.copy_conflicted_conversation(&request, &|| true).unwrap(), ConflictCopyResult::Replayed {
         committed_revision, current_identity_matches:true, requires_current_recovery:true, .. } if committed_revision == request.expected_revision + 1));
     store.connection.execute("UPDATE library_sync_selection SET selection_epoch='different-selection' WHERE singleton=1", []).unwrap();

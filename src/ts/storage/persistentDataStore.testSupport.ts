@@ -59,6 +59,7 @@ const storeMembers = {
     verifyConflictCopyTarget: 'optional',
     hydrateConflictCopy: 'optional',
     copyConflictedConversation: 'optional',
+    verifyConflictCopyTarget: 'optional',
     archiveReconcileHistories: 'optional',
     hydrateArchiveReconcile: 'optional',
     reconcileArchivedCharacter: 'optional',

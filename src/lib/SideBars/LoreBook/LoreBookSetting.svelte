@@ -7,8 +7,8 @@
     import Check from "../../UI/GUI/CheckInput.svelte";
     import NumberInput from "../../UI/GUI/NumberInput.svelte";
     import LoreBookList, { provideLoreTokenHistory } from "./LoreBookList.svelte";
-    import { windowedEditorHistory } from "../characterEditor";
-    import { createEditorHistory } from "../editorHistory.svelte";
+    import SelectedConversationEditor from "../SelectedConversationEditor.svelte";
+    import { windowedEditorNeedsHistory } from "../characterEditor";
     import { getPersonaPrompt } from "src/ts/util";
     import Help from "src/lib/Others/Help.svelte";
     import { selectedCharID } from "src/ts/stores.svelte";
@@ -22,10 +22,9 @@
 
     let { globalMode = $bindable(false) }: Props = $props();
     const character = $derived(DBState.db.characters[$selectedCharID])
-    provideLoreTokenHistory(source => createEditorHistory(() => {
-        const text = globalMode ? null : source()
-        return text === null ? null : windowedEditorHistory(DBState.db, $selectedCharID, text, getPersonaPrompt, 'editor-count')
-    }))
+    provideLoreTokenHistory(source =>
+        !globalMode && windowedEditorNeedsHistory(DBState.db, $selectedCharID, source, getPersonaPrompt, 'editor-count')
+            ? SelectedConversationEditor : null)
 
     function isAllCharacterLoreAlwaysActive() {
         const globalLore = DBState.db.characters[$selectedCharID].globalLore;

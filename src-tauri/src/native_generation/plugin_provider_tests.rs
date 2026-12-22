@@ -618,7 +618,9 @@ async fn plugin_provider_lua_dialogs_publish_only_terminal_edits_before_the_plug
                 if outcome == "stop" {
                     let reading = read(serde_json::from_value(update["sequence"].clone()).unwrap());
                     answer_input(&harness, &ticket, &consumer, nested().await.unwrap(), "Name [again] 3", "late", true).await;
-                    // Stop keeps the open question answerable, but the listener shows nothing more.
+                    let (notice, dialog) = call(nested().await.unwrap(), "dialog");
+                    assert_eq!(dialog, json!({"kind":"dialog","type":"normal","msg":"answered"}));
+                    lua_dialog_part(&harness, &ticket, &consumer, notice, Some(json!({"ok":true}))).await;
                     let closed = nested().await.unwrap();
                     assert!(matches!(closed, HostExchange::Cancelled { .. } | HostExchange::Closed), "continued after Stop: {closed:?}");
                     bounded(reading).await.unwrap().unwrap();
