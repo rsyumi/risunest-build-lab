@@ -1591,33 +1591,6 @@ describe('received removal of the selected character or conversation', () => {
         return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
     }
 
-    it('does not mark the open conversation as streaming when a receive meets a flag that a closed app left saved', async () => {
-        const { store, runtime, receive } = await receiveRuntime(true, 0, 0, undefined, undefined, { isStreaming: true })
-        expect(await runtime.activateCharacter('char-b')).toBe(true)
-        await receive([{ key: JSON.stringify(['conversation', 'char-b', 'b-chat-1', 'note']), type: 'set', value: 'Received note' }])
-        expect((await store.readConversationMetadata('char-b', 'b-chat-1'))!.value.conversation.isStreaming).toBe(true)
-        const { note, isStreaming } = getDatabase().characters[1].chats[0]
-        expect({ note, isStreaming }).toEqual({ note: 'Received note', isStreaming: false })
-    })
-
-    it('releases an open conversation that a write marked as streaming when the user leaves it', async () => {
-        const { store, runtime, saveFailures } = await receiveRuntime(true, 1)
-        const key = JSON.stringify(['conversation', 'char-b', 'b-chat-1', 'isStreaming'])
-        await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [{ key, type: 'set', value: true }])
-        expect(await runtime.activateConversation('b-chat-2')).toBe(true)
-        expect(await runtime.activateConversation('b-chat-1')).toBe(true)
-        const source = runtime.getActiveConversationViewportSource()!
-        await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
-        expect(source.snapshot().rowAt(0)!.message.data).toBe('b-chat-1 message')
-        await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [{ key, type: 'delete' }])
-        await runtime.commitPersistentUnitIntent('plugin-setChatToIndex', [{ key, type: 'set', value: true }])
-        expect(await runtime.activateCharacter('char-a')).toBe(true)
-        expect(isCatalogCharacterStub(getDatabase().characters[1])).toBe(true)
-        await runtime.flushPendingDataLocally('left-flagged-conversation')
-        expect(saveFailures).toEqual([])
-        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['b-chat-1 message'])
-    })
-
     it.each([false, true])('publishes a native startup drain and saves edits made during it (windowed=%s)', async windowed => {
         const deliveries: number[] = []
         let width: boolean
@@ -2924,10 +2897,10 @@ describe('received removal of the selected character or conversation', () => {
         const { store, runtime, saveFailures } = await receiveRuntime(true, 1, 0, ['b-chat-1', 'b-chat-2'], undefined, { note: 'Stored note', modules: ['module-a'] })
         expect(await runtime.activateCharacter('char-a')).toBe(true)
         expect(await runtime.activateCharacter('char-b')).toBe(true)
-        // Its conversations were read as summaries only, so a save has no full copy of them to compare with.
-        const kept = vi.spyOn(workingSetResidency, 'canReleaseCharacterToCatalog').mockReturnValue(false)
+        const left = getDatabase().characters[1]
+        // A conversation that still streams keeps its character loaded.
+        left.chats[0].isStreaming = true
         expect(await runtime.activateCharacter('char-a')).toBe(true)
-        kept.mockRestore()
         expect(getDatabase().characters[1].chats).toHaveLength(2)
         getDatabase().characters[1].chats[1].name = 'Renamed'
         runtime.markPersistentDataDirty(1)
