@@ -1,19 +1,21 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts",
-  "fixtureSha256": "a1ec22cd23195c9b4b8af900adff1830fee1e8708b92d37fa6127b14ce486aaf",
+  "fixtureSha256": "3e5c5d2bb9e82e15bbb31284d7859095b0e9e2ec63fa55b5b09998a83649e288",
   "tsSourceSha256": {
     "src/ts/process/memory/hypav3.ts": "3da8b301346e469f064f963dd6b098083662faa338e29195152ebdc418fda8ce",
-    "src/ts/process/memory/hypamemory.ts": "faeba0e8b215247f2fe5e80c105d0e6a222e16af92a7e5bb20ff2c2428abf16f",
+    "src/ts/process/memory/taskRateLimiter.ts": "1072d6c461f092b97d54e1e7577c839221a52bf8adac4d8f94148b25afa4785a",
+    "src/ts/process/memory/hypamemory.ts": "f133bfd98587aa38a3fa91baa92e7077a21b8e9608dbd006191aa81d28726837",
     "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
+    "src/ts/process/memory/hypamemoryv2.ts": "65a631ee9aced61c14dac939ac205b455eee108296fa30de56177c688c8924d4",
     "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
-    "src/ts/tokenizer.ts": "1e201cc69fce5bb9991adc03cce15fed8ddac126e9bb10c32f2bb513c5f41c07",
-    "src/ts/plugins/plugins.svelte.ts": "d63bdff463122d7372db59104460e1d785d861970a58d23d2b4ffbb4084236b9",
+    "src/ts/tokenizer.ts": "d291d908b2733586f54c0b8629dae8619b7d2690a27d2effc4c0e05b3c175b13",
+    "src/ts/plugins/plugins.svelte.ts": "b47a174c0b4e5753a7811534dbd0ce58ea0384c10ccbc6942b4e2d9e9f7c1910",
     "src/ts/parser/chatML.ts": "4dc3d5f3f47f6d5a45f16806492ab14cda4ae4e1844e49bf1579f6e454e5b03a",
     "src/ts/util/inlayTokens.ts": "928ab49951feea2ee544c53d6b590272791c9c12b032b7c9edf723b913ccca59",
     "src/ts/runtimePerformanceProfile.ts": "c78f4d0c12dcd0c0feddf54dcb689f56804885d3325b7ee56da684d515a50f50",
-    "src/ts/storage/database.svelte.ts": "ae66cc5548da267390e4b2fcd78b510cc601e0ecfffd3c03f54176600ef44929",
-    "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts": "af04dab76095674438a51b027bd1e7c52d71a5933d209763c19b410dfb4fdec5"
+    "src/ts/storage/database.svelte.ts": "4c741482a9981d0dec0e644d527afd5ffc2b79b99e0e763b6495544fa3728a81",
+    "benchmarks/rust-core-oracles/memory-hypa-v3.oracle.test.ts": "7c7b68c71b7152821e6925e614eb481ffddbfaf9081b14d046a9aa7a5a0e5d6d"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -14306,6 +14308,311 @@
       }
     },
     {
+      "id": "separator-regex-captured-headings",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 30,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Dawn.\nChapter: A visit.\n\nSCENE: Return.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Dawn.\nChapter: A visit.\n\nSCENE: Return.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 30,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nDawn.\nChapter: A visit.\n\nSCENE: Return.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 4",
+                    "memo": "c4"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 5",
+                    "memo": "c5"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Dawn.\nChapter: A visit.\n\nSCENE: Return.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      0
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Dawn.\\nChapter: A visit.\\n\\nSCENE: Return.\",\"chatMemos\":[\"c0\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[0],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "prepare",
+                "input": [
+                  "Dawn.",
+                  "Chapter",
+                  "A visit.",
+                  "SCENE",
+                  "Return."
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 5
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "Dawn.",
+                  "Chapter",
+                  "A visit.",
+                  "SCENE",
+                  "Return."
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 5
+              },
+              {
+                "kind": "query",
+                "input": "c message 3",
+                "result": [
+                  [
+                    "Chapter",
+                    31
+                  ],
+                  [
+                    "A visit.",
+                    21
+                  ],
+                  [
+                    "SCENE",
+                    19
+                  ],
+                  [
+                    "Return.",
+                    4
+                  ],
+                  [
+                    "Dawn.",
+                    2
+                  ]
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 3"
+                ]
+              },
+              {
+                "kind": "query",
+                "input": "c message 4",
+                "result": [
+                  [
+                    "Chapter",
+                    21
+                  ],
+                  [
+                    "A visit.",
+                    18
+                  ],
+                  [
+                    "SCENE",
+                    18
+                  ],
+                  [
+                    "Return.",
+                    8
+                  ],
+                  [
+                    "Dawn.",
+                    4
+                  ]
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 4"
+                ]
+              },
+              {
+                "kind": "query",
+                "input": "c message 5",
+                "result": [
+                  [
+                    "SCENE",
+                    15
+                  ],
+                  [
+                    "A visit.",
+                    12
+                  ],
+                  [
+                    "Return.",
+                    12
+                  ],
+                  [
+                    "Dawn.",
+                    6
+                  ],
+                  [
+                    "Chapter",
+                    6
+                  ]
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 5"
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Dawn.\nChapter: A visit.\n\nSCENE: Return.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nDawn.\nChapter: A visit.\n\nSCENE: Return.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
       "id": "separator-empty-splits-units",
       "result": {
         "scope": "actual-hypav3-submodel-minilm-policy",
@@ -17160,6 +17467,3823 @@
                 "reply": {
                   "type": "fail",
                   "result": "Aborted"
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-empty-at-budget",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  }
+                ],
+                "memory": {
+                  "summaries": []
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-all-skipped",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "assistant",
+            "content": "greeting",
+            "memo": "NewChat"
+          },
+          {
+            "role": "user",
+            "content": "   ",
+            "memo": "w0"
+          },
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 36,
+              "maxContextTokens": 35
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 33,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  }
+                ],
+                "memory": {
+                  "summaries": []
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "greeting",
+                  "memo": "NewChat"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "   ",
+                  "memo": "w0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-impossible-before-requests",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 51,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 56,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 4",
+                    "memo": "c4"
+                  }
+                ],
+                "error": "[HypaV3] Cannot summarize further: input token count (56) exceeds max context size (50), but minimum 4 messages required.",
+                "memory": {
+                  "summaries": []
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-mixed-batches-and-metrics",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "assistant",
+            "content": "stored",
+            "memo": "c0"
+          },
+          {
+            "role": "user",
+            "content": "omitted",
+            "memo": "u0"
+          },
+          {
+            "role": "assistant",
+            "content": "example",
+            "memo": "NewChatExample"
+          },
+          {
+            "role": "assistant",
+            "content": "first",
+            "memo": "a1"
+          },
+          {
+            "role": "assistant",
+            "content": "   ",
+            "memo": "w0"
+          },
+          {
+            "role": "assistant",
+            "content": "second",
+            "memo": "a2"
+          },
+          {
+            "role": "user",
+            "content": "r message 0",
+            "memo": "r0"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 110,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Important.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": true
+                  },
+                  {
+                    "text": "Orphan.",
+                    "chatMemos": [
+                      "gone"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Important.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": true
+                  },
+                  {
+                    "text": "Orphan.",
+                    "chatMemos": [
+                      "gone"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 85,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nImportant.\n\nFirst.\n\nSecond.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "user",
+                    "content": "r message 0",
+                    "memo": "r0"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Important.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": true
+                    },
+                    {
+                      "text": "First.",
+                      "chatMemos": [
+                        "a1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Second.",
+                      "chatMemos": [
+                        "a2"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [
+                      0
+                    ],
+                    "lastRecentSummaries": [
+                      2,
+                      1
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Important.\",\"chatMemos\":[\"c0\"],\"isImportant\":true},{\"text\":\"First.\",\"chatMemos\":[\"a1\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Second.\",\"chatMemos\":[\"a2\"],\"isImportant\":false,\"tags\":[]}],\"metrics\":{\"lastImportantSummaries\":[0],\"lastRecentSummaries\":[2,1],\"lastSimilarSummaries\":[],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "stored",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "omitted",
+                  "memo": "u0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "example",
+                  "memo": "NewChatExample"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "first",
+                  "memo": "a1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "   ",
+                  "memo": "w0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "second",
+                  "memo": "a2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: first"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "First."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: second"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Second."
+                }
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Important.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Second.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "First.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nImportant.\n\nFirst.\n\nSecond.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-failure-cancels-queue",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: Error: synthetic failure",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Kept.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Kept.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Kept."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "fail",
+                  "result": "synthetic failure"
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-abort-cancels-queue",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 55,
+              "maxContextTokens": 50
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 50,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  }
+                ],
+                "error": "[HypaV3] Summarization failed: AbortError: signal is aborted without reason",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Kept.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Kept.\",\"chatMemos\":[\"c0\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "present",
+                "reply": {
+                  "type": "success",
+                  "result": "Kept."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "assistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "present",
+                "aborted": true,
+                "reply": {
+                  "type": "fail",
+                  "result": "Aborted"
+                }
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-ranked",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "East",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "West\n\nWest\n\nNorth",
+            "memo": "c4"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 25,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Eastern port",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Western port",
+                    "chatMemos": [
+                      "c1"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Northern port",
+                    "chatMemos": [
+                      "c2"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Eastern port",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Western port",
+                    "chatMemos": [
+                      "c1"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Northern port",
+                    "chatMemos": [
+                      "c2"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 15,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nWestern port\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "East",
+                    "memo": "c3"
+                  },
+                  {
+                    "role": "user",
+                    "content": "West\n\nWest\n\nNorth",
+                    "memo": "c4"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Eastern port",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Western port",
+                      "chatMemos": [
+                        "c1"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Northern port",
+                      "chatMemos": [
+                        "c2"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Eastern port\",\"chatMemos\":[\"c0\"],\"isImportant\":false},{\"text\":\"Western port\",\"chatMemos\":[\"c1\"],\"isImportant\":false},{\"text\":\"Northern port\",\"chatMemos\":[\"c2\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[1],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "091f88502216322d2e9248956c2913293ca3d75d4c433d11efd807f549a0e130",
+                  "aa816cbd5963f043fb2955e3c0fea7250f2635d2ec3dea62bfddb6d8423c7820",
+                  "f720a36e1fa58b5b5a1da262fa22c9e5bf98ba044bbccc0ed570fb63949c18ee"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "Eastern port",
+                  "Western port",
+                  "Northern port"
+                ],
+                "reply": [
+                  [
+                    5,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 3,
+                "ids": [
+                  "091f88502216322d2e9248956c2913293ca3d75d4c433d11efd807f549a0e130",
+                  "aa816cbd5963f043fb2955e3c0fea7250f2635d2ec3dea62bfddb6d8423c7820",
+                  "f720a36e1fa58b5b5a1da262fa22c9e5bf98ba044bbccc0ed570fb63949c18ee"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    160,
+                    64,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "40247947bf66571f49ef198405ee86f459a3992eafd41a8e6b16867d62de1258",
+                  "0f9b5cb4796d13695ebe393ffbeb233ccd1374dd82d2c6358862571766de0431",
+                  "5ce98f17458104506b1dcd5798b06142d07ef80da5e56bd627e872a7e7df6268"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "East",
+                  "West",
+                  "North"
+                ],
+                "reply": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 3,
+                "ids": [
+                  "40247947bf66571f49ef198405ee86f459a3992eafd41a8e6b16867d62de1258",
+                  "0f9b5cb4796d13695ebe393ffbeb233ccd1374dd82d2c6358862571766de0431",
+                  "5ce98f17458104506b1dcd5798b06142d07ef80da5e56bd627e872a7e7df6268"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ]
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Western port\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Eastern port\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nWestern port\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-window-warm",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "Earlier",
+            "memo": "w0"
+          },
+          {
+            "role": "assistant",
+            "content": "River\n\nNew",
+            "memo": "w1"
+          },
+          {
+            "role": "user",
+            "content": "New",
+            "memo": "w2"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 15,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "River --- Stone",
+                    "chatMemos": [
+                      "old0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Gone",
+                    "chatMemos": [
+                      "missing"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Stone --- Forest",
+                    "chatMemos": [
+                      "old1",
+                      "w0"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "River --- Stone",
+                    "chatMemos": [
+                      "old0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Gone",
+                    "chatMemos": [
+                      "missing"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Stone --- Forest",
+                    "chatMemos": [
+                      "old1",
+                      "w0"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 15,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nStone --- Forest\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "River\n\nNew",
+                    "memo": "w1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "New",
+                    "memo": "w2"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "River --- Stone",
+                      "chatMemos": [
+                        "old0"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Stone --- Forest",
+                      "chatMemos": [
+                        "old1",
+                        "w0"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"River --- Stone\",\"chatMemos\":[\"old0\"],\"isImportant\":false},{\"text\":\"Stone --- Forest\",\"chatMemos\":[\"old1\",\"w0\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[1],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "Earlier",
+                  "memo": "w0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "ba31b5d95e5afb751c7a6671a1d7c9332a675990a9e98e09c3a05f022d33b775",
+                  "005a974cca81aa5bd1700915709fccf3b01e5f276c88c89f7ec2e0ba86d4f944",
+                  "5098a7deda8b808a183939391c704dce700312315439138278068712b5e34c3b"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "River",
+                  "Stone",
+                  "Stone",
+                  "Forest"
+                ],
+                "reply": [
+                  [
+                    1,
+                    0
+                  ],
+                  [
+                    -1,
+                    0
+                  ],
+                  [
+                    -1,
+                    0
+                  ],
+                  [
+                    0,
+                    1
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 4,
+                "ids": [
+                  "ba31b5d95e5afb751c7a6671a1d7c9332a675990a9e98e09c3a05f022d33b775",
+                  "005a974cca81aa5bd1700915709fccf3b01e5f276c88c89f7ec2e0ba86d4f944",
+                  "005a974cca81aa5bd1700915709fccf3b01e5f276c88c89f7ec2e0ba86d4f944",
+                  "5098a7deda8b808a183939391c704dce700312315439138278068712b5e34c3b"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    191,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    191,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "ba31b5d95e5afb751c7a6671a1d7c9332a675990a9e98e09c3a05f022d33b775",
+                  "e1fec0985587db1c1edebbd099fd568b261b6266111c41683b83ae2ede74751e"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "New"
+                ],
+                "reply": [
+                  [
+                    0,
+                    1
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 1,
+                "ids": [
+                  "e1fec0985587db1c1edebbd099fd568b261b6266111c41683b83ae2ede74751e"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ]
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Stone --- Forest\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "River --- Stone\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nStone --- Forest\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          },
+          {
+            "input": {
+              "currentTokens": 15,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "River --- Stone",
+                    "chatMemos": [
+                      "old0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Stone --- Forest",
+                    "chatMemos": [
+                      "old1",
+                      "w0"
+                    ],
+                    "isImportant": false
+                  }
+                ],
+                "metrics": {
+                  "lastImportantSummaries": [],
+                  "lastRecentSummaries": [],
+                  "lastSimilarSummaries": [
+                    1
+                  ],
+                  "lastRandomSummaries": []
+                }
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "River --- Stone",
+                    "chatMemos": [
+                      "old0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Stone --- Forest",
+                    "chatMemos": [
+                      "old1",
+                      "w0"
+                    ],
+                    "isImportant": false
+                  }
+                ],
+                "metrics": {
+                  "lastImportantSummaries": [],
+                  "lastRecentSummaries": [],
+                  "lastSimilarSummaries": [
+                    1
+                  ],
+                  "lastRandomSummaries": []
+                }
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 15,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nStone --- Forest\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "River\n\nNew",
+                    "memo": "w1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "New",
+                    "memo": "w2"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "River --- Stone",
+                      "chatMemos": [
+                        "old0"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Stone --- Forest",
+                      "chatMemos": [
+                        "old1",
+                        "w0"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"River --- Stone\",\"chatMemos\":[\"old0\"],\"isImportant\":false},{\"text\":\"Stone --- Forest\",\"chatMemos\":[\"old1\",\"w0\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[1],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "Earlier",
+                  "memo": "w0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "ba31b5d95e5afb751c7a6671a1d7c9332a675990a9e98e09c3a05f022d33b775",
+                  "005a974cca81aa5bd1700915709fccf3b01e5f276c88c89f7ec2e0ba86d4f944",
+                  "5098a7deda8b808a183939391c704dce700312315439138278068712b5e34c3b"
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "ba31b5d95e5afb751c7a6671a1d7c9332a675990a9e98e09c3a05f022d33b775",
+                  "e1fec0985587db1c1edebbd099fd568b261b6266111c41683b83ae2ede74751e"
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Stone --- Forest\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "River --- Stone\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nStone --- Forest\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-warm-tie",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "Beacon",
+            "memo": "c7"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 40,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Clouds",
+                    "chatMemos": [
+                      "c0",
+                      "c1"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Clouds",
+                    "chatMemos": [
+                      "c0",
+                      "c1"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 35,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nClouds\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 4",
+                    "memo": "c4"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 5",
+                    "memo": "c5"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 6",
+                    "memo": "c6"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "Beacon",
+                    "memo": "c7"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Clouds",
+                      "chatMemos": [
+                        "c0",
+                        "c1"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      0
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Clouds\",\"chatMemos\":[\"c0\",\"c1\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[0],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "cache-read",
+                "keys": 1,
+                "ids": [
+                  "4436c12d39d38426eb3b1d92b93d18ed90c2cdb7b3e803f8659163ee1a2df3c6"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "Clouds"
+                ],
+                "reply": [
+                  [
+                    -1,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 1,
+                "ids": [
+                  "4436c12d39d38426eb3b1d92b93d18ed90c2cdb7b3e803f8659163ee1a2df3c6"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    191,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "e9d71f189fbcd9482771452e686378a2ee4de075c882905b3bad452cb57cdc1d",
+                  "ab9fda5cec88ae1e67cb6f11207869bad145e8960616a5774dd67525fa5dcf05"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 6",
+                  "Beacon"
+                ],
+                "reply": [
+                  [
+                    1,
+                    0
+                  ],
+                  [
+                    1,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 2,
+                "ids": [
+                  "e9d71f189fbcd9482771452e686378a2ee4de075c882905b3bad452cb57cdc1d",
+                  "ab9fda5cec88ae1e67cb6f11207869bad145e8960616a5774dd67525fa5dcf05"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Clouds\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nClouds\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          },
+          {
+            "input": {
+              "currentTokens": 115,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Clouds",
+                    "chatMemos": [
+                      "c0",
+                      "c1"
+                    ],
+                    "isImportant": false
+                  }
+                ],
+                "metrics": {
+                  "lastImportantSummaries": [],
+                  "lastRecentSummaries": [],
+                  "lastSimilarSummaries": [
+                    0
+                  ],
+                  "lastRandomSummaries": []
+                }
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Clouds",
+                    "chatMemos": [
+                      "c0",
+                      "c1"
+                    ],
+                    "isImportant": false
+                  }
+                ],
+                "metrics": {
+                  "lastImportantSummaries": [],
+                  "lastRecentSummaries": [],
+                  "lastSimilarSummaries": [
+                    0
+                  ],
+                  "lastRandomSummaries": []
+                }
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 90,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nBeacon\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 6",
+                    "memo": "c6"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "Beacon",
+                    "memo": "c7"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Clouds",
+                      "chatMemos": [
+                        "c0",
+                        "c1"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Lighthouse",
+                      "chatMemos": [
+                        "c2",
+                        "c3"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Beacon",
+                      "chatMemos": [
+                        "c4",
+                        "c5"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      2
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Clouds\",\"chatMemos\":[\"c0\",\"c1\"],\"isImportant\":false},{\"text\":\"Lighthouse\",\"chatMemos\":[\"c2\",\"c3\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Beacon\",\"chatMemos\":[\"c4\",\"c5\"],\"isImportant\":false,\"tags\":[]}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[2],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 3",
+                  "memo": "c3"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 4",
+                  "memo": "c4"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 5",
+                  "memo": "c5"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2\nassistant: c message 3"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Lighthouse"
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 4\nassistant: c message 5"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Beacon"
+                }
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "4436c12d39d38426eb3b1d92b93d18ed90c2cdb7b3e803f8659163ee1a2df3c6",
+                  "d6eebe10fe017eb7a91b920f8ee70f140eaaf94f87d0642eb190a65ccd08248c",
+                  "ab9fda5cec88ae1e67cb6f11207869bad145e8960616a5774dd67525fa5dcf05"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "Lighthouse"
+                ],
+                "reply": [
+                  [
+                    1,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 1,
+                "ids": [
+                  "d6eebe10fe017eb7a91b920f8ee70f140eaaf94f87d0642eb190a65ccd08248c"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "e9d71f189fbcd9482771452e686378a2ee4de075c882905b3bad452cb57cdc1d",
+                  "ab9fda5cec88ae1e67cb6f11207869bad145e8960616a5774dd67525fa5dcf05"
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Beacon\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Lighthouse\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nBeacon\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-default-ratios",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 7",
+            "memo": "c7"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 40,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Alpha fact.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Beta fact.",
+                    "chatMemos": [
+                      "c1"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Gamma fact.",
+                    "chatMemos": [
+                      "c2"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Delta fact.",
+                    "chatMemos": [
+                      "c3"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Epsilon fact.",
+                    "chatMemos": [
+                      "c4"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "roomAfter": {
+              "hypaV3Data": {
+                "summaries": [
+                  {
+                    "text": "Alpha fact.",
+                    "chatMemos": [
+                      "c0"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Beta fact.",
+                    "chatMemos": [
+                      "c1"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Gamma fact.",
+                    "chatMemos": [
+                      "c2"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Delta fact.",
+                    "chatMemos": [
+                      "c3"
+                    ],
+                    "isImportant": false
+                  },
+                  {
+                    "text": "Epsilon fact.",
+                    "chatMemos": [
+                      "c4"
+                    ],
+                    "isImportant": false
+                  }
+                ]
+              }
+            },
+            "outcome": {
+              "returned": {
+                "currentTokens": 20,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nAlpha fact.\n\nEpsilon fact.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 5",
+                    "memo": "c5"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 6",
+                    "memo": "c6"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 7",
+                    "memo": "c7"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "Alpha fact.",
+                      "chatMemos": [
+                        "c0"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Beta fact.",
+                      "chatMemos": [
+                        "c1"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Gamma fact.",
+                      "chatMemos": [
+                        "c2"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Delta fact.",
+                      "chatMemos": [
+                        "c3"
+                      ],
+                      "isImportant": false
+                    },
+                    {
+                      "text": "Epsilon fact.",
+                      "chatMemos": [
+                        "c4"
+                      ],
+                      "isImportant": false
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      4
+                    ],
+                    "lastSimilarSummaries": [
+                      0
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"Alpha fact.\",\"chatMemos\":[\"c0\"],\"isImportant\":false},{\"text\":\"Beta fact.\",\"chatMemos\":[\"c1\"],\"isImportant\":false},{\"text\":\"Gamma fact.\",\"chatMemos\":[\"c2\"],\"isImportant\":false},{\"text\":\"Delta fact.\",\"chatMemos\":[\"c3\"],\"isImportant\":false},{\"text\":\"Epsilon fact.\",\"chatMemos\":[\"c4\"],\"isImportant\":false}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[4],\"lastSimilarSummaries\":[0],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 3",
+                  "memo": "c3"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 4",
+                  "memo": "c4"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Epsilon fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Delta fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "cache-read",
+                "keys": 4,
+                "ids": [
+                  "de9f779964a115b3abd7b71deb13d392c4fe1a649b073abffde92b178ad64de4",
+                  "7411bd97a2386e49e580e9a67504b3e22b45266670a09e29703275ea9db1e952",
+                  "1e5a251f8e81c015e830c75610541878f5dea2f5a6e01cc4d7206d2518d4de74",
+                  "843a56e990bcb1ccc420d0f0b886e37ccbf30c9be03dbfc30eb733df8e1492f3"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "Alpha fact.",
+                  "Beta fact.",
+                  "Gamma fact.",
+                  "Delta fact."
+                ],
+                "reply": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ],
+                  [
+                    -1,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 4,
+                "ids": [
+                  "de9f779964a115b3abd7b71deb13d392c4fe1a649b073abffde92b178ad64de4",
+                  "7411bd97a2386e49e580e9a67504b3e22b45266670a09e29703275ea9db1e952",
+                  "1e5a251f8e81c015e830c75610541878f5dea2f5a6e01cc4d7206d2518d4de74",
+                  "843a56e990bcb1ccc420d0f0b886e37ccbf30c9be03dbfc30eb733df8e1492f3"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    191,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 3,
+                "ids": [
+                  "f632fec27d386f2fff6c5d4422b7dea15682849ca2affe4a264f01059a1ca3af",
+                  "e9d71f189fbcd9482771452e686378a2ee4de075c882905b3bad452cb57cdc1d",
+                  "6eaae20ca94c19b8647c0137dc3552917ff3963708ac983ee9fec55f7145c5fd"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 5",
+                  "c message 6",
+                  "c message 7"
+                ],
+                "reply": [
+                  [
+                    0,
+                    0,
+                    1
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    1,
+                    0.10000000149011612,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 3,
+                "ids": [
+                  "f632fec27d386f2fff6c5d4422b7dea15682849ca2affe4a264f01059a1ca3af",
+                  "e9d71f189fbcd9482771452e686378a2ee4de075c882905b3bad452cb57cdc1d",
+                  "6eaae20ca94c19b8647c0137dc3552917ff3963708ac983ee9fec55f7145c5fd"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    205,
+                    204,
+                    204,
+                    61,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Alpha fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Beta fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Beta fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Gamma fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Delta fact.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nAlpha fact.\n\nEpsilon fact.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": [
+              0.7356993509456515,
+              0.5051373243331909
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-after-summary",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+            "memo": "c5"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 105,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 90,
+                "chats": [
+                  {
+                    "role": "system",
+                    "content": "<Past Events Summary>\nSecond.\n</Past Events Summary>",
+                    "memo": "supaMemory"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 4",
+                    "memo": "c4"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+                    "memo": "c5"
+                  }
+                ],
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "First.",
+                      "chatMemos": [
+                        "c0",
+                        "c1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Second.",
+                      "chatMemos": [
+                        "c2",
+                        "c3"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [],
+                    "lastSimilarSummaries": [
+                      1
+                    ],
+                    "lastRandomSummaries": []
+                  }
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"First.\",\"chatMemos\":[\"c0\",\"c1\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Second.\",\"chatMemos\":[\"c2\",\"c3\"],\"isImportant\":false,\"tags\":[]}],\"metrics\":{\"lastImportantSummaries\":[],\"lastRecentSummaries\":[],\"lastSimilarSummaries\":[1],\"lastRandomSummaries\":[]}}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 3",
+                  "memo": "c3"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0\nassistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "First."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2\nassistant: c message 3"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Second."
+                }
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "5219690dc36df7ff623c8fff774f98b86d16ad85882a7e479726d51d1f762b34",
+                  "e548eeeb9f436bac17d348481bffc5ae3905f81987779ba92d0f8ead8220ddf0"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "First.",
+                  "Second."
+                ],
+                "reply": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 2,
+                "ids": [
+                  "5219690dc36df7ff623c8fff774f98b86d16ad85882a7e479726d51d1f762b34",
+                  "e548eeeb9f436bac17d348481bffc5ae3905f81987779ba92d0f8ead8220ddf0"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 4,
+                "ids": [
+                  "520d60ba264a223ed0c1a2c9b8cf478cded5a9845b4ad5565ccc80c443600756",
+                  "40247947bf66571f49ef198405ee86f459a3992eafd41a8e6b16867d62de1258",
+                  "5ce98f17458104506b1dcd5798b06142d07ef80da5e56bd627e872a7e7df6268",
+                  "06b874c36df413b6f4445b1b8c1033bec6dde2961824e3eea00e26b864f9bd9f"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 4",
+                  "East",
+                  "North",
+                  "South"
+                ],
+                "reply": [
+                  [
+                    0,
+                    1,
+                    0
+                  ],
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    1
+                  ],
+                  [
+                    0,
+                    0,
+                    -1
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 4,
+                "ids": [
+                  "520d60ba264a223ed0c1a2c9b8cf478cded5a9845b4ad5565ccc80c443600756",
+                  "40247947bf66571f49ef198405ee86f459a3992eafd41a8e6b16867d62de1258",
+                  "5ce98f17458104506b1dcd5798b06142d07ef80da5e56bd627e872a7e7df6268",
+                  "06b874c36df413b6f4445b1b8c1033bec6dde2961824e3eea00e26b864f9bd9f"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    191
+                  ]
+                ]
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "Second.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "First.\n\n"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\nSecond.\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              }
+            ],
+            "random": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-query-failure",
+      "result": {
+        "scope": "actual-hypav3-submodel-minilm-policy",
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+            "memo": "c5"
+          }
+        ],
+        "invocations": [
+          {
+            "input": {
+              "currentTokens": 105,
+              "maxContextTokens": 100
+            },
+            "roomBefore": {},
+            "roomAfter": {},
+            "outcome": {
+              "returned": {
+                "currentTokens": 95,
+                "chats": [
+                  {
+                    "role": "user",
+                    "content": "c message 0",
+                    "memo": "c0"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 1",
+                    "memo": "c1"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 2",
+                    "memo": "c2"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "c message 3",
+                    "memo": "c3"
+                  },
+                  {
+                    "role": "user",
+                    "content": "c message 4",
+                    "memo": "c4"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+                    "memo": "c5"
+                  }
+                ],
+                "error": "[HypaV3] Similarity search failed: Error: synthetic query failure",
+                "memory": {
+                  "summaries": [
+                    {
+                      "text": "First.",
+                      "chatMemos": [
+                        "c0",
+                        "c1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Second.",
+                      "chatMemos": [
+                        "c2",
+                        "c3"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "$undefined": true
+                      },
+                      "tags": []
+                    }
+                  ]
+                }
+              }
+            },
+            "memoryJSON": "{\"summaries\":[{\"text\":\"First.\",\"chatMemos\":[\"c0\",\"c1\"],\"isImportant\":false,\"tags\":[]},{\"text\":\"Second.\",\"chatMemos\":[\"c2\",\"c3\"],\"isImportant\":false,\"tags\":[]}]}",
+            "events": [
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "system",
+                  "content": "<Past Events Summary>\n\n</Past Events Summary>"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 0",
+                  "memo": "c0"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 1",
+                  "memo": "c1"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "user",
+                  "content": "c message 2",
+                  "memo": "c2"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "tokenizeChat",
+                "message": {
+                  "role": "assistant",
+                  "content": "c message 3",
+                  "memo": "c3"
+                },
+                "args": {
+                  "$undefined": true
+                },
+                "count": 5
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 0\nassistant: c message 1"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "First."
+                }
+              },
+              {
+                "kind": "summary",
+                "formated": [
+                  {
+                    "role": "user",
+                    "content": "user: c message 2\nassistant: c message 3"
+                  },
+                  {
+                    "role": "system",
+                    "content": "[Summarize the ongoing role story, It must also remove redundancy and unnecessary text and content from the output.]"
+                  }
+                ],
+                "model": "memory",
+                "options": {
+                  "bias": {},
+                  "useStreaming": false,
+                  "noMultiGen": true
+                },
+                "signal": "absent",
+                "reply": {
+                  "type": "success",
+                  "result": "Second."
+                }
+              },
+              {
+                "kind": "cache-read",
+                "keys": 2,
+                "ids": [
+                  "5219690dc36df7ff623c8fff774f98b86d16ad85882a7e479726d51d1f762b34",
+                  "e548eeeb9f436bac17d348481bffc5ae3905f81987779ba92d0f8ead8220ddf0"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "document",
+                "input": [
+                  "First.",
+                  "Second."
+                ],
+                "reply": [
+                  [
+                    1,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    1,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-write",
+                "keys": 2,
+                "ids": [
+                  "5219690dc36df7ff623c8fff774f98b86d16ad85882a7e479726d51d1f762b34",
+                  "e548eeeb9f436bac17d348481bffc5ae3905f81987779ba92d0f8ead8220ddf0"
+                ],
+                "bytes": [
+                  [
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                  ],
+                  [
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    128,
+                    63,
+                    0,
+                    0,
+                    0,
+                    0
+                  ]
+                ]
+              },
+              {
+                "kind": "cache-read",
+                "keys": 4,
+                "ids": [
+                  "520d60ba264a223ed0c1a2c9b8cf478cded5a9845b4ad5565ccc80c443600756",
+                  "40247947bf66571f49ef198405ee86f459a3992eafd41a8e6b16867d62de1258",
+                  "5ce98f17458104506b1dcd5798b06142d07ef80da5e56bd627e872a7e7df6268",
+                  "06b874c36df413b6f4445b1b8c1033bec6dde2961824e3eea00e26b864f9bd9f"
+                ]
+              },
+              {
+                "kind": "local-embedding",
+                "purpose": "query",
+                "input": [
+                  "c message 4",
+                  "East",
+                  "North",
+                  "South"
+                ],
+                "failure": {
+                  "name": "Error",
+                  "message": "synthetic query failure"
                 }
               }
             ],

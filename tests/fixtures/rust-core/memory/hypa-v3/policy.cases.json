@@ -6145,6 +6145,715 @@
           }
         ]
       }
+    },
+    {
+      "id": "experimental-similar-ranked",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true,
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "queryChatCount": 2,
+          "memoryTokensRatio": 0.1
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "Eastern port",
+                "chatMemos": [
+                  "c0"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Western port",
+                "chatMemos": [
+                  "c1"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Northern port",
+                "chatMemos": [
+                  "c2"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 25,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "East",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "West\n\nWest\n\nNorth",
+            "memo": "c4"
+          }
+        ],
+        "embeddings": {
+          "vectors": {
+            "Eastern port": [
+              5,
+              0,
+              0
+            ],
+            "Western port": [
+              0,
+              1,
+              0
+            ],
+            "Northern port": [
+              0,
+              0,
+              1
+            ],
+            "East": [
+              1,
+              0,
+              0
+            ],
+            "West": [
+              0,
+              1,
+              0
+            ],
+            "North": [
+              0,
+              0,
+              1
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "experimental-similar-window-warm",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true,
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "queryChatCount": 2,
+          "memoryTokensRatio": 0.1,
+          "summaryChunkSeparator": "---"
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "River --- Stone",
+                "chatMemos": [
+                  "old0"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Gone",
+                "chatMemos": [
+                  "missing"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Stone --- Forest",
+                "chatMemos": [
+                  "old1",
+                  "w0"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 15,
+            "maxContextTokens": 100
+          },
+          {
+            "currentTokens": 15,
+            "maxContextTokens": 100,
+            "persistPrevious": true
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "Earlier",
+            "memo": "w0"
+          },
+          {
+            "role": "assistant",
+            "content": "River\n\nNew",
+            "memo": "w1"
+          },
+          {
+            "role": "user",
+            "content": "New",
+            "memo": "w2"
+          }
+        ],
+        "prepared": {
+          "effectiveMessageMemos": [
+            "old0",
+            "old1",
+            "w0",
+            "w1",
+            "w2"
+          ]
+        },
+        "embeddings": {
+          "vectors": {
+            "River": [
+              1,
+              0
+            ],
+            "Stone": [
+              -1,
+              0
+            ],
+            "Forest": [
+              0,
+              1
+            ],
+            "New": [
+              0,
+              1
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "experimental-similar-warm-tie",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true,
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "queryChatCount": 2,
+          "memoryTokensRatio": 0.1,
+          "maxChatsPerSummary": 2
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "Clouds",
+                "chatMemos": [
+                  "c0",
+                  "c1"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "Lighthouse"
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Beacon"
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 40,
+            "maxContextTokens": 100
+          },
+          {
+            "currentTokens": 115,
+            "maxContextTokens": 100,
+            "persistPrevious": true
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "Beacon",
+            "memo": "c7"
+          }
+        ],
+        "embeddings": {
+          "vectors": {
+            "Clouds": [
+              -1,
+              0
+            ],
+            "Lighthouse": [
+              1,
+              0
+            ],
+            "Beacon": [
+              1,
+              0
+            ],
+            "c message 6": [
+              1,
+              0
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "experimental-similar-default-ratios",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true
+        },
+        "maxResponse": 0,
+        "room": {
+          "hypaV3Data": {
+            "summaries": [
+              {
+                "text": "Alpha fact.",
+                "chatMemos": [
+                  "c0"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Beta fact.",
+                "chatMemos": [
+                  "c1"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Gamma fact.",
+                "chatMemos": [
+                  "c2"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Delta fact.",
+                "chatMemos": [
+                  "c3"
+                ],
+                "isImportant": false
+              },
+              {
+                "text": "Epsilon fact.",
+                "chatMemos": [
+                  "c4"
+                ],
+                "isImportant": false
+              }
+            ]
+          }
+        },
+        "summaries": [],
+        "invocations": [
+          {
+            "currentTokens": 40,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 5",
+            "memo": "c5"
+          },
+          {
+            "role": "user",
+            "content": "c message 6",
+            "memo": "c6"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 7",
+            "memo": "c7"
+          }
+        ],
+        "embeddings": {
+          "vectors": {
+            "Dragons": [
+              1,
+              0,
+              0
+            ],
+            "Castles": [
+              0,
+              1,
+              0
+            ],
+            "Rivers": [
+              0,
+              0,
+              1
+            ],
+            "Forests": [
+              0.5,
+              0.5,
+              0
+            ],
+            "Moons": [
+              0,
+              0.25,
+              0.75
+            ],
+            "Tides": [
+              -1,
+              0,
+              0
+            ],
+            "c message 7": [
+              1,
+              0.1,
+              0
+            ],
+            "c message 6": [
+              0,
+              1,
+              0
+            ],
+            "c message 5": [
+              0,
+              0,
+              1
+            ],
+            "Alpha fact.": [
+              1,
+              0,
+              0
+            ],
+            "Beta fact.": [
+              0,
+              1,
+              0
+            ],
+            "Gamma fact.": [
+              0,
+              0,
+              1
+            ],
+            "Delta fact.": [
+              -1,
+              0,
+              0
+            ]
+          }
+        },
+        "random": [
+          0.7356993509456515,
+          0.5051373243331909,
+          0.2201913595199585,
+          0.0475558340549469,
+          0.8683298230171204,
+          0.38754987716674805,
+          0.6513895988464355,
+          0.761481761932373,
+          0.08184003829956055,
+          0.9149546921253204
+        ]
+      }
+    },
+    {
+      "id": "experimental-similar-after-summary",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true,
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "queryChatCount": 2,
+          "memoryTokensRatio": 0.1,
+          "maxChatsPerSummary": 2
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "First."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Second."
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 105,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+            "memo": "c5"
+          }
+        ],
+        "embeddings": {
+          "vectors": {
+            "First.": [
+              1,
+              0,
+              0
+            ],
+            "Second.": [
+              0,
+              1,
+              0
+            ],
+            "c message 4": [
+              0,
+              1,
+              0
+            ],
+            "East": [
+              1,
+              0,
+              0
+            ],
+            "North": [
+              0,
+              0,
+              1
+            ],
+            "South": [
+              0,
+              0,
+              -1
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "experimental-similar-query-failure",
+      "input": {
+        "settings": {
+          "useExperimentalImpl": true,
+          "recentMemoryRatio": 0,
+          "similarMemoryRatio": 1,
+          "queryChatCount": 2,
+          "memoryTokensRatio": 0.1,
+          "maxChatsPerSummary": 2
+        },
+        "maxResponse": 0,
+        "room": {},
+        "summaries": [
+          {
+            "reply": {
+              "type": "success",
+              "result": "First."
+            }
+          },
+          {
+            "reply": {
+              "type": "success",
+              "result": "Second."
+            }
+          }
+        ],
+        "invocations": [
+          {
+            "currentTokens": 105,
+            "maxContextTokens": 100
+          }
+        ],
+        "chats": [
+          {
+            "role": "user",
+            "content": "c message 0",
+            "memo": "c0"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 1",
+            "memo": "c1"
+          },
+          {
+            "role": "user",
+            "content": "c message 2",
+            "memo": "c2"
+          },
+          {
+            "role": "assistant",
+            "content": "c message 3",
+            "memo": "c3"
+          },
+          {
+            "role": "user",
+            "content": "c message 4",
+            "memo": "c4"
+          },
+          {
+            "role": "assistant",
+            "content": "East\n\nEast\n\nNorth\n\nSouth\n\nSouth",
+            "memo": "c5"
+          }
+        ],
+        "embeddings": {
+          "vectors": {
+            "First.": [
+              1,
+              0,
+              0
+            ],
+            "Second.": [
+              0,
+              1,
+              0
+            ],
+            "c message 4": [
+              0,
+              1,
+              0
+            ],
+            "East": [
+              1,
+              0,
+              0
+            ],
+            "North": [
+              0,
+              0,
+              1
+            ],
+            "South": [
+              0,
+              0,
+              -1
+            ]
+          },
+          "fail": {
+            "purpose": "query",
+            "message": "synthetic query failure"
+          }
+        }
+      }
     }
   ]
 }

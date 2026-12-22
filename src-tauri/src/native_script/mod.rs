@@ -15,7 +15,7 @@ mod lua_values;
 mod lua_values_tests;
 
 mod lua_view;
-pub(crate) use lua_view::{apply_cbs_view, lore_start};
+pub(crate) use lua_view::apply_cbs_view;
 #[cfg(test)]
 pub(crate) use lua_view::Assigned;
 pub(crate) mod lua_variables;
