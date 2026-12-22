@@ -1,12 +1,15 @@
 import { get } from 'svelte/store'
+import { getModelInfo, getRegisteredModel, LLMFlags } from '../model/modellist'
 import { capturePluginParticipation, pluginV2 } from '../plugins/plugins.svelte'
 import { getRuntimePerformanceProfile } from '../runtimePerformanceProfile'
 import { CurrentTriggerIdStore } from '../stores.svelte'
 import { appVer, getDatabase, type Database } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
+import { prepareNativePersistenceValue } from '../storage/nativePersistenceValue'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import type { ModelModeExtended } from './request/shared'
+import { captureLocaleFormats } from './localeFormats'
 import { localTimeZone } from './localTimeZone'
 
 export { localTimeZone }
@@ -52,9 +55,10 @@ export function pinNativeProviders(plugins: NativeGenerationHost['plugins']): ty
     return pins
 }
 
+/** Pins the wrappers of the requests a send makes besides its own reply. */
 export function capturePreparingProviders(plugins: NativeGenerationHost['plugins']) {
     const providers: typeof pluginV2.providers = new Map()
-    for (const selected of [plugins?.scriptProviders, plugins?.auxProviders]) {
+    for (const selected of [plugins?.scriptProviders, plugins?.auxProviders, plugins?.viewProviders]) {
         for (const { name, registered } of selected ?? []) {
             const provider = registered && pluginV2.providers.get(name)
             if (provider) providers.set(name, provider)
@@ -73,6 +77,7 @@ export function captureNativeEnvironment(now: number) {
             appVersion: appVer,
             language: typeof language === 'object' ? '' : String(language ?? ''),
             browserLanguage: navigator.language,
+            localeFormats: captureLocaleFormats(),
             ...(triggerId !== null && { triggerId }),
         },
         timeZone: localTimeZone(now),
@@ -80,14 +85,47 @@ export function captureNativeEnvironment(now: number) {
     }
 }
 
-/** The WebView state the native route reads at reservation. */
-export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', includeScriptProviders = false): NativeGenerationHost {
+/** Every model the settings select, for each request mode. */
+function selectedModelIds(db: Database) {
+    const ids: unknown[] = [db.aiModel, db.subModel, ...Object.values(db.seperateModels ?? {}), ...Object.values(db.fallbackModels ?? {}).flat()]
+    return new Set(ids.filter((id): id is string => typeof id === 'string'))
+}
+
+/** Whether a request can reach a model that answers with images, which the page stores for a request of its own. */
+export function selectsImageModel(requested?: string, db: Database = getDatabase()): boolean {
+    const ids = requested ? [requested] : [...selectedModelIds(db)]
+    return ids.some(id => getModelInfo(id).flags?.includes(LLMFlags.hasImageOutput))
+}
+
+/** `requested` is a model a caller names itself. */
+export function captureSelectedModels(db: Database = getDatabase(), requested?: string): NonNullable<NativeGenerationHost['models']> {
+    const models: NonNullable<NativeGenerationHost['models']> = []
+    const ids = selectedModelIds(db)
+    if (requested) ids.add(requested)
+    for (const id of ids) {
+        const model = getRegisteredModel(id)
+        if (model === undefined) continue
+        if (!model) {
+            models.push({ id })
+            continue
+        }
+        const { name, shortName, internalID, provider, format, flags, parameters, tokenizer } = model
+        models.push({ id, live: { name, shortName, internalID, provider, format, flags, parameters, tokenizer } })
+    }
+    return prepareNativePersistenceValue(models, 'selected models')
+}
+
+/** The WebView state the native route reads at reservation. `nestedRequests` adds the models of a send's own triggers and views. */
+export function captureNativeHost(now = Date.now(), mode?: ModelModeExtended | 'send', nestedRequests = false,
+    requestedModel?: string): NativeGenerationHost {
     // Send and preview have applied the target's preset and can also request a memory summary.
     const db = mode === 'send' ? getDatabase() : undefined
+    const models = captureSelectedModels(undefined, requestedModel)
     return {
         ...captureNativeEnvironment(now),
         plugins: capturePluginParticipation(mode === 'send' ? 'memory' : mode,
-            db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), includeScriptProviders),
+            db && nativeRequestModel(db, db), db && primaryFallbacks(db, db), nestedRequests),
+        ...(models.length && { models }),
         ...(getRuntimePerformanceProfile() === 'low-spec' && { lowSpec: true }),
     }
 }

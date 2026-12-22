@@ -564,16 +564,21 @@ function captureProvider(id: string): NativePluginParticipation['requestProvider
     return { name, registered, ...(model && { model: structuredClone(model) }) }
 }
 
+function providerTokenizer(name: string): { tokenizer?: string } {
+    const tokenizer: unknown = pluginV2.providerOptions.get(name)?.tokenizer
+    return tokenizer == null ? {} : { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }
+}
+
 function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
     const provider = captureProvider(id)
-    if (!provider) return
-    const options = provider.registered ? pluginV2.providerOptions.get(provider.name) : undefined
-    const tokenizer: unknown = options?.tokenizer
-    return {
-        ...provider,
-        ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
-        tokenizerFunction: typeof options?.tokenizerFunc === 'function',
-    }
+    return provider && { ...provider, ...(provider.registered && providerTokenizer(provider.name)) }
+}
+
+// The `custom` model can change its provider while a send runs.
+function captureTokenizers(): NonNullable<NativePluginParticipation['tokenizers']> {
+    if (pluginsOffForThisStart) return []
+    return [...pluginV2.providers.keys()].map(name => ({ name, registered: true, ...providerTokenizer(name) }))
+        .filter(provider => 'tokenizer' in provider)
 }
 
 // Request targets outside the base model need only the wrapper name, registration and model flags.
@@ -605,7 +610,7 @@ function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativeP
 }
 
 export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
-    fallbackModels?: string[], includeScriptProviders = false): NativePluginParticipation {
+    fallbackModels?: string[], nestedRequests = false): NativePluginParticipation {
     const count = (registry: {
         [Key in keyof typeof pluginParticipationRegistries]:
             typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
@@ -618,7 +623,9 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
     const requestProvider = selected && selected !== baseModel && captureProvider(selected)
     const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
     const auxProviders = auxMode && captureAuxProviders(auxMode)
-    const scriptProviders = includeScriptProviders && captureAuxProviders('model', 'submodel')
+    const scriptProviders = nestedRequests && captureAuxProviders('model', 'submodel')
+    const viewProviders = nestedRequests && captureAuxProviders('emotion', 'submodel')
+    const tokenizers = captureTokenizers()
 
     return {
         settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && directLoads === 0
@@ -635,6 +642,8 @@ export function capturePluginParticipation(auxMode?: ModelModeExtended, requestM
         ...(fallbackProviders?.length && { fallbackProviders }),
         ...(auxProviders?.length && { auxProviders }),
         ...(scriptProviders && scriptProviders.length && { scriptProviders }),
+        ...(viewProviders && viewProviders.length && { viewProviders }),
+        ...(tokenizers.length && { tokenizers }),
     }
 }
 

@@ -216,6 +216,14 @@ function onButtonClick(id) setChatVar(id, 'wrong', '1') end`),
     setChatVar(id, 'again', tostring(alertConfirm(id, 'Again?'):await()))
     alertError(id, 'Done')
 end)`)) },
+    { id: 'button-model', action: button('tea'), replies: ['First reply.', null], character: low(lua(`onButtonClick = async(function(id, data)
+    setChatVar(id, 'topic', data)
+    local first = LLM(id, { { role = 'system', content = 'Be brief.' }, { role = 'user', content = 'About ' .. data .. '.' } })
+    setChatVar(id, 'first', tostring(first.success) .. ':' .. first.result)
+    addChat(id, 'char', first.result)
+    setChatVar(id, 'second', tostring(pcall(function() return simpleLLM(id, 'Again.'):await() end)))
+    setChatVar(id, 'after', 'yes')
+end)`)) },
     { id: 'button-sleep', action: button('go'), character: card(lua(`onButtonClick = async(function(id)
     setChatVar(id, 'a', '1')
     sleep(id, 10):await()

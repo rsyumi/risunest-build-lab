@@ -939,7 +939,7 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
             compare_send(&cases["base"], entry, &observation["result"]).await;
             // Even an unsupported later target must decline before sending the summary to the first model.
             let mut unsupported = entry.clone();
-            unsupported["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("unsupported-summary"));
+            unsupported["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("hf:::synthetic/page-model"));
             let server = serve(Vec::new()).await;
             let harness = setup_database(database(&cases["base"], &unsupported, &server.origin));
             verify_refusal(&server, harness, "memory-model", "unsupported second memory fallback");
@@ -1500,7 +1500,7 @@ async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_c
     local["root"]["supaModelType"] = json!("distilbart");
     verify_refusal(&refuse, setup_database(database(&cases["base"], &local, &refuse.origin)), "memory-local-summary", id);
     let mut fallback = entry.clone();
-    fallback["preset"]["fallbackModels"]["memory"] = json!(["unsupported-summary"]);
+    fallback["preset"]["fallbackModels"]["memory"] = json!(["hf:::synthetic/page-model"]);
     verify_refusal(&refuse, setup_database(database(&cases["base"], &fallback, &refuse.origin)), "memory-model", id);
     let steps = &entry["steps"].as_array().unwrap()[2..];
     let server = serve(steps.iter().map(response).collect()).await;
@@ -1682,7 +1682,7 @@ async fn memory_send_crossing_the_summary_threshold_refuses_unused_unsupported_s
         let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
         entry["preset"]["maxContext"] = json!(280);
         if id == "decline-memory-model-separate" {
-            entry["preset"]["seperateModels"]["memory"] = json!("unsupported-summary");
+            entry["preset"]["seperateModels"]["memory"] = json!("hf:::synthetic/page-model");
         }
         let server = serve(Vec::new()).await;
         let harness = setup_database(database(&cases["base"], &entry, &server.origin));
@@ -1729,7 +1729,7 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     local["hypaModel"] = json!("MiniLM");
     verify_run_failure(&refuse, setup_database(local), "memory-local-embedding", id).await;
     let mut unsupported_summary = remote.clone();
-    unsupported_summary["botPresets"][0]["subModel"] = json!("unsupported-summary");
+    unsupported_summary["botPresets"][0]["subModel"] = json!("hf:::synthetic/page-model");
     verify_refusal(&refuse, setup_database(unsupported_summary), "memory-model", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
@@ -1746,7 +1746,7 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     // Under the limit the send neither summarizes nor retrieves: the embedding model goes unchecked, the summary model
     // does not.
     let mut under_limit_summary = entry.clone();
-    under_limit_summary["preset"]["subModel"] = json!("unsupported-summary");
+    under_limit_summary["preset"]["subModel"] = json!("hf:::synthetic/page-model");
     verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "memory-model", id);
     let mut renderer = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
     renderer.local_mini_lm = true;
@@ -1852,7 +1852,7 @@ async fn memory_send_legacy_hypa_keeps_documents_and_honors_stop_when_a_query_fa
 }
 
 #[tokio::test]
-async fn memory_send_hypav3_defers_the_summary_schema_only_with_complete_history() {
+async fn memory_send_hypav3_defers_the_summary_schema() {
     use crate::native_generation::inputs::{HistoryWindowRequest, SendMode};
 
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1870,11 +1870,12 @@ async fn memory_send_hypav3_defers_the_summary_schema_only_with_complete_history
     entry["preset"]["maxContext"] = json!(160);
     entry["preset"]["jsonSchema"] = json!("interface Summary {\n    answer: string; // {{char}}\n}");
     for mode in [SendMode::Ordinary, SendMode::Continue { used_continue_tokens: 0 }] {
-        let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
-        harness.intent.mode = mode;
-        verify_admission(&mut harness, Ok(()), &format!("HypaV3 complete history {mode:?}"));
-        harness.intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
-        verify_reservation_refusal(&server, harness, "jsonSchema", &format!("HypaV3 window {mode:?}"));
+        for window in [None, Some(HistoryWindowRequest { multiplier: 1.0 })] {
+            let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
+            harness.intent.mode = mode;
+            harness.intent.history_window = window;
+            verify_admission(&mut harness, Ok(()), &format!("HypaV3 {mode:?}, {window:?}"));
+        }
     }
 }
 

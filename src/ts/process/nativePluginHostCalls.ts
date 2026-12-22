@@ -246,6 +246,8 @@ type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'del
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
     const primary = !call.preparing && !preview ? options : undefined
+    // A request after the stored reply fails like the reply's own when its provider was replaced.
+    const pins = call.followUp ? primary?.preparingProviders : primary?.providerPins
     const provider = preview ? preview.summary?.providers.get(call.name)
         : call.preparing ? options?.preparingProviders?.get(call.name) : pluginV2.providers.get(call.name)
     // A V3 permission prompt can outlive the registration or the preview that requested it.
@@ -259,7 +261,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         admitting = false
     } : undefined
     checkProvider?.()
-    if (!provider || call.argument === null || (primary?.providerPins && primary.providerPins.get(call.name) !== provider)) {
+    if (!provider || call.argument === null || (pins && pins.get(call.name) !== provider)) {
         yield { kind: 'fail', value: language.pluginProviderNotFound }
         return
     }
@@ -350,7 +352,7 @@ export async function previewProviderAnswer(call: ProviderCall, signal: AbortSig
 
 export async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
     buffered: boolean, options?: NativePluginHostOptions): Promise<NativeHostExchange> {
-    const onReply = !call.preparing ? options?.onProviderStart?.() : undefined
+    const onReply = !call.preparing && !call.followUp ? options?.onProviderStart?.() : undefined
     let index = 0
     for await (const unit of providerAnswers(call, signal, buffered, options)) {
         if (index === 0 && !signal.aborted) onReply?.(unit.kind === 'open')
@@ -411,6 +413,19 @@ async function runMediaRead(call: MediaRead, signal: AbortSignal): Promise<strin
     }
 }
 
+/** Stores an image a model answered with, which the reply names as `key`. */
+async function storeInlay(call: Extract<NativeHostCall, { kind: 'storeInlay' }>, signal: AbortSignal): Promise<string> {
+    try {
+        const { writeInlayImage } = await import('./files/inlays')
+        signal.throwIfAborted()
+        await writeInlayImage(new Image(), { id: call.key, data: Buffer.from(call.data, 'base64') })
+        return '{"ok":true}'
+    } catch (error) {
+        signal.throwIfAborted()
+        return failureAnswer(error instanceof Error ? error.message : String(error))
+    }
+}
+
 async function adoptInlay(ticket: NativeGenerationTicket | undefined, signal: AbortSignal): Promise<string> {
     if (!ticket) throw new Error('Unexpected native inlay publication')
     const { getPersistentDataRuntime } = await import('../storage/persistentDataRuntime.svelte')
@@ -440,6 +455,7 @@ export function runPluginCall(call: Exclude<NativeHostCall, ProviderCall | Image
     if (call.kind === 'inlayPublished') return adoptInlay(options.ticket, signal)
     if (call.kind === 'luaAvatar') return runLuaAvatar(call, signal, options)
     if (isMediaRead(call)) return runMediaRead(call, signal)
+    if (call.kind === 'storeInlay') return storeInlay(call, signal)
     if (call.kind === 'embed') return runEmbeddingCall(call, signal)
     if (call.kind === 'localSummary') throw new Error('Unexpected summary on the native plugin host')
     if (call.kind === 'script') return runScripts(call, signal, options, holding)
@@ -562,6 +578,7 @@ export interface NativePluginHostOptions {
     requestPatch?: GeneratingConversation & { assertCurrent(): void; assertProjected(): void }
     outputTarget?: GeneratingConversation & { isCurrent(messageId: string, replaceTail?: true): boolean }
     avatarTarget?: { characterId: string; assertCurrent(preparing: boolean): void }
+    /** The wrappers of `preparing` and `followUp` calls. */
     preparingProviders?: typeof pluginV2.providers
     bufferedProviders?: true
     /** Serves the tools of `internal:risuai` to a request that no conversation owns. */
