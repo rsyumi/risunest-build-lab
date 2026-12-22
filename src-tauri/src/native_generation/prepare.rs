@@ -23,7 +23,7 @@ use serde_json::{json, Number, Value};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, PoisonError};
-use super::{cbs, emotion, igp, lore, lua_admission, lua_models, memory, request_triggers, rng, scripts, send_mode, tool_entries, trigger_similarity, triggers};
+use super::{cbs, emotion, igp, lore, lua_admission, memory, request_triggers, rng, scripts, service, tool_entries, trigger_similarity, triggers};
 #[cfg(test)]
 use super::{commands, ollama_decode, owner_response};
 
@@ -33,15 +33,17 @@ mod lowering;
 mod tokens;
 mod schema;
 mod machine;
+mod older_rows;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
+pub(crate) use older_rows::older_rows;
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;
 pub(super) use machine::*;
 
-// One send's stored records; the store already bounds the history to 4096 messages and 8 MiB.
+// One send's stored records; the store already bounds the bytes of the history.
 pub(crate) const PREPARATION_LIMITS: Limits = Limits { max_owned_bytes: 1 << 30, max_json_bytes: 1 << 26, max_text_units: 1 << 26,
     max_values: 1 << 26, max_depth: 128, max_work: usize::MAX / 4 };
 
@@ -146,8 +148,11 @@ pub(crate) struct PreparationAttempt {
     pub(super) dynamic_assets: bool,
 }
 
-pub(crate) fn admit_preview(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    admit_route(snapshot, AdmissionStage::Preview)
+pub(crate) fn admit_preview(snapshot: &PreparationSnapshot, body: bool) -> Result<Admission, PreparationError> {
+    let admission = admit_route(snapshot, AdmissionStage::Preview)?;
+    // A prompt preview ends before the request renders its schema.
+    if body { super::service::admit_schema(snapshot, true)?; }
+    Ok(admission)
 }
 
 /// Whether the page that captured the host state answers page calls.

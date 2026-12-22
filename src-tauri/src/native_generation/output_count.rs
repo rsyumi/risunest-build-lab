@@ -8,8 +8,7 @@ use super::{
     prepare, preparation_owner, profile,
 };
 use crate::persistent_store::generation::FailureDescriptor;
-use risunest_ir::{provider::HttpRequestSpec, stage::{HostReply, HostRequest, StageError}, Budget, Text};
-use risunest_providers::embeddings::Failure;
+use risunest_ir::{provider::HttpRequestSpec, stage::{HostRequest, StageError}, Budget, Text};
 use risunest_tokenizer::counter::google::{Answer, GoogleCloud};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
@@ -79,31 +78,8 @@ pub(super) async fn send(count: OutputCount, transport: TransportLimits, stop: &
     }
 }
 
-async fn exchange(request: HttpRequestSpec, transport: TransportLimits, stop: &Cancellation) -> Result<(Operation, HostReply), Failure> {
-    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    let operation = Operation::new(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(), prepare::PREPARATION_LIMITS)?;
-    let mut executor = Executor::new(operation.clone(), preparation_owner::http_limits(transport))?;
-    let envelope = executor.execute(request, Some(stop)).await?;
-    let reply = executor.resume(envelope, |reply| reply)?;
-    Ok((operation, reply))
-}
-
-/// The Google count an output trigger waits for. The response worker owns its thread, so it waits here.
-pub(super) fn answer_trigger(request: HttpRequestSpec, transport: TransportLimits, stop: &Cancellation, #[cfg(test)] origin: Option<url::Url>)
-    -> Result<HostReply, StageError> {
-    let exchange = exchange(request, transport, stop);
-    #[cfg(test)]
-    let exchanged = match origin {
-        Some(origin) => futures::executor::block_on(super::memory_http::OPENAI_MEMORY_LOOPBACK.scope(origin, exchange)),
-        None => futures::executor::block_on(exchange),
-    };
-    #[cfg(not(test))]
-    let exchanged = futures::executor::block_on(exchange);
-    if stop.is_cancelled() { return Err(StageError::Cancelled); }
-    exchanged.map(|(_, reply)| reply).map_err(super::memory_retrieval::terminal_failure)
-}
-
 async fn run(count: OutputCount, transport: TransportLimits, stop: &Cancellation) -> Result<Option<FollowUp>, Refusal> {
+    static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
     let failed = || Refusal::Failed(descriptor("tokenizer", Some("google_count_failed"), Some("output")));
     let worker = |_| Refusal::Failed(descriptor("stage", Some("response-worker"), Some("output")));
     #[cfg(test)]
@@ -113,15 +89,18 @@ async fn run(count: OutputCount, transport: TransportLimits, stop: &Cancellation
         CountStep::Google { cloud, text, request, automatic } => (cloud, text, request, automatic),
     };
     if stop.is_cancelled() { return Ok(None); }
-    let exchange = exchange(request, transport, stop);
+    let operation = Operation::new(SLOTS.get_or_init(|| Arc::new(Semaphore::new(64))).clone(), prepare::PREPARATION_LIMITS)
+        .map_err(|_| failed())?;
+    let mut executor = Executor::new(operation.clone(), preparation_owner::http_limits(transport)).map_err(|_| failed())?;
+    let exchange = executor.execute(request, Some(stop));
     #[cfg(test)]
-    let exchanged = match origin {
+    let envelope = match origin {
         Some(origin) => super::memory_http::OPENAI_MEMORY_LOOPBACK.scope(origin, exchange).await,
         None => exchange.await,
     };
     #[cfg(not(test))]
-    let exchanged = exchange.await;
-    let (operation, reply) = exchanged.map_err(|_| failed())?;
+    let envelope = exchange.await;
+    let reply = executor.resume(envelope.map_err(|_| failed())?, |reply| reply).map_err(|_| failed())?;
     if stop.is_cancelled() { return Ok(None); }
     tokio::task::spawn_blocking(move || {
         // A 200 populates the session memo. Only an automatic continuation needs Gemma on a non-200.

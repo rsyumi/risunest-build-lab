@@ -781,16 +781,6 @@ impl<'a, Input: InputIndexer, Policy: ExecutionPolicy<Input>> MatchAttempter<'a,
                         )
                     }
 
-                    &Insn::PeekBracket(idx) => {
-                        let mut peeked = pos;
-                        next_or_bt!(
-                            scm::Bracket {
-                                bc: &self.re.brackets[idx]
-                            }
-                            .matches(input, dir, &mut peeked)
-                        )
-                    }
-
                     Insn::MatchAny => {
                         next_or_bt!(scm::MatchAny::new().matches(input, dir, &mut pos))
                     }

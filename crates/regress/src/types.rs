@@ -22,10 +22,6 @@ pub type LoopID = u16;
 /// This bounds parser recursion to prevent a stack overflow on adversarial input.
 pub const MAX_NESTING_DEPTH: u32 = 256;
 
-/// The maximum number of strings that all class sets of a pattern may name. One emoji property names thousands, so
-/// without a limit a short pattern would compile into gigabytes.
-pub const MAX_CLASS_STRINGS: usize = 65536;
-
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CharacterClassType {
     Digits,

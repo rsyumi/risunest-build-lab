@@ -2,16 +2,14 @@
 //! speech, output listeners and the decision to continue. Neither the plan nor the result is journaled.
 
 use super::{
-    aux_request::{self, AuxPlan, Overrides}, cbs::{Draws, HostCapture},
     emotion_logic, emotion_similarity, host_port::HostPort, image_view,
     inputs::{array, effective_settings, truth, PreparationError, PreparationSnapshot},
     memory_http::Operation, preparation_effects::saved_text, prepare,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use risunest_ir::{provider::{OutputShape, ProviderOutput}, rng::OsEntropy, stage::StageError, Budget, Text};
+use risunest_ir::{rng::OsEntropy, stage::StageError, Budget, Text};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Arc;
 
 pub(super) use super::aux_request::AttemptGuard as CheckImage;
 
@@ -37,22 +35,6 @@ impl From<StageError> for Failure {
 
 impl From<risunest_ir::Error> for Failure {
     fn from(error: risunest_ir::Error) -> Self { Self::Thrown(error.into()) }
-}
-
-/// The request of an emotion or image view, or of IGP. Each selects among the models its page reported for it.
-pub(super) fn request_plan(mode: &'static str, overrides: Overrides, snapshot: &PreparationSnapshot, db: &Value, user_agent: &str,
-    budget: &Budget) -> Result<AuxPlan, PreparationError> {
-    aux_request::screen_request(snapshot, db, budget)?;
-    let host = snapshot.host.as_ref().map(HostCapture::for_views);
-    aux_request::resolve(mode, overrides, snapshot, db, host.as_ref(), user_agent)
-}
-
-/// The text of `{ type: 'success' }`. These requests take neither a plugin's stream nor several choices.
-pub(super) fn answer_text(output: &ProviderOutput) -> Option<&Text> {
-    match output.texts.as_slice() {
-        [text] if output.shape == OutputShape::Text => Some(text),
-        _ => None,
-    }
 }
 
 pub(super) fn image_enabled(character: &Value) -> bool {
@@ -82,8 +64,6 @@ pub(super) struct Pending {
     plan: Result<Plan, PreparationError>,
     names: Vec<String>,
     result: Vec<u16>,
-    /// The host capture of the send, while the request still has a schema to render.
-    host: Option<HostCapture>,
 }
 
 impl std::fmt::Debug for Pending {
@@ -96,7 +76,7 @@ impl Pending {
     pub(super) fn capture(snapshot: &PreparationSnapshot, result: &Text, renamed: Option<&Text>, user_agent: &str, budget: &Budget) -> Option<Box<Self>> {
         if image_enabled(&snapshot.history.character) {
             let claim = image_view::Claim::capture(snapshot, user_agent, renamed);
-            return Some(Box::new(Self { plan: Ok(Plan::AwaitImage(Box::new(claim))), names: Vec::new(), result: Vec::new(), host: None }));
+            return Some(Box::new(Self { plan: Ok(Plan::AwaitImage(Box::new(claim))), names: Vec::new(), result: Vec::new() }));
         }
         if !active(snapshot) { return None; }
         let mut names = Vec::new();
@@ -112,32 +92,7 @@ impl Pending {
             }
             Ok(plan)
         });
-        let mut pending = Box::new(Self { plan, names, result: result.units().collect(), host: None });
-        if pending.defers_schema() { pending.host = snapshot.host.clone(); }
-        Some(pending)
-    }
-
-    fn request(&mut self) -> Option<&mut AuxPlan> {
-        match &mut self.plan {
-            Ok(Plan::Model(model)) => Some(model.aux_mut()),
-            Ok(Plan::Image(Ok(request))) => request.aux_mut(),
-            _ => None,
-        }
-    }
-
-    /// Whether the request renders a stored schema with the conversation its reply ended.
-    pub(super) fn defers_schema(&mut self) -> bool { self.request().is_some_and(|request| request.defers_schema()) }
-
-    /// Renders that schema with `snapshot`, which holds the complete conversation as it now stands.
-    pub(super) fn capture_schema(&mut self, snapshot: Result<PreparationSnapshot, PreparationError>, budget: &Budget) {
-        let host = self.host.take();
-        let captured = snapshot.and_then(|mut snapshot| {
-            snapshot.host = host;
-            self.request().map_or(Ok(()), |request| request.capture_schema(&snapshot, &Draws::Fresh, &[], budget))
-        });
-        if let Err(error) = captured {
-            self.plan = if self.image() { Ok(Plan::Image(Err(error))) } else { Err(error) };
-        }
+        Some(Box::new(Self { plan, names, result: result.units().collect() }))
     }
 
     pub(super) fn image(&self) -> bool { matches!(self.plan, Ok(Plan::AwaitImage(_) | Plan::Image(_))) }
@@ -146,22 +101,11 @@ impl Pending {
         let Ok(Plan::AwaitImage(claim)) = &mut self.plan else { return false; };
         let Some(request) = claim.prepare(snapshot, chat, settings) else { return false; };
         self.plan = Ok(Plan::Image(request));
-        if self.defers_schema() { self.host = snapshot.host.clone(); }
         true
     }
 
     pub(super) fn set_image_check(&mut self, check: CheckImage) {
         if let Ok(Plan::Image(Ok(request))) = &mut self.plan { request.set_guard(check); }
-    }
-
-    /// Whether the page answers part of this view: MiniLM vectors, or a plugin its request uses.
-    pub(super) fn page_calls(&self) -> bool {
-        match &self.plan {
-            Ok(Plan::Model(model)) => model.page_calls(),
-            Ok(Plan::Similarity(search)) => search.local_embedding(),
-            Ok(Plan::AwaitImage(claim)) => claim.page_calls(),
-            Ok(Plan::Image(_)) | Err(_) => false,
-        }
     }
 
     pub(super) fn embedding(&self) -> bool { matches!(self.plan, Ok(Plan::Similarity(_))) }
@@ -174,7 +118,6 @@ impl Pending {
         -> Result<Outcome, Failure> {
         operation.budget().check()?;
         let result = Text::from_units(&self.result, operation.budget())?;
-        let plugins = || port.map(|port| Arc::new(port.follow_up()));
         let recent = if recent.len() > 4 { &recent[1..] } else { recent };
         let name = match &mut self.plan {
             Ok(Plan::AwaitImage(_)) => return Ok(Outcome::cancelled()),
@@ -183,13 +126,13 @@ impl Pending {
                     PreparationError::Unsupported(field) => StageError::Unsupported(field.clone().into()),
                     _ => StageError::Invalid("image-prompt".into()),
                 }))?;
-                let image = request.run(operation, plugins()).await.map_err(|error| match error {
+                let image = request.run(operation).await.map_err(|error| match error {
                     Failure::Thrown(cause) => Failure::Image(cause),
                     error => error,
                 })?;
                 return Ok(Outcome { image: Some(image), ..Outcome::default() });
             }
-            Ok(Plan::Model(model)) => model.run(&result, &self.names, recent, &mut OsEntropy, operation, plugins()).await,
+            Ok(Plan::Model(model)) => model.run(&result, &self.names, recent, &mut OsEntropy, operation).await,
             Ok(Plan::Similarity(search)) => search.run(&result, &self.names, recent, operation, cache, port).await.map_err(Failure::Thrown),
             Err(PreparationError::Unsupported(field)) => Err(StageError::Unsupported(field.clone().into()).into()),
             Err(_) => Err(StageError::Invalid("emotion".into()).into()),

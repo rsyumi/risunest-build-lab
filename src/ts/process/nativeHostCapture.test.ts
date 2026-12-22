@@ -10,7 +10,6 @@ import { pluginStartupGate } from '../plugins/pluginStartupGate'
 import { createLocalPluginPermissionStore, installPluginPermissionStore } from '../storage/nativePluginPermissions'
 import type { NativePluginParticipation } from '../storage/nativeGeneration'
 import { getDatabase } from '../storage/database.svelte'
-import { LLMModels } from '../model/modellist'
 import { LLMFlags, LLMFormat, LLMProvider, LLMTokenizer } from '../model/types'
 import { doingChat } from './generationState'
 import { updateStartupExclusions } from '../storage/deviceSettings'
@@ -69,30 +68,6 @@ describe('native host capture', () => {
         }
     })
 
-    it('reports the selected models only the running list decides', () => {
-        const db = getDatabase()
-        const previous = structuredClone({ aiModel: db.aiModel, subModel: db.subModel, seperateModels: db.seperateModels, fallbackModels: db.fallbackModels })
-        const listed = LLMModels.length
-        const record = { name: 'Synthetic', shortName: 'Synthetic', internalID: 'synthetic-9', provider: LLMProvider.Anthropic, format: LLMFormat.Anthropic,
-            flags: [LLMFlags.hasStreaming], parameters: ['temperature' as const], tokenizer: LLMTokenizer.Claude }
-        try {
-            LLMModels.push({ ...record, id: 'dynamic_anthropic_synthetic-9', fullName: 'Synthetic', recommended: true })
-            db.aiModel = 'gpt4o'
-            db.subModel = 'dynamic_anthropic_synthetic-9'
-            db.seperateModels = { memory: '', emotion: 'horde:::synthetic', translate: 'pluginmodel:::gone', otherAx: 'xcustom:::gone' }
-            db.fallbackModels = { model: ['gpt-0-removed', '', 'gpt4o'], memory: ['dynamic_anthropic_synthetic-9'], emotion: ['hf:::synthetic/model'], translate: [], otherAx: [] }
-            expect(captureNativeHost().models).toEqual([
-                { id: 'dynamic_anthropic_synthetic-9', live: record }, { id: 'pluginmodel:::gone' }, { id: 'gpt-0-removed' },
-            ])
-            LLMModels.length = listed
-            Object.assign(db, { subModel: 'gpt4o', seperateModels: null, fallbackModels: null })
-            expect(captureNativeHost()).not.toHaveProperty('models')
-        } finally {
-            LLMModels.length = listed
-            Object.assign(db, previous)
-        }
-    })
-
     it('captures whether this start excludes regex', () => {
         try {
             updateStartupExclusions([])
@@ -104,45 +79,18 @@ describe('native host capture', () => {
         }
     })
 
-    it('records each offset change of the local zone to the millisecond, from the Unix epoch through the next year', () => {
+    it('records each offset change of the local zone to the millisecond, from December two years back to a month ahead', () => {
         const now = Date.UTC(2026, 0, 2, 0, 4, 5, 678)
-        const last = (count: number) => {
-            const { transitions, end } = localTimeZone(now)
-            expect([transitions[0][0], end]).toEqual([Date.UTC(1969, 0, 1), Date.UTC(2028, 0, 1)])
-            return transitions.slice(-count)
-        }
+        const end = now + 720 * hour
         process.env.TZ = 'America/New_York'
-        expect(last(4)).toEqual([[Date.UTC(2026, 2, 8, 7), -4 * hour], [Date.UTC(2026, 10, 1, 6), -5 * hour],
-            [Date.UTC(2027, 2, 14, 7), -4 * hour], [Date.UTC(2027, 10, 7, 6), -5 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), -5 * hour], [Date.UTC(2025, 2, 9, 7), -4 * hour],
+            [Date.UTC(2025, 10, 2, 6), -5 * hour]], end })
         process.env.TZ = 'Australia/Lord_Howe'
-        expect(last(2)).toEqual([[Date.UTC(2027, 3, 3, 15), 10.5 * hour], [Date.UTC(2027, 9, 2, 15, 30), 11 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 11 * hour], [Date.UTC(2025, 3, 5, 15), 10.5 * hour],
+            [Date.UTC(2025, 9, 4, 15, 30), 11 * hour]], end })
         process.env.TZ = 'Asia/Kathmandu'
-        expect(localTimeZone(now).transitions).toEqual([[Date.UTC(1969, 0, 1), 5.5 * hour], [Date.UTC(1985, 11, 31, 18, 30), 5.75 * hour]])
+        expect(localTimeZone(now)).toEqual({ transitions: [[Date.UTC(2024, 11, 1), 5.75 * hour]], end })
     })
-
-    it.each([['en-US', true], ['ko-KR', true], ['de-DE', true], ['ja-JP', true], ['zh-TW', true], ['th-TH', false], ['ar-EG', undefined]] as const)(
-        'captures the time and date formats of %s as parts the engine fills in', (locale, dated) => {
-            const Format = Intl.DateTimeFormat
-            vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (_, options) { return new Format(locale, options) } as typeof Format)
-            const { time, date } = captureNativeHost().cbs!.localeFormats!
-            expect([time !== undefined, date !== undefined]).toEqual([dated !== undefined, dated === true])
-            for (const at of [Date.UTC(2026, 0, 2, 0, 5, 9), Date.UTC(2025, 10, 23, 13, 45, 30)]) {
-                const day = new Date(at)
-                const digits = (value: number, twoDigit: boolean) => String(value).padStart(twoDigit ? 2 : 1, '0')
-                const fill = (format: NonNullable<typeof time>) => format.parts.map(part => {
-                    if (part === 'year') return String(day.getUTCFullYear())
-                    if (part === 'hour') return format.hours![day.getUTCHours()]
-                    if (part === 'dayPeriod') return format.dayPeriods![day.getUTCHours()]
-                    if ('literal' in part) return part.literal
-                    if ('month' in part) return digits(day.getUTCMonth() + 1, part.month.twoDigit)
-                    if ('day' in part) return digits(day.getUTCDate(), part.day.twoDigit)
-                    if ('minute' in part) return digits(day.getUTCMinutes(), part.minute.twoDigit)
-                    return digits(day.getUTCSeconds(), part.second.twoDigit)
-                }).join('')
-                if (time) expect(fill(time)).toBe(day.toLocaleTimeString(locale, { timeZone: 'UTC' }))
-                if (date) expect(fill(date)).toBe(day.toLocaleDateString(locale, { timeZone: 'UTC' }))
-            }
-        })
 })
 
 
@@ -276,14 +224,11 @@ describe('native plugin participation capture', () => {
         try {
             db.currentPluginProvider = 'beta'
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
+            expect(capture()).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
             db.aiModel = 'custom'
-            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom' })
+            expect(capture()).toEqual({ name: 'beta', registered: true, tokenizer: 'custom', tokenizerFunction: false })
             db.aiModel = 'ollama-hosted'
             expect(capture()).toBeUndefined()
-            expect(captureNativeHost().plugins?.tokenizers).toEqual([
-                { name: 'alpha', registered: true, tokenizer: 'cl100k_base' }, { name: 'beta', registered: true, tokenizer: 'custom' },
-            ])
             db.subModel = 'custom'
             db.seperateModelsForAxModels = true
             const models = { ...seperateModels, memory: model.id, model: model.id }
@@ -295,7 +240,7 @@ describe('native plugin participation capture', () => {
             expect(send()?.requestProvider).toBeUndefined()
             Object.assign(db.seperateModels, { model: 'custom' })
             const split = send()
-            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', model })
+            expect(split?.provider).toEqual({ name: 'alpha', registered: true, tokenizer: 'cl100k_base', tokenizerFunction: false, model })
             expect(split?.requestProvider).toEqual({ name: 'beta', registered: true })
             db.seperateModelsForAxModels = false
             expect(send()?.requestProvider).toBeUndefined()
@@ -326,16 +271,10 @@ describe('native plugin participation capture', () => {
             expect(selected?.scriptProviders, 'script providers').toEqual([beta, { name: 'missing', registered: false }])
             expect(selected?.auxProviders).toEqual([alpha])
             expect(selected?.provider).toEqual(capture())
-            // An emotion or image request can use a plugin that neither the reply nor a summary selects.
-            db.seperateModels = { ...models, memory: 'ollama-hosted', emotion: model.id }
-            db.fallbackModels = { ...fallbackModels, model: ['ollama-hosted'], emotion: ['', 'pluginmodel:::missing'] }
-            expect(scripts()?.viewProviders, 'view providers').toEqual([alpha, { name: 'missing', registered: false }, beta])
-            expect(captureNativeHost(undefined, 'send').plugins?.viewProviders).toBeUndefined()
-            db.seperateModels = models
             await loadV3Plugins([])
             expect(summary()).toEqual([{ name: 'alpha', registered: false }])
             db.aiModel = model.id
-            expect(capture()).toEqual({ name: 'alpha', registered: false })
+            expect(capture()).toEqual({ name: 'alpha', registered: false, tokenizerFunction: false })
         } finally {
             db.aiModel = aiModel
             db.currentPluginProvider = currentPluginProvider

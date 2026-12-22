@@ -46,7 +46,7 @@ pub(super) fn admit(snapshot: &PreparationSnapshot, kind: PreviewKind, has_port:
         if kind == PreviewKind::Body && snapshot.host.as_ref().is_some_and(HostCapture::has_before_request) {
             return Err(unsupported("plugins.beforeRequest"));
         }
-        if super::memory::summary_page_calls(snapshot) { return Err(PreparationError::Invalid("plugins".into())); }
+        if super::memory::summary_page_calls(snapshot) { return Err(unsupported("plugins")); }
     }
     if super::memory::legacy_hypa_preview_missing_embedding(snapshot) {
         return Err(unsupported("memory-local-embedding"));
@@ -169,8 +169,8 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
     // The request worker takes the snapshot. Only fallback model IDs borrow its settings.
     let ids: Vec<_> = targets.as_slice().iter().map(|target| target.id.to_owned()).collect();
     let mut remaining = targets.zip(&ids).map(|(target, id)| {
-        let SendTarget { explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen, .. } = target;
-        SendTarget { id, explicit, blocked_plugin, profile, bedrock, streaming, batch, gemini_image_output, multi_gen }
+        let SendTarget { explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen, .. } = target;
+        SendTarget { id, explicit, blocked_plugin, profile, streaming, batch, gemini_image_output, multi_gen }
     }).collect::<Vec<_>>().into_iter();
     let mut snapshot = Box::new(snapshot);
     let rendering = async {

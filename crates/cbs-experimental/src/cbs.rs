@@ -1136,7 +1136,7 @@ fn evaluate_callback(value: &[u16], c: &mut Context, b: &mut Budget, effects: &m
             | "arrayshift" | "arraypop" | "arraypush" | "arraysplice"
     ) && a.first().is_some_and(|s| json_depth_exceeds(s, 64))
     {
-        return Err("budget".into());
+        return Err("json-depth".into());
     }
     if matches!(name.as_str(), "getvar" | "getglobalvar")
         && [
