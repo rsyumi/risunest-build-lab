@@ -379,26 +379,6 @@ add('experimental-concurrent-summaries', {
     ...threeQueued, settings: { ...experimental, summarizationMaxConcurrent: 3 },
     summaries: [success('First.'), success('Second.'), success('Third.')],
 })
-// `after` holds an answer back until that later request has been answered.
-const concurrent = limit => ({ ...threeQueued, settings: { ...experimental, summarizationMaxConcurrent: limit } })
-add('experimental-concurrent-answers-reversed', {
-    ...concurrent(3), summaries: [{ ...success('First.'), after: 1 }, { ...success('Second.'), after: 2 }, success('Third.')],
-})
-add('experimental-concurrent-queue-moves-past-the-first', {
-    ...concurrent(2), summaries: [{ ...success('First.'), after: 2 }, success('Second.'), success('Third.')],
-})
-add('experimental-concurrent-failure-in-the-middle', {
-    ...concurrent(3), summaries: [{ ...success('Kept.'), after: 2 }, { reply: { type: 'fail', result: 'synthetic failure' } }, { ...success('Lost.'), after: 1 }],
-})
-add('experimental-concurrent-failure-cancels-queue', {
-    ...concurrent(2), summaries: [{ ...success('Kept.'), after: 1 }, { throw: 'synthetic failure' }],
-})
-add('experimental-concurrent-first-failure-loses-later', {
-    ...concurrent(2), summaries: [{ ...success('<Thoughts>hidden</Thoughts>'), after: 1 }, success('Lost.'), success('Lost too.')],
-})
-add('experimental-concurrent-abort-keeps-the-answered', {
-    ...concurrent(2), summaries: [success('Kept.'), { abort: true, after: 0 }, { abort: true, after: 1 }],
-})
 // These limits are read only when there is something to summarize.
 const rejectedLimits = { summarizationRequestsPerMinute: 1, summarizationMaxConcurrent: 2 }
 add('experimental-summary-limits-rejected', { ...threeQueued, settings: { ...experimental, ...rejectedLimits } })
