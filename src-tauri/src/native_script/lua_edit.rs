@@ -1551,7 +1551,7 @@ fn units(text: &Text) -> Vec<u16> { text.units().collect() }
 fn utf16(text: &str) -> Vec<u16> { text.encode_utf16().collect() }
 
 /// `console.error({ code, mode })` as `runScripted` logs a caught failure, without the card's message.
-fn note(code: &str, mode: &str) {
+pub(super) fn note(code: &str, mode: &str) {
     const MODES: [&str; 10] = ["input", "output", "start", "onButtonClick", "onFormSubmit", "editRequest", "editDisplay", "editInput",
         "editOutput", "manual"];
     let mode = if MODES.contains(&mode) { mode } else { "custom" };
@@ -1605,12 +1605,15 @@ pub(super) type EngineKey = (String, String, String, LuaDeadline);
 /// The intermediate value and writes travel with the batch, while globals stay in each listener's VM.
 #[derive(Default)]
 pub(super) struct Listeners {
+    /// The result so far, kept past a listener that declined or failed. None is the batch's original content.
     data: Option<Value>,
     edits: Vec<Edit>,
     saved: SavedEdits,
 }
 
 impl Listeners {
+    pub(super) fn data<'a>(&'a self, original: &'a Value) -> &'a Value { self.data.as_ref().unwrap_or(original) }
+
     pub(super) fn finish(self, original: Value, status: Result<Option<Status>, String>) -> Result<EditOutcome, EditFailure> {
         match status {
             Ok(status) => Ok(EditOutcome { value: self.data.unwrap_or(original), edits: self.edits,
@@ -1619,6 +1622,8 @@ impl Listeners {
         }
     }
 }
+
+const INIT_TIMEOUT: &str = "Lua initialization timed out";
 
 enum Init { Ready, Failed(String), Declined(String), Cancelled, Panicked, Unexpected }
 
@@ -1671,7 +1676,7 @@ impl LuaHost {
             }
             // TS discards the engine and throws.
             Run::Failed(message) => Init::Failed(message),
-            Run::Terminal(Terminal::Deadline) => Init::Failed("Lua initialization timed out".into()),
+            Run::Terminal(Terminal::Deadline) => Init::Failed(INIT_TIMEOUT.into()),
             Run::Declined(label) => Init::Declined(label),
             Run::Terminal(Terminal::Cancelled) => Init::Cancelled,
             Run::Panicked => Init::Panicked,
@@ -1704,14 +1709,14 @@ impl LuaHost {
         let edits = &mut listeners.edits;
         let journal = Journal::new(batch.budget);
         journal.borrow_mut().saved = std::mem::take(&mut listeners.saved);
-        let notice = notice.filter(|_| matches!(batch.mode, EditMode::Request | EditMode::Output | EditMode::Input));
         let report = |kind| { if let Some(notice) = notice { notice(kind); } };
+        let mut data = listeners.data.take();
         let result = (|| {
             let ir = |error: IrError| format!("ir: {error:?}");
             let budget = batch.budget;
-            let mut data = match listeners.data.take() {
+            let data = match &mut data {
                 Some(data) => data,
-                None => copy_value(&batch.content, budget).map_err(ir)?,
+                None => data.insert(copy_value(&batch.content, budget).map_err(ir)?),
             };
             let display = batch.mode == EditMode::Display;
             let mut meta = OwnedVec::new(budget).map_err(ir)?;
@@ -1726,16 +1731,19 @@ impl LuaHost {
                 match self.initialize(&key, batch.source, batch.cancellation, edits, &journal)? {
                     Init::Ready => {}
                     // TS discards the engine and the batch returns its original content.
-                    Init::Failed(_) => return Ok(Some(Status::Completed)),
+                    Init::Failed(message) => {
+                        if display && message == INIT_TIMEOUT { report(RequestListenerNotice::Timeout); }
+                        return Ok(Some(Status::Completed));
+                    }
                     Init::Declined(label) => return Ok(Some(Status::Declined(label))),
                     Init::Cancelled => return Ok(Some(Status::Cancelled)),
                     Init::Panicked => return Err(PANICKED.into()),
                     Init::Unexpected => return Err(UNEXPECTED.into()),
                 }
-                let value = match (&data, display) {
+                let value = match (&*data, display) {
                     (Value::Text(text), true) => units(text),
                     (_, true) => return Ok(Some(Status::Declined("lua-edit-display-data".into()))),
-                    (_, false) => match json::stringify(&data, budget).map_err(ir)? {
+                    (_, false) => match json::stringify(data, budget).map_err(ir)? {
                         Some(text) => units(&text),
                         None => return Ok(Some(Status::Declined("lua-edit-undefined-data".into()))),
                     },
@@ -1755,14 +1763,14 @@ impl LuaHost {
                 let status = match run? {
                     Run::Listener(None) => continue,
                     Run::Failed(_) => { note("lua-listener-error", name); report(RequestListenerNotice::Error); continue }
-                    Run::Listener(Some(result)) if display => { data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
+                    Run::Listener(Some(result)) if display => { *data = Value::Text(Text::from_units(&result, budget).map_err(ir)?); continue }
                     Run::Listener(Some(result)) => {
                         let text = Text::from_units(&result, budget).map_err(ir)?;
                         match json::parse_json_text(&text, budget) {
                             Ok(Value::Null | Value::Undefined) => continue,
-                            Ok(value) => { data = value; continue }
+                            Ok(value) => { *data = value; continue }
                             // `JSON.parse` threw after `res` held the string, and the batch keeps it.
-                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); data = Value::Text(text); continue }
+                            Err(IrError::Syntax { .. }) => { report(RequestListenerNotice::Error); *data = Value::Text(text); continue }
                             Err(_) => Status::Declined("lua-edit-limit".into()),
                         }
                     }
@@ -1784,9 +1792,10 @@ impl LuaHost {
                 return Ok(Some(status));
             }
             self.evict_idle();
-            listeners.data = Some(data);
             Ok(None)
         })();
+        // A failed initializer returns the original content whatever ran before it.
+        listeners.data = data.filter(|_| !matches!(result, Ok(Some(Status::Completed))));
         listeners.saved = journal.borrow_mut().take();
         result
     }
