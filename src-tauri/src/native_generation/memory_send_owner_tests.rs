@@ -942,13 +942,12 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
         } else if entry["id"] == "supa-summary-ollama-fallback" {
             assert!(entry["nativeDecline"].is_null());
             compare_send(&cases["base"], entry, &observation["result"]).await;
-            // Even an unsupported later target must decline before sending the summary to the first model.
-            let mut unsupported = entry.clone();
-            unsupported["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("gpt4o"));
-            unsupported["root"]["cipherChat"] = json!(true);
+            // A later target that needs another provider is resolved before the first one is asked.
+            let mut later = entry.clone();
+            later["preset"]["fallbackModels"]["memory"].as_array_mut().unwrap().push(json!("gpt4o"));
             let server = serve(Vec::new()).await;
-            let harness = setup_database(database(&cases["base"], &unsupported, &server.origin));
-            verify_refusal(&server, harness, "cipherChat", "unsupported second memory fallback");
+            let mut harness = setup_database(database(&cases["base"], &later, &server.origin));
+            verify_admission(&mut harness, Ok(()), "second memory fallback");
         } else if entry["id"] == "decline-memory-model-separate" {
             // NovelAI can now be selected for memory. This history stays below the summary threshold.
             compare_send(&cases["base"], entry, &observation["result"]).await;
@@ -1479,8 +1478,7 @@ async fn memory_send_hypav2_uses_legacy_completions_then_remote_embeddings() {
     compare_hypav2_send(&cases["base"], &entry, &observation, false, false).await;
 }
 
-// HypaV2 without documents queries the recent chats without summarizing. The summary policy is checked all the same,
-// so an unsupported memory fallback refuses the send before reservation.
+// HypaV2 without documents queries the recent chats without summarizing.
 #[tokio::test]
 async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_cache() {
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
@@ -1489,11 +1487,6 @@ async fn memory_send_hypav2_with_no_documents_queries_without_summarizing_or_a_c
     let observation = &expected["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap()["result"];
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["preset"]["fallbackModels"] = cases["base"]["preset"]["fallbackModels"].clone();
-    let refuse = serve(Vec::new()).await;
-    let mut fallback = entry.clone();
-    fallback["preset"]["fallbackModels"]["memory"] = json!(["gpt4o"]);
-    fallback["root"]["cipherChat"] = json!(true);
-    verify_refusal(&refuse, setup_database(database(&cases["base"], &fallback, &refuse.origin)), "cipherChat", id);
     let steps = &entry["steps"].as_array().unwrap()[2..];
     let server = serve(steps.iter().map(response).collect()).await;
     let mut harness = setup_database(database(&cases["base"], &entry, &server.origin));
@@ -1667,16 +1660,14 @@ async fn memory_send_uses_the_separate_echo_summary_before_primary_dispatch() {
 }
 
 #[tokio::test]
-async fn memory_send_crossing_the_summary_threshold_refuses_unused_unsupported_services() {
+async fn memory_send_crossing_the_summary_threshold_admits_another_provider() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
     let id = "decline-memory-model-separate";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
     entry["preset"]["maxContext"] = json!(280);
     entry["preset"]["seperateModels"]["memory"] = json!("gpt4o");
-    entry["root"]["cipherChat"] = json!(true);
     let server = serve(Vec::new()).await;
-    let harness = setup_database(database(&cases["base"], &entry, &server.origin));
-    verify_refusal(&server, harness, "cipherChat", id);
+    verify_admission(&mut setup_database(database(&cases["base"], &entry, &server.origin)), Ok(()), id);
 }
 
 #[tokio::test]
@@ -1706,7 +1697,7 @@ async fn memory_send_lost_variables_reply_resolves_the_same_summary_without_redi
 }
 
 #[tokio::test]
-async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only_when_needed() {
+async fn memory_send_legacy_hypa_qualifies_its_retrieval_only_when_needed() {
     let (cases, _) = buffered_oracle(CASES, CAPTURE);
     let id = "legacy-hypa-ranked-stored-resume";
     let mut entry = cases["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap().clone();
@@ -1717,10 +1708,6 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
     let mut local = remote.clone();
     local["hypaModel"] = json!("MiniLM");
     verify_run_failure(&refuse, setup_database(local), "Local embedding host is unavailable.", id).await;
-    let mut unsupported_summary = remote.clone();
-    unsupported_summary["botPresets"][0]["subModel"] = json!("gpt4o");
-    unsupported_summary["cipherChat"] = json!(true);
-    verify_refusal(&refuse, setup_database(unsupported_summary), "cipherChat", id);
     let mut hooks = setup_database(remote);
     let stamp = i64::try_from(now_millis()).unwrap();
     let mut host = HostCapture::new(vec![(stamp - 400 * 86_400_000, 0)], stamp + 86_400_000);
@@ -1733,11 +1720,7 @@ async fn memory_send_legacy_hypa_qualifies_its_summary_always_and_retrieval_only
 
     entry["preset"]["maxContext"] = cases["base"]["preset"]["maxContext"].clone();
     entry["root"]["hypaModel"] = json!("MiniLM");
-    // Under the limit the send neither summarizes nor retrieves, but its summary model is still checked.
-    let mut under_limit_summary = entry.clone();
-    under_limit_summary["preset"]["subModel"] = json!("gpt4o");
-    under_limit_summary["root"]["cipherChat"] = json!(true);
-    verify_refusal(&refuse, setup_database(database(&cases["base"], &under_limit_summary, &refuse.origin)), "cipherChat", id);
+    // Under the limit the send neither summarizes nor retrieves.
     verify_legacy_hypa_under_limit(&cases["base"], &entry).await;
 }
 

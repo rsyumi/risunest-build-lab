@@ -596,6 +596,7 @@ export function nativeGenerationFailureMessage(failure: NativeGenerationFailure)
     }
     if (failure.category === 'decode' && failure.field === 'unknown-model') return language.errors.unknownModel
     if (failure.category === 'invalid' && failure.field === 'igp.chatML') return failure.sdkMessage
+    if (failure.category === 'invalid' && failure.field === 'limit:history') return language.errors.chatTooLong
     if (failure.category === 'memory' || failure.category === 'inlay') return failure.sdkMessage
     if (!providerErrorCategories.has(failure.category) || failure.sdkMessage === null) return null
     const prefix = failure.prefix === 'httpError' ? language.errors.httpError : ''

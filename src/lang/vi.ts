@@ -11,12 +11,6 @@ export const languageVietnamese = {
         },
         pluginStartup: { notReady: 'Một số plugin chưa sẵn sàng nên đã bị bỏ qua.' },
         serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
-        nativeGeneration: {
-            unsupported: 'Không thể tạo câu trả lời vì có cài đặt hoặc nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.',
-            anyPart: 'nhân vật, mô-đun hoặc preset',
-            newerData: 'Thiết bị này có dữ liệu từ phiên bản RisuNest mới hơn. Hãy cập nhật ứng dụng rồi thử lại.',
-            interaction: 'Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.',
-        },
         boot: {
             title: 'Không thể khởi động RisuNest',
             upgradeNoSpace: 'Khi khởi động, RisuNest còn thiếu khoảng {0} dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',
@@ -75,6 +69,7 @@ export const languageVietnamese = {
     },
     "errors": {
         "toomuchtoken": "Lỗi: Mã thông báo bắt buộc tối thiểu lớn hơn Kích thước ngữ cảnh tối đa.",
+        chatTooLong: 'Không thể gửi tin nhắn vì cuộc trò chuyện này quá dài. Hãy xóa các tin nhắn cũ hơn hoặc thử lại trong một cuộc trò chuyện mới.',
         "unknownModel": "Lỗi: Đã chọn mô hình không xác định",
         "httpError": "Lỗi: lỗi trong yêu cầu:",
         "noData": "Tệp này có vẻ không hợp lệ hoặc dữ liệu đã bị hỏng.",

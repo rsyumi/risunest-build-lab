@@ -8,7 +8,7 @@ pub(crate) const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 /// Past this size a send whose memory allows it reads the newest messages, back to what its context can take.
 pub(crate) const COMPLETE_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 /// How many tokens such a send reads for each token of its context, as the option that skips older messages does.
-const LONG_HISTORY_MULTIPLIER: f64 = 2.0;
+pub(crate) const LONG_HISTORY_MULTIPLIER: f64 = 2.0;
 /// A history admitted under the limit above is read again with room for the IDs and edits stored since. Its fence, not
 /// this limit, says whether it is still the same.
 pub(super) const RECORDED_HISTORY_BYTES: usize = 2 * MAX_HISTORY_BYTES;
@@ -43,6 +43,9 @@ pub(super) fn history_error(error: GenerationError) -> GenerationError {
         error => error,
     }
 }
+
+/// Whether a read ended because the messages are larger than its limit.
+pub(crate) fn past_history_limit(error: &StoreError) -> bool { *error == invalid("history-limit") }
 
 /// Whether the store reads `messages` back as a whole history, as a reservation requires of the stored one.
 pub(crate) fn generation_history_fits(messages: &[Value]) -> bool {
@@ -312,13 +315,8 @@ impl PersistentStore {
                     max_context_bits: settings.max_context.to_bits(),
                 })
             } else { None };
-            let read = store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
-                selector, counter, intent.history_window.is_none(), max_bytes);
-            // The TypeScript route holds every message. Without it a script's send ends like a memory's, with the limit.
-            if matches!(&read, Err(GenerationError::Store(error)) if *error == invalid("history-limit")) && older_rows(&snapshot, total)?.lua {
-                return Err(PreparationError::Unsupported("lua-host:history-limit".into()).into());
-            }
-            read?;
+            store.generation_read_window(&mut snapshot, &intent.target.character_id, &intent.target.conversation_id, lease, total,
+                selector, counter, intent.history_window.is_none(), max_bytes)?;
             if snapshot.history.window.is_none() {
                 snapshot.hypa_v3_window = None;
                 return Ok((snapshot, fence, None));

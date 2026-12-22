@@ -93,7 +93,6 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
     let buffered = profile::is_bedrock(id, &snapshot.root)
         || transport == Profile::Gemini && profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()) != (false, false);
     let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db) && !buffered)?;
-    if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
     let format = if transport.is_ollama() {
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         ollama_transport::message_format(snapshot, transport == Profile::OllamaCloud, &budget)?

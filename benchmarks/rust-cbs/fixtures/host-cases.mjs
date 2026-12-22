@@ -490,8 +490,8 @@ add('datetimeformat-names', ['date'], 'full',
   [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 12], [0, 4], [0, 2]]
     .map(([month, day]) => `{{date::MMMM MMM dddd ddd DDDD::${Date.UTC(1970, month, day) * 1000}}}`));
 add('datetimeformat-zones', ['date'], 'full', ['{{date::MMMM YYYY DDDD HH A}}|{{date::MMMM DDDD HH::19526400000000}}'], { profile: 'newYork' });
-add('datetimeformat-zone-range', ['date'], 'full', [{ text: '{{date::YYYY::-3000000000000000}}', refusal: 'time-zone-range' }]);
-add('clock-zone-range', ['time@2'], 'full', [{ text: '{{time}}', currentTime: -3000000000000, refusal: 'time-zone-range' }]);
+add('datetimeformat-zone-range', ['date'], 'full', ['{{date::YYYY::-3000000000000000}}']);
+add('clock-zone-range', ['time@2'], 'full', [{ text: '{{time}}', currentTime: -3000000000000 }]);
 
 export const hostCases = cases;
 

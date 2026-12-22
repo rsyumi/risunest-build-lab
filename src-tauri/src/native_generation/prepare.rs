@@ -1,6 +1,6 @@
 use super::aux_request::BannedScripts;
 use super::cbs::{Draws, HostCapture, LuaSeed};
-use super::inputs::{array, effective_settings, selected_persona, truth, unsupported, LocalEmbedding, PreparationError, PreparationSnapshot};
+use super::inputs::{array, effective_settings, selected_persona, truth, LocalEmbedding, PreparationError, PreparationSnapshot};
 use super::preparation_effects::{preparation_variables, saved_text, selected_persona_id, stored, PreparedVariablePlan, RecordUnit};
 use super::modules::Evaluation;
 use super::{memory_http::Operation, paid_memory::PaidMemory, rng::Dependency};
@@ -37,7 +37,7 @@ mod older_rows;
 
 pub(crate) use admission::*;
 pub(crate) use response_admission::*;
-pub(crate) use older_rows::older_rows;
+pub(crate) use older_rows::{cbs_rows, older_rows};
 pub(super) use lowering::*;
 pub(super) use tokens::*;
 pub(super) use schema::*;

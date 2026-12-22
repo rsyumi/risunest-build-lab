@@ -19,7 +19,7 @@ import { tick } from 'svelte'
 import { language } from 'src/lang'
 import { LLMFormat, LLMTokenizer } from '../../model/types'
 import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from '../../storage/database.svelte'
-import { loadDeviceSettings } from '../../storage/deviceSettings'
+import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
 import type { BlobStore } from '../../storage/blobStore'
@@ -34,6 +34,7 @@ import { AIAccessClient } from '../mcp/aiaccess'
 import { RisuAccessClient } from '../mcp/risuaccess'
 import { createHypaV3Preset, summarize } from '../memory/hypav3'
 import { requestScriptChatData } from '../outputScriptConversation'
+import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
 import { requestChatData, type requestDataResponse } from './request'
 import { requestChatData as requestWithoutEngine, requestPluginModel as requestPluginWithoutEngine } from './request.native'
@@ -61,6 +62,7 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
                 return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
             case 'text_cbs': return { revision: 42, texts: args!.request.texts.map(({ text }: { text: string }) => ({ text, writes: [], reads: [], untracked: false })) }
+            case 'native_image_start': return { done: { outcome: { returned: args!.request.prompt }, alerts: [], emotion: null } }
             default: throw new Error('Unexpected command ' + command)
         }
     }) as typeof invoke)
@@ -77,10 +79,12 @@ beforeEach(() => {
         getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
         removeItem: key => { markers.delete(key) }, flush: async () => {},
     })
+    updateNativeOllamaGeneration(true)
     setDatabaseLite({
         aiModel: 'echo_model', subModel: 'echo_model', echoMessage: 'local reply', requestRetrys: 0,
-        botPresets: [{ id: 'preset' }], botPresetsId: 0,
-        characters: [{ chaId: 'character', chatPage: 0, chats: [{ id: 'chat' }], triggerscript: [] }],
+        botPresets: [{ id: 'preset' }], botPresetsId: 0, sdProvider: 'stability', stabilityKey: 'secret',
+        characters: [{ chaId: 'character', chatPage: 0, chats: [{ id: 'chat' }], triggerscript: [],
+            newGenData: { instructions: 'draw', prompt: 'scene {{slot}}', negative: 'fog' } }],
     } as unknown as Database)
     selectedCharID.set(0)
     bridge(() => success)
@@ -94,7 +98,7 @@ afterEach(async () => {
 })
 
 it('fails what the native engine does not answer where the app has no other engine', async () => {
-    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart) }
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
     const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
     await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
     bridge(() => ({ unsupported: 'synthetic' }))
@@ -362,10 +366,11 @@ it('lets a plugin model stream to runLLMModel through the native request', async
     }
 })
 
-it.each(['default', 'web', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
+it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
     const arg = input()
     if (route === 'default') delete arg.nativeAux
     if (route === 'web') runtime.tauri = false
+    if (route === 'disabled') updateNativeOllamaGeneration(false)
     if (route === 'isolated surrogate') arg.formated[0].content = '\uD800'
     await expect(requestChatData(arg, 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
@@ -573,7 +578,7 @@ it('cancels the V3 native request when its sandbox unloads', async () => {
 
 it('runs the TypeScript loop after a static native refusal, but not for a request past the limits', async () => {
     bridge(() => ({ unsupported: 'limit:json-bytes' }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'fail', result: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart) })
+    await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'fail', result: language.risuNest.nativeGeneration.unsupported })
     bridge(() => ({ unsupported: 'model' }))
     await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
     expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())
@@ -608,16 +613,13 @@ it.each([
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 
-it('uses the selected revision and host', async () => {
+it('uses the selected revision and host for an image prompt before native image generation', async () => {
     let request
     bridge(value => {
         request = JSON.parse(JSON.stringify(value))
         return { type: 'success', result: '<Thoughts>hidden</Thoughts> clouds' }
     })
-    await expect(requestChatData({
-        nativeAux: true, currentChar: getCurrentCharacter(), temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true,
-        formated: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
-    }, 'submodel')).resolves.toMatchObject({ type: 'success', result: '<Thoughts>hidden</Thoughts> clouds' })
+    await expect(stableDiff(getCurrentCharacter(), 'sky')).resolves.toBe('scene clouds')
     const months = Array.from({ length: 12 }, (_, index) => new Date(2000, index, 15))
     expect(request.host.monthNames).toEqual({
         short: months.map(date => date.toLocaleDateString(undefined, { month: 'short' })),

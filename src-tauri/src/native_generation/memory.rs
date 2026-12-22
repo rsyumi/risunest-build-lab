@@ -176,7 +176,6 @@ pub(super) fn admit_history(snapshot: &PreparationSnapshot, db: &Value) -> Resul
     if suits { Ok(()) } else { Err(PreparationError::Invalid("memory-history-window".into())) }
 }
 
-fn decline(reason: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(reason)) }
 fn invalid(reason: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(reason)) }
 
 fn ollama_thinking(settings: &Value) -> Option<Think> {

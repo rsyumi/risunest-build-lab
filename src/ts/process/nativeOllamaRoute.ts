@@ -22,13 +22,12 @@ import {
     type NativeGenerationPreview, type NativeGenerationProof, type NativeStreamEmotions, type NativeHypaProgress,
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
-import { serveNativeMcpPage } from './mcp/nativeMcp'
+import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
 import { capturePreparingProviders, captureStartedHost, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
 import { noteNativeSend } from './generationState'
-import { unsupportedReplyMessage } from './nativeRefusalMessage'
 import { getModuleMcps, getModuleTriggers } from './modules'
 
 let hostInitialization: Promise<void> | undefined
@@ -55,7 +54,7 @@ function unsupportedMessage(category: string, field: string | null, stage: strin
         return language.risuNest.nativeGeneration.requestHeader
     }
     if (['unsupported', 'unsupported-output', 'invalid', 'tokenizer', 'limit'].includes(category)) {
-        return unsupportedReplyMessage(field)
+        return language.risuNest.nativeGeneration.unsupported
     }
     return null
 }
@@ -106,7 +105,8 @@ function reservationFailureMessage(code: string): string | null {
     if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
-    return unsupportedMessage(category, field ?? null, 'preparation')
+    return nativeGenerationFailureMessage({ category, field: field ?? null, stage: 'preparation', httpStatus: null, sdkMessage: null })
+        ?? unsupportedMessage(category, field ?? null, 'preparation')
 }
 
 /** Resolve script `@@emo` names against the stored character for this page's `CharEmotion` history. */
@@ -666,6 +666,11 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             ticket = reservation.ticket
             options.onRerollOwner?.(undefined)
             servePageCalls = reservation.pageCalls === true
+            // Even a Send with no tools replaces the previous page selection.
+            if (pageStdio.size && !signal?.aborted) {
+                const stops = await Promise.allSettled(Array.from(pageStdio.keys(), releasePageStdio))
+                if (stops.some(stop => stop.status === 'rejected')) throw new Error('Failed to stop stdio MCP')
+            }
             runtime.assertNativeGenerationPreparationCurrent(token)
             if (!options.isPreparationTargetCurrent()) throw new PersistentMutationFencedError()
             runtime.installNativeGenerationGuard(ticket, target, nativeGenerationPreparationGuardKeys(target, reservation.recordKeys))

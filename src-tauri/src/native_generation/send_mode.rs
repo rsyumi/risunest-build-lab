@@ -1,4 +1,4 @@
-use super::{inputs::{truth, unsupported, PreparationError, PreparationSnapshot, SendMode}, operation::Ticket};
+use super::{inputs::{truth, PreparationError, PreparationSnapshot, SendMode}, operation::Ticket};
 use risunest_ir::Value as Ir;
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,19 +14,19 @@ pub(super) struct SendIntentDto {
 }
 
 pub(super) fn from_intent(intent: Option<&SendIntentDto>) -> Result<SendMode, PreparationError> {
-    let Some(intent) = intent else { return Err(unsupported("sendMode")) };
+    let invalid = || PreparationError::Invalid("intent".into());
+    let intent = intent.ok_or_else(invalid)?;
     match intent.kind.as_deref() {
         Some("ordinary") if intent.parent_ticket.is_none() => Ok(SendMode::Ordinary),
-        Some("ordinary") => Err(PreparationError::Invalid("intent".into())),
         Some("continue") => {
             let used_continue_tokens = match &intent.used_continue_tokens {
                 None => 0,
                 Some(value) => value.as_u64().filter(|tokens| *tokens <= MAX_CONTINUE_TOKENS)
-                    .ok_or_else(|| PreparationError::Invalid("intent".into()))?,
+                    .ok_or_else(invalid)?,
             };
             Ok(SendMode::Continue { used_continue_tokens })
         }
-        _ => Err(unsupported("sendMode")),
+        _ => Err(invalid()),
     }
 }
 

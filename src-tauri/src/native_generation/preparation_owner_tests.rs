@@ -35,7 +35,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
         (json!({"preset":{"mainPrompt":"{{random::SAME::SAME}}"}}), false, None),
         (json!({"preset":{"maxContext":1,"maxResponse":0}}), false, Some(PreparationError::ContextLimit)),
         (json!({"root":{"banCharacterset":["Latin","Hang"]}}), false, None),
-        (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), false, Some(PreparationError::Unsupported("regex.host".into()))),
+        (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), false, Some(PreparationError::Invalid("regex-excluded".into()))),
         (json!({"character":{"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
             {"type":"v2SetVar","operator":"=","var":"beforeFailure","valueType":"value","value":"kept","indent":0}]}]},
             "messages":[{"role":"user","chatId":"tokenizer-after-trigger","data":"<|endoftext|>"}]}),
@@ -58,7 +58,7 @@ async fn owned_preparation_matches_sync_prompt_prefix_stop_and_failures() {
         let CompletionValue::Prepared { snapshot, attempt } = value else { panic!("owned preparation failed outside the core") };
         let actual = result(attempt);
         assert_eq!(actual, expected, "{patch}");
-        if matches!(failure, Some(PreparationError::Unsupported(_))) {
+        if matches!(failure, Some(PreparationError::Invalid(_))) {
             assert_eq!(actual.1, Default::default());
         }
         if matches!(failure, Some(PreparationError::Tokenizer(_))) {
@@ -483,10 +483,7 @@ async fn whole_core_supa_uses_real_summary_subrequest_and_returns_actual_effects
         let server = serve(|_, _| (0..24).map(|_| respond("200 OK", &[("Content-Type","application/json")],
             vec![serde_json::to_vec(&json!({"message":{"content":"OWNED_SUMMARY"}})).unwrap()], End::Finish)).collect()).await;
         let (operation, slots, weak) = operation_fixture();
-        let mut snapshot = memory_snapshot(false);
-        snapshot.root["subModel"] = json!("gpt4o");
-        snapshot.root["cipherChat"] = json!(true);
-        assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("cipherChat".into()));
+        let snapshot = memory_snapshot(false);
         let (core, config) = supa_core(&snapshot, state, &server.origin, &operation);
         let user = Cancellation::new();
         user.cancel_as(CancelOrigin::Caller);

@@ -4259,6 +4259,24 @@
       ]
     },
     {
+      "id": "fail-unknown-model",
+      "settings": {
+        "hypaModel": "synthetic-unknown"
+      },
+      "variable": "[{\"name\":\"Alice\",\"summary\":\"Summary of Alice.\",\"connections\":[]},{\"name\":\"Bob\",\"summary\":\"Summary of Bob.\",\"connections\":[\"Alice\"]}]",
+      "ops": [
+        {
+          "op": "callTool",
+          "name": "readMemory",
+          "args": {
+            "query": [
+              "Alice"
+            ]
+          }
+        }
+      ]
+    },
+    {
       "id": "fail-transport-error",
       "settings": {
         "hypaModel": "custom",

@@ -18,14 +18,9 @@ pub(super) fn time_clip(t: f64) -> f64 {
     t.trunc() + 0.0
 }
 
-// The offset in effect at instant `t`; an instant outside the captured range declines.
+// The offset in effect at the finite instant `t`.
 fn offset(zone: &TimeZone, t: f64) -> Result<f64, String> {
-    let first = zone.transitions.first().ok_or("time-zone-range")?;
-    if !(t >= first.0 && t < zone.end) {
-        return Err("time-zone-range".into());
-    }
-    let i = zone.transitions.partition_point(|(start, _)| *start <= t);
-    Ok(zone.transitions[i - 1].1)
+    nearest_offset(zone, t).ok_or_else(|| "local-time".into())
 }
 
 // The offset at `t`. Outside the captured range it is the one of the same date in the nearest captured year.
@@ -108,17 +103,19 @@ pub(super) fn utc_fields(t: f64) -> Option<Fields> {
 }
 
 // UTC(t) of ECMA-262 for local time `local`: the earliest instant whose local time it is, and for a local time a
-// transition skips, the instant the offset before the transition gives.
+// transition skips, the instant the offset before the transition gives. Outside the captured range the offset is the
+// one `nearest_offset` gives.
 pub(super) fn local_to_utc(zone: &TimeZone, local: f64) -> Result<f64, String> {
     if !local.is_finite() {
         return Ok(f64::NAN);
     }
-    let (Some(first), low, high) = (zone.transitions.first(), local - 2.0 * DAY, local + 2.0 * DAY) else {
-        return Err("time-zone-range".into());
-    };
+    captured_instant(zone, local).or_else(|| Some(local - nearest_offset(zone, local)?)).ok_or_else(|| "local-time".into())
+}
+fn captured_instant(zone: &TimeZone, local: f64) -> Option<f64> {
     // Offsets stay within a day, so the instant lies within a day of `local` either way.
+    let (first, low, high) = (zone.transitions.first()?, local - 2.0 * DAY, local + 2.0 * DAY);
     if !(low >= first.0 && high < zone.end) {
-        return Err("time-zone-range".into());
+        return None;
     }
     let start = zone.transitions.partition_point(|(s, _)| *s <= low) - 1;
     let stop = zone.transitions.partition_point(|(s, _)| *s <= high);
@@ -128,16 +125,16 @@ pub(super) fn local_to_utc(zone: &TimeZone, local: f64) -> Result<f64, String> {
         .filter(|&(k, u)| u >= zone.transitions[k].0 && u < next(k))
         .map(|(_, u)| u)
         .reduce(f64::min);
-    if let Some(u) = earliest {
-        return Ok(u);
+    if earliest.is_some() {
+        return earliest;
     }
     for k in start + 1..stop {
         let ((at, after), before) = (zone.transitions[k], zone.transitions[k - 1].1);
         if local >= at + before && local < at + after {
-            return Ok(local - before);
+            return Some(local - before);
         }
     }
-    Err("time-zone-range".into())
+    None
 }
 
 fn pad2(mut value: Units) -> Units {
@@ -273,6 +270,10 @@ mod tests {
             assert_eq!(nearest_offset(&zone, instant), Some(hours * 3.6e6), "{instant}");
         }
         assert_eq!(nearest_offset(&TimeZone::default(), 0.0), None);
+        let july = 1_751_500_000_000.0;
+        assert_eq!(local_to_utc(&zone, july), Ok(july + 4.0 * HOUR));
+        assert_eq!(date_time_format(&zone, &units("YYYY-MM-DD HH DDDD"), july), Ok(Some(units("2025-07-02 19 183"))));
+        assert_eq!(local_to_utc(&TimeZone::default(), 0.0), Err("local-time".into()));
     }
 
     // A gap reads the offset before the transition and an overlap the earlier instant.
@@ -284,8 +285,6 @@ mod tests {
         let overlap = 2e12 - 4.0 * HOUR - 0.5 * HOUR;
         assert_eq!(local_to_utc(&spring, overlap), Ok(overlap + 4.0 * HOUR));
         assert_eq!(local_to_utc(&spring, 1.5e12), Ok(1.5e12 + 4.0 * HOUR));
-        assert_eq!(local_to_utc(&spring, 100.0), Err("time-zone-range".into()));
-        assert_eq!(offset(&spring, 4e12), Err("time-zone-range".into()));
     }
 
     #[test]

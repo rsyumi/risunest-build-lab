@@ -85,7 +85,7 @@ fn read(request: InlayRead, reader: &Reader, settings: SendImageSettings, operat
             }
             (path, true)
         }
-        _ => return Err(StageError::Unsupported("hostRequest".into()).into()),
+        _ => return Err(StageError::Invalid("host-request".into()).into()),
     };
     let budget = operation.budget();
     let Some(key) = text.as_unicode() else { return Ok(Read::Answer(InlayAnswer::Missing)) };

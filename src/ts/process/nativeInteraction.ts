@@ -18,7 +18,6 @@ import { nativeSendReleased, reserveGeneration } from './generationState'
 import { runInteractionInTypeScript, runTriggerCommandInTypeScript, usesTypeScript } from './interactionFallback'
 import { capturePreparingProviders, captureStartedHost, templateMonthNames } from './nativeHostCapture'
 import { endNativeInputHost, startNativeInteractionHost } from './nativePluginHost'
-import { unsupportedInteractionMessage } from './nativeRefusalMessage'
 import { applyScriptRedraws, rebuildScriptDisplayRow } from './scriptDisplayRefresh'
 import { noticeScriptTimeout } from './scriptTimeoutNotice'
 import { reserveUserGeneration } from './userGeneration'
@@ -104,7 +103,7 @@ async function ask(command: string, payload: Record<string, unknown>): Promise<N
 
 function failure(name: unknown): Error {
     console.error('Native interaction', name)
-    return new Error(unsupportedInteractionMessage(typeof name === 'string' ? name : undefined), { cause: name })
+    return new Error(language.risuNest.nativeGeneration.interaction, { cause: name })
 }
 
 function captureHost() {
@@ -276,7 +275,7 @@ async function perform<T>(interaction: ChatInteraction | InputInteraction, optio
     return ended(result.end)
 }
 
-const interact = (interaction: ChatInteraction, inTypeScript: (declined: string) => Promise<boolean>, options: InteractionOptions = {}) =>
+const interact = (interaction: ChatInteraction, inTypeScript: () => Promise<boolean>, options: InteractionOptions = {}) =>
     perform(interaction, options, end => end.ran, inTypeScript)
 
 /**
@@ -286,7 +285,7 @@ const interact = (interaction: ChatInteraction, inTypeScript: (declined: string)
 export async function runChatInteraction(interaction: ChatInteraction, index: () => number,
     operations: SelectedConversationOperations | undefined): Promise<void> {
     try {
-        const ran = await holdScriptRun(() => interact(interaction, declined => runInteractionInTypeScript(interaction, operations, declined)))
+        const ran = await holdScriptRun(() => interact(interaction, () => runInteractionInTypeScript(interaction, operations)))
         if (ran) rebuildScriptDisplayRow(index())
     } catch (error) {
         if (!isConversationStop(error)) throw error
@@ -295,9 +294,9 @@ export async function runChatInteraction(interaction: ChatInteraction, index: ()
 
 /** Runs the manual triggers named `name`, for `/trigger` in the composer, which holds the generation reservation. */
 export async function runTriggerCommand(name: string, generation: CommandGeneration | undefined): Promise<void> {
-    await interact({ kind: 'trigger', name }, async declined => {
+    await interact({ kind: 'trigger', name }, async () => {
         const run = async () => {
-            await runTriggerCommandInTypeScript(name, { generation }, declined)
+            await runTriggerCommandInTypeScript(name, { generation })
             return true
         }
         if (!generation?.withCompleteConversation) return run()

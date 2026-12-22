@@ -55,8 +55,8 @@ pub(crate) fn admit_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Ev
 fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, trigger_page: bool,
     lua: super::lua_admission::Interactions, page: bool, embedding: bool) -> Result<(), StageError> {
     let page = page && page_calls(snapshot);
-    if !page && inline_image(&snapshot.history.character) { return Err(StageError::Unsupported("inlayViewScreen".into())); }
-    if trigger_page && !page { return Err(StageError::Unsupported("page-calls".into())); }
+    if !page && inline_image(&snapshot.history.character) { return Err(invalid("inlayViewScreen")); }
+    if trigger_page && !page { return Err(invalid("page-calls")); }
     // Scripts run without a page or a model they name. A call that cannot be made fails by the name of its host.
     if (evaluation.output_trigger_calls.search || lua.similarity || evaluation.dynamic_assets) && !embedding
         && super::trigger_similarity::local(&snapshot.root) {

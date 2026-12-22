@@ -342,10 +342,11 @@ describe('native generation facade', () => {
     })
 
     it.each([
-        { field: 'unexpected-tool-use', sdkMessage: null, key: 'unexpectedToolUse' },
-        { field: 'unknown-model', sdkMessage: 'Error: Unknown model selected', key: 'unknownModel' },
-    ] as const)('shows the localized failure for $field', ({ field, sdkMessage, key }) => {
-        const failure = { category: 'decode', field, stage: 'buffered-json', httpStatus: null, sdkMessage } as const
+        { category: 'decode', field: 'unexpected-tool-use', sdkMessage: null, key: 'unexpectedToolUse' },
+        { category: 'decode', field: 'unknown-model', sdkMessage: 'Error: Unknown model selected', key: 'unknownModel' },
+        { category: 'invalid', field: 'limit:history', sdkMessage: null, key: 'chatTooLong' },
+    ] as const)('shows the localized failure for $field', ({ category, field, sdkMessage, key }) => {
+        const failure = { category, field, stage: 'buffered-json', httpStatus: null, sdkMessage } as const
         expect(nativeGenerationFailureMessage(failure)).toBe(language.errors[key])
         const english = language.errors[key]
         try {

@@ -679,6 +679,19 @@ fn failed_memory_call(error: OwnerError, operation: &Operation) -> Result<HostRe
     Ok(HostReply::Failed { message: Text::from_str(label, operation.budget())? })
 }
 
+// A call of a script or trigger that failed by name. The machine ends with it, so the send fails under that name and
+// keeps what the effects before it changed. A cancelled call has no name and ends the run.
+fn failed_script_call(error: OwnerError, operation: &Operation) -> Result<HostReply, OwnerError> {
+    operation.check()?;
+    Ok(HostReply::Unsupported(match error {
+        OwnerError::Http(Failure::Invalid(name) | Failure::Unsupported(name)) => Cow::Borrowed(name),
+        OwnerError::Stage(StageError::Invalid(name) | StageError::Unsupported(name)) => name,
+        OwnerError::Http(Failure::Limit(name)) => Cow::Owned(format!("limit:{name}")),
+        OwnerError::Stage(StageError::Limit(name)) => Cow::Owned(format!("limit:{name}")),
+        error => return Err(error),
+    }))
+}
+
 async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let page = resources.plugin_port.as_deref().map(HostPort::preparing);
     let mut context = None;
@@ -893,7 +906,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 core.trigger_llm_limit();
                                 work = Work::Resume { core, reply: HostReply::Cancelled };
                             }
-                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            Err(error) => match failed_script_call(error, &resources.operation) {
+                                Ok(reply) => work = Work::Resume { core, reply },
+                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            },
                         }
                     }
                     // The wait for the Lua thread blocks, so it runs where the machine steps run; a stop is observed once
@@ -952,7 +968,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 if ran { core.served_lua(&reply); }
                                 work = Work::Resume { core, reply };
                             }
-                            Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
+                            Err(error) => match failed_script_call(error.into(), &resources.operation) {
+                                Ok(reply) => work = Work::Resume { core, reply },
+                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
+                            },
                         }
                     }
                     HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditProcess), payload: Value::Text(text) } => {
@@ -965,7 +984,8 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         }
                     }
                     HostRequest::Page(call) => match page_call(call, context.as_ref().map(|(snapshot, _)| &snapshot.history.character),
-                        page.as_ref(), &resources.operation, resources.page_lost.as_deref()).await {
+                        page.as_ref(), &resources.operation, resources.page_lost.as_deref()).await
+                        .or_else(|error| failed_script_call(error, &resources.operation)) {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
@@ -973,7 +993,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    request => work = Work::Resume { core, reply: HostReply::Unsupported(Cow::Borrowed(prepare::host_refusal(&request))) },
+                    request => return Completion::failed(prepare::unanswered(&request).into(), FailureState::Core(core), resources),
                 }
             }
         }

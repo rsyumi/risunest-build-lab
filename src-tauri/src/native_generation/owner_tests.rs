@@ -84,6 +84,10 @@ mod lua_hosts;
 mod model_records;
 #[path = "reply_scripts_tests.rs"]
 mod reply_scripts;
+#[path = "lore_keys_tests.rs"]
+mod lore_keys;
+#[path = "aux_unselected_tests.rs"]
+mod aux_unselected;
 #[path = "memory_modes_tests.rs"]
 mod memory_modes;
 #[path = "send_previews_tests.rs"]
@@ -2689,8 +2693,7 @@ async fn buffered_continue_card_lua_edits_the_combined_reply_in_place() {
 
 async fn check_buffered_lua_continue(plugin: bool) {
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-continue.json")).unwrap();
-    let deferred = "{{setvar::mood::lost}}{{screenwidth}}";
-    let suffix = format!("{} {deferred}", fixture["reply"].as_str().unwrap().trim_end());
+    let suffix = fixture["reply"].as_str().unwrap().trim_end().to_owned();
     let server = serve(vec![reply(&json!(suffix).to_string(), None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"messages":fixture["messages"],"conversation":{"scriptstate":{"$mood":"old"}},
         "character":{"triggerscript":[{"type":"manual","comment":"","conditions":[],"effect":[
@@ -2731,7 +2734,7 @@ async fn check_buffered_lua_continue(plugin: bool) {
     let (tail, earlier) = rows.split_last().unwrap();
     before.last_mut().unwrap()["data"] = json!("Edited before continuation.");
     assert_eq!(earlier, before);
-    assert_eq!(tail["data"], format!("{} {deferred} Combined. Edited.", fixture["output"].as_str().unwrap()));
+    assert_eq!(tail["data"], format!("{} Combined. Edited.", fixture["output"].as_str().unwrap()));
     let state = &harness.conversation()["scriptstate"];
     assert_eq!(state["$second"], format!("{}|Temporary tail.", suffix.trim()));
     assert_eq!(state["$description"], "First pass.|First pass.");
@@ -3263,9 +3266,9 @@ async fn streamed_send_skips_a_limited_output_rule_through_final_storage() {
     ])]).await;
     let mut harness = output_harness(&server.origin, &json!({
         "root":{"useStreaming":true},
-        "conversation":{"scriptstate":{"$alts":"a|".repeat(514) + "b"}},
+        "conversation":{"scriptstate":{"$nested":format!("{}b{}", "(?:".repeat(300), ")".repeat(300))}},
         "character":{"customscript":[
-            {"type":"editoutput","in":"{{getvar::alts}}","out":"replaced","ableFlag":true,"flag":"gi<cbs>"},
+            {"type":"editoutput","in":"{{getvar::nested}}","out":"replaced","ableFlag":true,"flag":"gi<cbs>"},
             output_rule("Seed", "Grown")
         ]}
     }));
@@ -3278,8 +3281,8 @@ async fn streamed_send_skips_a_limited_output_rule_through_final_storage() {
     server.seen().await;
     let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
     assert_eq!(&*live_text(&live).await, "Grown");
-    // The final pass reads fresh variables. The same timed-out rule now matches, but remains skipped for this send.
-    commit_output_context_edit(&mut harness, json!({"$alts":"seed"}), None);
+    // The final pass reads fresh variables. The same limited rule now matches, but remains skipped for this send.
+    commit_output_context_edit(&mut harness, json!({"$nested":"seed"}), None);
     terminal.notify_one();
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
@@ -3860,7 +3863,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         database(&patch)
     };
     let custom = |extra: Value, url: &str| proxy(extra, url, None);
-    let unsupported = |name: &str| failure("unsupported", Some(name), Some("request"));
     let mut invalid_schema = openai(json!([]));
     invalid_schema["botPresets"][0]["jsonSchemaEnabled"] = json!(true);
     invalid_schema["botPresets"][0]["jsonSchema"] = json!("{");
@@ -4735,14 +4737,16 @@ async fn perr_failures_keep_only_the_policy_a_fallback_row() {
 }
 
 #[tokio::test]
-async fn buffered_reply_defers_an_unserved_row_and_keeps_non_text_policy_a() {
+async fn buffered_reply_keeps_its_text_when_its_cbs_fails_and_keeps_non_text_policy_a() {
+    // The reservation captured no viewport.
     let raw = "{{setvar::mood::lost}}{{screenwidth}}";
     let server = serve(vec![reply(&json!(raw).to_string(), None)]).await;
     let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}}}));
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
     let execution = finish(harness.execute(ready)).await;
-    assert_eq!(phase(&execution), Phase::Completed);
+    assert_eq!(phase(&execution), Phase::Failed);
+    assert_eq!(harness.evidence(&ticket).failure, failure("invalid", Some("cbs-declined:screenwidth"), Some("output")));
     assert_output_row(&harness, &ticket, &execution, raw);
     assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
     assert_eq!(server.requests().len(), 1);
@@ -5363,7 +5367,7 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    let reason = "cbs.screenwidth";
+    let reason = "cbs-declined:screenwidth";
     let server = serve(Vec::new()).await;
     let text = "a".repeat(40);
     let mut harness = output_harness(&server.origin, &json!({
@@ -5379,7 +5383,7 @@ async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
     let mut expected = harness.messages();
     let ticket = harness.reserve();
     let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected {reason}") };
-    assert_eq!(error, PreparationError::Unsupported(reason.into()));
+    assert_eq!(error, PreparationError::Invalid(reason.into()));
     assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
     expected[0]["data"] = json!("STORED:first");
     expected[1]["data"] = json!(format!("STORED:{text}"));
@@ -6093,11 +6097,10 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
     // ones TS stored. `trigger-random-cbs-order` draws `Math.random()` at the reservation, which this run does not pin;
     // `matches_real_typescript_ollama_oracle` compares it under the recorded draws.
     let recorded: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/prompt/ollama-text.expected.json")).unwrap();
-    let route_decline = crate::persistent_store::generation::preparation_tests::route_decline;
     let mut compared = 0;
     for case in fixture["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
-        if case["observeTriggers"] != true || route_decline(case).is_some() || id == "trigger-random-cbs-order" { continue; }
+        if case["observeTriggers"] != true || id == "trigger-random-cbs-order" { continue; }
         let expected = oracle["cases"].as_array().unwrap().iter().find(|entry| entry["id"] == id).unwrap();
         let content = case.get("responseContent").map_or_else(|| json!("Synthetic trigger response.").to_string(), Value::to_string);
         let server = serve(vec![reply(&content, None)]).await;
@@ -7246,7 +7249,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host") { "invalid" } else { "unsupported-output" };
+            let category = if matches!(name, "igp.chatML" | "embedding-host" | "viewScreen") { "invalid" } else { "unsupported-output" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);
@@ -8659,16 +8662,19 @@ async fn async_preparing_diagnostics_survive_store_access_acknowledgement_and_ta
 #[tokio::test]
 async fn async_preparing_a_setting_changed_after_the_reservation_fails_the_run_with_its_name() {
     let server = serve(Vec::new()).await;
-    let mut harness = setup_database(owned_prefix_database(&server.origin, "set"));
+    // The preset holds no parameters by model, so no request can be built once the setting asks for them.
+    let mut database = owned_prefix_database(&server.origin, "set");
+    database["botPresets"][0]["seperateParametersEnabled"] = json!(true);
+    let mut harness = setup_database(database);
     let ticket = harness.reserve();
     let before = harness.conversation();
     harness.faults(vec![Some(Fault::After(Box::new(move |store| {
         store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), root_mutations: Some([
             ("doNotChangeSeperateModels", json!(true)), ("seperateModelsForAxModels", json!(true)), ("seperateModels", json!({"model":"gpt4o"})),
-            ("cipherChat", json!(true)),
+            ("seperateParametersByModel", json!(true)),
         ].map(|(key, value)| RootMutation::Set { key: key.into(), value }).into()), ..Default::default() }).unwrap();
     })))]);
-    let original = PreparationError::Unsupported("cipherChat".into());
+    let original = PreparationError::Unsupported("requestBuild".into());
     let ReadyPreparation::Failed { error, status } = prepared(harness.preparing(&ticket)).await.unwrap() else { panic!("the run must report the setting") };
     assert_eq!((error, status.phase, status.preparation_error), (original.clone(), Phase::Failed, Some(original)));
     let evidence = harness.store.generation_effects_evidence(&ticket).unwrap().unwrap();
