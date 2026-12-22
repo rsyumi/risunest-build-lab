@@ -1,4 +1,7 @@
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { globalFetch } from '../globalApi.svelte'
+import { wire, type ServiceResponse } from '../nativeServices'
+import { nativeImageRoute } from './nativeImage'
 
 export interface WavespeedModel {
     model_id: string
@@ -9,7 +12,36 @@ export interface WavespeedModel {
     supportsLoras: boolean
 }
 
-export type Result = { models: WavespeedModel[] } | { error: 'fetch' | 'parse' | 'invalid' }
+type Result = { models: WavespeedModel[] } | { error: 'fetch' | 'parse' | 'invalid' }
+
+async function nativeModels(key: string, signal: AbortSignal): Promise<Result> {
+    let session: number | undefined
+    const cancel = () => {
+        if (session === undefined) return
+        void invoke('native_image_cancel', { session }).catch(() => {})
+        session = undefined
+    }
+    const onStarted = new Channel<number>(id => {
+        session = id
+        if (signal.aborted) cancel()
+    })
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+        const request = { wavespeedModels: wire(key) }
+        const response = await invoke<ServiceResponse<Result>>('native_image_start', { request, onStarted })
+        if ('done' in response) return response.done
+        if ('need' in response) {
+            session = response.session
+            cancel()
+        }
+        return { error: 'fetch' }
+    } catch {
+        cancel()
+        return { error: 'fetch' }
+    } finally {
+        signal.removeEventListener('abort', cancel)
+    }
+}
 
 async function pageModels(key: string, signal: AbortSignal): Promise<Result> {
     const result = await globalFetch('https://api.wavespeed.ai/api/v3/models', {
@@ -44,7 +76,7 @@ async function pageModels(key: string, signal: AbortSignal): Promise<Result> {
 
 export async function loadWavespeedModels(key: string, signal: AbortSignal): Promise<Result> {
     signal.throwIfAborted()
-    const result = await pageModels(key, signal)
+    const result = await (nativeImageRoute() ? nativeModels : pageModels)(key, signal)
     signal.throwIfAborted()
     if ('models' in result) result.models.sort((a, b) => a.name.localeCompare(b.name))
     return result

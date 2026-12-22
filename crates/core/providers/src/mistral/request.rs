@@ -6,7 +6,7 @@ use crate::common::js::{self, J};
 use crate::common::{jsprop, params};
 use crate::common::settings::SamplingSettings;
 use crate::common::BuildError;
-use crate::openai_compatible::request::{check_content, has_tool_calls, has_tool_marker, user_content, DecodedToolCall};
+use crate::openai_compatible::request::{user_content, DecodedToolCall};
 use risunest_ir::chat::Role;
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall};
 use risunest_ir::{Budget, Error, Text};
@@ -47,13 +47,17 @@ pub struct MistralInputs<'a> {
 
 /// A chat entry as the fold reads it: `role` and `content`.
 struct Entry {
-    role: Text,
+    role: &'static str,
     content: J,
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
 }
 
 fn entry_json(entry: Entry, budget: &Budget) -> Result<J, BuildError> {
     let mut object = js::new_object();
-    js::set_str(&mut object, "role", J::Str(entry.role), budget)?;
+    js::set_str(&mut object, "role", js::str_value(entry.role, budget)?, budget)?;
     js::set_str(&mut object, "content", entry.content, budget)?;
     Ok(object)
 }
@@ -98,38 +102,35 @@ pub fn build_request(
     if call.model.format != LlmFormat::Mistral { return Err(BuildError::Unsupported("format")); }
 
     // The preparation `requestOpenAI` does for every format.
-    let mut chat: Vec<(Text, J, bool)> = Vec::new();
+    let mut chat: Vec<(&'static str, J, bool)> = Vec::new();
     for message in &call.messages {
         let new_chat = settings.new_oai_handle && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat"));
-        check_content(message, budget)?;
-        if has_tool_marker(message) {
-            for (role, text, keep) in process_tool_calls(&message.content, new_chat, decode_tool_call, budget)? {
-                chat.push((js::text(role, budget)?, J::Str(text), keep));
-            }
+        let marker = js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some();
+        if message.content.len_units() != 0 && marker {
+            chat.extend(process_tool_calls(&message.content, new_chat, decode_tool_call, budget)?
+                .into_iter().map(|(role, text, keep)| (role, J::Str(text), keep)));
             continue;
         }
         let media = message.multimodals.as_deref().unwrap_or_default();
         let content = if new_chat && message.role != Role::Function {
             J::Str(js::text("", budget)?)
         } else if message.role == Role::User && !media.is_empty() {
-            user_content(media, js::content_of(message, budget)?, &settings.gpt_vision_quality, budget)?
+            user_content(media, &message.content, &settings.gpt_vision_quality, budget)?
         } else {
-            js::content_of(message, budget)?
+            J::Str(message.content.copy(budget)?)
         };
-        let role = message.role_text(budget)?;
-        let keep = (message.role == Role::Function && !media.is_empty()) || has_tool_calls(message) || role.equals_ascii(b"tool");
-        chat.push((role, content, keep));
+        chat.push((role_name(message.role), content, message.role == Role::Function && !media.is_empty()));
     }
     if inputs.ai_model.equals_ascii(b"reverse_proxy") && settings.reverse_proxy_ooba_mode {
         let mut system = Vec::new();
         for (role, content, _) in &mut chat {
-            if let (true, J::Str(text)) = (role.equals_ascii(b"system"), content) {
+            if let ("system", J::Str(text)) = (*role, content) {
                 system.push(std::mem::replace(text, js::text("", budget)?));
             }
         }
         if !system.is_empty() {
             let parts: Vec<_> = system.iter().collect();
-            chat.push((js::text("system", budget)?, J::Str(js::join(&parts, "\n", budget)?), false));
+            chat.push(("system", J::Str(js::join(&parts, "\n", budget)?), false));
         }
     }
     if settings.new_oai_handle { chat.retain(|(_, content, kept)| *kept || !matches!(content, J::Str(text) if text.len_units() == 0)); }
@@ -138,30 +139,29 @@ pub fn build_request(
     // The fold into alternating roles.
     let mut folded: Vec<Entry> = Vec::new();
     for (role, content, _) in chat {
-        let name = if developer && role.equals_ascii(b"system") { js::text("developer", budget)? } else { role };
-        let system = name.equals_ascii(b"system");
+        let name = if developer && role == "system" { "developer" } else { role };
         if folded.is_empty() {
-            if system || name.equals_ascii(b"user") {
+            if name == "user" || name == "system" {
                 folded.push(Entry { role: name, content });
             } else {
+                let label = js::text(name, budget)?;
                 let text = jsprop::to_text(&content, budget)?;
-                folded.push(Entry { role: js::text("system", budget)?, content: J::Str(js::join(&[&name, &text], ":", budget)?) });
+                folded.push(Entry { role: "system", content: J::Str(js::join(&[&label, &text], ":", budget)?) });
             }
             continue;
         }
         let last = folded.last_mut().expect("nonempty");
-        let same = last.role.equals(&name);
-        if same || (system && last.role.equals_ascii(b"user")) {
+        if last.role == name || (name == "system" && last.role == "user") {
             // Only the concatenation arms coerce a content array to a comma-separated string.
-            let separator = if same { "\n" } else { "\nSystem:" };
+            let separator = if last.role == name { "\n" } else { "\nSystem:" };
             let previous = jsprop::to_text(&last.content, budget)?;
             let next = jsprop::to_text(&content, budget)?;
             last.content = J::Str(js::join(&[&previous, &next], separator, budget)?);
-        } else if system {
+        } else if name == "system" {
             let text = jsprop::to_text(&content, budget)?;
-            folded.push(Entry { role: js::text("user", budget)?, content: J::Str(js::concat(&js::text("System:", budget)?, &text, budget)?) });
+            folded.push(Entry { role: "user", content: J::Str(js::concat(&js::text("System:", budget)?, &text, budget)?) });
         } else {
-            folded.push(Entry { role: if name.equals_ascii(b"function") { js::text("user", budget)? } else { name }, content });
+            folded.push(Entry { role: if name == "function" { "user" } else { name }, content });
         }
     }
 

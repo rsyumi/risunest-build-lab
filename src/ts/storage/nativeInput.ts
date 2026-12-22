@@ -11,13 +11,12 @@ import { usesTypeScript } from '../process/inputFallback'
 import { captureNativeEnvironment } from '../process/nativeHostCapture'
 import { runInputInteraction } from '../process/nativeInteraction'
 import { endNativeInputHost, startNativeInputHost } from '../process/nativePluginHost'
-import { unsupportedInteractionMessage } from '../process/nativeRefusalMessage'
 import { applyScriptRedraws } from '../process/scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from '../process/scriptTimeoutNotice'
 import { CharEmotion, DBState } from '../stores.svelte'
 import { getDeviceSettings } from './deviceSettings'
 import { getEffectivePresetId } from './effectiveIdentityState'
-import type { NativeGenerationHost, NativePluginParticipation } from './nativeGeneration'
+import type { NativeGenerationHost, NativeLuaNotice, NativePluginParticipation } from './nativeGeneration'
 import { prepareNativePersistenceValue } from './nativePersistenceValue'
 import { runNativeScriptCommand, type NativeScriptTarget } from './nativeScriptCommit'
 import type { PersistentDataRuntime } from './persistentDataRuntime'
@@ -33,8 +32,8 @@ export interface NativeInputHost {
 
 /** `native_script_input`'s reply. */
 export type NativeInputReply = {
-    readonly luaInputTriggerNotice?: { readonly kind: 'error' | 'timeout' }
-    readonly luaInputNotice?: { readonly kind: 'error' | 'timeout' }
+    readonly luaInputTriggerNotice?: NativeLuaNotice
+    readonly luaInputNotice?: NativeLuaNotice
     readonly redraw?: { readonly rows: readonly (number | string | null)[] }
 } & (
     | { readonly kind: 'committed'; readonly revision: number; readonly affectedUnitKeys: readonly string[]; readonly text?: string;
@@ -104,7 +103,7 @@ function reportInputNotices(reply: NativeInputReply) {
         if (!notice) continue
         try {
             if (notice.kind === 'timeout') noticeScriptTimeout(false)
-            else alertStore.set({ type: 'error', msg: message })
+            else alertStore.set({ type: 'error', msg: `${message}\n${notice.message}` })
         } catch (error) { console.error(error) }
     }
     if (reply.kind === 'committed' && reply.regexTimeoutNotice) noticeRegexTimeout()
@@ -233,7 +232,7 @@ async function runInteractively(runtime: PersistentDataRuntime, submit: NativeIn
         return ended(isConversationStop(error) ? null : errorName(error))
     }
     if (stopped(submit)) return ended(null)
-    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(unsupportedInteractionMessage(scripts.name))
+    if (scripts.kind === 'declined') return usesTypeScript(true) ? scripts : ended(language.risuNest.nativeGeneration.interaction)
     // A `/multisend` of the scripts has sent its own messages.
     const blocked = await untilWritable(runtime, submit)
     if (blocked) return blocked

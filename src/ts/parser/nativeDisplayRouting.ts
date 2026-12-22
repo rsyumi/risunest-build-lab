@@ -1,5 +1,6 @@
 import { isTauri } from '../platform'
+import { getNativeDisplayRender } from '../storage/deviceSettings'
 
 export function routesDisplayNatively(_text: string): boolean {
-    return isTauri
+    return isTauri && getNativeDisplayRender() !== false
 }

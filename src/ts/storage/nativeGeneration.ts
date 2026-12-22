@@ -249,11 +249,11 @@ export interface NativeGenerationStatus {
     }
     diagnosticsAvailable: boolean
     /** A transient notice for the Send that issued the ticket. */
-    luaRequestNotice?: { kind: 'error' | 'timeout' }
+    luaRequestNotice?: NativeLuaNotice
     /** A transient editOutput notice for the Send that processed the reply. */
-    luaOutputNotice?: { kind: 'error' | 'timeout' }
+    luaOutputNotice?: NativeLuaNotice
     /** A transient onOutput notice for the Send that processed the reply. */
-    luaOutputTriggerNotice?: { kind: 'error' | 'timeout' }
+    luaOutputTriggerNotice?: NativeLuaNotice
     /** A transient timeout for output rules skipped during this Send. */
     regexTimeoutNotice?: boolean
     /** The `@@emo` names the committed reply's output scripts matched, in order (at most the last five). */
@@ -263,7 +263,7 @@ export interface NativeGenerationStatus {
     emotionPending?: true
     imageView?: true
     emotionLocalEmbedding?: true
-    /** The `alertError` texts of the Send's tool rounds, in order. */
+    /** The `alertError` texts of the Send's tool rounds and of its failed start and named triggers, in order. */
     toolAlerts?: string[]
     /** What scripts asked to draw again: how often, and each message index once, the latest last. `null` is every message. */
     redraw?: { count: number; rows: (number | string | null)[] }
@@ -271,11 +271,18 @@ export interface NativeGenerationStatus {
     speech?: { text: string; streamed: boolean }[]
 }
 
+/** `message` is the script's error with its line. */
+export type NativeLuaNotice = { readonly kind: 'error'; readonly message: string } | { readonly kind: 'timeout' }
+
+type ObservedLuaNotice = Pick<NativeLuaNotice, 'kind'>
+
 export type NativeGenerationStatusObservation = Pick<NativeGenerationStatus,
     'phase' | 'dispatch' | 'checkpoint' | 'committedRevision' | 'pendingCommit'
-    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId'
-    | 'luaRequestNotice' | 'luaOutputNotice' | 'luaOutputTriggerNotice' | 'regexTimeoutNotice'>
-    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & { toolAlerts?: number; redraw?: number }
+    | 'preparationReady' | 'output' | 'cancelDecision' | 'diagnosticsAvailable' | 'continuedMessageId' | 'regexTimeoutNotice'>
+    & Partial<Pick<NativeGenerationStatus, 'streaming'>> & {
+        toolAlerts?: number; redraw?: number
+        luaRequestNotice?: ObservedLuaNotice; luaOutputNotice?: ObservedLuaNotice; luaOutputTriggerNotice?: ObservedLuaNotice
+    }
 
 export function observeNativeGenerationStatus(status: NativeGenerationStatus): NativeGenerationStatusObservation {
     return {
@@ -285,9 +292,9 @@ export function observeNativeGenerationStatus(status: NativeGenerationStatus): N
         cancelDecision: status.cancelDecision, diagnosticsAvailable: status.diagnosticsAvailable, streaming: status.streaming,
         ...(status.toolAlerts?.length && { toolAlerts: status.toolAlerts.length }),
         ...(status.redraw && { redraw: status.redraw.count }),
-        ...(status.luaRequestNotice && { luaRequestNotice: status.luaRequestNotice }),
-        ...(status.luaOutputNotice && { luaOutputNotice: status.luaOutputNotice }),
-        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: status.luaOutputTriggerNotice }),
+        ...(status.luaRequestNotice && { luaRequestNotice: { kind: status.luaRequestNotice.kind } }),
+        ...(status.luaOutputNotice && { luaOutputNotice: { kind: status.luaOutputNotice.kind } }),
+        ...(status.luaOutputTriggerNotice && { luaOutputTriggerNotice: { kind: status.luaOutputTriggerNotice.kind } }),
         ...(status.regexTimeoutNotice && { regexTimeoutNotice: true }),
         ...(status.continuedMessageId !== undefined && { continuedMessageId: status.continuedMessageId }),
     }
@@ -468,10 +475,14 @@ export type NativeGenerationPreview = (
     | { stopped: true }
     | { failure: NativeGenerationFailure }
     | { unsupported: string }
-) & { processEmotions?: string[] }
+) & { processEmotions?: string[]; scripts?: NativePreviewScripts }
+
+/** The error texts of the scripts that failed in a preview, and whether one reached the time limit. */
+export interface NativePreviewScripts { errors?: string[]; timedOut?: true }
 
 /** A nonblank edited candidate stays on the initiating page until the command confirms it. */
-export type NativeGenerationPreviewReply = NativeGenerationPreview | { bodyHandled: true; processEmotions?: never }
+export type NativeGenerationPreviewReply = NativeGenerationPreview
+    | { bodyHandled: true; processEmotions?: never; scripts?: NativePreviewScripts }
 
 /** Prepares the send a reservation would make, without a ticket or a store write. */
 export async function nativeGenerationPreview(request: NativeGenerationPreviewRequest): Promise<NativeGenerationPreviewReply> {
