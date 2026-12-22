@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "id": "single", "models": ["gpt4o"], "retries": 0, "blank": false,
+      "replies": ["Single answer."]
+    },
+    {
+      "id": "retry-reset", "models": ["gpt4o", "cohere-command-r"], "retries": 1, "blank": false,
+      "markPrompt": true, "replies": [null, null, null, "Retried answer."]
+    },
+    {
+      "id": "blank-on", "models": ["gpt4o", "cohere-command-r"], "retries": 1, "blank": true,
+      "replies": [" \t\n", "Replacement answer."]
+    },
+    {
+      "id": "blank-off", "models": ["gpt4o", "cohere-command-r"], "retries": 1, "blank": false,
+      "replies": [" \t\n"]
+    },
+    {
+      "id": "blank-final", "models": ["gpt4o"], "retries": 1, "blank": true,
+      "replies": [" \t\n"]
+    },
+    {
+      "id": "exhausted", "models": ["gpt4o", "cohere-command-r"], "retries": 0, "blank": false,
+      "inlayErrorResponse": true, "replies": [null, null]
+    }
+  ]
+}

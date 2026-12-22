@@ -7,7 +7,6 @@ import type { HistoryWindowController } from './historyWindowController'
 import type { Chat } from '../storage/database.svelte'
 import type { ScriptConversationAccess } from './scriptConversationAccess'
 import { Mutex } from '../mutex'
-import { language } from '../../lang'
 import { requestChatData, type OutputPluginRequestBoundary } from './request/request'
 
 /** The positional draft shared by a script and its nested frames. */
@@ -61,21 +60,6 @@ export class ScriptHistoryWindow {
             this.releaseStructural = null
             release?.()
         }
-    }
-
-    /** Stores the copy and runs a step on the stored conversation. The copy is read again after it. */
-    async runOnStoredConversation<T>(step: () => Promise<T>): Promise<T> {
-        if (!this.controller.runOnStoredConversation) throw new Error(language.chatConversationActionFailed)
-        try {
-            await this.commit(true)
-        } catch (error) {
-            // The controller reports a conversation it lost, but not a copy it could not store.
-            if (!(error instanceof PersistentMutationFencedError) || !this.available) throw error
-            throw new Error(language.chatConversationActionFailed)
-        }
-        const result = await this.controller.runOnStoredConversation(step)
-        this.sourceCurrent = captureHistoryWindowSource(this.controller)
-        return result
     }
 
     reopen(): void {
@@ -208,5 +192,6 @@ export function requestScriptChatData(
 ) {
     return invocation
         ? requestChatData(arg, model, undefined, invocation.requestBoundary(), collect)
-        : requestChatData(arg, model)
+        // Without an output script the reply goes to the script alone, so the native engine can answer it.
+        : requestChatData({ ...arg, nativeAux: collect ? 'stream' : true }, model)
 }
