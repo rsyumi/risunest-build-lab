@@ -169,7 +169,8 @@ pub(super) fn verify_ack_target(store: &PersistentStore, core: &LwwClient, heade
         if binding_target_id(&config.library_id, &active.epoch) != active.target_id {
             return Err(SyncError::new("server-epoch-changed", 409));
         }
-    } else if state.target != SyncTarget::None || state.library_id.is_some() {
+    } else if state.target != SyncTarget::None || state.library_id.as_deref() == Some(config.library_id.as_str()) {
+        // Disconnecting keeps the library it was bound to, and that library accepts no later acknowledgment.
         return Err(SyncError::new("binding-target-changed", 409));
     }
     assert_authority(store, header)
@@ -1564,6 +1565,9 @@ mod tests {
         // A lost ACK reply may be retried after the user has disconnected.
         let delayed = client.finish_registered_receive(&a, &page.header, &delivered.capability).unwrap_err();
         assert_eq!(delayed.code, "binding-target-changed");
+        assert_eq!(verify_ack_target(&a, &client, &header(&a)).unwrap_err().code, "binding-target-changed");
+        // A device that was connected to another library before is not the one that disconnected this one.
+        verify_ack_target(&b, &peer, &header(&b)).unwrap();
         save(&mut a, &["root", "askRemoval"], serde_json::json!(false));
         let inspected = inspect(&a, &header(&a), false).unwrap();
         assert!(inspected.previously_bound_library);

@@ -44,6 +44,7 @@ pub(crate) mod external_storage_state;
 pub(crate) mod kei;
 pub(crate) mod owner_projection;
 pub(crate) mod plugin_owner;
+pub(crate) mod named_fields;
 mod plugin_claim_eligibility;
 pub(crate) mod portable;
 pub(crate) mod portable_identity;

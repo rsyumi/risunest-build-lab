@@ -34,7 +34,8 @@ import { reserveGeneration } from "src/ts/process/generationState";
 import { beginGenerationEndRun, type GenerationEndRun } from "src/ts/process/generationEnd";
 import { getModelInfo } from "src/ts/model/modellist";
 import type { ModelModeExtended } from "src/ts/process/request/shared";
-import { requestPluginModel } from "src/ts/process/request/request";
+import { requestChatDataMain } from "src/ts/process/request/request";
+import { holdModelCall } from "src/ts/process/generationBackground";
 import { getModuleLorebooks } from "src/ts/process/modules";
 import { createInlayFromData } from "src/ts/process/files/inlays";
 import {
@@ -1679,7 +1680,7 @@ const makeRisuaiAPIV3 = (
             staticModel?: string
             allowPlugins?: boolean
         }) => {
-            return requestPluginModel({
+            const arg = {
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1692,7 +1693,17 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, pluginLifetime.signal)
+            }
+            return holdModelCall(async signal => {
+                if (isTauri) {
+                    if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused } as const
+                    const { requestNativeAux } = await import('src/ts/process/request/nativeAuxRequest')
+                    const response = await requestNativeAux(arg, options.mode, signal ?? null, 'plugin')
+                    if (response) return response
+                    if (signal?.aborted) return { type: 'fail', result: 'Aborted' } as const
+                }
+                return requestChatDataMain(arg, options.mode, signal)
+            }, pluginLifetime.signal)
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
