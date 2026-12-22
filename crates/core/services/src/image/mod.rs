@@ -16,6 +16,8 @@ mod replay;
 mod wavespeed;
 mod wire;
 
+pub use wavespeed::{ImageModel, ModelList, WavespeedModels};
+
 use crate::exchange::{Machine, Need, Reply, ServiceError, Step};
 use crate::js::{self, lossy, read, starts_with, thrown, to_string, units, utf16, Fault, Held, Js, Units};
 use risunest_ir::budget::OwnedVec;
