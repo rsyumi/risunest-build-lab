@@ -138,6 +138,7 @@ impl PersistentStore {
         consumer: &str,
         lease: &str,
     ) -> StoreResult<PreparedContentCapture> {
+        self.ensure_revision_lease_unpinned(lease)?;
         if capture_id.is_empty() || consumer.is_empty() {
             return Err(missing_source("capture identity"));
         }
@@ -326,7 +327,7 @@ const FAMILIES: &[(&str, &str, &str, &str, &str)] = &[
     ),
     ("plugin", "plugin_storage", "owner", "storage_key", ""),
     ("preset", "bot_presets", "preset_id", "''", ""),
-    ("root", "library_roots", "''", "''", ""),
+    ("root", "root", "''", "''", ""),
 ];
 
 fn all_keys(

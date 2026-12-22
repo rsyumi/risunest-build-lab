@@ -5,6 +5,7 @@
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
     import Button from "../UI/GUI/Button.svelte";
     import { jsonOutputTrimmer, selectSingleFile } from "src/ts/util";
+    import { buildImageTranslationRequest } from "src/ts/process/request/imageTranslation";
     import { requestChatData } from "src/ts/process/request/request";
     import { alertError } from "src/ts/alert";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
@@ -93,89 +94,7 @@
                 data = slicedCanvas.toDataURL('image/png');
             }
 
-            const schema = mode === 'auto' ? {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "type": "ARRAY",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "y_min": {
-                            "type": "number"
-                        },
-                        "x_min": {
-                            "type": "number"
-                        },
-                        "y_max": {
-                            "type": "number"
-                        },
-                        "x_max": {
-                            "type": "number"
-                        },
-                        "bg_hex_color": {
-                            "type": "string"
-                        },
-                        "text_hex_color": {
-                            "type": "string"
-                        },
-                        "content": {
-                            "type": "string"
-                        },
-                        "translation": {
-                            "type": "string"
-                        }
-                    },
-                    "required": [
-                        "y_min",
-                        "x_min",
-                        "y_max",
-                        "x_max",
-                        "content",
-                        "translation",
-                        "bg_hex_color",
-                        "text_hex_color"
-                    ]
-                },
-            } : { //auto
-                '$schema': 'https://json-schema.org/draft/2020-12/schema',
-                'type': 'object',
-                'additionalProperties': false,
-                'properties': {
-                    'content': {
-                        'type': 'string'
-                    },
-                    'translation': {
-                        'type': 'string'
-                    },
-                    "bg_hex_color": {
-                        "type": "string"
-                    },
-                    "text_hex_color": {
-                        "type": "string"
-                    },
-                },
-                "required": [
-                    'content',
-                    'translation',
-                    'bg_hex_color',
-                    'text_hex_color'
-                ]
-            }
-    
-
-            const d = await requestChatData({
-                formated: [{
-                    role: 'user',
-                    content: prompt.replace('{{slot}}', selLang),
-                    multimodals: [{
-                        type: 'image',
-                        base64: data,
-                    }],
-                }],
-                bias: {},
-                schema: JSON.stringify(schema)
-            }, 'translate')
+            const d = await requestChatData(buildImageTranslationRequest(mode, prompt, selLang, data), 'translate')
 
             if(d.type === 'streaming' || d.type === 'multiline'){
                 loading = false;

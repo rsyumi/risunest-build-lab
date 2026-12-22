@@ -16,16 +16,60 @@
     import Accordion from "src/lib/UI/Accordion.svelte";
     import CheckInput from "src/lib/UI/GUI/CheckInput.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
-    import { untrack } from "svelte";
+    import { onDestroy, untrack } from "svelte";
     import { tokenizePreset } from "src/ts/process/prompt";
-    import { getCharToken } from "src/ts/tokenizer";
+    import { countTogether, getCharToken } from "src/ts/tokenizer";
     import { PlusIcon, PencilIcon, TrashIcon, DownloadIcon, HardDriveUploadIcon } from "@lucide/svelte";
     import { alertError, alertInput, alertConfirm, alertNormal } from "src/ts/alert";
-    import { createHypaV3Preset } from "src/ts/process/memory/hypav3";
+    import { createHypaV3Preset, type HypaV3Preset } from "src/ts/process/memory/hypav3";
+    import type { PreparedNativeHypaV3PresetJsonContent } from "src/ts/storage/nativeFileJobs";
 
     let submenu = $state(DBState.db.useLegacyGUI ? -1 : 0);
 
     // HypaV3
+    const presetImportKeys = new WeakMap<typeof DBState.db, string>()
+    let mounted = true
+    onDestroy(() => { mounted = false })
+
+    function parseHypaV3Preset(bytes: Uint8Array): HypaV3Preset[] {
+        const imported = JSON.parse(Buffer.from(bytes).toString('utf-8'))
+        if (imported.type !== 'risu' || !imported.data) return []
+        return [createHypaV3Preset(imported.data.name || "Imported Preset", imported.data.settings || {})]
+    }
+
+    async function importHypaV3Preset() {
+        const db = DBState.db
+        const append = async ([preset]: HypaV3Preset[]) => {
+            if (!mounted || db !== DBState.db) return
+            if (!preset) return
+            db.hypaV3Presets.push(preset)
+            db.hypaV3PresetId = db.hypaV3Presets.length - 1
+            alertNormal(language.successImport)
+        }
+        try {
+            if (isTauri) {
+                const { importNativeEditorJsonFromPicker } = await import("src/ts/storage/nativeEditorJsonImportRoute")
+                const operationKey = presetImportKeys.get(db) ?? `hypa-v3-preset-import:${crypto.randomUUID()}`
+                presetImportKeys.set(db, operationKey)
+                await importNativeEditorJsonFromPicker({
+                    destination: 'hypaV3PresetJson', label: 'HypaV3 preset', extensions: ['json'],
+                    operationKey,
+                    isCurrent: () => mounted && db === DBState.db,
+                    limitCode: 'native-hypa-preset-import-limit',
+                    parseCompatibility: parseHypaV3Preset,
+                    map: content => [(content as PreparedNativeHypaV3PresetJsonContent).nativeMapping.preset],
+                }, append)
+            } else {
+                const bytes = (await selectSingleFile(['json']))?.data
+                if (bytes) await append(parseHypaV3Preset(bytes))
+            }
+        } catch (error) {
+            if (!mounted || db !== DBState.db || (error instanceof DOMException && error.name === 'AbortError')) return
+            if (error && typeof error === 'object' && 'code' in error && error.code === 'invalid-hypa-preset-file') return
+            alertError(`${error}`)
+        }
+    }
+
     $effect(() => {
         const settings = DBState.db.hypaV3Presets?.[DBState.db.hypaV3PresetId]?.settings;
         const currentValue = settings?.similarMemoryRatio;
@@ -61,9 +105,13 @@
     });
 
     async function getMaxMemoryRatio(): Promise<number> {
-        const promptTemplateToken = await tokenizePreset(DBState.db.promptTemplate, false, DBState.db);
-        const char = DBState.db.characters[$selectedCharID];
-        const charToken = await getCharToken(char, DBState.db);
+        const db = DBState.db;
+        const char = db.characters[$selectedCharID];
+        const [promptTemplateToken, charToken] = await countTogether(
+            db,
+            () => tokenizePreset(db.promptTemplate, false, db),
+            () => getCharToken(char, db),
+        );
         const maxLoreToken = char.loreSettings?.tokenBudget ?? DBState.db.loreBookToken;
         const maxResponse = DBState.db.maxResponse;
         const requiredToken = promptTemplateToken + charToken.persistant + Math.min(charToken.dynamic, maxLoreToken) + maxResponse * 3;
@@ -1146,31 +1194,7 @@
                     <DownloadIcon size={24}/>
                 </button>
 
-                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={async() => {
-                    try {
-                        const bytesImport = (await selectSingleFile(['json'])).data
-
-                        if(!bytesImport) return
-
-                        const objImport = JSON.parse(Buffer.from(bytesImport).toString('utf-8'))
-
-                        if(objImport.type !== 'risu' || !objImport.data) return
-
-                        const newPreset = createHypaV3Preset(
-                            objImport.data.name || "Imported Preset",
-                            objImport.data.settings || {}
-                        );
-                        const presets = DBState.db.hypaV3Presets
-                        
-                        presets.push(newPreset)
-                        DBState.db.hypaV3Presets = presets
-                        DBState.db.hypaV3PresetId = DBState.db.hypaV3Presets.length - 1
-
-                        alertNormal(language.successImport)
-                    } catch (error) {
-                        alertError(`${error}`)
-                    }
-                }}>
+                <button class="mr-2 text-textcolor2 hover:text-green-500 cursor-pointer" onclick={importHypaV3Preset}>
                     <HardDriveUploadIcon size={24}/>
                 </button>
             </div>

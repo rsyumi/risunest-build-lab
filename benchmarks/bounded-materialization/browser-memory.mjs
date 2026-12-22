@@ -274,11 +274,10 @@ try {
                 if (!window.pausedAt) metrics.maximumSourcePauseMs = Math.max(metrics.maximumSourcePauseMs, duration);
                 if (next.done) controller.close();
                 else {
-                    const entries = next.value.type === 'batch' ? next.value.chunks : [next.value];
+                    const count = next.value.type === 'batch' ? next.value.chunks.length : 1;
                     metrics.frames++;
-                    // A value sent in parts is one logical chunk, counted at its first part.
-                    metrics.logicalChunks += entries.filter(entry => !['valueOpen', 'valuePut', 'valueText', 'valueClose'].includes(entry.type)).length;
-                    metrics.maximumFrameChunks = Math.max(metrics.maximumFrameChunks, entries.length);
+                    metrics.logicalChunks += count;
+                    metrics.maximumFrameChunks = Math.max(metrics.maximumFrameChunks, count);
                     controller.enqueue(next.value);
                 }
             }, cancel: reason => reader.cancel(reason) }, { highWaterMark: 0 });

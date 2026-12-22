@@ -18,6 +18,7 @@ import { createProductionStateAdapter } from './persistentDataRuntime.svelte'
 import { workingSetResidency } from './workingSetResidency'
 import { clearStreamingConversation, setStreamingConversation } from './streamingConversationRegistry'
 import { indexSideChatListRows } from '../../lib/SideBars/sideChatListRows'
+import { moveAlternateGreeting } from '../../lib/ChatScreens/conversationStartMutations'
 import { observePersistentSaveChanges } from './persistentSaveObserver.svelte'
 import { cloneConversationMetadata } from './activeConversationSession'
 
@@ -137,7 +138,7 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     if (seed) {
         const raw = factory.getRawPersistentDataStore()
         await raw.open()
-        const database = await preparation.prepareDatabaseForBootstrap(seed)
+        const { database } = await preparation.prepareDatabaseForBootstrap(seed)
         await raw.replaceFromDatabase(database, 0)
     }
     // Mirrors bootstrap's local-only persistent working-set installation.
@@ -177,7 +178,6 @@ async function bootProductionApp(indexedDB: IDBFactory, seed?: Database) {
     await globalApi.saveDb()
     return {
         svelte, stores, runtime, characters, generation, mutations, residency, Harness, chatListRows,
-        getCatalogConversationCount: catalog.getCatalogConversationCount,
         getDatabase: databaseModule.getDatabase,
         localSaveFailure: runtimeModule.persistentLocalSaveFailure,
         appendDefaultChatInput, saveCapturedChatMessage, createSelectedConversationOperations,
@@ -678,7 +678,7 @@ describe('windowed navigation integration', () => {
         }
     })
 
-    it('normalizes through the production Svelte adapter and survives immediate promotion and restart', async () => {
+    it.each([false, true, 'alternate', 'original'] as const)('normalizes through the production Svelte adapter and survives immediate promotion and restart (edit before save=%s)', async (edit) => {
         const indexedDB = new IDBFactory()
         const databaseName = 'windowed-navigation-normalize-promote-restart'
         const store = new IndexedDbPersistentDataStore(
@@ -688,6 +688,14 @@ describe('windowed navigation integration', () => {
         )
         await store.open()
         const { database, messages } = makeLargeLegacyDatabase()
+        if (edit) (database.characters[0] as character).ttsMode = 'openai'
+        const firstMsgIndex = edit === 'alternate' ? -1 : edit === 'original' ? 0 : 7
+        const expectedGreeting = edit === 'alternate' ? 0 : edit === 'original' ? -1 : 7
+        if (typeof edit === 'string') {
+            const owner = database.characters[0] as character
+            owner.firstMsgIndex = firstMsgIndex
+            owner.alternateGreetings = ['Alternate greeting']
+        }
         const imported = await store.replaceFromDatabase(database)
 
         setDatabaseLite(structuredClone(database))
@@ -718,7 +726,7 @@ describe('windowed navigation integration', () => {
         expect(windowedCharacter).toMatchObject({
             chaId: 'legacy-character',
             postHistoryInstructions: null,
-            firstMsgIndex: 7,
+            firstMsgIndex,
             syntheticCharacterField: { preserved: true },
         })
         expect(windowedCharacter.lastInteraction).toBeGreaterThan(1)
@@ -730,10 +738,46 @@ describe('windowed navigation integration', () => {
         expect(windowedConversation).toMatchObject({
             id: 'legacy-chat',
             note: 'Original note\nMigrated instruction',
-            fmIndex: 7,
+            fmIndex: firstMsgIndex,
             localLore: [],
             scriptstate: { arbitrary: ['metadata', 7] },
         })
+
+        if (edit) {
+            windowedCharacter.oaiTTSConfig = { enabled: false, format: 'mp3' }
+            windowedCharacter.desc = 'Edited during activation'
+            windowedCharacter.globalLore[0].content = 'Edited global entry'
+            windowedConversation.localLore.push({ ...windowedCharacter.globalLore[0], content: 'Selected chat entry' })
+            windowedConversation.note += '\nAuthor edit'
+            if (typeof edit === 'string') {
+                const chat = { ...cloneConversationMetadata(windowedConversation), message: [] } as unknown as Chat
+                const controller = runtime.captureWindowedConversationMutationController(
+                    runtime.captureSelectedConversationTarget()!, chat, messages.length,
+                )!
+                try {
+                    moveAlternateGreeting(chat, null, windowedCharacter.alternateGreetings.length, 1)
+                    expect(controller.applyRange(0, 0, [], 'update-metadata')).toBe(true)
+                } finally {
+                    controller.release()
+                }
+                expect(windowedConversation.fmIndex).toBe(expectedGreeting)
+            }
+            runtime.markPersistentDataDirty(1)
+            // A repeated metadata prefix may reopen the same revision without another commit.
+            const acquire = store.acquireRevision.bind(store)
+            let attempts = 0
+            const leases = vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+                if (++attempts > 16) throw new Error('Windowed activation did not settle')
+                return acquire(revision)
+            })
+            try {
+                await expect(runtime.flushPendingDataLocally('edit-before-activation-save')).resolves.toBeUndefined()
+            } finally {
+                leases.mockRestore()
+            }
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(readConversation).not.toHaveBeenCalled()
+        }
 
         const target = runtime.captureSelectedConversationTarget()
         expect(target).not.toBeNull()
@@ -766,17 +810,20 @@ describe('windowed navigation integration', () => {
             expect(detail).toMatchObject({
                 revision: imported.revision + 1,
                 value: {
+                    ...(edit ? { oaiTTSConfig: { enabled: false, format: 'mp3' } } : {}),
+                    desc: edit ? 'Edited during activation' : 'Synthetic legacy fixture',
+                    globalLore: [{ content: edit ? 'Edited global entry' : '@@probability 25\n{{char}} @@depth 0' }],
                     postHistoryInstructions: null,
-                    firstMsgIndex: 7,
+                    firstMsgIndex,
                     syntheticCharacterField: { preserved: true },
                 },
             })
             expect(persisted).toMatchObject({
                 revision: imported.revision + 1,
                 value: {
-                    note: 'Original note\nMigrated instruction',
-                    fmIndex: 7,
-                    localLore: [],
+                    note: edit ? 'Original note\nMigrated instruction\nAuthor edit' : 'Original note\nMigrated instruction',
+                    fmIndex: expectedGreeting,
+                    localLore: edit ? [{ content: 'Selected chat entry' }] : [],
                     scriptstate: { arbitrary: ['metadata', 7] },
                 },
             })
@@ -1003,7 +1050,6 @@ describe('selected chat list edits', () => {
             expect(await characters.removeChat(selected(), second)).toBe(true)
             expect(chatIds()).toEqual([originalId, first])
             expect(selectedChatId()).toBe(originalId)
-            expect(app.getCatalogConversationCount(selected())).toBe(2)
 
             expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
             expect(consoleError.mock.calls.map((args) => args.map((value) =>
@@ -1146,11 +1192,6 @@ describe('selected chat list edits', () => {
             expect((await reader.readConversation(ownerId, added))?.value.message
                 .map((message) => message.saying ?? null))
                 .toEqual([])
-
-            expect(await characters.removeChat(selected(), selectedId)).toBe(true)
-            expect(await runtime.deactivateActiveWorkingSet()).toBe(true)
-            const released = stores.DBState.db.characters.find((candidate) => candidate.chaId === ownerId)!
-            expect(app.getCatalogConversationCount(released)).toBe(2)
         } finally {
             consoleError.mockRestore()
             Object.assign(globalThis, previousGlobals)
@@ -1429,6 +1470,170 @@ describe('selected chat list edits', () => {
             consoleError.mockRestore()
             Object.assign(globalThis, previousGlobals)
         }
+    })
+
+    it.each(['remote setting', 'remote voice', 'sync receive', 'remote mode', 'sync mode', 'local config edit', 'script edit', 'non-default setting'] as const)(
+        'saves only the missing speech default in the windowed editor (%s)', async (change) => {
+            await withWindowedWriters(async ({ app, other }) => {
+                const { runtime } = app
+                const selected = () => app.getDatabase().characters[0] as character
+                const switching = change === 'remote mode' || change === 'sync mode' || change === 'local config edit'
+                expect(await runtime.mutateCharacterDetailFields(ownerId, 'legacy-speech', ({ character }) => {
+                    character.ttsMode = switching ? 'novelai' : 'openai'
+                    if (switching) character.oaiTTSConfig = { enabled: true, format: 'mp3' }
+                    if (switching || change === 'remote voice') character.oaiVoice = 'alloy'
+                }, selected)).toBe(true)
+                const field = switching ? 'naittsConfig' : 'oaiTTSConfig'
+                expect(selected()[field]).toBeUndefined()
+                const custom = { enabled: true, format: 'opus' } as const
+                const remote = change === 'remote voice'
+                    ? { oaiTTSConfig: { enabled: false, format: 'mp3' }, oaiVoice: 'nova' }
+                    : { ...(switching ? { ttsMode: 'openai', oaiVoice: 'nova' } : {}), oaiTTSConfig: custom }
+                const unitMutations = Object.entries(remote).map(([name, value]) => ({
+                    key: JSON.stringify(['character', ownerId, name]), type: 'set' as const, value,
+                }))
+                function mountDefaults() {
+                    if (switching) selected().naittsConfig = { customvoice: false, voice: 'Aini', version: 'v2' }
+                    else selected().oaiTTSConfig = change === 'non-default setting' ? custom : { enabled: false, format: 'mp3' }
+                }
+                if (change === 'sync receive' || change === 'sync mode') {
+                    runtime.store.lwwStageReceive = async () => {}
+                    runtime.store.lwwApplyReceive = async () => {
+                        mountDefaults()
+                        runtime.markPersistentDataDirty(1)
+                        const result = await other.commit({ expectedRevision: runtime.revision, unitMutations })
+                        return { ...result, affectedKeys: unitMutations.map(unit => unit.key), heldKeys: [], deferredKeys: [] }
+                    }
+                    runtime.store.lwwFinishReceive = async () => {}
+                    await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'synthetic', changes: [],
+                        progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
+                    expect(selected().oaiTTSConfig).toEqual(custom)
+                    await runtime.flushPendingDataLocally('speech-after-receive')
+                    const stored = (await other.readCharacter(ownerId))!.value
+                    for (const detail of [stored, selected()]) {
+                        expect(detail.oaiTTSConfig).toEqual(custom)
+                        if (switching) {
+                            expect(detail).toMatchObject(remote)
+                            expect(detail.naittsConfig).toBeUndefined()
+                        }
+                    }
+                    expect(runtime.getSelectedConversationMode()).toBe('windowed')
+                    return
+                }
+                const desc = 'Edited alongside speech defaults'
+                selected().desc = desc
+                mountDefaults()
+                if (change === 'script edit') {
+                    selected().customscript = [{ comment: '', in: 'before', out: 'after', type: 'editdisplay' }]
+                }
+                runtime.markPersistentDataDirty(1)
+                if (change === 'script edit' || change === 'non-default setting') {
+                    await expect(runtime.flushPendingDataLocally('unsupported-edit')).rejects.toThrow(/compatibility/i)
+                    expect((await other.readRoot()).revision).toBe(runtime.revision)
+                    expect((await other.readCharacter(ownerId))!.value.oaiTTSConfig).toBeUndefined()
+                    return
+                }
+                await other.commit({ expectedRevision: runtime.revision, unitMutations })
+                if (change === 'local config edit') {
+                    selected().oaiVoice = 'echo'
+                    runtime.markPersistentDataDirty(1)
+                    await expect(runtime.flushPendingDataLocally('speech-conflict')).rejects.toThrow(/compatibility/i)
+                    expect(selected().oaiVoice).toBe('echo')
+                    expect((await other.readCharacter(ownerId))!.value).toMatchObject(remote)
+                    return
+                }
+                await runtime.flushPendingDataLocally('speech-conflict')
+                if (switching) expect(selected().naittsConfig).toBeUndefined()
+                const expected = { desc, ...remote }
+                expect((await other.readCharacter(ownerId))!.value).toMatchObject(expected)
+                expect(selected()).toMatchObject(expected)
+                expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            })
+        },
+    )
+
+    it('retries bound lore edits and persists reordered entries and deletions without replacing history', async () => {
+        await withWindowedWriters(async ({ app, history, reopen }) => {
+            const { runtime } = app
+            const read = vi.spyOn(runtime.store, 'readConversation')
+            const writes = vi.spyOn(runtime.store, 'commit').mockRejectedValueOnce(new Error('Synthetic quota failure'))
+            const entry = (key: string) => ({
+                key, secondkey: '', insertorder: 100, comment: '', content: key, bookVersion: 2,
+                mode: 'normal' as const, alwaysActive: false, selective: false,
+            })
+            const settings = { tokenBudget: 300, scanDepth: 4, recursiveScanning: true }
+            const selected = () => app.getDatabase().characters[0] as character
+            const owner = selected()
+            owner.globalLore.push(entry('first'), entry('second'))
+            owner.loreSettings = { ...settings }
+            owner.lorePlus = true
+            owner.chats[0].localLore.push(entry('local'))
+            runtime.markPersistentDataDirty(1)
+            await expect(runtime.flushPendingDataLocally('save')).rejects.toThrow('Synthetic quota failure')
+            const reader = await reopen()
+            expect((await reader.readCharacter(ownerId))!.value.globalLore).toEqual([])
+            expect((await reader.readConversation(ownerId, selectedId))!.value.localLore).toEqual([])
+            await runtime.flushPendingDataLocally('save-failure-retry')
+            expect(get(app.localSaveFailure)).toBeNull()
+            expect((await reader.readCharacter(ownerId))!.value).toMatchObject({
+                globalLore: [entry('first'), entry('second')], loreSettings: settings, lorePlus: true,
+            })
+            expect((await reader.readConversation(ownerId, selectedId))!.value.localLore).toEqual([entry('local')])
+
+            const current = selected()
+            current.globalLore.reverse()
+            current.globalLore[0].content = 'edited'
+            delete current.loreSettings
+            current.lorePlus = false
+            current.chats[0].localLore.splice(0, 1)
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('edit-lore')
+            const detail = (await reader.readCharacter(ownerId))!.value
+            expect(detail).toMatchObject({ globalLore: [{ ...entry('second'), content: 'edited' }, entry('first')], lorePlus: false })
+            expect(detail).not.toHaveProperty('loreSettings')
+            const chat = (await reader.readConversation(ownerId, selectedId))!.value
+            expect(chat.localLore).toEqual([])
+            expect(chat.message).toEqual(history)
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+            expect(read).not.toHaveBeenCalled()
+            for (const [request] of writes.mock.calls) {
+                expect(request.character).toBeUndefined()
+                expect(request.replaceCharacter).toBeUndefined()
+                expect(request.conversations ?? []).toEqual([])
+            }
+        })
+    })
+
+    it('imports character lore and writes RisuAccess fields without loading the selected history', async () => {
+        await withWindowedWriters(async ({ app, history, reopen, saveFailures }) => {
+            const { appendCharacterLorebook } = await import('../process/lorebook.svelte')
+            const { CharacterHandler } = await import('../process/mcp/risuaccess/characters')
+            const confirm = vi.spyOn(await import('../alert'), 'alertConfirm').mockResolvedValue(true)
+            const read = vi.spyOn(app.runtime.store, 'readConversation')
+            try {
+                const entry = {
+                    key: 'Synthetic', secondkey: '', insertorder: 100, comment: '', content: 'Imported lore',
+                    mode: 'normal' as const, alwaysActive: false, selective: false,
+                }
+                expect(await appendCharacterLorebook(ownerId, [entry])).toBe(true)
+                const desc = 'Updated through RisuAccess'
+                await new CharacterHandler().setCharacterInfo(ownerId, { description: desc })
+                expect(read.mock.calls, 'unexpected full conversation load').toEqual([])
+                expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(app.runtime.captureSelectedConversationTarget()).toMatchObject({
+                    characterId: ownerId, conversationId: selectedId,
+                })
+                const expected = { globalLore: [entry], desc }
+                expect(app.getDatabase().characters[0]).toMatchObject(expected)
+                const reader = await reopen()
+                expect((await reader.readCharacter(ownerId))?.value).toMatchObject(expected)
+                expect((await reader.readConversation(ownerId, selectedId))?.value.message).toEqual(history)
+                expect(saveFailures).toEqual([])
+            } finally {
+                read.mockRestore()
+                confirm.mockRestore()
+            }
+        })
     })
 
     it.each(['routine', 'plugin', 'binding', 'preset', 'settings only'] as const)(
@@ -1756,6 +1961,56 @@ describe('selected chat list edits', () => {
         })
     })
 
+    it('persists onboarding answers across a concurrent variable edit without loading history', async () => {
+        await withWindowedWriters(async ({ app, window, history, other, reopen, saveFailures }) => {
+            const { captureOnboardingTarget, finishOnboarding } = await import('../chatBindings.svelte')
+            const { runtime } = app
+            const draft = window(history.length, [])
+            draft.chat.scriptstate = { $count: 7, $flag: true, $route: '2' }
+            expect(draft.applyRange(0, 0, [], 'update-metadata')).toBe(true)
+            draft.release()
+            await runtime.flushPendingData('settle-variables')
+            const target = captureOnboardingTarget()!
+            const remote = await other.commit({ expectedRevision: runtime.revision, unitMutations: [{
+                key: JSON.stringify(['conversation', ownerId, selectedId, 'scriptstate']),
+                type: 'set', value: { $count: 7, $flag: false, $route: 'remote', $added: 'keep' },
+            }] })
+            const read = vi.spyOn(runtime.store, 'readConversation')
+            const acquire = runtime.store.acquireRevision.bind(runtime.store)
+            const leasedRead = vi.fn()
+            const leases = vi.spyOn(runtime.store, 'acquireRevision').mockImplementation(async revision => {
+                const lease = await acquire(revision)
+                const original = lease.readConversation.bind(lease)
+                lease.readConversation = (...args) => {
+                    leasedRead()
+                    return original(...args)
+                }
+                return lease
+            })
+            try {
+                const answers = new Map([['route', '2'], ['tags', '["x","y"]']])
+                const result = await finishOnboarding(target, answers)
+                expect(read, 'onboarding avoids full history reads').not.toHaveBeenCalled()
+                expect(leasedRead).not.toHaveBeenCalled()
+                expect(result).toBe('applied')
+                const reader = await reopen()
+                const stored = (await reader.readConversation(ownerId, selectedId))!.value
+                const expected = { $count: 7, $flag: false, $route: '2', $added: 'keep', $tags: '["x","y"]' }
+                expect(stored.scriptstate, 'onboarding persists keyed answers').toEqual(expected)
+                expect(stored.onboardingDone).toBe(true)
+                expect(stored.message).toEqual(history)
+                expect(runtime.getSelectedConversationMode()).toBe('windowed')
+                expect(target.conversation).toMatchObject({ scriptstate: expected, onboardingDone: true })
+                await runtime.flushPendingData('after-onboarding')
+                expect((await reader.readRoot()).revision).toBe(remote.revision + 1)
+                expect(saveFailures).toEqual([])
+            } finally {
+                leases.mockRestore()
+                read.mockRestore()
+            }
+        })
+    })
+
     it('reconciles selection when a conditional binding finds the clean selected conversation deleted', async () => {
         await withWindowedWriters(async ({ app, other }) => {
             const { updateChatBinding } = await import('../chatBindings.svelte')
@@ -2057,6 +2312,138 @@ async function withProductionApp(
         Object.assign(globalThis, previousGlobals)
     }
 }
+
+describe('windowed bookmark list', () => {
+    function library() {
+        const db = syntheticLibrary('character')
+        const chat = db.characters[0].chats[0]
+        chat.message = storedHistory()
+        chat.message[2].chatId = 'row-128'
+        chat.bookmarks = ['row-128', 'row-3']
+        chat.bookmarkNames = { 'row-128': 'Original', 'row-3': 'Keep' }
+        return db
+    }
+
+    async function openList(app: ProductionApp, reader: IndexedDbPersistentDataStore) {
+        const { runtime, stores } = app
+        const ui = await import('../chatMessageUi')
+        expect(await app.characters.changeChar(0)).toBe(true)
+        await runtime.flushPendingData('settle-selection')
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        await reader.open()
+        const context = {
+            captureCurrent: () => {
+                const character = stores.DBState.db.characters[get(stores.selectedCharID)]
+                return character ? { character, conversation: character.chats[character.chatPage] } : null
+            },
+            getCurrentSession: () => runtime.getActiveConversationSession(),
+            captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
+            acquirePersistentRevision: (revision: number) => runtime.store.acquireRevision(revision),
+            acquireCompleteConversation: runtime.acquireCompleteConversation.bind(runtime),
+            getWindowedRuntime: () => runtime,
+        }
+        const query = () => ui.queryChatMessageTargetsByIdsWithStatus(context, ['row-128', 'row-3'], 'last')
+        const { targets: [target, second] } = await query()
+        expect(target).toMatchObject({ kind: 'persistent', absoluteIndex: 128 })
+        return { context, target, second, query, ui }
+    }
+
+    it('renames and removes the same bookmark across saves without reading the whole conversation', async () => {
+        const db = library()
+        const history = structuredClone(db.characters[0].chats[0].message)
+        await withProductionApp(db, async (app, reader) => {
+            const { runtime } = app
+            const { context, target, second, ui } = await openList(app, reader)
+            const readConversation = vi.spyOn(runtime.store, 'readConversation')
+            const acquire = context.acquirePersistentRevision
+            const fullReads = vi.fn()
+            context.acquirePersistentRevision = async revision => {
+                const lease = await acquire(revision)
+                const read = lease.readConversation.bind(lease)
+                lease.readConversation = (...args) => {
+                    fullReads()
+                    return read(...args)
+                }
+                return lease
+            }
+            const renamed = await ui.renameCapturedBookmark(target, context, async name => name + ' renamed')
+            expect(readConversation, 'unexpected full conversation load').not.toHaveBeenCalled()
+            expect(renamed).toBe(true)
+            const read = async () => (await reader.readConversation(ownerId, selectedId))!.value
+            const next = await ui.renameCapturedBookmark(second, context, async name => {
+                await runtime.flushPendingDataLocally('save-bookmark-name')
+                expect((await read()).bookmarkNames).toEqual({ 'row-128': 'Original renamed', 'row-3': 'Keep' })
+                return name + ' renamed'
+            })
+            expect(next, 'local save during bookmark prompt').toBe(true)
+            await runtime.flushPendingDataLocally('save-second-bookmark-name')
+            expect((await read()).bookmarkNames).toEqual({ 'row-128': 'Original renamed', 'row-3': 'Keep renamed' })
+            expect(await ui.removeCapturedBookmark(target, context)).toBe(true)
+            await runtime.flushPendingDataLocally('save-bookmark-removal')
+            const stored = await read()
+            expect(stored.bookmarks).toEqual(['row-3'])
+            expect(stored.bookmarkNames).toEqual({ 'row-3': 'Keep renamed' })
+            expect(stored.message).toEqual(history)
+            expect(readConversation).not.toHaveBeenCalled()
+            expect(fullReads).not.toHaveBeenCalled()
+            expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        })
+    })
+
+    it('rejects a bookmark removal when another writer changes the row after the pinned read', async () => {
+        await withProductionApp(library(), async (app, reader) => {
+            const { context, target, ui } = await openList(app, reader)
+            const acquire = context.acquirePersistentRevision
+            context.acquirePersistentRevision = async revision => {
+                const lease = await acquire(revision)
+                const release = lease.release.bind(lease)
+                lease.release = async () => {
+                    await release()
+                    await reader.commit({ expectedRevision: revision, conversations: [{
+                        type: 'replace-range', characterId: ownerId, conversationId: selectedId, start: 128,
+                        deleteCount: 1, messages: [{ role: 'user', data: 'Other edit', chatId: 'other' }],
+                    }] })
+                }
+                return lease
+            }
+            expect(await ui.removeCapturedBookmark(target, context), 'stale bookmark removal').toBe(false)
+            await app.runtime.flushPendingDataLocally('stale-bookmark')
+            const stored = (await reader.readConversation(ownerId, selectedId))!.value
+            expect(stored.message[128].chatId).toBe('other')
+            expect(stored.bookmarkNames?.['row-128']).toBe('Original')
+            expect(stored.bookmarks).toContain('row-128')
+            expect(app.runtime.getSelectedConversationMode()).toBe('windowed')
+        })
+    })
+
+    it('follows the last duplicate in unsaved history and rejects the previous bookmark target', async () => {
+        const db = library()
+        const history = structuredClone(db.characters[0].chats[0].message)
+        await withProductionApp(db, async (app, reader) => {
+            const { context, target, query, ui } = await openList(app, reader)
+            const shell = {
+                ...cloneConversationMetadata(target.conversation), message: history.slice(target.absoluteIndex),
+            } as Chat
+            const writer = app.runtime.captureWindowedConversationMutationController(
+                app.runtime.captureSelectedConversationTarget()!, shell, target.absoluteIndex,
+            )!
+            try {
+                expect(writer.applyRange(0, 1, [], 'replace-range')).toBe(true)
+                const { targets: [latest] } = await query()
+                expect(latest?.absoluteIndex, 'last unsaved duplicate').toBe(2)
+                expect(latest.message).toEqual(history[2])
+                expect(await ui.removeCapturedBookmark(target, context)).toBe(false)
+                await app.runtime.flushPendingDataLocally('save-duplicate-deletion')
+                const stored = (await reader.readConversation(ownerId, selectedId))!.value
+                expect(stored.message).toEqual([...history.slice(0, 128), ...history.slice(129)])
+                expect(stored.bookmarks).toEqual(['row-128', 'row-3'])
+                expect(stored.bookmarkNames).toEqual({ 'row-128': 'Original', 'row-3': 'Keep' })
+            } finally {
+                writer.release()
+            }
+        })
+    })
+})
 
 describe('playground chat activation', () => {
     const playgroundId = '§playground'

@@ -1,0 +1,379 @@
+import { beginReceivePluginFences } from '../plugins/pluginStorageProtection'
+import { isServerSyncCredentialFailure, isServerSyncUnavailable, serverSyncErrorCode } from './sync/serverSyncScheduler'
+import type { Database } from './database.svelte'
+import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
+import type {
+    GeneratingConversation, LwwReceiveHeader, LwwStageReceive, NativeReceiveBegin, NativeReceiveCapability, NativeReceiveCompletion,
+    NativeReceiveEvidence, NativeReceiveRecovery, NativeReceiveSource, NativeReceiveState, NativeReceiveStore,
+    PersistentDataStore,
+} from './persistentDataStore'
+
+type PluginState = Parameters<typeof beginReceivePluginFences>[0]
+
+interface ReceiveDriverOptions {
+    store: PersistentDataStore
+    native: NativeReceiveStore
+    source: NativeReceiveSource
+    staged?: LwwStageReceive
+    prepared?: LwwReceiveHeader
+    deferStored(capability: NativeReceiveCapability): void
+    baseline(): NativeReceiveEvidence
+    database?: Database | null
+    generating(): GeneratingConversation[]
+    plugins: PluginState
+}
+interface ReceiveAttempt {
+    assertCurrent(): void
+    assertRetryState?(state: NativeReceiveState): void
+    verifyBaseline(): Promise<void>
+    project(state: NativeReceiveState, scope: ReceiveProjectionScope): Promise<NativeReceiveEvidence>
+}
+
+export function sameReceiveCapability(left: NativeReceiveCapability, right: NativeReceiveCapability): boolean {
+    return left.incarnation === right.incarnation && left.sequence === right.sequence && left.nonce === right.nonce &&
+        left.mode === right.mode && left.sourceDigest === right.sourceDigest && left.identityDigest === right.identityDigest
+}
+
+function receiveError(error: unknown, ...reasons: string[]): boolean {
+    if (!error || typeof error !== 'object') return false
+    const { code, message } = error as { code?: string; message?: string }
+    return reasons.some(reason => code === reason || message === reason)
+}
+function rejectedCandidate(error: unknown): boolean {
+    return receiveError(error, 'native-receive-candidate-consumed', 'native-receive-candidate-conflict', 'native-receive-candidate-source-changed')
+}
+function competingReceive(): Error {
+    return Object.assign(new Error('Native receive producer changed'), { code: 'commit-busy' })
+}
+
+function samePage(source: NativeReceiveSource | null, header?: LwwReceiveHeader): boolean {
+    return !!header && source?.mode === 'stored' && source.header.bindingAuthority === header.bindingAuthority &&
+        source.header.requestId === header.requestId
+}
+
+function producing(state: NativeReceiveState): boolean {
+    return ['admitting', 'producing', 'finalizing'].includes(state.phase)
+}
+
+function blockedTransport(error: unknown): boolean {
+    if (!error || typeof error !== 'object' || !('code' in error)) return false
+    const code = serverSyncErrorCode(error)
+    if (error.code !== code) return false
+    if (isServerSyncCredentialFailure(error)) return true
+    if (!('retryable' in error) || error.retryable !== true || 'startupLocalReady' in error) return false
+    if (isServerSyncUnavailable(error)) return true
+    // Custody requests can return a gateway rate limit or the remote store's own failures.
+    return 'status' in error && (
+        (error.status === 429 && code === 'server-response-error') ||
+        (error.status === 503 && ['storage-io', 'metadata-storage', 'storage-unavailable'].includes(code))
+    )
+}
+
+/** Fetch missing bodies before taking the save queue. This stages the source only. */
+export async function prepareStoredReceive(
+    native: NativeReceiveStore, requested: LwwReceiveHeader | undefined, assertCurrent: () => void,
+    deferred?: (capability: NativeReceiveCapability) => void,
+): Promise<LwwReceiveHeader | undefined> {
+    const prior = (await native.recover()).find(entry => entry.state.capability.mode === 'stored')
+    assertCurrent()
+    let header = requested
+    if (prior && producing(prior.state) && prior.source?.mode === 'stored') header = prior.source.header
+    else if (prior && ['sealed', 'delivered'].includes(prior.state.phase) && samePage(prior.source, requested)) header = undefined
+    if (header) {
+        try { await native.stageStored(header) }
+        catch (error) {
+            assertCurrent()
+            if (prior && producing(prior.state) && samePage(prior.source, header) && blockedTransport(error)) {
+                deferred?.(prior.state.capability)
+            }
+            throw error
+        }
+        assertCurrent()
+    }
+    return header
+}
+
+export function invalidateReceiveGaps(plugins: PluginState, state: NativeReceiveState, evidence: NativeReceiveEvidence): boolean {
+    const unknownLibrary = evidence.identity.revision !== state.revision
+    const unknownDevice = state.deviceRevision !== evidence.deviceRevision || state.devicePlugins?.instanceId !== evidence.devicePlugins.instanceId ||
+        state.devicePlugins?.revision !== evidence.devicePlugins.revision
+    if (unknownLibrary || unknownDevice) {
+        const fences = beginReceivePluginFences(plugins)
+        try { fences.step({ keys: [], unknownLibrary, unknownDevice }) }
+        finally { fences.release() }
+    }
+    return unknownLibrary || state.foreign.scope || state.foreign.library || state.outcome === 'superseded'
+}
+
+// History is consumed in chain order. Only resident targets need field comparisons.
+// New owners are found by catalog query, so arbitrary incoming IDs never accumulate.
+function emptyScope(): ReceiveProjectionScope {
+    return { root: false, presets: false, additions: false, characters: new Set(), messages: new Map(), counts: new Map() }
+}
+async function projectionScope(options: ReceiveDriverOptions, state: NativeReceiveState, attempt: ReceiveAttempt): Promise<ReceiveProjectionScope> {
+    const scope = emptyScope()
+    const residents = new Map(options.database?.characters.map(character => [character.chaId, character]))
+    const include = (key: string) => {
+        const [kind, id, field] = JSON.parse(key) as string[]
+        if (kind === 'order' && id === 'plugin-storage') {
+            options.plugins.onPluginStorageChanged?.(field, '')
+            return
+        }
+        if (kind === 'plugin' || kind === 'plugin-local') return
+        // Membership and trash changes also rewrite the sidebar's character order.
+        if (kind === 'exists' && id === 'character' || kind === 'character' && field === 'trashTime') scope.root = true
+        if (kind === 'preset' || kind === 'exists' && id === 'preset' || kind === 'order' && id === 'presets') {
+            scope.presets = true
+            return
+        }
+        const owner = kind === 'exists' && (id === 'character' || id === 'conversation') || kind === 'order' && id === 'conversations'
+            ? field : ['character', 'conversation', 'messages', 'archive'].includes(kind) ? id : undefined
+        if (!owner) { scope.root = true; return }
+        const live = residents.get(owner)
+        if (!live) {
+            if (kind === 'exists' && id === 'character') scope.additions = true
+            return
+        }
+        scope.characters.add(owner)
+        if (kind === 'messages' && live.chats.some(chat => chat.id === field)) {
+            let chats = scope.messages.get(owner)
+            if (!chats) scope.messages.set(owner, chats = new Set())
+            chats.add(field)
+        }
+    }
+    for (const partition of ['library', 'device'] as const) {
+        const root = state.roots![partition]
+        let previousDigest = '0'.repeat(64)
+        const pages = BigInt(root.pages)
+        for (let ordinal = 0n; ordinal < pages; ordinal++) {
+            const page = await options.native.readPage({
+                capability: state.capability, partition, kind: 'effects', ordinal: String(ordinal), previousDigest,
+            })
+            attempt.assertCurrent()
+            if (page.kind !== 'effects' || page.page.partition !== partition || page.page.ordinal !== String(ordinal) ||
+                page.page.previousDigest !== previousDigest) throw new Error('Native receive history changed')
+            if (state.outcome === 'processed' && !state.foreign.scope) for (const effect of page.page.effects) if (effect.affected) include(effect.key)
+            previousDigest = page.digest
+        }
+        if (previousDigest !== root.root) throw new Error('Native receive history is incomplete')
+    }
+    return scope
+}
+
+interface Operation {
+    request?: NativeReceiveBegin
+    owner?: NativeReceiveRecovery
+    cleaning?: boolean
+    uncertainBegin?: boolean
+}
+
+/** A retry resumes one exact operation, even if a later trigger has the same header. */
+export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
+    const { native, source, store, plugins, staged } = options
+    let pending: Operation | undefined
+    let prepared = options.prepared
+    let blockedRetry: NativeReceiveCapability | undefined
+    const produce = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveRecovery> => {
+        const fences = beginReceivePluginFences(plugins)
+        const replay = async <T>(invoke: () => Promise<T>): Promise<T> => {
+            try { return await invoke() }
+            catch (error) {
+                if (rejectedCandidate(error) || blockedTransport(error)) throw error
+                if (!operation.owner) {
+                    if (receiveError(error, 'commit-busy', 'library-operation-busy')) {
+                        const candidate = operation.request!.candidate
+                        if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, candidate))) {
+                            pending = undefined
+                        }
+                        throw error
+                    }
+                    operation.uncertainBegin = true
+                }
+                fences.unknown()
+                attempt.assertCurrent()
+                return invoke()
+            }
+        }
+        try {
+            if (!operation.owner) {
+                const request = operation.request!
+                const reply = await replay(() => native.begin(request))
+                if (reply.status === 'recovery') {
+                    fences.unknown()
+                    const prior = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
+                    if (!prior) throw competingReceive()
+                    operation.owner = prior
+                } else {
+                    if (!sameReceiveCapability(reply.state.capability, request.candidate)) throw new Error('Native receive candidate changed')
+                    if (reply.status === 'existing') fences.unknown()
+                    operation.owner = { state: reply.state, source: request.source, finished: false }
+                }
+            } else {
+                // Another renderer or an interrupted step may have published keys since the last observation.
+                fences.unknown()
+            }
+            const owner = operation.owner
+            let rescanning = false
+            while (producing(owner.state)) {
+                attempt.assertCurrent()
+                if (owner.source?.mode === 'stored' && !samePage(owner.source, prepared)) {
+                    throw competingReceive()
+                }
+                const { capability, progressToken } = owner.state
+                const reply = await replay(() => native.advance({ capability, expectedProgressToken: progressToken, generating: options.generating() }))
+                fences.step(reply.fence)
+                if (!sameReceiveCapability(reply.state.capability, capability)) throw new Error('Native receive owner changed')
+                owner.state = reply.state
+                // A foreign change between observation and commit leaves the manifest untouched.
+                if (reply.state.progressToken === progressToken) {
+                    if (rescanning || !reply.fence.unknownLibrary || !reply.fence.unknownDevice) throw new Error('Native receive made no progress')
+                    rescanning = true
+                } else rescanning = false
+            }
+            return owner
+        } catch (error) {
+            if (!operation.owner && rejectedCandidate(error)) pending = undefined
+            fences.unknown()
+            if (!operation.owner && receiveError(error, 'native-receive-candidate-consumed', 'native-receive-candidate-conflict')) throw competingReceive()
+            throw error
+        } finally { fences.release() }
+    }
+
+    // Leave the producer intact for reconnection. No delivery or source finish is
+    // possible until the same capability seals, even when earlier steps changed rows.
+    const deferStored = async (capability: NativeReceiveCapability, attempt: ReceiveAttempt) => {
+        const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
+        if (!exact || exact.source?.mode !== 'stored' || !producing(exact.state)) throw competingReceive()
+        await attempt.project(exact.state, emptyScope())
+        options.deferStored(capability)
+        pending = undefined
+    }
+    const complete = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | undefined> => {
+        pending = operation
+        const previous = operation.owner
+        let owner: NativeReceiveRecovery
+        try {
+            owner = previous && ['delivered', 'settled', 'cleanup'].includes(previous.state.phase)
+                ? previous : await produce(operation, attempt)
+        } catch (error) {
+            const capability = operation.owner?.state.capability ?? operation.request?.candidate
+            if (capability?.mode === 'stored' && blockedTransport(error)) {
+                if (operation.owner) await deferStored(capability, attempt)
+                else if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, capability))) {
+                    pending = undefined
+                }
+            }
+            throw error
+        }
+        const { capability, roots, outcome, revision } = owner.state
+        if (owner.state.phase === 'cleanup') {
+            operation.cleaning = true
+            do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+            pending = undefined
+            return
+        }
+        if (!outcome || !roots) throw new Error('Native receive is missing its seal')
+        const completion = { capability, outcome, revision }
+        attempt.assertCurrent()
+        if (owner.state.phase === 'sealed') {
+            const scope = await projectionScope(options, owner.state, attempt)
+            const projection = await attempt.project(owner.state, scope)
+            attempt.assertCurrent()
+            owner.state = await native.acknowledgeDelivery({ capability, roots, projection })
+            if (!sameReceiveCapability(owner.state.capability, capability) || owner.state.outcome !== outcome ||
+                !['delivered', 'settled'].includes(owner.state.phase)) throw new Error('Native receive delivery changed')
+        }
+        if (owner.state.phase === 'delivered' && outcome === 'processed' && !owner.finished && owner.source && owner.source.mode !== 'drain') {
+            attempt.assertCurrent()
+            await native.finish(owner.source.header, capability)
+            owner.finished = true
+        }
+        attempt.assertCurrent()
+        const retirement = await native.retire({ capability, roots })
+        if (retirement.status === 'pending') {
+            if (capability.mode !== 'stored') throw new Error('Native receive retirement is pending')
+            pending = undefined
+            return completion
+        }
+        operation.cleaning = true
+        do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+        pending = undefined
+        return completion
+    }
+
+    return {
+        get pending() { return pending !== undefined },
+        get helpingPrior() { return pending !== undefined && (!pending.request || !!pending.owner &&
+            !sameReceiveCapability(pending.request.candidate, pending.owner.state.capability)) },
+        async prepareRetry(assertCurrent: () => void) {
+            if (!pending || pending.owner && !producing(pending.owner.state)) return
+            const target = pending.owner ? pending.owner.source : pending.request?.source
+            blockedRetry = undefined
+            if (target?.mode === 'stored') {
+                const capability = pending.owner?.state.capability ?? pending.request!.candidate
+                try {
+                    prepared = await prepareStoredReceive(native, target.header, assertCurrent, exact => {
+                        if (sameReceiveCapability(capability, exact)) blockedRetry = exact
+                    })
+                } catch (error) { if (!blockedRetry) throw error }
+            }
+        },
+        async retry(attempt: ReceiveAttempt): Promise<void> {
+            if (!pending) return
+            if (blockedRetry) return deferStored(blockedRetry, attempt)
+            if (pending.owner) {
+                const capability = pending.owner.state.capability
+                const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
+                if (!exact) {
+                    if (!pending.cleaning) throw new Error('Native receive operation is unavailable')
+                    pending = undefined
+                    return
+                }
+                attempt.assertRetryState?.(exact.state)
+                pending.owner = exact
+            }
+            try { await complete(pending, attempt) }
+            catch (error) { if (pending || !blockedTransport(error)) throw error }
+        },
+        async run(attempt: ReceiveAttempt): Promise<NativeReceiveCompletion | null> {
+            attempt.assertCurrent()
+            const prior = await native.recover()
+            let matched: NativeReceiveCompletion | undefined
+            for (const owner of prior) {
+                attempt.assertCurrent()
+                const operation: Operation = { owner }
+                const completion = await complete(operation, attempt)
+                // A retained transport page owns the only reusable completion. Even an
+                // identical header after cleanup must acquire a fresh capability.
+                if (source.mode === 'stored' && owner.state.capability.mode === 'stored' && !operation.cleaning) {
+                    if (!samePage(owner.source, source.header) || !owner.finished || completion?.outcome !== 'processed') {
+                        throw competingReceive()
+                    }
+                    matched = completion
+                }
+            }
+            attempt.assertCurrent()
+            if (staged) {
+                if (!store.lwwStageReceive) throw new Error('LWW staging is unavailable')
+                await store.lwwStageReceive(staged)
+            } else if (!matched && source.mode === 'stored' && !samePage(source, prepared)) {
+                throw competingReceive()
+            }
+            if (matched) return matched
+            attempt.assertCurrent()
+            let candidate: NativeReceiveCapability
+            try { candidate = await native.prepare(source) }
+            catch (error) {
+                // A quarantined restore must remain accessible in Settings. No drain was admitted.
+                if (source.mode === 'drain' && receiveError(error, 'native-receive-drain-quarantined')) return null
+                throw error
+            }
+            attempt.assertCurrent()
+            await attempt.verifyBaseline()
+            const request = { candidate, source, nativeBaseline: options.baseline() }
+            const completion = await complete({ request }, attempt)
+            if (!completion || !sameReceiveCapability(completion.capability, candidate)) throw competingReceive()
+            return completion
+        },
+    }
+}

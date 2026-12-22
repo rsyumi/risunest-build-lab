@@ -3,11 +3,12 @@ import {
     RevisionConflictError,
     type DataRevision,
     type PersistentDataStore,
+    type PersistentRoot,
 } from './persistentDataStore'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
 import { presetMirrorMap, protectedPresetGroups, type ProtectedPresetField } from './effectiveIdentityState'
-import type { PresetBodyScope, PresetRootView } from './presetMutationScope'
+import type { PresetBodyScope } from './presetMutationScope'
 
 export class PresetListChangedError extends Error {
     constructor() { super('Preset list changed'); this.name = 'PresetListChangedError' }
@@ -43,14 +44,14 @@ export function assertPresetNames(presets: readonly Pick<botPreset, 'name'>[], e
 }
 
 export interface PresetWorkingSetMutationState {
-    root: PresetRootView
+    root: Omit<PersistentRoot, 'botPresetsId' | 'selectedPersona'> & Pick<Database, 'botPresetsId' | 'selectedPersona'>
     presets: botPreset[]
 }
 
 export interface PresetWorkingSetControllerDependencies {
     getDatabase(): Database
     captureCurrentPreset(database: Database): botPreset | null
-    applyPreset(root: PresetRootView, preset: botPreset): void
+    applyPreset(root: PersistentRoot, preset: botPreset): void
     getEffectivePresetId?(): string | undefined
     getEffectivePresetOverride?(): string | null
     clearEffectivePresetOverride?(): void
@@ -64,7 +65,8 @@ export interface PresetWorkingSetControllerDependencies {
 export interface PresetWorkingSetController {
     saveCurrentPreset(expectedNames?: PresetListExpectation): Promise<void>
     changeToPreset(id?: number, saveCurrent?: boolean, expectedNames?: PresetListExpectation): Promise<void>
-    addPreset(preset: botPreset, activate?: boolean, reason?: 'add-preset' | 'import-preset'): Promise<number>
+    addPreset(preset: botPreset, activate?: boolean, signal?: AbortSignal): Promise<number>
+    appendPreparedPreset(preset: botPreset, signal?: AbortSignal): Promise<number>
     copyPreset(id: number, expectedNames?: PresetListExpectation): Promise<number>
     removePreset(id: number, expectedNames?: PresetListExpectation): Promise<void>
     movePreset(fromIndex: number, toIndex: number, expectedNames?: PresetListExpectation): Promise<void>
@@ -212,15 +214,31 @@ export function createPresetWorkingSetController(
             }, activeAnd(at(id)))
             dependencies.clearEffectivePresetOverride?.()
         },
-        async addPreset(preset, activate = false, reason = 'add-preset') {
+        async addPreset(preset, activate = false, signal) {
+            signal?.throwIfAborted()
             let addedIndex = -1
-            await dependencies.mutatePersistentPresets(reason, (state) => {
+            await dependencies.mutatePersistentPresets('add-preset', (state) => {
+                signal?.throwIfAborted()
                 saveActive(state)
                 addedIndex = state.presets.length
                 state.presets.push({ ...clonePreset(preset), id: v4() })
                 if (activate) select(state, addedIndex)
             }, activeAnd())
             if (activate) dependencies.clearEffectivePresetOverride?.()
+            return addedIndex
+        },
+        async appendPreparedPreset(preset, signal) {
+            if (!preset || typeof preset.id !== 'string' || !preset.id.trim()) throw new Error('Prepared preset identity is invalid')
+            signal?.throwIfAborted()
+            const prepared = clonePreset(preset)
+            let addedIndex = -1
+            await dependencies.mutatePersistentPresets('append-prepared-preset', (state) => {
+                signal?.throwIfAborted()
+                if (state.presets.some(existing => existing.id === prepared.id)) throw new Error('Prepared preset identity already exists')
+                saveActive(state)
+                addedIndex = state.presets.length
+                state.presets.push(prepared)
+            }, activeAnd())
             return addedIndex
         },
         async copyPreset(id, expectedNames = capturePresetNames(dependencies.getDatabase().botPresets)) {

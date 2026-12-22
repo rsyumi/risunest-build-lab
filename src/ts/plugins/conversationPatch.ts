@@ -1,13 +1,11 @@
 import type { Message } from '../storage/database.svelte'
 import type {
     ConversationMutation,
-    ConversationEdits,
     DataRevision,
     PersistentRevisionReader,
     PersistentUnitMutation,
 } from '../storage/persistentDataStore'
 import { assertPinnedRevision } from '../storage/persistentRecordIterator'
-import type { ScopedRevisionReader } from '../storage/storeSelectors'
 import { responseEditReplacement } from '../responseVariants'
 import { isPlainObject, isPluginMessageField, requiredId } from './pluginQueryInput'
 
@@ -65,7 +63,7 @@ export interface PreparedConversationPatch {
 
 export type ConversationPatchPlan =
     | { kind: 'conflict'; conflict: ConversationPatchConflict }
-    | { kind: 'apply'; runs: ConversationPatchRun[]; scriptstate: ConversationEdits | null; replaceVariables?: boolean }
+    | { kind: 'apply'; runs: ConversationPatchRun[]; scriptstate: Record<string, unknown> | null }
 
 function safeIndex(value: unknown, name: string): number {
     if (!Number.isSafeInteger(value) || (value as number) < 0) {
@@ -262,7 +260,7 @@ function planRuns(targets: PatchTarget[], source: ConversationPatchSource): Conv
         replacement.forEach((message, offset) => working.set(target.index + offset, message))
     }
     const changed = [...working]
-        .filter(([index, message]) => JSON.stringify(message) !== JSON.stringify(source.message(index)))
+        .filter(([index, message]) => !jsonEqual(message, source.message(index)))
         .sort(([left], [right]) => left - right)
     const runs: ConversationPatchRun[] = []
     for (const [index, message] of changed) {
@@ -273,15 +271,14 @@ function planRuns(targets: PatchTarget[], source: ConversationPatchSource): Conv
     return runs
 }
 
-function planScriptstate(request: ConversationPatchRequest, current: Record<string, unknown> | undefined): ConversationEdits | null {
-    const edits: ConversationEdits = { set: [], delete: [] }
-    for (const { key, value } of request.chatVariables) {
-        const stored = current && Object.hasOwn(current, key) ? current[key] : undefined
-        if (value === null) {
-            if (stored !== undefined) edits.delete.push(key)
-        } else if (stored !== value) edits.set.push([key, value])
+function planScriptstate(request: ConversationPatchRequest, current: Record<string, unknown> | undefined): Record<string, unknown> | null {
+    if (!request.chatVariables.length) return null
+    const next: Record<string, unknown> = { ...current }
+    for (const variable of request.chatVariables) {
+        if (variable.value === null) delete next[variable.key]
+        else next[variable.key] = variable.value
     }
-    return edits.set.length || edits.delete.length ? edits : null
+    return jsonEqual(next, current ?? {}) ? null : next
 }
 
 export function planConversationPatch(request: ConversationPatchRequest, source: ConversationPatchSource): ConversationPatchPlan {
@@ -326,17 +323,17 @@ export function livePatchSource(request: ConversationPatchRequest, messages: rea
 
 /** Plans a patch at the reader's pinned revision, reading only the addressed responses. */
 export async function planStoredConversationPatch(
-    reader: ScopedRevisionReader,
+    reader: PersistentRevisionReader,
     request: ConversationPatchRequest,
+    captureRows?: (message: (index: number) => Message) => void,
 ): Promise<ConversationPatchPlan> {
     const { characterId, conversationId } = request
-    const metadata = await reader.readConversationSelection(characterId, conversationId, [], request.chatVariables.map(variable => variable.key))
+    const metadata = await reader.readConversationMetadata(characterId, conversationId)
     if (!metadata) return { kind: 'conflict', conflict: { target: 'conversation', reason: 'not-found' } }
     assertPinnedRevision(reader.revision, metadata.revision, 'Patch conversation')
-    const source = await loadPatchMessages(reader, request, metadata.totalMessages)
-    const planned = planConversationPatch(request, { ...source, scriptstate: metadata.scriptstate })
-    if (planned.kind === 'apply' && metadata.scriptstatePresent && !metadata.scriptstateIsMap) planned.replaceVariables = true
-    return planned
+    const source = await loadPatchMessages(reader, request, metadata.value.totalMessages)
+    captureRows?.(source.message)
+    return planConversationPatch(request, { ...source, scriptstate: metadata.value.conversation.scriptstate })
 }
 
 /** Load only the addressed turns and ID lookups from one immutable projection. */
@@ -404,23 +401,27 @@ export async function loadPatchMessages(
     }
 }
 
-/** Attach variable edits once, even when the plugin updates disjoint runs. */
+/** The store writes for a planned patch: one count-preserving range per run and the `scriptstate` unit. */
 export function prepareConversationPatchCommit(
     request: ConversationPatchRequest,
     planned: Extract<ConversationPatchPlan, { kind: 'apply' }>,
 ): PreparedConversationPatch {
     const { characterId, conversationId } = request
-    const conversations: Extract<ConversationMutation, { type: 'replace-range' }>[] = planned.runs.map((run) => ({
-        type: 'replace-range' as const, characterId, conversationId,
-        start: run.start, deleteCount: run.messages.length, messages: run.messages,
-    }))
-    if (planned.scriptstate) {
-        if (!conversations.length) conversations.push({ type: 'replace-range', characterId, conversationId, start: 0, deleteCount: 0, messages: [] })
-        conversations.at(-1)!.patch = planned.replaceVariables
-            ? { set: [['scriptstate', Object.fromEntries(planned.scriptstate.set)]], delete: [] }
-            : { set: [], delete: [], scriptstate: planned.scriptstate }
+    return {
+        unitMutations: planned.scriptstate === null ? [] : [{
+            key: JSON.stringify(['conversation', characterId, conversationId, 'scriptstate']),
+            type: 'set',
+            value: planned.scriptstate,
+        }],
+        conversations: planned.runs.map((run) => ({
+            type: 'replace-range',
+            characterId,
+            conversationId,
+            start: run.start,
+            deleteCount: run.messages.length,
+            messages: run.messages,
+        })),
     }
-    return { unitMutations: [], conversations }
 }
 
 /** Patch outcomes kept per plugin, so a retried mutation ID returns its first outcome. */

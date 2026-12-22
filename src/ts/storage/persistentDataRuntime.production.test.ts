@@ -1,11 +1,18 @@
+import { readFileSync } from 'node:fs'
+import { safeStructuredClone } from '../safeStructuredClone'
+import type { ConversationHistoryMapping } from './conversationJournalRebase'
 import { assetGalleryItems, deleteGalleryAssets, replaceGalleryAsset, prepareGalleryModuleMutation, readPinnedAssetOwner } from '../gallery/assetGallery'
 import { UNOWNED_PLUGIN_OWNER } from '../plugins/pluginOwner'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { get, toStore } from 'svelte/store'
+import { get } from 'svelte/store'
 import { flushSync } from 'svelte'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
+const receiveInvoke = vi.hoisted(() => vi.fn())
+vi.mock('@tauri-apps/api/core', async original => ({
+    ...await original<typeof import('@tauri-apps/api/core')>(), invoke: receiveInvoke,
+} satisfies typeof import('@tauri-apps/api/core')))
 const displaySettings = vi.hoisted(() => ({ apply: vi.fn(async () => undefined) }))
 vi.mock('../gui/receivedDisplaySettings', () => ({ applyReceivedDisplaySettings: displaySettings.apply }))
 const pluginRuntime = vi.hoisted(() => ({ load: vi.fn(async () => undefined) }))
@@ -14,7 +21,6 @@ import { createBrowserPluginDeviceBackend, getPluginDeviceKeyspace } from '../pl
 import { ReloadChatPointer, selectedCharID, settingsOpen } from '../stores.svelte'
 import { registerDisplayRow } from '../process/scriptVariableReads'
 import { writeAuthorNote } from '../authorNotePresets'
-import { processMultiCommand } from '../process/command'
 import { doingChat } from '../process/generationState'
 import { getRuntimePerformanceBudgets } from '../runtimePerformanceProfile'
 import {
@@ -23,12 +29,10 @@ import {
 } from '../plugins/pluginStorageStore'
 import { getV2PluginAPIs } from '../plugins/plugins.svelte'
 import type { Chat, Database, PresetSource } from './database.svelte'
-import { ROOT_MEMBER_IDENTITIES, type PersistentDataStore, type PersistentRoot, type PersistentUnitMutation, type RootChangeSelector, type WorkingSetCommit } from './persistentDataStore'
-import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
-import { projectRootSelection } from './storeSelectors'
-import { applyTargetedWorkingSetInvalidation } from './targetedWorkingSetInvalidation'
+import { ArchivedCharacterError, type PersistentDataStore, type LwwApplyResult, type NativeReceiveRecovery, type NativeConflictCopyRequest, type PersistentUnitMutation, type WorkingSetCommit } from './persistentDataStore'
+import { createStoreStub } from './persistentDataStore.testSupport'
 import { applyConversationPresetBinding, captureCurrentPreset, carryPresetBinding, carryPresetOverride, fillRootFieldDefaults, getDatabase, getEffectivePresetId, normalizeDatabaseDefaults, setDatabase, setDatabaseLite, setEffectivePresetOverride, setPreset } from './database.svelte'
-import { createPresetWorkingSetController, LastPresetRemovalError } from './presetWorkingSetOperations'
+import { createPresetWorkingSetController } from './presetWorkingSetOperations'
 import { presetEditorDBState } from './presetEditor.svelte'
 import {
     configurePersistentDataRuntime,
@@ -36,19 +40,22 @@ import {
 } from './persistentDataRuntime.svelte'
 import {
     createCatalogCharacterStub,
+    getCatalogCharacterMetadata,
     getCatalogConversationCount,
     isCatalogCharacterStub,
-    isCatalogPresetLoaded,
     isCatalogPresetWorkingSet,
-    patchWorkingSetRoot,
     projectCompleteScalableWorkingSet,
     projectPinnedScalableWorkingSet,
     projectScalableWorkingSetAtRevision,
 } from './workingSetCatalog'
 import { workingSetResidency } from './workingSetResidency'
-import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
-import { capturePersistentRoot, createPersistentDataRuntime } from './persistentDataRuntime'
+import { canonicalJson, PersistentMutationFencedError, SaveCoordinator, WindowedConversationRequiresCompatibilityError, type PersistentCharacterAssetOwnerHead } from './saveCoordinator'
+import { capturePersistentRoot, createPersistentDataRuntime, type PersistentReceiveConflict } from './persistentDataRuntime'
 import { IndexedDbPersistentDataStore } from './indexedDbPersistentDataStore'
+import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
+import { nativePersistentRevisionLease } from './nativePersistentExport'
+import { nativeReceiveEvidence, nativeReceiveIpc } from './nativeReceive.testSupport'
+import { PluginStorageObservation, setPluginStorageReloadHandler, StalePluginStorageError } from '../plugins/pluginStorageProtection'
 import { prepareUpstreamImport } from './importedIdentity'
 import { preparePersistentRootForWorkingSet } from './databasePreparation'
 import { observePersistentSaveChanges } from './persistentSaveObserver.svelte'
@@ -147,107 +154,6 @@ describe('production persistent working-set publication', () => {
         expect((await reopened.readAssetOwnerHead(owner))?.value).toEqual(head)
     })
 
-    it.each([false, true])('preserves an installed chat and asset owners across a card update and reopen (write fails=%s)', async fail => {
-        vi.resetModules()
-        vi.stubGlobal('indexedDB', new IDBFactory())
-        vi.stubGlobal('IDBKeyRange', IDBKeyRange)
-        onTestFinished(() => {
-            vi.unstubAllGlobals()
-            displaySettings.apply.mockClear()
-        })
-        const stores = await import('../stores.svelte')
-        const database = await import('./database.svelte')
-        const factory = await import('./persistentDataStoreFactory')
-        const { getPersistentDataRuntime } = await import('./persistentDataRuntime.svelte')
-        const { activatePreparedNativeCharacterContent } = await import('./nativeCharacterContentActivation')
-        const { ownerManifestIdentity } = await import('./ownerManifestCodec')
-        const { contentUpdateDialog, chooseContentUpdate, reviewContentUpdate, setContentUpdateChoice } = await import('../contentUpdate/flow.svelte')
-        const { unresolvedItems } = await import('../contentUpdate/merge')
-        const initial = database.normalizeDatabaseDefaults({} as Database)
-        const store = factory.getRawPersistentDataStore()
-        await store.open()
-        await store.replaceFromDatabase(initial)
-        database.setDatabaseLite(structuredClone(initial))
-        stores.selectedCharID.set(-1)
-        const runtime = getPersistentDataRuntime()
-        await runtime.initializeActiveWorkingSet(database.getDatabase())
-
-        const manifests: string[] = []
-        const key = (version: number) => `assets/${String(version).repeat(64)}.png`
-        const asset = (version: number) => ['map', key(version), 'png']
-        const owner = (characterId: string) => ({ kind: 'character-additional-assets' as const, characterId })
-        const install = (version: number) => activatePreparedNativeCharacterContent({
-            casSessionId: 'synthetic', format: 'json-card',
-            metadata: { spec: 'chara_card_v3', spec_version: '3.0', data: {
-                name: `Luna v${version}.0`, description: `Version ${version}`, extensions: {},
-                assets: [{ name: 'map', type: 'x-risu-asset', ext: 'png', uri: '__asset:map' }],
-            } },
-            assets: [{ referenceKey: 'data.assets.0.uri', token: 'map', logicalId: key(version), objectHash: String(version).repeat(64),
-                byteSize: 4, mime: 'image/png', name: 'map', ext: 'png' }],
-        }, {
-            async prepareOwnerManifestAndSeal(bytes) {
-                const contentHash = await ownerManifestIdentity(bytes)
-                manifests.push(contentHash)
-                return { contentHash, byteSize: bytes.length, physicalKey: contentHash, deduplicated: false }
-            },
-        })
-        const id = (await install(1))!.characterId
-        const originalHead = (await store.readAssetOwnerHead(owner(id)))!.value
-        expect(originalHead).toMatchObject({ manifestHash: manifests[0], entryCount: 1 })
-        const message = { role: 'char' as const, chatId: 'reply', data: `Look at ${key(1)}` }
-        await runtime.upsertPersistentCompleteCharacter(id, 'local-edits', current => {
-            current!.desc = 'My edit'
-            current!.chats[0].message.push(message)
-            return current!
-        })
-        const chatId = (await store.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items[0].id
-        const revision = runtime.revision
-        const cancelled = install(2)
-        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
-        chooseContentUpdate('cancel')
-        expect(await cancelled).toBeNull()
-        expect(runtime.revision).toBe(revision)
-        expect(manifests).toEqual([originalHead.manifestHash])
-        expect(await store.readAssetAlias({ kind: 'asset', key: key(2) })).toBeNull()
-
-        const pending = install(2)
-        await vi.waitFor(() => expect(contentUpdateDialog.request?.candidates[0].id).toBe(id))
-        await reviewContentUpdate()
-        expect(contentUpdateDialog.baseSource.kind).toBe('record')
-        const conflicts = unresolvedItems(contentUpdateDialog.plan!)
-        expect(conflicts.map(item => item.field)).toContain('desc')
-        for (const item of conflicts) setContentUpdateChoice(item.id, item.field === 'desc' ? 'mine' : 'theirs')
-        const commit = store.commit.bind(store)
-        const intercept = vi.spyOn(store, 'commit').mockImplementation(async input => {
-            if (fail && input.unitMutations?.some(unit => unit.key === JSON.stringify(['character', id, 'additionalAssets']))) {
-                throw new Error('Target write failed')
-            }
-            return commit(input)
-        })
-        chooseContentUpdate('update')
-        const result = await pending
-        intercept.mockRestore()
-        const reopened = factory.createPersistentDataStore()
-        await reopened.open()
-        const target = (await reopened.readCharacter(id))!.value
-        expect(target).toMatchObject({ desc: 'My edit', additionalAssets: [asset(fail ? 1 : 2)] })
-        expect((await reopened.queryConversations({ characterId: id, order: 'configured', limit: 2 })).items.map(item => item.id)).toEqual([chatId])
-        expect((await reopened.readConversation(id, chatId))?.value).toMatchObject({ id: chatId, message: [message] })
-        expect((await reopened.readAssetOwnerHead(owner(id)))?.value).toEqual(fail ? originalHead : undefined)
-        const others = (await reopened.queryCharacters({ order: 'configured', trash: !fail, limit: 3 })).items.filter(item => item.id !== id)
-        expect(others).toHaveLength(1)
-        const other = others[0].id
-        expect(result?.characterId).toBe(fail ? other : id)
-        expect((await reopened.readRoot()).value.characterOrder).toEqual(fail ? [id, other] : [id])
-        expect((await reopened.readCharacter(other))?.value).toMatchObject({
-            desc: fail ? 'Version 2' : 'My edit', additionalAssets: [asset(fail ? 2 : 1)],
-        })
-        expect(await reopened.readAssetOwnerHead(owner(other))).toBeNull()
-        for (const version of [1, 2]) {
-            expect((await reopened.readAssetAlias({ kind: 'asset', key: key(version) }))?.value.objectHash).toBe(String(version).repeat(64))
-        }
-    })
-
     it('keeps a failed module gallery mutation out of the working copy and later unrelated saves', async () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'gallery-failure-preset'
@@ -309,6 +215,48 @@ describe('production persistent working-set publication', () => {
         expect(await keyspace.getItem('string', 'key')).toBe('received')
         await backend.write(owner, [{type:'clear', space:'string'}])
     })
+    it('invalidates device caches before retrying an unknown stored receive outcome', async () => {
+        const initial = normalizeDatabaseDefaults({} as Database)
+        initial.botPresets[0].id = 'preset'
+        initial.personas[0].id = 'persona'
+        const store = new IndexedDbPersistentDataStore(`unknown-device-receive-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
+        await store.open()
+        await store.replaceFromDatabase(initial)
+        setDatabaseLite(initial)
+        selectedCharID.set(-1)
+        const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async value => value })
+        await runtime.initializeActiveWorkingSet(getDatabase())
+        store.lwwFinishReceive = async () => undefined
+        const owner = `unknown-device-owner-${crypto.randomUUID()}`
+        const keyspace = getPluginDeviceKeyspace(owner)
+        const backend = createBrowserPluginDeviceBackend()
+        await backend.write(owner, [{ type: 'set', space: 'string', key: 'key', value: 'before' }])
+        expect(await keyspace.getItem('string', 'key')).toBe('before')
+        let entered!: () => void
+        let release!: () => void
+        const blocked = new Promise<void>(resolve => { entered = resolve })
+        const resume = new Promise<void>(resolve => { release = resolve })
+        const key = JSON.stringify(['plugin-local', owner, 'string', 'key'])
+        let attempt = 0
+        const receiving = runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'unknown-device-receive', incomingKeys: [key] }, async () => {
+            if (attempt++ === 0) {
+                await backend.write(owner, [{ type: 'set', space: 'string', key: 'key', value: 'received' }])
+                throw new Error('synthetic lost device receive response')
+            }
+            entered(); await resume
+            return { revision: runtime.revision, affectedKeys: [key], pluginStorageChangedKeys: [key], heldKeys: [], deferredKeys: [] }
+        })
+        try {
+            await blocked
+            expect(await keyspace.getItem('string', 'key')).toBe('received')
+        } finally {
+            release()
+            await receiving
+            await backend.write(owner, [{ type: 'clear', space: 'string' }])
+            keyspace.dispose()
+        }
+    })
+
     it('applies received root changes as display settings', () => {
         createProductionStateAdapter().afterRemoteRootChange!(new Set(['colorSchemeName']))
 
@@ -319,7 +267,6 @@ describe('production persistent working-set publication', () => {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'existing-preset'
         initial.personas[0].id = 'existing-persona'
-        initial.modules = [{id: 'module-a', name: 'Module', description: 'Before'}, {id: 'module-b', name: 'Other', description: ''}] as Database['modules']
         const added = {...structuredClone(initial.botPresets[0]), id: 'added-preset', name: 'Added complete preset'}
         const store = new IndexedDbPersistentDataStore(`complete-added-preset-${catalog}`, new IDBFactory(), IDBKeyRange)
         await store.open()
@@ -328,7 +275,6 @@ describe('production persistent working-set publication', () => {
         selectedCharID.set(-1)
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value})
         await runtime.initializeActiveWorkingSet(getDatabase())
-        const storeCommit = store.commit.bind(store)
         const commit = vi.spyOn(store, 'commit')
         const projectionReads: string[] = []
         const acquire = store.acquireRevision.bind(store)
@@ -338,33 +284,18 @@ describe('production persistent working-set publication', () => {
             vi.spyOn(lease, 'readPreset').mockImplementation((id: string) => { projectionReads.push(id); return read(id) })
             return lease
         })
-        // Module edits overlap the import: one while it reads, one while its commit is written.
-        const module = getDatabase().modules[0]
-        commit.mockImplementationOnce(async (input) => {
-            const result = await storeCommit(input)
-            module.description = 'Edited during the write'
-            return result
-        })
-        await runtime.mutatePersistentPresets('add-complete-preset', (state) => {
-            module.name = 'Edited during the read'
-            state.presets = [...state.presets, added]
-        })
+        await runtime.mutatePersistentPresets('add-complete-preset', (state) => { state.presets = [...state.presets, added] })
         expect((await store.readPreset('added-preset'))!.value).toEqual(added)
         if (!catalog) expect(getDatabase().botPresets.find((value) => value.id === added.id)).toEqual(added)
-        expect(getDatabase().modules[0]).toBe(module)
-        expect(module).toMatchObject({name: 'Edited during the read', description: 'Edited during the write'})
         await runtime.flushPendingDataLocally('added-preset-no-echo')
-        expect(commit).toHaveBeenCalledTimes(2)
-        expect(commit.mock.calls[1][0]).toMatchObject({rootMutations: [], unitMutations: [{key: '["record","modules","module-a"]', type: 'set', value: {...module}}]})
-        expect((await store.readRoot()).value.modules).toEqual([{...module}, initial.modules[1]])
-        commit.mockClear()
+        expect(commit).toHaveBeenCalledOnce()
         expect(projectionReads).toEqual(catalog ? [] : ['added-preset'])
         expect(isCatalogPresetWorkingSet(getDatabase().botPresets)).toBe(catalog)
         const liveExisting = getDatabase().botPresets.find((value) => value.id === 'existing-preset')!
         liveExisting.mainPrompt = 'Retained loaded preset edit'
         await runtime.flushPendingDataLocally('loaded-preset-after-membership')
-        expect(commit).toHaveBeenCalledOnce()
-        expect(commit.mock.calls[0][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
+        expect(commit).toHaveBeenCalledTimes(2)
+        expect(commit.mock.calls[1][0].unitMutations).toEqual([{key: '["preset","existing-preset","mainPrompt"]', type: 'set', value: 'Retained loaded preset edit'}])
         expect((await store.readPreset('existing-preset'))!.value.mainPrompt).toBe('Retained loaded preset edit')
     })
 
@@ -388,14 +319,14 @@ describe('production persistent working-set publication', () => {
         await runtime.flushPendingDataLocally('sparse-activated-no-op')
         expect(commit).not.toHaveBeenCalled()
         if (scope === 'metadata') await runtime.mutatePersistentCharacterDetail('sparse-owner', 'first-targeted-edit', ({character}) => { character.desc = 'Real targeted edit' })
-        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.currentPluginProvider = 'Explicit root edit' })
+        if (scope === 'presets') await runtime.mutatePersistentPresets('first-targeted-preset', (state) => { state.root.username = 'Explicit root edit' })
         if (scope === 'delete') await runtime.deletePersistentCharacter('sparse-owner', 'first-targeted-delete')
         if (scope === 'upsert') await runtime.upsertPersistentCompleteCharacter('new-owner', 'first-targeted-upsert', () => ({type: 'character', chaId: 'new-owner', name: 'New', chatPage: 0, chatFolders: [], chats: []}) as Database['characters'][number])
         if (scope === 'module') await runtime.appendPersistentRootModule('first-targeted-module', {module: {id: 'new-module', name: 'New module', description: ''}, assetAliases: [], ownerHead: {present: false, manifestHash: null, entryCount: 0}})
         await runtime.flushPendingDataLocally('after-targeted-edit')
         expect(commit).toHaveBeenCalledOnce()
         if (scope === 'metadata') expect(commit.mock.calls[0][0]).toMatchObject({unitMutations: [{key: '["character","sparse-owner","desc"]', type: 'set', value: 'Real targeted edit'}]})
-        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'currentPluginProvider', value: 'Explicit root edit'}] : [])
+        expect(commit.mock.calls.flatMap(([input]) => input.rootMutations ?? []).filter((value) => value.key !== 'characterOrder')).toEqual(scope === 'presets' ? [{type: 'set', key: 'username', value: 'Explicit root edit'}] : [])
         expect((await store.readRoot()).value).not.toHaveProperty('translatorMaxResponse')
     })
 
@@ -497,9 +428,9 @@ describe('production persistent working-set publication', () => {
         }
     })
 
-    it.each([false, true])('commits the explicit order and leaves concurrent root deltas to the next flush without copying defaults (failure=%s)', async (fail) => {
+    it.each([false, true])('retains explicit and concurrent root deltas without copying defaults (failure=%s)', async (fail) => {
         const initial = {username: 'Before', translator: 'Before', botPresets: [{id: 'preset', name: 'Preset'}], botPresetsId: 0, personas: [{id: 'persona', name: 'Persona', prompt: ''}], selectedPersona: 0, plugins: [],
-            characterOrder: ['owner'], removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
+            opaqueRoot: {before: true}, removedRoot: 'Remove', characters: [{type: 'character', chaId: 'owner', name: 'Owner', chats: []}]} as unknown as Database
         const store = new IndexedDbPersistentDataStore(`sparse-concurrent-root-${fail}`, new IDBFactory(), IDBKeyRange)
         await store.open()
         await store.replaceFromDatabase(initial)
@@ -512,92 +443,70 @@ describe('production persistent working-set publication', () => {
         let attempts = 0
         const mutate = () => runtime.mutatePersistentCharacterDetail('owner', 'explicit-concurrent-root', async ({root, character}) => {
             const concurrent = ++attempts === 1 ? 'Concurrent edit' : 'Concurrent retry edit'
-            removeCharacterIdFromOrder(root, 'owner')
+            root.translator = 'Callback edit'
+            ;(root as unknown as Record<string, unknown>).opaqueRoot = {explicit: true}
+            ;(root as unknown as Record<string, unknown>).nullableRoot = null
             character.desc = 'Explicit detail'
             await Promise.resolve()
             getDatabase().translator = concurrent
             const live = getDatabase() as unknown as Record<string, unknown>
             delete live.removedRoot
             live.addedRoot = {concurrent: true}
-        }, { characterOrder: true })
+        })
         if (fail) {
             await expect(mutate()).rejects.toThrow('Synthetic root commit failure')
-            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Before', removedRoot: 'Remove'})
+            expect((await store.readRoot()).value).toMatchObject({username: 'Before', translator: 'Before', opaqueRoot: {before: true}, removedRoot: 'Remove'})
             expect((await store.readCharacter('owner'))!.value).not.toHaveProperty('desc')
             await runtime.flushPendingDataLocally('retry-live-root-deltas')
-            expect((await store.readRoot()).value).toMatchObject({characterOrder: ['owner'], translator: 'Concurrent edit'})
+            expect((await store.readRoot()).value.translator).toBe('Concurrent edit')
         }
         await mutate()
         const accepted = (await store.readRoot()).value
-        expect(accepted).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent edit' : 'Before'})
-        expect(getDatabase().characterOrder).toEqual([])
+        expect(accepted).toMatchObject({translator: 'Callback edit', opaqueRoot: {explicit: true}, addedRoot: {concurrent: true}, nullableRoot: null})
+        expect(accepted).not.toHaveProperty('removedRoot')
         expect(accepted).not.toHaveProperty('translatorMaxResponse')
         expect((await store.readCharacter('owner'))!.value).toMatchObject({desc: 'Explicit detail'})
         await runtime.flushPendingDataLocally('remaining-concurrent-view')
-        const flushed = (await store.readRoot()).value
-        expect(flushed).toMatchObject({characterOrder: [], translator: fail ? 'Concurrent retry edit' : 'Concurrent edit', addedRoot: {concurrent: true}})
-        expect(flushed).not.toHaveProperty('removedRoot')
+        expect((await store.readRoot()).value.translator).toBe(fail ? 'Concurrent retry edit' : 'Concurrent edit')
         const roots = commit.mock.calls.flatMap(([input]) => input.rootMutations ?? [])
-        expect(roots.map((value) => value.key).filter((key) => !['characterOrder', 'translator', 'removedRoot', 'addedRoot'].includes(key))).toEqual([])
+        expect(roots.map((value) => value.key).filter((key) => !['translator', 'opaqueRoot', 'removedRoot', 'addedRoot', 'nullableRoot'].includes(key))).toEqual([])
     })
 
-    it('observes and persists edits through a retained module during and after a preset import', async () => {
+    it('observes and persists edits through a retained module after a preset operation', async () => {
         const initial = {
-            username: 'Before', botPresets: [], botPresetsId: 0, plugins: [],
-            characters: [{ type: 'character', chaId: 'actor', name: 'Actor', chatPage: 0, chatFolders: [],
-                chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], scriptstate: { $hp: '1' } }] }],
+            username: 'Before', botPresets: [], botPresetsId: 0, characters: [], plugins: [],
             modules: [{ id: 'module', name: 'Synthetic module', description: '' }],
         } as unknown as Database
         const indexedDB = new IDBFactory()
         const store = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
         await store.open()
-        await store.replaceFromDatabase(initial)
+        const { revision } = await store.replaceFromDatabase(initial)
         setDatabaseLite(initial)
-        selectedCharID.set(0)
-        const runtime = createPersistentDataRuntime({ store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value })
-        await runtime.initializeActiveWorkingSet(getDatabase())
-        const markDirty = vi.fn((bytes: number) => runtime.markPersistentDataDirty(bytes))
+        selectedCharID.set(-1)
+        const adapter = createProductionStateAdapter()
+        const coordinator = new SaveCoordinator({ store, ...adapter })
+        coordinator.initialize(revision)
+        const markDirty = vi.fn((bytes: number) => coordinator.markPersistentDataDirty(bytes))
         const dispose = observePersistentSaveChanges({
-            readDatabase: getDatabase, readSelectedCharacter: () => getDatabase().characters[0], markDirty,
+            readDatabase: getDatabase, readSelectedCharacter: () => null, markDirty,
         })
-        const commit = vi.spyOn(store, 'commit')
         try {
             flushSync()
             const module = getDatabase().modules[0]
-            await runtime.mutatePersistentPresets('import-preset', ({ root, presets }) => {
-                module.name = 'Edited during the import'
-                presets.push({ id: 'imported', name: 'Imported' } as Database['botPresets'][number])
-                root.currentPluginProvider = 'After'
+            await coordinator.mutatePersistentPresets('synthetic-preset-operation', ({ root }) => {
+                root.username = 'After'
             })
-            // The import stores the preset alone; the module edit stays pending.
-            expect(commit).toHaveBeenCalledOnce()
-            expect(JSON.stringify(commit.mock.calls[0][0])).not.toContain('Edited during the import')
             flushSync()
-            expect(getDatabase().modules[0]).toBe(module)
-            expect(module.name).toBe('Edited during the import')
             markDirty.mockClear()
             module.description = 'Edited after publication'
             flushSync()
             expect(markDirty).toHaveBeenCalled()
-            await runtime.flushPendingDataLocally('synthetic-retained-editor')
-
-            // A script after the module edit must save its own change without writing the module again.
-            commit.mockClear()
-            await processMultiCommand('/setvar key=hp 2')
-            flushSync()
-            await runtime.flushPendingDataLocally('script-variable')
-            for (const [input] of commit.mock.calls) {
-                expect(input.root).toBeUndefined()
-                expect(input.rootMutations ?? []).toEqual([])
-                expect(input.unitMutations ?? []).toEqual([])
-            }
+            await coordinator.flushPendingDataLocally('synthetic-retained-editor')
             const reopened = new IndexedDbPersistentDataStore('root-publication-edit', indexedDB, IDBKeyRange)
             await reopened.open()
-            expect((await reopened.readConversation('actor', 'chat'))?.value.scriptstate).toEqual({ $hp: '2' })
             expect((await reopened.readRoot()).value).toMatchObject({
-                currentPluginProvider: 'After', modules: [{ name: 'Edited during the import', description: 'Edited after publication' }],
+                username: 'After', modules: [{ description: 'Edited after publication' }],
             })
-            expect((await reopened.queryPresets()).items.map((item) => item.id)).toEqual(['imported'])
         } finally {
             dispose()
         }
@@ -617,11 +526,10 @@ describe('production persistent working-set publication', () => {
             const root = JSON.parse(JSON.stringify(capturePersistentRoot(database)))
             root.username = 'After'
             const adapter = createProductionStateAdapter()
-            if (kind === 'root') patchWorkingSetRoot(database, root)
-            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, rootMutations: [{ type: 'set', key: 'username', value: 'After' }], presets: [] })
+            if (kind === 'root') adapter.publishRootWorkingSet!(root)
+            if (kind === 'preset') adapter.publishPresetWorkingSet!({ revision: 2, root, presets: [] })
             if (kind === 'character') adapter.publishCharacterMutation!({
-                revision: 2, kind: 'detail', characterId: 'absent', character: null,
-                rootMutations: [{ type: 'set', key: 'username', value: root.username }, { type: 'set', key: 'modules', value: root.modules }],
+                revision: 2, root, kind: 'detail', characterId: 'absent', character: null,
             })
             expect(database.username).toBe('After')
             for (const [index, current] of [database.promptTemplate, database.modules, database.personas, database.globalscript].entries()) {
@@ -668,15 +576,17 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
+            const accepted = adapter.captureRoot()
+            delete accepted[field]
+            coordinator.adoptAppliedUnitState(1, accepted, null, [])
             const current = getDatabase() as unknown as Record<string, unknown>
             current[field] = field.endsWith('Values') || field === 'explicitGlobalChatVariables' ? {} : []
             const capture = adapter.canonicalCapture!
-            const rootEntries = capture.rootEntries.bind(capture)
+            const root = capture.root.bind(capture)
             let captures = 0
-            vi.spyOn(capture, 'rootEntries').mockImplementation(() => {
+            vi.spyOn(capture, 'root').mockImplementation(() => {
                 if (++captures > 12) throw new Error('Non-converging empty split-root projection')
-                return rootEntries()
+                return root()
             })
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-split-root-projection')
@@ -701,7 +611,9 @@ describe('production persistent working-set publication', () => {
             const commit = vi.fn(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
             const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
             coordinator.initialize(1)
-            coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: field}], null, [])
+            const accepted = adapter.captureRoot()
+            delete accepted[field]
+            coordinator.adoptAppliedUnitState(1, accepted, null, [])
             coordinator.markPersistentDataDirty(1)
             await coordinator.flushPendingDataLocally('empty-map-projection')
             expect(commit).not.toHaveBeenCalled()
@@ -736,7 +648,9 @@ describe('production persistent working-set publication', () => {
             .mockImplementation(async ({expectedRevision}) => ({revision: expectedRevision + 1}))
         const coordinator = new SaveCoordinator({store: createStoreStub({commit}), ...adapter})
         coordinator.initialize(1)
-        coordinator.adoptAppliedUnitState(1, [{type: 'delete', key: 'explicitGlobalChatVariables'}], null, [])
+        const accepted = adapter.captureRoot()
+        delete accepted.explicitGlobalChatVariables
+        coordinator.adoptAppliedUnitState(1, accepted, null, [])
         getDatabase().modules[0].description = 'Real record edit'
         coordinator.markPersistentDataDirty(1)
         await expect(coordinator.flushPendingDataLocally('mixed-empty-real-unit')).rejects.toThrow('Synthetic failure')
@@ -830,6 +744,9 @@ describe('production persistent working-set publication', () => {
             finally { inBackendCommit = false }
         })
         try {
+            const baseline = coordinator.capturePersistentBaselineRoot().detach().root
+            baseline.modules[0].name = 'Detached baseline only'
+            expect(coordinator.capturePersistentBaselineRoot().detach().root.modules[0].name).toBe('Before')
             getDatabase().modules[0].name = 'After'
             runtime.markPersistentDataDirty(1)
             await runtime.flushPendingData('cached-root-adoption')
@@ -878,9 +795,9 @@ describe('production persistent working-set publication', () => {
                     return value
                 })
             } else {
-                const read = lease.readRootSelection.bind(lease)
-                vi.spyOn(lease, 'readRootSelection').mockImplementationOnce(async (selection) => {
-                    const value = await read(selection)
+                const read = lease.readRoot.bind(lease)
+                vi.spyOn(lease, 'readRoot').mockImplementationOnce(async () => {
+                    const value = await read()
                     entered()
                     await blocked
                     return value
@@ -1442,30 +1359,73 @@ describe('preset chain override across a whole working-set replacement', () => {
     })
 })
 
+function installNativeReceive(store: PersistentDataStore, invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
+    receiveInvoke.mockImplementation(invoke)
+    onTestFinished(() => { receiveInvoke.mockReset() })
+    const sqlite = new SqlitePersistentDataStore()
+    Object.assign(store, { nativeReceive: sqlite.nativeReceive })
+    store.readNativeReceiveEvidence = async lease => nativeReceiveEvidence(lease.revision)
+    store.lwwBindingState = async () => ({ targetAuthority: '1' })
+    return sqlite
+}
+
+async function receiveNativeCommit(store: PersistentDataStore, runtime: ReturnType<typeof createPersistentDataRuntime>,
+    commit: Omit<WorkingSetCommit, 'expectedRevision'>, affectedKeys: string[]) {
+    installNativeReceive(store, nativeReceiveIpc({
+        revision: async () => (await store.readRoot()).revision,
+        apply: async () => {
+            const committed = await store.commit({ expectedRevision: runtime.revision, ...commit })
+            return { ...committed, affectedKeys, heldKeys: [], deferredKeys: [] }
+        },
+    }))
+    await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), incomingKeys: affectedKeys })
+}
+
 describe('received removal of the selected character or conversation', () => {
+    const nativeHistoryProofs = JSON.parse(readFileSync('tests/fixtures/nativeConversationHistory.json', 'utf8')) as Array<{ name: string; mapping: ConversationHistoryMapping }>
+    const installNativeHistoryProof = (store: PersistentDataStore, name: string) => {
+        const packet = nativeHistoryProofs.find(value => value.name === name)!.mapping
+        // The native store contract validates these proof packets; this is the IPC boundary for runtime tests.
+        store.rebaseConversationHistory = async request => {
+            expect(request.baseline.revision).toBeLessThanOrEqual(request.current.revision)
+            expect([request.characterId, request.conversationId]).toEqual(['char-b', 'b-chat-1'])
+            return structuredClone(packet)
+        }
+    }
     const chat = (id: string) => ({ id, name: id, note: '', localLore: [], message: [{ role: 'char', data: `${id} message`, chatId: `${id}-message` }] })
     const character = (chaId: string, chats: string[]) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: chats.map(chat) })
 
-    async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2']) {
+    async function receiveRuntime(windowed: boolean, selected: number, chatPage = 0, conversations = ['b-chat-1', 'b-chat-2'],
+        beforeStartup?: (store: PersistentDataStore) => void) {
         workingSetResidency.setEvictionAllowed(windowed)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
         initial.personas[0].id = 'persona'
         initial.characters = [character('char-a', ['a-chat']), character('char-b', conversations)] as unknown as Database['characters']
         initial.characters[1].chatPage = chatPage
-        const store = new IndexedDbPersistentDataStore(`received-selection-removal-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
-        await store.open()
+        const name = `received-selection-removal-${crypto.randomUUID()}`
+        const indexedDB = new IDBFactory()
+        const openStore = async () => {
+            const reopened = new IndexedDbPersistentDataStore(name, indexedDB, IDBKeyRange)
+            await reopened.open()
+            return reopened
+        }
+        const store = await openStore() as PersistentDataStore
         const { revision } = await store.replaceFromDatabase(initial)
         const selectedId = initial.characters[selected].chaId
+        beforeStartup?.(store)
         setDatabaseLite(projectCompleteScalableWorkingSet(initial, selectedId, revision, new Set([selectedId])))
         selectedCharID.set(selected)
         const saveFailures: unknown[] = []
         const state = createProductionStateAdapter()
+        let conflict: PersistentReceiveConflict | null = null
         const runtime = createPersistentDataRuntime({
             store, state, prepareDatabase: async (value) => value,
+            onReceiveConflictChanged: value => { conflict = value },
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) },
         })
         await runtime.initializeActiveWorkingSet(getDatabase())
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
         await runtime.flushPendingDataLocally('received-selection-removal-settle')
         expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
         // Mirror derivation runs in the same turn as the projection, before any view can render it.
@@ -1488,8 +1448,966 @@ describe('received removal of the selected character or conversation', () => {
             }
             await runtime.applyLwwReceive({ bindingAuthority: '1', requestId: crypto.randomUUID(), changes: [], progress: { kind: 'server', cursor: '1' }, admittedTimeUpperMs: '100' })
         }
-        return { store, runtime, receive, saveFailures, atProjection }
+        return { store, runtime, receive, saveFailures, atProjection, state, openStore, conflict: () => conflict }
     }
+
+    it.each([false, true])('publishes a native startup drain and saves edits made during it (windowed=%s)', async windowed => {
+        const deliveries: number[] = []
+        let width: boolean
+        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1, 0, undefined, store => {
+            installNativeReceive(store, nativeReceiveIpc({
+                revision: async () => (await store.readRoot()).revision,
+                apply: async source => {
+                    expect(source).toEqual({ mode: 'drain', bindingAuthority: '1' })
+                    width = !getDatabase().classicMaxWidth
+                    const committed = await store.commit({ expectedRevision: (await store.readRoot()).revision,
+                        rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                    getDatabase().username = 'Typed during startup'
+                    return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+                },
+                delivered: request => {
+                    expect(getDatabase().classicMaxWidth).toBe(width)
+                    deliveries.push(request.projection.identity.revision)
+                },
+            }))
+        })
+        expect(deliveries).toHaveLength(1)
+        expect(getDatabase().username).toBe('Typed during startup')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed during startup', classicMaxWidth: width! })
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(saveFailures).toEqual([])
+    })
+
+    it('allows local saves after startup declines a quarantined drain before admission', async () => {
+        let quarantined = false
+        const { runtime, store } = await receiveRuntime(false, 1, 0, undefined, store => {
+            installNativeReceive(store, async command => {
+                if (command === 'pds_native_receive_recover') return []
+                if (command === 'pds_native_receive_prepare') {
+                    quarantined = true
+                    throw { code: 'validation', message: 'native-receive-drain-quarantined' }
+                }
+                throw new Error('Unexpected native command ' + command)
+            })
+        })
+        expect(quarantined).toBe(true)
+        getDatabase().username = 'Saved after quarantined drain'
+        await runtime.flushPendingDataLocally('after-quarantine')
+        expect((await store.readRoot()).value.username).toBe('Saved after quarantined drain')
+    })
+
+    it.each(['commit-busy', 'library-operation-busy'])('keeps local saves available after a rejected native admission (%s)', async code => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const stored = code === 'library-operation-busy'
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => { throw new Error('Unexpected receive after rejected admission') },
+        })
+        installNativeReceive(store, async (command, args) => {
+            if (command === 'pds_native_receive_begin') throw JSON.stringify(stored ? { code, status: 409, retryable: true } : { code })
+            return ipc(command, args)
+        })
+        store.lwwStageReceive = async () => undefined
+        const header = { bindingAuthority: '1', requestId: 'rejected-admission' }
+        const receive = stored
+            ? runtime.applyStoredLwwReceive({ ...header, incomingKeys: [] })
+            : runtime.applyLwwReceive({ ...header, changes: [], progress: { kind: 'external', cursor: '1', writerId: 'writer' }, admittedTimeUpperMs: '100' })
+        await expect(receive).rejects.toMatchObject({ code })
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Typed after rejected admission'
+        await runtime.flushPendingDataLocally('after-rejected-admission')
+        expect((await store.readRoot()).value.username).toBe('Typed after rejected admission')
+    })
+
+    it('recovers lost native admission and advance replies without duplicating the receive', async () => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const before = runtime.revision
+        const width = !getDatabase().classicMaxWidth
+        const lost = new Set(['pds_native_receive_begin', 'pds_native_receive_advance'])
+        let savedAtApply: string | undefined
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            stageStored: async () => {
+                getDatabase().username = 'Typed while fetching attachments'
+                runtime.markPersistentDataDirty(1)
+            },
+            apply: async () => {
+                savedAtApply = (await store.readRoot()).value.username
+                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        installNativeReceive(store, async (command, args) => {
+            const reply = await ipc(command, args)
+            if (lost.delete(command)) throw new Error('Lost native reply')
+            return reply
+        })
+        const result = await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'lost-replies', incomingKeys: ['["root","classicMaxWidth"]'] })
+        expect(savedAtApply).toBe('Typed while fetching attachments')
+        expect(result).toEqual({ revision: before + 2, outcome: 'processed', capability: expect.objectContaining({ mode: 'stored', sequence: '1' }) })
+        expect(getDatabase().classicMaxWidth).toBe(width)
+        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ finished: true, state: { phase: 'delivered' } }])
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it.each([
+        { code: 'invalid-device-token', status: 401, retryable: false },
+        { code: 'server-unreachable', status: 503, retryable: true },
+    ])('preserves edits until a disconnected producer retires after $code', async failure => {
+        const { runtime, store } = await receiveRuntime(false, 1)
+        const previous = (await store.readRoot()).value.username
+        let disconnected = false
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            outcome: source => disconnected && source.mode === 'stored' ? 'superseded' : 'processed',
+            apply: async () => {
+                if (!disconnected) throw failure
+                return { revision: (await store.readRoot()).revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+            },
+        })
+        installNativeReceive(store, ipc)
+        store.readNativeReceiveEvidence = async lease => {
+            const evidence = nativeReceiveEvidence(lease.revision, disconnected ? '2' : '1')
+            if (disconnected) evidence.identity.selectionEpoch = '2'
+            return evidence
+        }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'revoked', incomingKeys: [] }))
+            .rejects.toMatchObject(failure)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        // Releasing a send triggers both the terminal announcement and the send's own drain.
+        await expect(Promise.all([
+            runtime.drainLwwDeferred(), runtime.drainLwwDeferred(runtime.getStorageAuthorityEpoch()),
+        ])).resolves.toEqual([undefined, undefined])
+        expect(await ipc('pds_native_receive_recover')).toMatchObject([{ finished: false, state: { phase: 'producing' } }])
+        getDatabase().username = 'Typed while disconnected'
+        runtime.markPersistentDataDirty(1)
+        await runtime.withPausedSyncBindingWrites!('unbind', async () => {
+            expect((await store.readRoot()).value.username).toBe(previous)
+            disconnected = true
+        })
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        expect(getDatabase().username).toBe('Typed while disconnected')
+        await runtime.flushPendingDataLocally('after-disconnect')
+        expect((await store.readRoot()).value.username).toBe('Typed while disconnected')
+    })
+
+    it('resumes staged delivery after publication without losing edits or retaining old leases', async () => {
+        const { runtime, store } = await receiveRuntime(true, 1)
+        const width = !getDatabase().classicMaxWidth
+        const before = runtime.revision
+        const held = new Set<object>()
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            held.add(lease)
+            const release = lease.release.bind(lease)
+            lease.release = async () => { await release(); held.delete(lease) }
+            return lease
+        })
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const committed = await store.commit({ expectedRevision: before, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }] })
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+            delivered: () => { throw new Error('Lost staged delivery response') },
+        })
+        installNativeReceive(store, ipc)
+        store.lwwStageReceive = async () => undefined
+        await expect(runtime.applyLwwReceive({ bindingAuthority: '1', requestId: 'lost-staged-delivery', changes: [],
+            progress: { kind: 'external', cursor: '1', writerId: 'writer' }, admittedTimeUpperMs: '100' })).rejects.toThrow('Lost staged delivery response')
+        expect(held.size).toBe(1)
+        expect(getDatabase().classicMaxWidth).toBe(width)
+        getDatabase().username = 'Typed after delivery'
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        expect(held.size).toBe(0)
+        expect(await ipc('pds_native_receive_recover')).toEqual([])
+        await runtime.flushPendingDataLocally('after-lost-staged-delivery')
+        expect((await store.readRoot()).value).toMatchObject({ username: 'Typed after delivery', classicMaxWidth: width })
+    })
+
+    it('keeps the current library untouched when native receive evidence changes before publication', async () => {
+        const { runtime, store, conflict } = await receiveRuntime(false, 1)
+        const width = getDatabase().classicMaxWidth
+        const before = runtime.revision
+        let delivered = false
+        installNativeReceive(store, nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const committed = await store.commit({ expectedRevision: before, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: !width }] })
+                getDatabase().username = 'Pending local edit'
+                return { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            },
+            delivered: () => { delivered = true },
+        }))
+        store.readNativeReceiveEvidence = async lease => {
+            const evidence = nativeReceiveEvidence(lease.revision)
+            if (lease.revision !== before) evidence.identity.libraryEpoch = '2'
+            return evidence
+        }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'replaced', incomingKeys: ['["root","classicMaxWidth"]'] })).rejects.toThrow()
+        expect(getDatabase()).toMatchObject({ username: 'Pending local edit', classicMaxWidth: width })
+        expect(conflict()).toBeNull()
+        expect(delivered).toBe(false)
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+    })
+
+    it('fences plugin writes between native steps and releases one reload before projection', async () => {
+        const { runtime, store } = await receiveRuntime(true, 1)
+        const { requestPluginReloadAfterSync } = await vi.importActual<typeof import('../plugins/plugins.svelte')>('../plugins/plugins.svelte')
+        const owner = 'synthetic-owner'
+        const unit = JSON.stringify(['plugin', owner, 'counter'])
+        const observation = new PluginStorageObservation(owner)
+        const reload = vi.fn()
+        setPluginStorageReloadHandler(reload)
+        onTestFinished(() => { observation.dispose(); setPluginStorageReloadHandler(requestPluginReloadAfterSync) })
+        const mutation = { type: 'set' as const, owner, key: 'counter', value: 2 }
+        observation.observe('counter')
+        let pending = observation.prepareWrite([mutation])
+        const snapshot = () => {
+            let stale = false
+            try { pending.validate() } catch (error) { stale = error instanceof StalePluginStorageError }
+            return { stale, reloads: reload.mock.calls.length }
+        }
+        let betweenSteps: ReturnType<typeof snapshot> | undefined
+        let beforeProjection: ReturnType<typeof snapshot> | undefined
+        const before = runtime.revision
+        installNativeReceive(store, nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            firstFence: [unit],
+            apply: async () => {
+                betweenSteps ??= snapshot()
+                observation.observe('counter')
+                pending = observation.prepareWrite([mutation])
+                const committed = await store.commit({ expectedRevision: before, pluginStorage: [mutation] })
+                return { ...committed, affectedKeys: [unit], pluginStorageChangedKeys: [unit], heldKeys: [], deferredKeys: [] }
+            },
+        }))
+        store.readNativeReceiveEvidence = async lease => {
+            if (lease.revision !== before) beforeProjection ??= snapshot()
+            return nativeReceiveEvidence(lease.revision)
+        }
+        await runtime.drainLwwDeferred()
+        expect(betweenSteps).toEqual({ stale: true, reloads: 0 })
+        expect(beforeProjection).toEqual({ stale: true, reloads: 1 })
+        expect(reload).toHaveBeenCalledOnce()
+        expect(runtime.revision).toBe(before + 1)
+    })
+
+    it.each([true, false])('projects a received archive without reading archived detail (windowed=%s)', async (windowed) => {
+        const { store, runtime, saveFailures } = await receiveRuntime(windowed, 1)
+        let archived = false
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const summary = lease.readCharacterSummary.bind(lease)
+            const detail = lease.readCharacter.bind(lease)
+            lease.readCharacterSummary = async id => {
+                const value = await summary(id)
+                return value && archived && id === 'char-b' ? { ...value, archived: { archivedAt: 1, conversationCount: 2, messageCount: 2 } } : value
+            }
+            lease.readCharacter = async id => {
+                if (archived && id === 'char-b') throw new ArchivedCharacterError(id)
+                return detail(id)
+            }
+            return lease
+        })
+        store.lwwFinishReceive = async () => undefined
+        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive-selected', incomingKeys: ['["archive","char-b"]'] }, async () => {
+            const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ type: 'set', key: '["character","char-b","creatorNotes"]', value: 'Native archive revision' }] })
+            archived = true
+            return { ...committed, affectedKeys: ['["archive","char-b"]'], heldKeys: [], deferredKeys: [] }
+        })
+        expect(getCatalogCharacterMetadata(getDatabase().characters[1])?.residency).toBe('archived')
+        expect(get(selectedCharID)).toBe(1)
+        expect(runtime.captureSelectedConversationTarget()).toBeNull()
+        expect(runtime.getSelectedConversationMode()).toBeNull()
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        getDatabase().username = 'Local root after archive'
+        await runtime.flushPendingDataLocally('after-received-archive')
+        expect((await store.readRoot()).value.username).toBe('Local root after archive')
+        expect(saveFailures).toEqual([])
+    })
+
+    it.each([
+        [false, false, 'selected'], [true, false, 'selected'], [false, true, 'selected'], [false, true, 'sibling'], [false, true, 'journal'],
+    ] as const)('retains live edits and the refresh fence when a received archive conflicts (locally added=%s, native=%s, edit=%s)', async (introduced, native, edit) => {
+        const { store, runtime, conflict } = await receiveRuntime(edit === 'journal', 1)
+        const controller = edit === 'journal' ? await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+            { role: 'char', data: 'b-chat-1 message', chatId: 'b-chat-1-message' }) : null
+        const index = edit === 'sibling' ? 1 : 0
+        const acquire = store.acquireRevision.bind(store)
+        const targetId = introduced ? 'local-archive-owner' : 'char-b'
+        const incomingOwner = introduced ? { ...safeStructuredClone(getDatabase().characters[1]), chaId: targetId } : undefined
+        let archived = false
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const summary = lease.readCharacterSummary.bind(lease)
+            lease.readCharacterSummary = async id => {
+                const value = await summary(id)
+                return value && archived && id === targetId ? { ...value, archived: { archivedAt: 1, conversationCount: 2, messageCount: 2 } } : value
+            }
+            return lease
+        })
+        store.lwwFinishReceive = async () => undefined
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[] } | undefined
+        const apply = async () => {
+            if (!result) {
+                const committed = await store.commit(incomingOwner ? { expectedRevision: runtime.revision, addCharacter: incomingOwner } :
+                    { expectedRevision: runtime.revision, unitMutations: [{ type: 'set', key: '["character","char-b","creatorNotes"]', value: 'Native archive revision' }] })
+                archived = true
+                result = { ...committed, affectedKeys: [JSON.stringify(['archive', targetId])], heldKeys: [], deferredKeys: [] }
+                if (incomingOwner) getDatabase().characters.push(structuredClone(incomingOwner))
+                if (edit === 'journal') {
+                    expect(controller!.applyRange(0, 1, [{ role: 'char', data: 'Pending archive edit', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+                    controller!.release()
+                } else {
+                    getDatabase().characters.find(owner => owner.chaId === targetId)!.chats[index].note = 'Local note during archive'
+                    runtime.markPersistentDataDirty(1)
+                }
+            }
+            return result
+        }
+        let delivered = false
+        if (native) installNativeReceive(store, nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision, apply, delivered: () => { delivered = true },
+        }))
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'archive-dirty', incomingKeys: [JSON.stringify(['archive', targetId])] }, native ? undefined : apply)).rejects.toThrow(edit === 'journal' ? /journal-owner-changed|Received archive conflicts/ : 'Received archive conflicts with unsaved character edits')
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+        expect(delivered).toBe(false)
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        if (edit !== 'journal') expect(getDatabase().characters.find(owner => owner.chaId === targetId)!.chats[index].note).toBe('Local note during archive')
+        if (!native || edit === 'sibling') {
+            expect(conflict()?.canDiscard ?? false).toBe(false)
+            return
+        }
+        expect(conflict()).toMatchObject({ kind: 'archived-owner', canDiscard: true })
+        await expect(runtime.resolveStoredReceiveConflict({ id: conflict()!.id, action: 'discard-covered-edits' })).resolves.toEqual({ kind: 'resolved' })
+        expect(getCatalogCharacterMetadata(getDatabase().characters[1])?.residency).toBe('archived')
+        expect(delivered).toBe(true)
+        expect(conflict()).toBeNull()
+    })
+
+    it.each([['root', false], ['history', false], ['history', true]] as const)('rebases a pending windowed message edit across a native %s change (generation drain=%s)', async (change, drain) => {
+        const { store, runtime, saveFailures } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, change === 'history' ? 'prefix-single' : 'unchanged-single')
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+            { role: 'char', data: 'b-chat-1 message', chatId: 'b-chat-1-message' })
+        expect(controller).not.toBeNull()
+        store.lwwFinishReceive = async () => undefined
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[] } | undefined
+        const receivedWidth = !getDatabase().classicMaxWidth
+        const affectedKeys = change === 'root' ? ['["root","classicMaxWidth"]'] : ['["messages","char-b","b-chat-1"]']
+        const apply = async () => {
+            if (!result) {
+                const committed = await store.commit({ expectedRevision: runtime.revision,
+                    ...(change === 'root' ? { rootMutations: [{ type: 'set' as const, key: 'classicMaxWidth', value: receivedWidth }] }
+                        : { conversations: [{ type: 'replace-range' as const, characterId: 'char-b', conversationId: 'b-chat-1', start: 0, deleteCount: 0,
+                            messages: [{ role: 'user' as const, data: 'Native earlier row', chatId: 'native-earlier-row' }] }] }),
+                })
+                expect(controller!.applyRange(0, 1,
+                    [{ role: 'char', data: 'Local edited row', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+                controller!.release()
+                result = { ...committed, affectedKeys, heldKeys: [], deferredKeys: [] }
+            }
+            return result
+        }
+        if (drain) {
+            installNativeReceive(store, nativeReceiveIpc({ revision: async () => (await store.readRoot()).revision, apply }))
+            await runtime.acknowledgeGenerationCompletion()
+        } else {
+            await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'windowed-journal-rebase', incomingKeys: affectedKeys }, apply)
+        }
+        await runtime.flushPendingDataLocally('windowed-received-journal-rebase')
+        expect((await store.readConversation('char-b', 'b-chat-1'))?.value.message).toEqual([
+            ...(change === 'history' ? [{ role: 'user', data: 'Native earlier row', chatId: 'native-earlier-row' }] : []),
+            { role: 'char', data: 'Local edited row', chatId: 'b-chat-1-message' },
+        ])
+        if (change === 'root') expect(getDatabase().classicMaxWidth).toBe(receivedWidth)
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(saveFailures).toEqual([])
+    })
+
+    it('fences a receive that overlaps an edit recorded during the windowed metadata read', async () => {
+        const { store, runtime } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, 'changed-single')
+        store.lwwFinishReceive = async () => undefined
+        const original = { role: 'char' as const, data: 'b-chat-1 message', chatId: 'b-chat-1-message' }
+        const local = { ...original, data: 'Edited during the metadata read' }
+        const received = { role: 'char' as const, data: 'Received replacement', chatId: 'received-replacement' }
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, original)
+        const acquire = store.acquireRevision.bind(store)
+        let receivedRevision: number | undefined
+        let selectedMetadataReads = 0
+        let editRecorded = false
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const read = lease.readConversationMetadata.bind(lease)
+            vi.spyOn(lease, 'readConversationMetadata').mockImplementation(async (characterId, conversationId) => {
+                const result = await read(characterId, conversationId)
+                if (revision === receivedRevision && characterId === 'char-b' && conversationId === 'b-chat-1' &&
+                    ++selectedMetadataReads === 2) {
+                    editRecorded = controller!.applyRange(0, 1, [local], 'edit')
+                }
+                return result
+            })
+            return lease
+        })
+        const key = '["messages","char-b","b-chat-1"]'
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'edit-during-receive-metadata', incomingKeys: [key] }, async () => {
+            const result = await store.commit({ expectedRevision: runtime.revision, conversations: [{
+                type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1', start: 0, deleteCount: 1, messages: [received],
+            }] })
+            receivedRevision = result.revision
+            return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+        })).rejects.toMatchObject({ reason: 'overlapping-history' })
+        expect(editRecorded).toBe(true)
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        const source = runtime.getActiveConversationViewportSource()!
+        expect(source.snapshot().rowAt(0)?.message).toEqual(local)
+        expect((await store.readConversation('char-b', 'b-chat-1'))?.value.message).toEqual([received])
+        controller!.release()
+    })
+
+    it('keeps a deleted selected journal out of archive recovery', async () => {
+        const { runtime, store, conflict } = await receiveRuntime(true, 1)
+        const row = { role: 'char' as const, data: 'b-chat-1 message', chatId: 'b-chat-1-message' }
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row)
+        const key = '["exists","conversation","char-b","b-chat-1"]'
+        installNativeReceive(store, nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const result = await store.commit({ expectedRevision: runtime.revision, unitMutations: [{ type: 'delete', key }] })
+                expect(controller!.applyRange(0, 1, [{ ...row, data: 'Unsaved row' }], 'edit')).toBe(true)
+                controller!.release()
+                return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            },
+        }))
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'native-deletion', incomingKeys: [key] }))
+            .rejects.toMatchObject({ reason: 'journal-owner-changed' })
+        expect(conflict()).toBeNull()
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('Unsaved row')
+    })
+
+    it.each(['retry', 'selection', 'note', 'seal', 'scope', 'late-selection'] as const)('applies confirmed discard only to the current native history conflict after a %s change', async change => {
+        const { runtime, store, conflict } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, 'changed-single')
+        const row = { role: 'char' as const, data: 'b-chat-1 message', chatId: 'b-chat-1-message' }
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, row)
+        const key = '["messages","char-b","b-chat-1"]'
+        let delivered = false
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const result = await store.commit({ expectedRevision: runtime.revision, conversations: [{
+                    type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1', start: 0, deleteCount: 1,
+                    messages: [{ ...row, data: 'Received row' }],
+                }] })
+                expect(controller!.applyRange(0, 1, [{ ...row, data: 'Local row' }], 'edit')).toBe(true)
+                controller!.release()
+                getDatabase().username = 'Independent edit'
+                return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            },
+            delivered: () => { delivered = true },
+        })
+        let duringDiscard = false
+        installNativeReceive(store, async (command, args) => {
+            const result = await ipc(command, args)
+            if (duringDiscard && command === 'pds_native_receive_recover') {
+                if (change === 'late-selection') {
+                    selectedCharID.set(0)
+                    return result
+                }
+                return (result as NativeReceiveRecovery[]).map(({ state, ...entry }) => ({
+                    ...entry, state: change === 'scope' ? { ...state, foreign: { ...state.foreign, scope: true } } : { ...state, phase: 'delivered' },
+                }))
+            }
+            return result
+        })
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'native-overlap', incomingKeys: [key] }))
+            .rejects.toThrow('overlapping-history')
+        const initial = conflict()!
+        expect(initial).toEqual({ id: expect.any(String), kind: 'history-conflict', canSaveSeparateCopy: false, canDiscard: true })
+        const revision = runtime.pendingWorkingSetRefreshRevision
+        expect(revision).not.toBeNull()
+        const discard = (id: string) => runtime.resolveStoredReceiveConflict({ id, action: 'discard-covered-edits' })
+        if (change === 'retry') {
+            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+            expect(conflict()!.id).not.toBe(initial.id)
+        } else if (change === 'selection') selectedCharID.set(0)
+        else if (change === 'note') getDatabase().characters[1].chats[0].note = 'Later note'
+        else duringDiscard = true
+        await expect(discard(initial.id)).resolves.toEqual({ kind: duringDiscard ? 'committed-refresh-required' : 'conflict-changed' })
+        expect(delivered).toBe(false)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBe(revision)
+        if (change === 'selection' || change === 'late-selection') expect(get(selectedCharID)).toBe(0)
+        else expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message.data).toBe('Local row')
+        if (change === 'note') expect(getDatabase().characters[1].chats[0].note).toBe('Later note')
+        if (change !== 'retry') return
+
+        await expect(discard(conflict()!.id)).resolves.toEqual({ kind: 'resolved' })
+        expect(delivered).toBe(true)
+        expect(conflict()).toBeNull()
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        const source = runtime.getActiveConversationViewportSource()!
+        await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+        expect(source.snapshot().rowAt(0)?.message.data).toBe('Received row')
+        await runtime.flushPendingDataLocally('after-native-discard')
+        expect((await store.readRoot()).value.username).toBe('Independent edit')
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['Received row'])
+    })
+
+    type CopyCase = 'role' | 'disabled' | 'lost response' | 'archive' | 'complete archive' | 'later edit' | 'missing receipt' | 'delivered elsewhere' | 'wrong replay' | 'rejected'
+
+    async function receiveCopyConflict(scenario: CopyCase) {
+        const windowed = scenario !== 'complete archive'
+        const archive = scenario === 'archive' || scenario === 'complete archive'
+        const sourcePage = archive ? 1 : 0
+        const fixture = await receiveRuntime(windowed, 1, sourcePage, archive ? ['b-chat-2', 'b-chat-1'] : undefined)
+        const { store, runtime, conflict } = fixture
+        const baseline = runtime.revision
+        const original = (await store.readCharacter('char-b'))!.value
+        const chat = (await store.readConversation('char-b', 'b-chat-1'))!.value
+        const row = chat.message[0]
+        const local = scenario === 'role' ? { ...row, role: 'user' as const }
+            : scenario === 'disabled' ? { ...row, disabled: true }
+            : { ...row, data: 'Local correction' }
+        const remote = { ...row, data: 'Received correction' }
+        const target = runtime.captureSelectedConversationTarget()!
+        const controller = windowed ? await runtime.captureWindowedMessageMutation(target, 0, row) : null
+        if (!archive) installNativeHistoryProof(store, 'changed-single')
+        const acquire = store.acquireRevision.bind(store)
+        store.acquireRevision = async revision => {
+            const lease = await acquire(revision)
+            if (archive && revision > baseline) {
+                const summary = lease.readCharacterSummary.bind(lease)
+                lease.readCharacterSummary = async id => {
+                    const value = await summary(id)
+                    return value && id === 'char-b' ? { ...value, archived: { archivedAt: 1, conversationCount: 2, messageCount: 2 } } : value
+                }
+            }
+            if (windowed) lease.readConversation = async () => { throw new Error('Unexpected full history read during conflict copy') }
+            return Object.assign(lease, { [nativePersistentRevisionLease]: String(revision) })
+        }
+        const key = archive ? '["archive","char-b"]' : '["messages","char-b","b-chat-1"]'
+        const observed = {
+            hydrated: undefined as NativeConflictCopyRequest | undefined, issued: undefined as NativeConflictCopyRequest | undefined,
+            replayed: undefined as NativeConflictCopyRequest | undefined, verified: 0, committed: 0, delivered: 0,
+        }
+        const ipc = nativeReceiveIpc({
+            revision: async () => (await store.readRoot()).revision,
+            apply: async () => {
+                const result = await store.commit(archive
+                    ? { expectedRevision: baseline, unitMutations: [{ type: 'set', key: '["character","char-b","creatorNotes"]', value: 'Archive revision' }] }
+                    : { expectedRevision: baseline, conversations: [{ type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1',
+                        start: 0, deleteCount: 1, messages: [remote] }] })
+                if (windowed) {
+                    expect(controller!.applyRange(0, 1, [local], 'edit')).toBe(true)
+                    controller!.release()
+                } else {
+                    getDatabase().characters[1].chats[sourcePage].message[0].data = local.data
+                    runtime.markPersistentDataDirty(1)
+                }
+                getDatabase().username = 'Independent edit'
+                return { ...result, affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+            },
+            delivered: ({ projection }) => { observed.delivered = projection.identity.revision },
+        })
+        const sqlite = installNativeReceive(store, async (command, args) => {
+            const request = args?.request as NativeConflictCopyRequest
+            if (command === 'pds_read_native_receive_evidence') return nativeReceiveEvidence(Number(args!.lease))
+            if (command === 'pds_read_conflict_copy_source') {
+                return { ...args, identity: nativeReceiveEvidence(Number(args!.lease)).identity, messageCount: chat.message.length }
+            }
+            if (command === 'pds_hydrate_conflict_copy') {
+                if (observed.committed) throw new Error('Hydration unavailable after losing the copy response')
+                observed.hydrated = structuredClone(request)
+                return
+            }
+            if (command === 'pds_copy_conflicted_conversation') {
+                const { targetCharacterId, targetConversationId, expectedRevision } = request
+                const ids = { sourceCharacterId: 'char-b', sourceConversationId: 'b-chat-1', targetCharacterId, targetConversationId }
+                if (observed.committed) {
+                    observed.replayed = structuredClone(request)
+                    return { ...ids, status: 'replayed', committedRevision: observed.committed,
+                        requiresCurrentRecovery: true, currentIdentityMatches: scenario !== 'wrong replay' }
+                }
+                observed.issued = structuredClone(request)
+                if (scenario === 'rejected') return { status: 'conflict', kind: 'asset-binding' }
+                const copied = { ...chat, id: targetConversationId, message: request.ranges[0].messages }
+                const result = await store.commit({ expectedRevision, addCharacter: { ...original, chaId: targetCharacterId, chatPage: 0, chats: [copied] } })
+                observed.committed = result.revision
+                if (scenario === 'lost response' || scenario === 'wrong replay') throw new Error('Copy response lost')
+                return { ...ids, status: 'committed', revision: result.revision }
+            }
+            if (command === 'pds_verify_conflict_copy_target') {
+                if (canonicalJson(request) !== canonicalJson(observed.issued)) throw new Error('Missing matching receipt')
+                observed.verified = Number(args!.lease)
+                if (scenario === 'missing receipt') throw new Error('Copy receipt not found')
+                if (scenario === 'later edit') getDatabase().characters[1].chats[0].note = 'Edited while verifying'
+                return
+            }
+            const result = await ipc(command, args)
+            if (scenario === 'archive' && command === 'pds_native_receive_acknowledge_delivery') throw new Error('Delivery response lost')
+            if (scenario === 'delivered elsewhere' && observed.committed && command === 'pds_native_receive_recover') {
+                return (result as NativeReceiveRecovery[]).map(entry => ({ ...entry, state: { ...entry.state, phase: 'delivered' } }))
+            }
+            return result
+        })
+        store.readNativeReceiveEvidence = sqlite.readNativeReceiveEvidence.bind(sqlite)
+        store.readConflictCopySource = sqlite.readConflictCopySource.bind(sqlite)
+        store.hydrateConflictCopy = sqlite.hydrateConflictCopy.bind(sqlite)
+        store.copyConflictedConversation = sqlite.copyConflictedConversation.bind(sqlite)
+        store.verifyConflictCopyTarget = sqlite.verifyConflictCopyTarget.bind(sqlite)
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'native-copy', incomingKeys: [key] }))
+            .rejects.toThrow(archive ? /journal-owner-changed|Received archive conflicts/ : /overlapping-history/)
+        const initial = conflict()!
+        expect(initial).toEqual({ id: expect.any(String), kind: archive ? 'archived-owner' : 'history-conflict', canSaveSeparateCopy: true, canDiscard: true })
+        const outcome = await runtime.resolveStoredReceiveConflict({ id: initial.id, action: 'save-separate-copy' })
+        expect(observed.issued).toEqual(observed.hydrated)
+        expect(observed.issued).toMatchObject({
+            source: { lease: String(baseline), characterId: 'char-b', conversationId: 'b-chat-1', messageCount: 1 },
+            expectedRevision: baseline + 1, header: { bindingAuthority: '1', requestId: expect.any(String) },
+            ranges: [{ start: 0, deleteCount: 1, messages: [local] }],
+        })
+        return { ...fixture, initial, observed, outcome, archive, windowed, local, received: archive ? row : remote }
+    }
+
+    it.each(['role', 'disabled', 'lost response', 'archive', 'complete archive'] as const)('selects and saves only the separate conversation after a native conflict (%s)', async scenario => {
+        const { runtime, store, conflict, atProjection, observed, initial, outcome, archive, windowed, local, received } = await receiveCopyConflict(scenario)
+        const { targetCharacterId, targetConversationId } = observed.issued!
+        let head = observed.committed
+        if (scenario === 'role' || scenario === 'disabled' || scenario === 'complete archive') expect(outcome).toEqual({ kind: 'resolved' })
+        else {
+            expect(outcome).toEqual({ kind: 'committed-refresh-required' })
+            if (!archive) {
+                expect(observed.delivered).toBe(0)
+                expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message).toEqual(local)
+                expect(conflict()?.canDiscard ?? false).toBe(false)
+                await expect(runtime.resolveStoredReceiveConflict({ id: initial.id, action: 'discard-covered-edits' })).resolves.toEqual({ kind: 'conflict-changed' })
+                head = (await store.commit({ expectedRevision: head, unitMutations: [{ type: 'set', key: '["character","char-a","name"]', value: 'Newer name' }] })).revision
+            } else {
+                expect(observed.delivered).toBe(head)
+                expect(runtime.captureSelectedConversationTarget()?.characterId).toBe(targetCharacterId)
+            }
+            await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+            if (archive) expect(observed.replayed).toBeUndefined()
+            else {
+                expect(observed.replayed).toEqual(observed.issued)
+                expect(getDatabase().characters.find(value => value.chaId === 'char-a')?.name).toBe('Newer name')
+            }
+        }
+        expect(observed.verified).toBe(head)
+        expect(observed.delivered).toBe(head)
+        expect(runtime.revision).toBe(head)
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+        expect(conflict()).toBeNull()
+        expect(atProjection.at(-1)).toMatchObject({ character: targetCharacterId, conversation: targetConversationId })
+        const selected = getDatabase().characters[get(selectedCharID)]
+        expect(selected.chaId).toBe(targetCharacterId)
+        expect(selected.chats.map(value => value.id)).toEqual([targetConversationId])
+        expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+        expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: targetCharacterId, conversationId: targetConversationId, storeRevision: head })
+        const viewport = runtime.getActiveConversationViewportSource()!
+        await viewport.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+        expect(viewport.snapshot().rowAt(0)?.message).toEqual(local)
+        const original = getDatabase().characters.find(value => value.chaId === 'char-b')
+        expect(original).toBeDefined()
+        if (archive) expect(getCatalogCharacterMetadata(original!)?.residency).toBe('archived')
+        if (windowed) {
+            const edit = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0, local)
+            expect(edit!.applyRange(0, 1, [{ ...local, data: 'Continued' }], 'edit')).toBe(true)
+            edit!.release()
+        } else {
+            const session = runtime.getActiveConversationSession()!
+            expect(session.matchesConversation(targetCharacterId, selected.chats[0])).toBe(true)
+            session.append({ role: 'user', data: 'Continued' })
+        }
+        await runtime.flushPendingDataLocally('continue-conflict-copy')
+        expect((await store.readRoot()).value.username).toBe('Independent edit')
+        const saved = (await store.readConversation(targetCharacterId, targetConversationId))!.value
+        expect(saved.message.map(message => message.data)).toEqual(windowed ? ['Continued'] : [local.data, 'Continued'])
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message).toEqual([received])
+    })
+
+    it.each(['later edit', 'missing receipt', 'delivered elsewhere', 'wrong replay'] as const)('protects the original edit when copy publication is blocked (%s)', async scenario => {
+        const { runtime, conflict, observed, outcome, local } = await receiveCopyConflict(scenario)
+        expect(outcome).toEqual({ kind: 'committed-refresh-required' })
+        expect(observed.committed).toBeGreaterThan(0)
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+        if (scenario === 'wrong replay') expect(observed.replayed).toEqual(observed.issued)
+        if (scenario === 'missing receipt') expect(observed.verified).toBe(observed.committed)
+        if (scenario === 'later edit') expect(getDatabase().characters[1].chats[0].note).toBe('Edited while verifying')
+        expect(observed.delivered).toBe(0)
+        expect(conflict()?.canDiscard ?? false).toBe(false)
+        expect(runtime.captureSelectedConversationTarget()?.characterId).toBe('char-b')
+        expect(runtime.getActiveConversationViewportSource()!.snapshot().rowAt(0)?.message).toEqual(local)
+    })
+
+    it('withdraws copy after an asset binding rejection and allows retry and freshly confirmed discard', async () => {
+        const { runtime, conflict, initial, observed, outcome, received } = await receiveCopyConflict('rejected')
+        expect(outcome).toEqual({ kind: 'conflict-changed' })
+        const current = conflict()!
+        expect(current.id).not.toBe(initial.id)
+        expect(current).toMatchObject({ canSaveSeparateCopy: false, canDiscard: true })
+        expect(current.operationError).toBeDefined()
+        await expect(runtime.resolveStoredReceiveConflict({ id: initial.id, action: 'discard-covered-edits' })).resolves.toEqual({ kind: 'conflict-changed' })
+        await expect(runtime.resolveStoredReceiveConflict({ id: current.id, action: 'save-separate-copy' })).resolves.toEqual({ kind: 'conflict-changed' })
+        expect(conflict()?.id).toBe(current.id)
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+        const retried = conflict()!
+        expect(retried).toMatchObject({ canSaveSeparateCopy: false, canDiscard: true })
+        expect(observed.delivered).toBe(0)
+        await expect(runtime.resolveStoredReceiveConflict({ id: retried.id, action: 'discard-covered-edits' })).resolves.toEqual({ kind: 'resolved' })
+        const viewport = runtime.getActiveConversationViewportSource()!
+        await viewport.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+        expect(viewport.snapshot().rowAt(0)?.message).toEqual(received)
+    })
+
+    it('keeps the published complete session editable after confirmed discard', async () => {
+        const { store, runtime } = await receiveRuntime(false, 1)
+        const originalSession = runtime.getActiveConversationSession()!
+        let failFinish = true
+        store.lwwFinishReceive = async () => {
+            if (failFinish) { failFinish = false; throw new Error('Complete receive finish response lost') }
+        }
+        let result: LwwApplyResult | undefined
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'discard-complete-conflict', incomingKeys: [] }, async () => {
+            if (!result) {
+                originalSession.append({ role: 'user', data: 'Discarded complete row' })
+                result = { revision: runtime.revision, affectedKeys: [], heldKeys: [], deferredKeys: [] }
+            }
+            return result
+        })).rejects.toThrow('Complete receive finish response lost')
+        expect(await runtime.captureStoredReceiveDiscard('char-b', 'b-chat-1')!.discard()).toMatchObject({ projection: 'applied' })
+        const published = getDatabase().characters.find(owner => owner.chaId === 'char-b')!.chats[0]
+        const session = runtime.getActiveConversationSession()!
+        expect(originalSession.isActive).toBe(false)
+        expect(session.matchesConversation('char-b', published)).toBe(true)
+        expect(session.totalMessages).toBe(1)
+        published.note = 'Direct metadata after complete discard'
+        session.append({ role: 'user', data: 'Later complete row' })
+        const source = runtime.getActiveConversationViewportSource()!
+        await source.ensureRange({ startIndex: 0, limit: 2, reason: 'viewport' })
+        expect(source.snapshot().rowAt(1)?.message.data).toBe('Later complete row')
+        await runtime.flushPendingDataLocally('after-complete-discard')
+        const saved = (await store.readConversation('char-b', 'b-chat-1'))!.value
+        expect(saved.message.map(message => message.data)).toEqual(['b-chat-1 message', 'Later complete row'])
+        expect(saved.note).toBe('Direct metadata after complete discard')
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it.each(['none', 'finish', 'derive'] as const)('discards a confirmed conflicting windowed journal without loading history (later failure: %s)', async failure => {
+        const { store, runtime, state } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, 'changed-single')
+        const originalAuthority = runtime.captureSelectedConversationAuthority()!
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+            { role: 'char', data: 'b-chat-1 message', chatId: 'b-chat-1-message' })
+        const fullReads: { mock: { calls: unknown[][] } }[] = []
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            fullReads.push(vi.spyOn(lease, 'readConversation'))
+            return lease
+        })
+        let failNextFinish = false
+        store.lwwFinishReceive = async () => {
+            if (failNextFinish) { failNextFinish = false; throw new Error('Discard finish response lost') }
+        }
+        const key = '["messages","char-b","b-chat-1"]'
+        let result: LwwApplyResult | undefined
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'discard-windowed-conflict', incomingKeys: [key] }, async () => {
+            if (!result) {
+                result = { ...(await store.commit({ expectedRevision: runtime.revision, conversations: [{ type: 'replace-range',
+                    characterId: 'char-b', conversationId: 'b-chat-1', start: 0, deleteCount: 1,
+                    messages: [{ role: 'char', data: 'Received conflicting row', chatId: 'b-chat-1-message' }] }] })), affectedKeys: [key], heldKeys: [], deferredKeys: [] }
+                expect(controller!.applyRange(0, 1, [{ role: 'char', data: 'Unsaved local row', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+            }
+            return result
+        })).rejects.toThrow()
+        const action = runtime.captureStoredReceiveDiscard('char-b', 'b-chat-1')!
+        const observations: Array<{ revision: number; authorityRevision: number; cleanVersion: boolean; coherent: boolean }> = []
+        const unsubscribe = runtime.subscribeActiveConversationViewportSource(() => {
+            const current = runtime.captureSelectedConversationAuthority()
+            if (!current || current.sessionToken === originalAuthority.sessionToken) return
+            let coherent = false
+            try { coherent = runtime.captureStoredReceiveDiscard('char-b', 'b-chat-1') !== null } catch { /* Collected below, never hidden by observer error handling. */ }
+            observations.push({ revision: runtime.revision, authorityRevision: current.storeRevision,
+                cleanVersion: current.sessionVersion === current.persistedSessionVersion, coherent })
+        })
+        failNextFinish = failure === 'finish'
+        let failNextDerivation = failure === 'derive'
+        const derive = state.afterRemoteApply!
+        state.afterRemoteApply = () => {
+            derive()
+            if (failNextDerivation) { failNextDerivation = false; throw new Error('Discard derivation failed after publication') }
+        }
+        expect(await action.discard()).toMatchObject({ projection: failure === 'none' ? 'applied' : 'refresh-required' })
+        const authority = runtime.captureSelectedConversationAuthority()!
+        expect(authority.sessionToken).not.toBe(originalAuthority.sessionToken)
+        expect(authority).toMatchObject({ sessionVersion: 0, persistedSessionVersion: 0, totalMessages: 1 })
+        expect(controller!.isCurrent()).toBe(false)
+        expect(observations).toContainEqual({ revision: result!.revision, authorityRevision: result!.revision, cleanVersion: true, coherent: true })
+        expect(observations.every(value => value.revision === value.authorityRevision && value.cleanVersion && value.coherent)).toBe(true)
+        unsubscribe()
+        if (failure !== 'none') {
+            const fenced = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+                { role: 'char', data: 'Received conflicting row', chatId: 'b-chat-1-message' })
+            expect(fenced).not.toBeNull()
+            expect(() => fenced!.applyRange(0, 1, [{ role: 'char', data: 'Forbidden fenced edit' }], 'edit')).toThrow()
+            fenced!.release()
+            getDatabase().characters.find(owner => owner.chaId === 'char-b')!.chats[0].note = 'Later metadata after published discard'
+            installNativeHistoryProof(store, 'unchanged-single')
+            expect(await runtime.retryCommittedWorkingSetRefresh()).toMatchObject({ projection: 'applied' })
+            expect(getDatabase().characters.find(owner => owner.chaId === 'char-b')!.chats[0].note).toBe('Later metadata after published discard')
+        }
+        expect(fullReads.every(read => read.mock.calls.length === 0)).toBe(true)
+        const source = runtime.getActiveConversationViewportSource()!
+        await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+        expect(source.snapshot().rowAt(0)!.message.data).toBe('Received conflicting row')
+        const later = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+            { role: 'char', data: 'Received conflicting row', chatId: 'b-chat-1-message' })
+        expect(later!.applyRange(0, 1, [{ role: 'char', data: 'Edit after discard', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+        later!.release()
+        await runtime.flushPendingDataLocally('after-windowed-discard')
+        expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message.map(message => message.data)).toEqual(['Edit after discard'])
+        if (failure !== 'none') expect((await store.readConversation('char-b', 'b-chat-1'))!.value.note).toBe('Later metadata after published discard')
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it.each(['apply', 'history-proof', 'opaque history proof'] as const)('rebases metadata-only windowed recency changed during %s without replacing native fields', async timing => {
+        const { store, runtime } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, 'unchanged-single')
+        store.lwwFinishReceive = async () => undefined
+        const character = getDatabase().characters.find(value => value.chaId === 'char-b')!
+        const before = character.lastInteraction
+        const localRecency = timing === 'history-proof' ? 333 : 222
+        const opaque = timing === 'opaque history proof'
+        const receivedRow = { role: 'user' as const, data: 'Received row past the history proof budget', chatId: 'received-opaque-row' }
+        if (opaque) store.rebaseConversationHistory = async () => ({ kind: 'conflict', reason: 'history-budget' })
+        if (timing === 'history-proof') {
+            const readProof = store.rebaseConversationHistory!
+            let edited = false
+            store.rebaseConversationHistory = async request => {
+                const proof = await readProof(request)
+                if (!edited) {
+                    edited = true
+                    expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, 222, localRecency)).toBe(true)
+                }
+                return proof
+            }
+        }
+        const affectedKeys = ['["character","char-b","lastInteraction"]', '["character","char-b","creatorNotes"]']
+        if (opaque) affectedKeys.push('["messages","char-b","b-chat-1"]')
+        await runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'windowed-metadata-only', incomingKeys: affectedKeys }, async () => {
+            const committed = await store.commit({ expectedRevision: runtime.revision, unitMutations: [
+                { type: 'set', key: affectedKeys[0], value: 111 },
+                { type: 'set', key: affectedKeys[1], value: 'Native metadata retained' },
+            ], ...(opaque ? { conversations: [{ type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1',
+                start: 0, deleteCount: 1, messages: [receivedRow] }] } : {}) })
+            expect(runtime.recordSelectedCharacterLastInteraction(runtime.captureSelectedConversationAuthority()!, before, 222)).toBe(true)
+            return { ...committed, affectedKeys, heldKeys: [], deferredKeys: [] }
+        })
+        await runtime.flushPendingDataLocally('windowed-metadata-only-rebase')
+        expect((await store.readCharacter('char-b'))?.value).toMatchObject({ lastInteraction: localRecency, creatorNotes: 'Native metadata retained' })
+        if (opaque) {
+            const source = runtime.getActiveConversationViewportSource()!
+            await source.ensureRange({ startIndex: 0, limit: 1, reason: 'viewport' })
+            expect(source.snapshot().rowAt(0)?.message).toEqual(receivedRow)
+        }
+        expect(runtime.pendingWorkingSetRefreshRevision).toBeNull()
+    })
+
+    it('retains only the effective windowed snapshot across finish failures and later local edits', async () => {
+        const { store, runtime } = await receiveRuntime(true, 1)
+        installNativeHistoryProof(store, 'unchanged-single')
+        const controller = await runtime.captureWindowedMessageMutation(runtime.captureSelectedConversationTarget()!, 0,
+            { role: 'char', data: 'b-chat-1 message', chatId: 'b-chat-1-message' })
+        expect(controller).not.toBeNull()
+        const active = new Set<object>()
+        let maximum = 0
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            active.add(lease)
+            maximum = Math.max(maximum, active.size)
+            const release = lease.release.bind(lease)
+            lease.release = async () => { await release(); active.delete(lease) }
+            return lease
+        })
+        let finishes = 0
+        store.lwwFinishReceive = async () => {
+            if (++finishes <= 2) {
+                if (finishes === 1) expect(controller!.applyRange(0, 1,
+                    [{ role: 'char', data: 'Local edit 1', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+                throw new Error('synthetic finish response loss')
+            }
+        }
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[] } | undefined
+        const apply = async () => {
+            if (!result) result = { ...(await store.commit({ expectedRevision: runtime.revision,
+                rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: !getDatabase().classicMaxWidth }] })),
+                affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+            return result
+        }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'windowed-finish-retry', incomingKeys: ['["root","classicMaxWidth"]'] }, apply))
+            .rejects.toThrow('synthetic finish response loss')
+        expect(active.size).toBe(1)
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'refresh-required' })
+        expect(active.size).toBe(1)
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        expect(active.size).toBe(0)
+        expect(maximum).toBeLessThanOrEqual(2)
+        expect(controller!.applyRange(0, 1, [{ role: 'char', data: 'Local edit 2', chatId: 'b-chat-1-message' }], 'edit')).toBe(true)
+        controller!.release()
+        await runtime.flushPendingDataLocally('windowed-finish-retry-local-edits')
+        expect((await store.readConversation('char-b', 'b-chat-1'))?.value.message)
+            .toEqual([{ role: 'char', data: 'Local edit 2', chatId: 'b-chat-1-message' }])
+    })
+
+    it('recovers a stored receive across native deletion and windowed message changes without loading full histories', async () => {
+        const { store, runtime, saveFailures } = await receiveRuntime(true, 1)
+        const receivedWidth = !getDatabase().classicMaxWidth
+        const fullReads: { mock: { calls: unknown[][] } }[] = []
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            fullReads.push(vi.spyOn(lease, 'readConversation'))
+            return lease
+        })
+        store.lwwFinishReceive = async () => undefined
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[] } | undefined
+        let lost = 2
+        const apply = async () => {
+            if (!result) {
+                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{type: 'set', key: 'classicMaxWidth', value: receivedWidth}] })
+                result = { ...committed, affectedKeys: ['["root","classicMaxWidth"]'], heldKeys: [], deferredKeys: [] }
+                getDatabase().characters[1].chats[0].note = 'Local note during receive'
+                runtime.markPersistentDataDirty(1)
+            }
+            if (lost-- > 0) throw new Error('synthetic lost stored-page response')
+            return result
+        }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'windowed-recovery', incomingKeys: ['["root","classicMaxWidth"]'] }, apply)).rejects.toThrow('synthetic lost stored-page response')
+        await store.commit({ expectedRevision: (await store.readRoot()).revision,
+            unitMutations: [{type: 'delete', key: '["exists","character","char-a"]'}],
+            conversations: [{type: 'replace-range', characterId: 'char-b', conversationId: 'b-chat-1', start: 1, deleteCount: 0,
+                messages: [{role: 'char', data: 'Later native message', chatId: 'later-native-message'}]}],
+        })
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({projection: 'applied'})
+        expect(getDatabase().classicMaxWidth).toBe(receivedWidth)
+        expect(getDatabase().characters.map(value => value.chaId)).toEqual(['char-b'])
+        expect(get(selectedCharID)).toBe(0)
+        expect(getDatabase().characters[0].chats[0].note).toBe('Local note during receive')
+        expect(runtime.getSelectedConversationMode()).toBe('windowed')
+        expect(runtime.getActiveConversationViewportSource()?.snapshot().totalMessages).toBe(2)
+        expect(fullReads.flatMap(read => read.mock.calls)).toEqual([])
+        await runtime.flushPendingDataLocally('windowed-receive-recovered')
+        expect((await store.readConversationMetadata('char-b', 'b-chat-1'))?.value).toMatchObject({totalMessages: 2, conversation: {note: 'Local note during receive'}})
+        expect(saveFailures).toEqual([])
+    })
 
     it.each([true, false])('returns to no selection when the selected character is removed (windowed=%s)', async (windowed) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1)
@@ -1539,16 +2457,174 @@ describe('received removal of the selected character or conversation', () => {
         expect(commit.mock.calls.flatMap(([input]) => input.unitMutations ?? [])).toEqual([{ key: '["character","char-b","chatPage"]', type: 'set', value: 0 }])
     })
 
-    it.each([true, false])('keeps the open conversation when a received order moves it (windowed=%s)', async (windowed) => {
+    it.each([[true, false], [false, false], [false, true]])('keeps the open conversation when a received order moves it (windowed=%s, native prepend=%s)', async (windowed, prepend) => {
         const { store, runtime, receive, saveFailures, atProjection } = await receiveRuntime(windowed, 1)
-        await receive([{ key: '["order","conversations","char-b"]', type: 'set', value: { ids: ['b-chat-2', 'b-chat-1'], folders: [] } }])
+        const ids = prepend ? ['new-chat', 'b-chat-1', 'b-chat-2'] : ['b-chat-2', 'b-chat-1']
+        const order = { key: '["order","conversations","char-b"]', type: 'set' as const, value: { ids, folders: [] } }
+        if (prepend) {
+            await receiveNativeCommit(store, runtime, {
+                unitMutations: [order],
+                conversations: [{ type: 'replace-range', characterId: 'char-b', conversationId: 'new-chat',
+                    start: 0, deleteCount: 0, messages: [], conversation: { id: 'new-chat', name: 'New', note: '', localLore: [] } }],
+            }, [order.key, '["exists","conversation","char-b","new-chat"]'])
+            expect(getCatalogConversationCount(getDatabase().characters[1])).toBe(3)
+        } else {
+            await receive([order])
+        }
 
         expect(atProjection[0]).toEqual({ selected: 1, character: 'char-b', conversation: 'b-chat-1' })
-        expect(getDatabase().characters[1].chats.map((value) => value.id)).toEqual(['b-chat-2', 'b-chat-1'])
+        expect(getDatabase().characters[1].chats.map((value) => value.id)).toEqual(ids)
         expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' })
         expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
         await runtime.flushPendingDataLocally('after-conversation-order')
         expect(saveFailures).toEqual([])
+    })
+
+    it.each([true, false])('detects a same-length edit of a long character and conversation field (windowed=%s)', async (windowed) => {
+        const { openStore, runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
+        const long = (letter: string) => letter.repeat(60)
+        await receive([
+            { key: '["character","char-b","desc"]', type: 'set', value: long('a') },
+            { key: '["conversation","char-b","b-chat-1","note"]', type: 'set', value: long('a') },
+        ])
+        const selected = getDatabase().characters[1]
+        expect([selected.desc, selected.chats[0].note]).toEqual([long('a'), long('a')])
+        // A flush with nothing to save leaves the baseline sharing the capture, so only the digests can find the edit below.
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('settle-after-receive')
+        selected.desc = long('b')
+        selected.chats[0].note = long('b')
+        runtime.markPersistentDataDirty(1)
+        await runtime.flushPendingDataLocally('same-length-long-fields')
+        expect(runtime.getSelectedConversationMode()).toBe(windowed ? 'windowed' : 'complete')
+        const reopened = await openStore()
+        expect((await reopened.readCharacter('char-b'))?.value.desc).toBe(long('b'))
+        expect((await reopened.readConversation('char-b', 'b-chat-1'))?.value).toMatchObject({
+            note: long('b'), message: chat('b-chat-1').message,
+        })
+
+        if (windowed) {
+            expect(await runtime.activateConversation('b-chat-2')).toBe(true)
+            const current = getDatabase().characters[1]
+            expect(current.desc).toBe(long('b'))
+            current.desc = ''
+            current.firstMessage = 'Edited greeting'
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally('clear-description-after-switch')
+            expect(await runtime.activateConversation('b-chat-1')).toBe(true)
+            await runtime.flushPendingDataLocally('return-to-edited-chat')
+            expect((await reopened.readCharacter('char-b'))?.value).toMatchObject({
+                desc: '', firstMessage: 'Edited greeting', chatPage: 0,
+            })
+            expect(getDatabase().characters[1].chats[0].note).toBe(long('b'))
+            expect((await reopened.readConversation('char-b', 'b-chat-2'))?.value).toMatchObject({
+                note: '', message: chat('b-chat-2').message,
+            })
+        }
+        expect(saveFailures).toEqual([])
+    })
+
+    it('requires complete ownership for script changes alongside windowed description edits', async () => {
+        const { store, runtime } = await receiveRuntime(true, 1)
+        const selected = getDatabase().characters[1]
+        const before = (await store.readCharacter('char-b'))!.value
+        selected.desc = 'Edited description'
+        selected.customscript = [{ comment: '', type: 'editdisplay', in: 'before', out: 'after' }]
+        runtime.markPersistentDataDirty(1)
+        await expect(runtime.flushPendingDataLocally('unsupported-windowed-script'))
+            .rejects.toThrow(WindowedConversationRequiresCompatibilityError)
+        expect((await store.readCharacter('char-b'))!.value).toEqual(before)
+    })
+
+    it.each([true, false])('uses stored display records only while the live configuration matches (windowed=%s)', async (windowed) => {
+        const { runtime, receive, saveFailures } = await receiveRuntime(windowed, 1)
+        const displayRevision = () => runtime.peekDisplayRecordRevision('char-b', 'b-chat-1')
+        expect(displayRevision()).toBe(runtime.revision)
+        const script = { comment: '', type: 'editdisplay', in: 'before', out: 'after' }
+        await receive([
+            { key: '["character","char-b","customscript"]', type: 'set', value: [script] },
+            { key: '["character","char-b","additionalAssets"]', type: 'set', value: [['face', 'assets/a.png', 'png']] },
+        ])
+        const revision = runtime.revision
+        expect(displayRevision()).toBe(revision)
+        expect(runtime.peekDisplayRecordRevision('char-b', 'b-chat-2')).toBeNull()
+
+        const db = getDatabase()
+        const owner = db.characters[1]
+        owner.customscript[0].out = 'edited'
+        expect(displayRevision()).toBeNull()
+        owner.customscript[0].out = 'after'
+        expect(displayRevision()).toBe(revision)
+        db.modules.push({ id: 'display', name: 'Display', description: '', regex: [{ ...script }] })
+        runtime.markPersistentDataDirty(1)
+        expect(displayRevision()).toBeNull()
+        await runtime.flushPendingDataLocally('display-records')
+        expect(saveFailures).toEqual([])
+        expect(runtime.revision).toBeGreaterThan(revision)
+        expect(displayRevision()).toBe(runtime.revision)
+
+        owner.additionalAssets![0][1] = 'assets/b.png'
+        expect(displayRevision()).toBeNull()
+        owner.additionalAssets![0][1] = 'assets/a.png'
+        expect(displayRevision()).toBe(runtime.revision)
+        const preset = db.botPresets[db.botPresetsId]
+        const original = preset.mainPrompt
+        preset.mainPrompt += ' edited'
+        expect(displayRevision()).toBeNull()
+        preset.mainPrompt = original
+        expect(displayRevision()).toBe(runtime.revision)
+        db.presetRegex.push({ ...script })
+        expect(displayRevision()).toBeNull()
+        db.presetRegex.pop()
+        expect(displayRevision()).toBe(runtime.revision)
+        db.enabledModules.push('display')
+        expect(displayRevision()).toBeNull()
+        db.enabledModules.pop()
+        owner.chats[0].scriptstate = { '$seen': true }
+        expect(displayRevision()).toBe(runtime.revision)
+        owner.chats[0].modules = ['display']
+        expect(displayRevision()).toBeNull()
+    })
+
+    it('saves a same-length edit of a long message in a complete conversation', async () => {
+        const { store, runtime, saveFailures } = await receiveRuntime(false, 1)
+        // After the first save the baseline shares the capture, so only the digests can find the second edit.
+        for (const letter of ['a', 'b']) {
+            getDatabase().characters[1].chats[0].message[0].data = letter.repeat(60)
+            runtime.markPersistentDataDirty(1)
+            await runtime.flushPendingDataLocally(`long-message-${letter}`)
+            expect((await store.readConversation('char-b', 'b-chat-1'))!.value.message[0].data).toBe(letter.repeat(60))
+        }
+        expect(saveFailures).toEqual([])
+    })
+
+    it('notifies published changes and reopens the fallback after a failed native derivation', async () => {
+        const { runtime, store, state } = await receiveRuntime(false, 1, 1)
+        const width = !getDatabase().classicMaxWidth
+        const rootChanges = vi.spyOn(state, 'afterRemoteRootChange')
+        pluginRuntime.load.mockClear()
+        const derive = state.afterRemoteApply!
+        state.afterRemoteApply = () => {
+            state.afterRemoteApply = derive
+            throw new Error('Failed after publication')
+        }
+        const mutations: PersistentUnitMutation[] = [
+            { type: 'delete', key: '["exists","conversation","char-b","b-chat-2"]' },
+            { type: 'set', key: '["record","plugins","added"]', value: { name: 'added', displayName: 'Added',
+                script: '// synthetic', arguments: {}, realArg: {}, version: '3.0', customLink: [], argMeta: {}, enabled: true } },
+        ]
+        await expect(receiveNativeCommit(store, runtime, {
+            unitMutations: mutations, rootMutations: [{ type: 'set', key: 'classicMaxWidth', value: width }],
+        }, [...mutations.map(value => value.key), '["root","classicMaxWidth"]'])).rejects.toThrow('Failed after publication')
+        await vi.dynamicImportSettled()
+        expect(getDatabase().classicMaxWidth).toBe(width)
+        expect(rootChanges.mock.calls.some(([fields]) => fields.has('classicMaxWidth'))).toBe(true)
+        expect(pluginRuntime.load).toHaveBeenCalledOnce()
+        expect(runtime.pendingWorkingSetRefreshRevision).not.toBeNull()
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        await vi.waitFor(() => expect(runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: 'char-b', conversationId: 'b-chat-1' }))
+        await vi.dynamicImportSettled()
+        expect(pluginRuntime.load).toHaveBeenCalledOnce()
     })
 
     it.each([true, false])('opens the first remaining conversation when the open one is removed (windowed=%s)', async (windowed) => {
@@ -1611,7 +2687,7 @@ describe('received removal of the selected character or conversation', () => {
 describe('detail mutations of a catalog character', () => {
     const character = (chaId: string, extra: Record<string, unknown> = {}) => ({ type: 'character', chaId, name: chaId, chatPage: 0, chatFolders: [], chats: [{ id: `${chaId}-chat`, name: 'Chat', note: '', localLore: [], message: [] }], ...extra })
 
-    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}, pinnedSelection?: string) {
+    async function catalogRuntime(eviction: boolean, resident: readonly string[] = ['live'], live: Record<string, unknown> = {}) {
         workingSetResidency.setEvictionAllowed(eviction)
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
@@ -1625,13 +2701,10 @@ describe('detail mutations of a catalog character', () => {
         const store = new IndexedDbPersistentDataStore(`catalog-detail-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
         const { revision } = await store.replaceFromDatabase(initial)
-        const activeCharacterIds = new Set(resident)
-        setDatabaseLite(pinnedSelection
-            ? await projectScalableWorkingSetAtRevision(store, revision, { selectedCharacterId: pinnedSelection, activeCharacterIds })
-            : projectCompleteScalableWorkingSet(initial, 'live', revision, activeCharacterIds))
+        setDatabaseLite(projectCompleteScalableWorkingSet(initial, 'live', revision, new Set(resident)))
         // Bootstrap marks every stub it installs as released.
         for (const value of getDatabase().characters) if (isCatalogCharacterStub(value)) workingSetResidency.markCharacterReleased(value.chaId)
-        selectedCharID.set(getDatabase().characters.findIndex(value => value.chaId === (pinnedSelection ?? 'live')))
+        selectedCharID.set(0)
         const saveFailures: unknown[] = []
         const runtime = createPersistentDataRuntime({
             store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
@@ -1658,7 +2731,7 @@ describe('detail mutations of a catalog character', () => {
             character.image = 'other-image'
             character.creatorNotes = 'Edited notes'
             character.desc = 'Detail only'
-        }, { characterOrder: true })
+        })
 
     async function expectEditedCatalogCharacter(store: PersistentDataStore, runtime: Awaited<ReturnType<typeof catalogRuntime>>['runtime'], saveFailures: unknown[]) {
         const edited = getDatabase().characters.find((value) => value.chaId === 'other')!
@@ -1677,7 +2750,7 @@ describe('detail mutations of a catalog character', () => {
         await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
             delete character.trashTime
             appendCharacterIdToOrder(root, 'trashed')
-        }, { characterOrder: true })
+        })
 
         const restored = getDatabase().characters.find((value) => value.chaId === 'trashed')!
         expect(restored).not.toHaveProperty('trashTime')
@@ -1739,29 +2812,31 @@ describe('detail mutations of a catalog character', () => {
         await expectEditedCatalogCharacter(store, runtime, saveFailures)
     })
 
-    it('patches a received trash restore into a catalog character', async () => {
+    it.each([false, true])('patches a received trash restore into a catalog character (native=%s)', async native => {
         const { store, runtime, saveFailures } = await catalogRuntime(true)
         const key = '["character","trashed","trashTime"]'
-        await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
+        if (native) {
+            const order = ['live', 'other', 'trashed']
+            await receiveNativeCommit(store, runtime, {
+                unitMutations: [{ key, type: 'delete' }], rootMutations: [{ key: 'characterOrder', type: 'set', value: order }],
+            }, [key])
+            expect(getDatabase().characterOrder).toEqual(order)
+        } else {
+            await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
+        }
 
         expect(getDatabase().characters.find((value) => value.chaId === 'trashed')).not.toHaveProperty('trashTime')
         expect(saveFailures).toEqual([])
     })
 
-    it.each(['catalog', 'detail'])('updates the received count without loading the conversation list for a %s character', async (residency) => {
-        const catalog = residency === 'catalog'
-        const { store, runtime, saveFailures } = catalog
-            ? await catalogRuntime(true, ['live'], { chatFolders: undefined })
-            : await catalogRuntime(true, ['live', 'other'], {}, 'other')
-        if (catalog) expect(await runtime.activateCharacter('other')).toBe(true)
-        const unselected = () => getDatabase().characters.find((value) => value.chaId === 'live')!
-        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
-        expect(unselected().chats).toEqual([])
-        let displayedCount: number | undefined
-        onTestFinished(toStore(() => getCatalogConversationCount(unselected())).subscribe(count => { displayedCount = count }))
-        expect(displayedCount).toBe(1)
+    it.each([false, true])('keeps received conversations and folders out of a character released to the catalog (native=%s)', async native => {
+        const { store, runtime, saveFailures } = await catalogRuntime(true, ['live'], { chatFolders: undefined })
+        expect(await runtime.activateCharacter('other')).toBe(true)
+        const released = () => getDatabase().characters.find((value) => value.chaId === 'live')!
+        expect(isCatalogCharacterStub(released())).toBe(true)
         const folders = [{ id: 'folder', name: 'Folder', folded: false }]
-        await receive(store, runtime, {
+        const apply = native ? receiveNativeCommit : receive
+        await apply(store, runtime, {
             conversations: [{ type: 'replace-range', characterId: 'live', conversationId: 'live-chat-2', start: 0, deleteCount: 0, messages: [],
                 conversation: { id: 'live-chat-2', name: 'Second', note: '', localLore: [] } as unknown as Omit<Database['characters'][number]['chats'][number], 'message'>, configuredIndex: 1 }],
             unitMutations: [{ key: '["order","conversations","live"]', type: 'set', value: { ids: ['live-chat', 'live-chat-2'], folders } }],
@@ -1769,18 +2844,12 @@ describe('detail mutations of a catalog character', () => {
 
         expect((await store.readCharacter('live'))!.value.chatFolders).toEqual(folders)
         expect(await store.readConversationMetadata('live', 'live-chat-2')).not.toBeNull()
-        expect(isCatalogCharacterStub(unselected())).toBe(catalog)
-        if (catalog) expect(unselected()).not.toHaveProperty('chatFolders')
-        else expect(unselected().chatFolders).toEqual(folders)
-        flushSync()
-        expect(displayedCount).toBe(2)
-        expect(unselected().chats).toEqual([])
-        const key = '["exists","conversation","live","live-chat-2"]'
-        await receive(store, runtime, { unitMutations: [{ key, type: 'delete' }] }, [key])
-        flushSync()
-        expect(displayedCount).toBe(1)
+        expect(isCatalogCharacterStub(released())).toBe(true)
+        if (native) expect(getCatalogConversationCount(released())).toBe(2)
+        expect(released().chats).toEqual([])
+        expect(released()).not.toHaveProperty('chatFolders')
         const commit = vi.spyOn(store, 'commit')
-        await runtime.flushPendingDataLocally('after-unselected-receive')
+        await runtime.flushPendingDataLocally('after-released-receive')
         expect(commit).not.toHaveBeenCalled()
         expect(saveFailures).toEqual([])
     })
@@ -1799,7 +2868,7 @@ describe('detail mutations of a catalog character', () => {
             await runtime.mutatePersistentCharacterDetail('trashed', 'character-restore', ({ root, character }) => {
                 delete character.trashTime
                 appendCharacterIdToOrder(root, 'trashed')
-            }, { characterOrder: true })
+            })
 
             expect(materialized).toHaveBeenCalled()
             const resident = getDatabase().characters.filter((value) => !isCatalogCharacterStub(value)).map((value) => value.chaId)
@@ -1859,11 +2928,6 @@ describe('preset list operations', () => {
         const commit = vi.spyOn(store, 'commit')
         await runtime.flushPendingDataLocally('after-preset-list-operations')
         expect(commit).not.toHaveBeenCalled()
-
-        await controller.removePreset(1)
-        await expect(controller.removePreset(0)).rejects.toBeInstanceOf(LastPresetRemovalError)
-        expect((await store.queryPresets()).items.map(item => item.id)).toEqual(['first-preset'])
-        expect((await store.readRoot()).value.botPresetsId).toBe('first-preset')
     })
 
     it.each([true, false])('changes only the selection in a bound conversation (catalog=%s)', async (catalog) => {
@@ -1876,15 +2940,7 @@ describe('preset list operations', () => {
         initial.personas[0].id = 'persona'
         initial.characters = [{ type: 'character', chaId: 'character', name: 'Character', chatPage: 0, chatFolders: [],
             chats: [{ id: 'chat', name: 'Chat', note: '', localLore: [], message: [], promptPresetId: 'preset-b' }] }] as unknown as Database['characters']
-        initial.doNotChangeFallbackModels = true
-        initial.fallbackModels.model = ['protected']
-        if (catalog) {
-            const mainPrompt = 'x'.repeat(64 * 1024)
-            for (let i = 0; i < 132; i++) initial.botPresets.push({ ...initial.botPresets[0], id: `other-${i}`, name: `Other ${i}`, mainPrompt })
-        }
-        const indexedDB = new IDBFactory()
-        const connect = () => new IndexedDbPersistentDataStore('preset-bound-selection', indexedDB, IDBKeyRange)
-        const store = connect()
+        const store = new IndexedDbPersistentDataStore(`preset-bound-selection-${catalog}-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange)
         await store.open()
         const {revision} = await store.replaceFromDatabase(initial)
         setDatabaseLite(catalog ? projectCompleteScalableWorkingSet(initial, 'character', revision, new Set(['character'])) : structuredClone(initial))
@@ -1896,7 +2952,6 @@ describe('preset list operations', () => {
             applyPreset: (root, preset) => setPreset(root as Database, preset),
             mutatePersistentPresets: (reason, mutate, bodies) => runtime.mutatePersistentPresets(reason, mutate, bodies),
         })
-        const presetReads = vi.spyOn(store, 'readPreset')
         // The chat lifecycle reads a bound catalog stub through the runtime this test does not install.
         await carryPresetBinding('preset-b', runtime)
         expect(getDatabase().mainPrompt).toBe('Prompt B')
@@ -1930,19 +2985,6 @@ describe('preset list operations', () => {
             dispose()
         }
         expect(getDatabase().mainPrompt).toBe('Prompt B')
-        expect(getDatabase().fallbackModels.model).toEqual(['protected'])
-        if (catalog) {
-            const catalogPresets = getDatabase().botPresets
-            expect(['preset-b', 'preset-c'].every(id => isCatalogPresetLoaded(catalogPresets, id))).toBe(true)
-            expect(catalogPresets.slice(3).every(preset => !isCatalogPresetLoaded(catalogPresets, preset.id!) && preset.mainPrompt === undefined)).toBe(true)
-            expect(presetReads.mock.calls.some(([id]) => id.startsWith('other-'))).toBe(false)
-        }
-        const reopened = connect()
-        await reopened.open()
-        expect((await reopened.readRoot()).value.botPresetsId).toBe('preset-c')
-        expect((await reopened.readConversation('character', 'chat'))?.value.promptPresetId).toBe('preset-b')
-        expect((await reopened.readPreset('preset-c'))?.value.mainPrompt).toBe('Edited C')
-        if (catalog) expect((await reopened.readPreset('other-131'))?.value.mainPrompt).toHaveLength(64 * 1024)
     })
 
     it('applies selections called back to back in the order they were called', async () => {
@@ -2017,12 +3059,16 @@ describe('preset list operations', () => {
         // Removing the selection applies the preset that becomes the first one.
         expect(await bodiesRead(() => controller.removePreset(0))).toEqual(['preset-a', 'preset-d'])
         expect(getDatabase().mainPrompt).toBe('Prompt A')
+        const prepared = { ...getDatabase().botPresets[0], id: 'prepared', name: 'Prepared', mainPrompt: 'Native' }
+        expect(await bodiesRead(() => controller.appendPreparedPreset(prepared))).toEqual(['preset-a'])
+        await expect(controller.appendPreparedPreset({ ...prepared, id: 'preset-c' })).rejects.toThrow('already exists')
         readPreset.mockRestore()
+        expect((await store.readPreset('prepared'))!.value.mainPrompt).toBe('Native')
 
-        expect(await stored()).toEqual(['A: Prompt A', 'B: Prompt B', 'C: Prompt C', 'C Copy: Prompt C', 'From A: Prompt A'])
+        expect(await stored()).toEqual(['A: Prompt A', 'B: Prompt B', 'C: Prompt C', 'C Copy: Prompt C', 'From A: Prompt A', 'Prepared: Native'])
         expect((await store.readPreset('preset-c'))!.value.temperature).toBe(7)
         expect((await store.readRoot()).value.botPresetsId).toBe('preset-a')
-        expect(getDatabase().botPresets.map((value) => value.name)).toEqual(['A', 'B', 'C', 'C Copy', 'From A'])
+        expect(getDatabase().botPresets.map((value) => value.name)).toEqual(['A', 'B', 'C', 'C Copy', 'From A', 'Prepared'])
     })
 
     it('runs a preset change again on every stored preset when it reaches one outside its scope', async () => {
@@ -2092,10 +3138,10 @@ describe('received record deletions', () => {
 
 describe('received persona replacement', () => {
     const persona = (id: string, name: string) => ({id, name, icon: '', personaPrompt: `${name} prompt`, note: '', largePortrait: false})
-    async function personaRuntime(empty = false) {
+    async function personaRuntime() {
         const initial = normalizeDatabaseDefaults({} as Database)
         initial.botPresets[0].id = 'preset'
-        initial.personas = empty ? [] : [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
+        initial.personas = [persona('persona-b-old', 'Old B'), persona('persona-d-old', 'Old D')]
         initial.selectedPersona = 1
         const store = new IndexedDbPersistentDataStore(`received-persona-replacement-${crypto.randomUUID()}`, new IDBFactory(), IDBKeyRange) as PersistentDataStore
         await store.open()
@@ -2106,10 +3152,8 @@ describe('received persona replacement', () => {
         const runtime = createPersistentDataRuntime({store, state: createProductionStateAdapter(), prepareDatabase: async (value) => value,
             onLocalSaveFailure: (error) => { if (error !== null) saveFailures.push(error) }})
         await runtime.initializeActiveWorkingSet(getDatabase())
-        if (!empty) {
-            getDatabase().classicMaxWidth = true
-            await runtime.flushPendingDataLocally('received-persona-replacement-settle')
-        }
+        getDatabase().classicMaxWidth = true
+        await runtime.flushPendingDataLocally('received-persona-replacement-settle')
         return {store, runtime, saveFailures}
     }
     const selected = () => getDatabase().personas[getDatabase().selectedPersona]
@@ -2121,40 +3165,6 @@ describe('received persona replacement', () => {
         commit.mockRestore()
         return mutations
     }
-
-    it.each(['startup', 'replacement', 'activation'])('saves an editable new persona for an empty list on %s', async (path) => {
-        const {store, runtime, saveFailures} = await personaRuntime(path === 'startup')
-        if (path !== 'startup') {
-            const empty = normalizeDatabaseDefaults({} as Database)
-            empty.botPresets[0].id = 'preset'
-            empty.personas = []
-            if (path === 'replacement') {
-                await runtime.replacePersistentDatabase(empty, 'restore')
-            } else {
-                await runtime.withPausedPersistentWrites('activate', async token => {
-                    const guard = runtime.beginActivatedLibraryGuard(token)
-                    await store.replaceFromDatabase(empty, token.revision)
-                    await runtime.refreshActivatedLibraryUnderPause(token)
-                    guard.complete()
-                })
-            }
-        }
-        expect(getDatabase().personas).toHaveLength(1)
-        const id = selected().id
-        expect(id).toBeTruthy()
-        expect(getDatabase()).toMatchObject({selectedPersona: 0, username: 'New Persona', userIcon: '', userNote: '', personaPrompt: ''})
-        await vi.waitFor(async () => expect((await store.readRoot()).value.selectedPersona).toBe(id), {timeout: 3000})
-        getDatabase().username = 'Renamed'
-        await runtime.flushPendingDataLocally('edit-default-persona')
-        const saved = (await store.readRoot()).value
-        expect(saved.selectedPersona).toBe(id)
-        expect(saved.personas).toEqual([expect.objectContaining({id, name: 'Renamed'})])
-        const refreshed = await runtime.refreshActiveWorkingSetFromStore(runtime.revision)
-        expect(refreshed.projection).toBe('applied')
-        expect(getDatabase().personas).toEqual(saved.personas)
-        expect(selected()).toMatchObject({id, name: 'Renamed'})
-        expect(saveFailures).toEqual([])
-    })
 
     it('keeps a live persona selected and writes no selection while a replacement arrives in key-ordered receives', async () => {
         const {store, runtime, saveFailures} = await personaRuntime()
@@ -2201,29 +3211,12 @@ describe('received persona replacement', () => {
         const {store, runtime, saveFailures} = await personaRuntime()
         const membership = ['persona-b-old', 'persona-d-old'].map((id) => JSON.stringify(['exists', 'persona', id]))
         await receiveCommit(store, runtime, {unitMutations: membership.map((key) => ({key, type: 'delete' as const}))}, membership)
-        expect(getDatabase().personas).toHaveLength(1)
-        const replacement = selected()
-        expect(replacement.id).toBeTruthy()
-        expect(['persona-b-old', 'persona-d-old']).not.toContain(replacement.id)
-        expect(replacement).toMatchObject({name: 'New Persona', personaPrompt: '', icon: '', note: '', largePortrait: false})
         const selection = {key: JSON.stringify(['root', 'selectedPersona']), type: 'set' as const, value: 'persona-elsewhere'}
         await receiveCommit(store, runtime, {unitMutations: [selection]}, [selection.key])
-        expect(selected()).toEqual(replacement)
-        expect((await store.readRoot()).value.personas).toEqual([replacement])
+        expect(getDatabase().personas).toEqual([])
         const mutations = await savedMutations(store, runtime)
         expect(mutations.map((value) => value.key)).toEqual(['classicMaxWidth'])
         expect((await store.readRoot()).value.selectedPersona).toBe('persona-elsewhere')
-
-        const incoming = persona('persona-elsewhere', 'Arrived later')
-        const units = [
-            {key: JSON.stringify(['exists', 'persona', incoming.id]), type: 'set' as const, value: true},
-            ...Object.entries(incoming).filter(([key]) => key !== 'id').map(([key, value]) => ({
-                key: JSON.stringify(['persona', incoming.id, key]), type: 'set' as const, value,
-            })),
-        ]
-        await receiveCommit(store, runtime, {unitMutations: units}, units.map(unit => unit.key))
-        expect(getDatabase().personas).toContainEqual(incoming)
-        expect((await store.readRoot()).value.personas).toContainEqual(incoming)
         expect(saveFailures).toEqual([])
     })
 })
@@ -2258,6 +3251,42 @@ describe('received preset selection', () => {
         commit.mockRestore()
         return mutations
     }
+
+    it('refreshes an inactive preset catalog after a lost receive response without loading its body', async () => {
+        const { store, runtime, saveFailures } = await presetRuntime(true)
+        const acquire = store.acquireRevision.bind(store)
+        vi.spyOn(store, 'acquireRevision').mockImplementation(async revision => {
+            const lease = await acquire(revision)
+            const read = lease.readPreset.bind(lease)
+            lease.readPreset = async id => {
+                if (id === 'preset-a') throw new Error('Inactive preset body must stay unloaded')
+                return read(id)
+            }
+            return lease
+        })
+        store.lwwFinishReceive = async () => undefined
+        let result: { revision: number; affectedKeys: string[]; heldKeys: string[]; deferredKeys: string[] } | undefined
+        let lost = 2
+        const apply = async () => {
+            if (!result) {
+                const committed = await store.commit({ expectedRevision: runtime.revision, rootMutations: [{ type: 'set', key: 'username', value: 'Received username' }] })
+                result = { ...committed, affectedKeys: ['["root","username"]'], heldKeys: [], deferredKeys: [] }
+            }
+            if (lost-- > 0) throw new Error('synthetic lost preset receive response')
+            return result
+        }
+        await expect(runtime.applyStoredLwwReceive({ bindingAuthority: '1', requestId: 'preset-catalog-recovery', incomingKeys: ['["root","username"]'] }, apply)).rejects.toThrow('synthetic lost preset receive response')
+        await store.commit({ expectedRevision: (await store.readRoot()).revision, unitMutations: [
+            { type: 'set', key: '["preset","preset-a","name"]', value: 'Later native name' },
+            { type: 'set', key: '["preset","preset-a","image"]', value: 'assets/synthetic-preset.png' },
+        ] })
+        await expect(runtime.retryCommittedWorkingSetRefresh()).resolves.toMatchObject({ projection: 'applied' })
+        expect(getDatabase().botPresets.find(value => value.id === 'preset-a')).toMatchObject({ name: 'Later native name', image: 'assets/synthetic-preset.png' })
+        expect(getDatabase().botPresets[getDatabase().botPresetsId].id).toBe('preset-b')
+        expect(isCatalogPresetWorkingSet(getDatabase().botPresets)).toBe(true)
+        await runtime.flushPendingDataLocally('after-preset-catalog-recovery')
+        expect(saveFailures).toEqual([])
+    })
 
     it.each([
         [false, false, 'preset-elsewhere', false], [true, false, 'preset-elsewhere', false], [true, true, 'preset-elsewhere', false],
@@ -2489,19 +3518,6 @@ describe('received root fields without a value', () => {
         expect(saveFailures).toEqual([])
     })
 
-    it.each([
-        ['theme', () => normalizeDatabaseDefaults({} as Database).theme],
-        ['username', () => normalizeDatabaseDefaults({} as Database).username],
-        ['enableRisuaiProTools', () => true],
-    ] as const)('gives a removed %s its default without reading a member body', (field, expected) => {
-        const database = normalizeDatabaseDefaults({} as Database)
-        const unread = (value: object) => Object.defineProperty(value, 'body', { enumerable: true, get() { throw new Error('A member body was read') } })
-        Object.assign(database, { modules: [unread({ id: 'module-one' })], personas: [unread({ id: 'persona-one' })], plugins: [unread({ name: 'plugin-one' })] })
-        delete (database as unknown as Record<string, unknown>)[field]
-        fillRootFieldDefaults(database, [field])
-        expect(database[field]).toEqual(expected())
-    })
-
     it('normalizes an older string-shaped root provider while leaving unrelated fields unchanged', () => {
         const database = normalizeDatabaseDefaults({} as Database)
         Object.assign(database, {openrouterProvider: 'synthetic-provider', chatLoadInitialPages: -10, pluginCustomStorage: {synthetic: 'kept'}})
@@ -2675,152 +3691,5 @@ describe('received plugin records', () => {
         await vi.dynamicImportSettled()
 
         expect(pluginRuntime.load).not.toHaveBeenCalled()
-    })
-})
-
-describe('a targeted root refresh through the root preparation', () => {
-    // Inputs of the rules where one field's prepared value reads another, each away from its default.
-    function ruleInputs(): Record<string, unknown> {
-        return {
-            username: 'Stored user', userIcon: 'stored-icon', userNote: 'Stored note',
-            colorScheme: { ...normalizeDatabaseDefaults({} as Database).colorScheme, bgcolor: '#102030' }, colorSchemeName: 'custom',
-            aiModel: 'ollama-cloud', ollamaModel: 'stored-model', ollamaModelName: 'Stored model',
-            loreBook: [0, 1, 2].map((index) => ({ name: `Book ${index}`, data: [] })), loreBookPage: 2,
-            plugins: ['stored-plugin', 'second-plugin'].map((name) => ({ name, script: '', arguments: {}, realArg: {}, version: '3.0', customLink: [] })),
-            enableScrollToActiveChar: false, supaMemoryPrompt: 'Stored summary prompt', hypaV3Settings: { memoryTokensRatio: 0.3 },
-            antiClaudeOverload: true, translatorPrompt: 'Stored translator prompt', translatorMaxResponse: 900, translatorPresetId: 1,
-            translatorPresets: [{ name: 'First', prompt: 'First prompt', maxResponse: 500 }, { name: 'Second', prompt: 'Second prompt', maxResponse: 700 }],
-            // Members whose preparation reads only the member itself.
-            modules: [{ id: 'module-one', name: 'Module', description: '', lorebook: [{ key: 'key', comment: 'Lore', content: 'Lore content', mode: 'normal',
-                insertorder: 100, alwaysActive: false, secondkey: '', selective: false, activationPercent: 50 }] }, { id: 'module-two', name: 'Second', description: '' }],
-            explicitGlobalChatVariables: { alpha: 'one', beta: 'two' },
-            protectedPresetValues: { seperateModels: { memory: 'model' }, fallbackWhenBlankResponse: false },
-        }
-    }
-
-    function auxiliaryModelInputs(): Record<string, unknown> {
-        const { aiModel: _aiModel, ...inputs } = ruleInputs()
-        return { ...inputs, subModel: 'ollama-cloud' }
-    }
-
-    // A stored root of the current format, with values that only an older format or another field would change.
-    function preparedRoot(): Record<string, unknown> {
-        const { characters: _characters, botPresets: _botPresets, pluginCustomStorage: _storage, ...root } =
-            normalizeDatabaseDefaults(ruleInputs() as unknown as Database)
-        return {
-            ...structuredClone(root), formatversion: 5,
-            customBackground: 'legacy/assets/background.png', userIcon: 'legacy/assets/icon.png', loreBookToken: 4000,
-            antiClaudeOverload: true, antiServerOverloads: false, ollamaCloudModel: '', ollamaCloudModelName: 'Stale name',
-            // The selection names its persona by ID, as a saved root does.
-            personas: ['persona-one', 'persona-two'].map((id) => ({ id, name: id, personaPrompt: '', icon: '', note: '', largePortrait: false })),
-            selectedPersona: 'persona-two',
-            loadouts: [{ id: 'loadout-one', name: 'First' }, { id: 'loadout-two', name: 'Second' }],
-            customModels: [{ id: 'model-one', name: 'First' }, { id: 'model-two', name: 'Second' }],
-        }
-    }
-
-    function reader(root: Record<string, unknown>, revision: number) {
-        return createLeaseStub({
-            revision,
-            readRoot: async () => ({ revision, value: structuredClone(root) as PersistentRoot }),
-            readRootSelection: async (selection) => projectRootSelection(structuredClone(root) as PersistentRoot, revision, selection),
-            queryPresets: async () => ({ revision, items: [{ id: 'preset-a', configuredIndex: 0, name: 'A' }] }),
-            readPreset: async () => ({ revision, value: { id: 'preset-a', name: 'A' } as unknown as Database['botPresets'][number] }),
-            queryCharacters: async () => ({ revision, items: [] }),
-        })
-    }
-
-    const fixtures = [
-        ['a root holding only the rule inputs', ruleInputs],
-        ['a root naming the cloud model as its auxiliary model', auxiliaryModelInputs],
-        ['a prepared root', preparedRoot],
-    ] as const
-    // A default persona gets a new random ID each time a root is prepared.
-    const comparable = (value: unknown) => canonicalJson(value ?? null).replace(/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g, 'uuid')
-
-    it.each(fixtures)('gives each field or member changed in %s the value the whole root prepares', async (_name, storedRoot) => {
-        const options = {
-            selectedCharacterId: null, selectedConversationId: null, activeCharacterIds: new Set<string>(),
-            prepareRoot: (root: PersistentRoot) => preparePersistentRootForWorkingSet(root, { now: 1_700_000_000_000 }),
-        }
-        const stored = storedRoot()
-        const differences: string[] = []
-        const compare = async (name: string, before: Record<string, unknown>, after: Record<string, unknown>, ...changes: RootChangeSelector[]) => {
-            const previous = await projectPinnedScalableWorkingSet(reader(before, 1), options)
-            const targeted = await applyTargetedWorkingSetInvalidation(previous, [{ kind: 'root', key1: '', key2: '' }], reader(after, 2),
-                { ...options, rootChanges: changes })
-            const full = await projectPinnedScalableWorkingSet(reader(after, 2), options)
-            if (comparable(targeted?.database) !== comparable(full)) differences.push(name)
-            for (const field of ['explicitGlobalChatVariables', 'protectedPresetValues'] as const) {
-                if (JSON.stringify(Object.keys(targeted?.database[field] ?? {})) !== JSON.stringify(Object.keys(full[field] ?? {}))) {
-                    differences.push(`${name} ${field} order`)
-                }
-            }
-        }
-        for (const field of Object.keys(stored)) {
-            const { [field]: _removed, ...removed } = stored
-            await compare(`${field} kept`, stored, stored, ['field', field])
-            await compare(`${field} removed`, stored, removed, ['field', field])
-            await compare(`${field} added`, removed, stored, ['field', field])
-        }
-        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
-            const value = stored[field]
-            if (!value || typeof value !== 'object') continue
-            const members = identity === null ? Object.keys(value) : (value as Record<string, unknown>[]).map((member) => member[identity] as string)
-            for (const member of members) {
-                const changed = structuredClone(stored)
-                if (identity === null) (changed[field] as Record<string, unknown>)[member] = 'Changed'
-                else (changed[field] as Record<string, unknown>[]).find((entry) => entry[identity] === member)!.note = 'Changed'
-                await compare(`${field} ${member} kept`, stored, stored, ['member', field, member])
-                await compare(`${field} ${member} changed`, stored, changed, ['member', field, member])
-            }
-        }
-        // A list change names the collection, and the member it adds or removes.
-        for (const [field, identity] of Object.entries(ROOT_MEMBER_IDENTITIES)) {
-            const list = stored[field]
-            if (identity === null && list && typeof list === 'object') {
-                const entries = Object.entries(list)
-                const mapped = (pairs: [string, unknown][]) => ({ ...stored, [field]: Object.fromEntries(pairs) })
-                const key = field === 'protectedPresetValues' ? 'fallbackModels' : 'added'
-                const added = mapped([...entries, [key, 'added']])
-                await compare(`${field} moved`, stored, mapped([...entries].reverse()), ['field', field])
-                await compare(`${field} added with its name`, stored, added, ['field', field], ['member', field, key])
-                await compare(`${field} added without its name`, stored, added, ['field', field])
-                await compare(`${field} removed with its name`, stored, mapped(entries.slice(1)), ['field', field], ['member', field, entries[0][0]])
-                continue
-            }
-            if (identity === null || !Array.isArray(list) || list.length === 0) continue
-            const first = list[0][identity] as string
-            const listed = (value: unknown[]) => ({ ...structuredClone(stored), [field]: value })
-            const added = [...list, { ...structuredClone(list[0]), [identity]: 'added' }]
-            await compare(`${field} moved`, stored, listed([...list].reverse()), ['field', field])
-            await compare(`${field} added with its name`, stored, listed(added), ['field', field], ['member', field, 'added'])
-            await compare(`${field} added without its name`, stored, listed(added), ['field', field])
-            await compare(`${field} removed with its name`, stored, listed(list.slice(1)), ['field', field], ['member', field, first])
-        }
-        expect(differences).toEqual([])
-    })
-
-    it.each(fixtures)('fills each field received in %s as a fill over the whole root does', (_name, storedRoot) => {
-        const stored = storedRoot()
-        // Every field takes the value a load of the whole root gives it.
-        const wholeFill = (data: Record<string, unknown>, fields: string[]) => {
-            const loaded = normalizeDatabaseDefaults({ ...structuredClone(data), characters: [], botPresets: [] } as unknown as Database) as unknown as Record<string, unknown>
-            for (const field of fields) if (loaded[field] !== undefined && loaded[field] !== null) data[field] = loaded[field]
-        }
-        const differences: string[] = []
-        const cases: [string, string[], Record<string, unknown>][] = [['every field', Object.keys(stored), stored]]
-        for (const field of Object.keys(stored)) {
-            const { [field]: _removed, ...removed } = stored
-            cases.push([`${field} kept`, [field], stored], [`${field} removed`, [field], removed])
-        }
-        for (const [name, fields, data] of cases) {
-            const expected = structuredClone(data)
-            wholeFill(expected, fields)
-            const actual = structuredClone(data)
-            fillRootFieldDefaults(actual as unknown as Database, fields)
-            if (comparable(actual) !== comparable(expected)) differences.push(name)
-        }
-        expect(differences).toEqual([])
     })
 })

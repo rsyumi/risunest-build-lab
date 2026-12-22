@@ -93,25 +93,15 @@ impl PersistentStore {
 
     /// The authorized new-device registration that reserved `writer_id`.
     pub(crate) fn lww_new_device_authorization(&self, writer_id: &str) -> StoreResult<Option<String>> {
-        let db = self.device_store()?.connection();
-        if let Some(id) = db.query_row(
-            "SELECT authorization_id FROM lww_new_device_authorizations WHERE writer_id=?1 AND authorized=1",
-            [writer_id], |row| row.get(0),
-        ).optional()? {
-            return Ok(Some(id));
-        }
-        // The writer may already be active while the server registration still needs its claim.
-        let row: Option<(String, String)> = db.query_row(
-            "SELECT body,digest FROM lww_intents WHERE complete=1
-             AND CASE WHEN json_valid(body) THEN json_extract(body,'$.kind')='newDeviceReceipt'
-                 AND json_extract(body,'$.writer_id')=?1 END ORDER BY rowid DESC LIMIT 1",
-            [writer_id], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
-        let Some((body, digest)) = row else { return Ok(None) };
-        let Stored::Receipt(Receipt::NewDeviceReceipt { authorization_id, .. }) = read_stored(&body, &digest)? else {
-            return Err(error("request-id-integrity"));
-        };
-        Ok(Some(authorization_id))
+        Ok(self
+            .device_store()?
+            .connection()
+            .query_row(
+                "SELECT authorization_id FROM lww_new_device_authorizations WHERE writer_id=?1 AND authorized=1",
+                [writer_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Takes over the writer a changed registration claimed and releases its retired
@@ -169,6 +159,9 @@ impl PersistentStore {
         authorization_id: &str,
     ) -> StoreResult<NewDeviceResult> {
         validate_header(header)?;
+        let completed: bool = self.device_store()?.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM lww_intents WHERE request_id=?1 AND complete=1)", [&header.request_id], |row| row.get(0))?;
+        let admission = if completed { None } else { Some(self.acquire_intent_admission()?) };
         let existing: Option<(String, String, String, String, bool)> = self
             .device_store()?
             .connection()
@@ -179,51 +172,51 @@ impl PersistentStore {
             )
             .optional()?;
         if let Some((expected, body, stamp, digest, complete)) = existing {
-            #[cfg(test)]
-            crate::persistent_store::hash_work::observe("native_new_device_intent", body.len());
-            let stored = read_stored(&body, &digest)?;
-            let (Stored::Whole(Intent::NewDevice {
+            let intent: Intent = serde_json::from_str(&body)?;
+            let Intent::NewDevice {
                 authorization_id: original_authorization,
                 staging_id: original,
+                changes,
+                old_writer_id,
                 writer_id,
                 new_authority,
+                selection_change,
                 ..
-            })
-            | Stored::Receipt(Receipt::NewDeviceReceipt {
-                authorization_id: original_authorization,
-                staging_id: original,
-                writer_id,
-                new_authority,
-                ..
-            })) = &stored
+            } = intent
             else {
                 return Err(error("request-id-integrity"));
             };
             if original_authorization != authorization_id
                 || expected != header.binding_authority.0.to_string()
                 || original != staging_id
+                || {
+                    let hash_input = body.as_bytes();
+                    #[cfg(test)]
+                    crate::persistent_store::hash_work::observe("native_new_device_intent", hash_input.len());
+                    risunest_sync_wire::hash(hash_input)
+                } != digest
             {
                 return Err(error("request-id-integrity"));
             }
             if !complete {
-                let Stored::Whole(Intent::NewDevice { changes, old_writer_id, selection_change, .. }) = &stored else {
-                    return Err(error("request-id-integrity"));
-                };
-                self.finish_lww_new_device(
+                let admission = admission.as_ref().ok_or_else(|| error("intent-replay-evidence-unavailable"))?;
+                self.require_unowned_intent_admission(admission)?;
+                self.finish_lww_new_device(admission,
                     header,
                     staging_id,
-                    changes,
-                    old_writer_id,
-                    writer_id,
-                    *new_authority,
+                    &changes,
+                    &old_writer_id,
+                    &writer_id,
+                    new_authority,
                     &serde_json::from_str(&stamp)?,
                     &digest,
-                    selection_change,
+                    &selection_change,
                 )?;
             }
-            return self.new_device_result(header, writer_id, *new_authority);
+            return self.new_device_result(header, &writer_id, new_authority);
         }
-        self.lww_recover_intents()?;
+        let admission = admission.as_ref().ok_or_else(|| error("intent-replay-evidence-unavailable"))?;
+        self.recover_intents_holding(false, admission)?;
         verify(self.device_store()?.connection(), header.binding_authority)?;
         let state = self.lww_clock_state()?;
         let row:Option<(String,String,String,String,String,String,bool)>=self.device_store()?.connection().query_row("SELECT request_id,authority,staging_id,old_writer_id,writer_id,selection_change,authorized FROM lww_new_device_authorizations WHERE authorization_id=?1",[authorization_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
@@ -278,7 +271,12 @@ impl PersistentStore {
                 None,
             ))?,
         };
-        let tx = self.device_store_mut()?.transaction()?;
+        admission.require(self.device_store()?.connection())?;
+        let library = &self.connection;
+        let device = self.device_store.as_mut().map_err(|failure| error(failure))?;
+        let tx = device.transaction()?;
+        let library = Transaction::new_unchecked(library, TransactionBehavior::Immediate)?;
+        super::super::receive_batches::require_unowned_intent_admission(&tx, &library)?;
         verify(&tx, header.binding_authority)?;
         tx.execute(
             "INSERT INTO lww_intents VALUES(?1,?2,?3,?4,?5,0)",
@@ -291,8 +289,9 @@ impl PersistentStore {
             ],
         )?;
         record_intent_identity(&tx, &header.request_id)?;
+        library.commit()?;
         tx.commit()?;
-        self.finish_lww_new_device(
+        self.finish_lww_new_device(admission,
             header,
             staging_id,
             &changes,
@@ -377,6 +376,7 @@ impl PersistentStore {
     }
     pub(super) fn finish_lww_new_device(
         &mut self,
+        admission: &IntentAdmissionGuard,
         header: &Header,
         staging_id: &str,
         changes: &[Change],
@@ -387,6 +387,7 @@ impl PersistentStore {
         digest: &str,
         selection_change: &BindingSelectionChange,
     ) -> StoreResult<()> {
+        admission.require(self.device_store()?.connection())?;
         self.verify_intent_device_revision(&header.request_id)?;
         let state = self.lww_clock_state()?;
         if state.binding_authority != header.binding_authority || state.writer_id != old_writer_id {
@@ -406,15 +407,17 @@ impl PersistentStore {
             Some(selection_change),
             None,
         )?;
-        self.note_lww_connection()?;
         // A delayed device completion keeps edits made after library activation publishable.
+        admission.require(self.device_store()?.connection())?;
         self.connection.execute("UPDATE lww_outbox SET authority=?2 WHERE authority=?1", params![header.binding_authority.0.to_string(), new_authority.0.to_string()])?;
+        admission.require(self.device_store()?.connection())?;
         crate::server_sync::carry_operation_log(&self.repository_root, header.binding_authority, new_authority, false)
             .map_err(|failure| error(failure.code))?;
+        admission.require(self.device_store()?.connection())?;
         let missing = self.copy_device_unit_bodies(changes)?;
         self.external_lww_release_writer_jobs(old_writer_id)?;
         let root = self.repository_root.clone();
-        let receipts = keeps_receipts(&self.connection)?;
+        admission.require(self.device_store()?.connection())?;
         let tx = self.device_store_mut()?.transaction()?;
         verify(&tx, header.binding_authority)?;
         verify_device_intent_revision(&tx, &header.request_id)?;
@@ -440,9 +443,13 @@ impl PersistentStore {
             "UPDATE lww_clock SET issued=NULL,binding_authority=?1 WHERE singleton=1",
             [new_authority.0.to_string()],
         )?;
-        close_intent(&tx, &header.request_id, receipts)?;
+        tx.execute(
+            "UPDATE lww_intents SET complete=1 WHERE request_id=?1",
+            [&header.request_id],
+        )?;
         tx.execute("DELETE FROM lww_intent_failures WHERE request_id=?1", [&header.request_id])?;
         tx.execute("DELETE FROM lww_intent_proofs WHERE request_id=?1", [&header.request_id])?;
+        admission.require_identity()?;
         tx.commit()?;
         Ok(())
     }

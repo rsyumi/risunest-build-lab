@@ -4,7 +4,10 @@ use super::{
     Result, SyncError,
 };
 use crate::persistent_store::{
-    lww::{ApplyReceive, Header, NewDevicePreparation, Progress, StageReceive},
+    commands::ReceiveRenderer,
+    lww::{Header, NewDevicePreparation, Progress, StageReceive},
+    receive_batches::{AdvanceRequest, AdvanceResult, BeginRequest, BeginResult, DeliveryRequest, OperationState, Outcome,
+        Phase, RetireRequest, RetireResult, Source},
     sync_selection::SyncTarget,
     PersistentStore,
 };
@@ -66,8 +69,21 @@ struct VerifiedClaim {
     receipt: NewDeviceClaimReceipt,
 }
 
+type Cancellation = Option<std::sync::Arc<std::sync::atomic::AtomicBool>>;
+
+pub(super) fn maintenance_flag(renderer: ReceiveRenderer<'_>) -> Result<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    renderer.state.cancel_on_renderer_maintenance(&flag)?;
+    Ok(flag)
+}
+
+#[cfg(test)]
 pub(crate) fn configure(store: &PersistentStore, config: super::client::ServerConfig) -> Result<()> {
-    let client = super::client::ServerClient::new(config)?;
+    configure_with_cancellation(store, config, None)
+}
+
+pub(super) fn configure_with_cancellation(store: &PersistentStore, config: super::client::ServerConfig, cancelled: Cancellation) -> Result<()> {
+    let client = super::client::ServerClient::with_cancellation(config, cancelled)?;
     client.resolve_configured_identity()?;
     let stored = StoredConfig::persist(store.repository_root(), &client.config())?;
     OperationLog::open(store.repository_root())?.save_config("candidate", &stored)
@@ -105,15 +121,16 @@ pub(crate) fn persist_resolved_endpoint(store: &PersistentStore, core: &LwwClien
     Ok(())
 }
 
-fn candidate(store: &PersistentStore) -> Result<LwwClient> {
+fn candidate(store: &PersistentStore, cancelled: Cancellation) -> Result<LwwClient> {
     let log = OperationLog::open(store.repository_root())?;
     let config = log
         .config("candidate")?
         .or(store.server_stored_config()?)
         .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
-    let mut core = LwwClient::new(
+    let mut core = LwwClient::with_cancellation(
         store.repository_root(),
         config.resolve(store.repository_root())?,
+        cancelled,
     )?;
     core.access = Some(config);
     Ok(core)
@@ -123,6 +140,39 @@ fn assert_authority(store: &PersistentStore, header: &Header) -> Result<()> {
         return Err(SyncError::new("binding-authority-changed", 409));
     }
     Ok(())
+}
+
+// A server is identified by its library and epoch, independent of endpoint spelling.
+fn binding_target_id(library_id: &str, epoch: &str) -> String {
+    let input = format!("{library_id}:{epoch}");
+    #[cfg(test)]
+    super::hash_metrics::record("c_binding_target_identity", input.len());
+    risunest_sync_wire::hash(input.as_bytes())
+}
+
+pub(super) fn verify_ack_target(store: &PersistentStore, core: &LwwClient, header: &Header) -> Result<()> {
+    assert_authority(store, header)?;
+    let config = core.client.config();
+    let saved = store.server_stored_config()?.ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
+    if saved.device_id != config.device_id || saved.library_id != config.library_id {
+        return Err(SyncError::new("device-identity-mismatch", 409));
+    }
+    let state = store.lww_binding_state()?;
+    if state.target == SyncTarget::Server("server".into()) {
+        let active: VerifiedTarget = core.log.verified("bindings", "active")?;
+        if active.config != saved || core.access.as_ref().is_some_and(|access| access != &saved) ||
+            !store.lww_previously_bound(&config.library_id, &active.target_id)? {
+            return Err(SyncError::new("binding-target-changed", 409));
+        }
+        // Epoch rotation revokes every registration. The server checks this credential
+        // again inside the cursor transaction, including after any endpoint retry.
+        if binding_target_id(&config.library_id, &active.epoch) != active.target_id {
+            return Err(SyncError::new("server-epoch-changed", 409));
+        }
+    } else if state.target != SyncTarget::None || state.library_id.is_some() {
+        return Err(SyncError::new("binding-target-changed", 409));
+    }
+    assert_authority(store, header)
 }
 fn first_state_page(core: &LwwClient) -> Result<StatePage> {
     let (_, pin): (_, StatePin) = core.client.json(
@@ -213,24 +263,21 @@ fn check_registration(
     Ok(())
 }
 /// `new_device` is a join the user asked to make as a new device.
+#[cfg(test)]
 pub(crate) fn inspect(store: &PersistentStore, header: &Header, new_device: bool) -> Result<Inspection> {
+    inspect_with_cancellation(store, header, new_device, None)
+}
+
+pub(super) fn inspect_with_cancellation(store: &PersistentStore, header: &Header, new_device: bool, cancelled: Cancellation) -> Result<Inspection> {
     assert_authority(store, header)?;
-    let core = candidate(store)?;
+    let core = candidate(store, cancelled)?;
     core.fresh_admission()?;
     let head = core.client.resolve_identity()?;
     let config = core
         .access
         .clone()
         .ok_or_else(|| SyncError::new("server-unconfigured", 409))?;
-    #[cfg(test)]
-    super::hash_metrics::record(
-        "c_binding_target_identity",
-        format!("{}:{}", config.library_id, head.epoch).len(),
-    );
-    // A server is identified by its library and epoch, so another spelling of
-    // its address reaches the same target.
-    let target_id =
-        risunest_sync_wire::hash(format!("{}:{}", config.library_id, head.epoch).as_bytes());
+    let target_id = binding_target_id(&config.library_id, &head.epoch);
     let same_library = |old: &StoredConfig| old.library_id == config.library_id;
     let active = core.log.verified::<VerifiedTarget>("bindings", "active").ok();
     let previously_bound_library = store.lww_previously_bound(&config.library_id, &target_id)?
@@ -278,7 +325,12 @@ pub(crate) fn inspect(store: &PersistentStore, header: &Header, new_device: bool
 /// server and a registration is saved, but no binding was ever activated. The server
 /// counts as still empty only when it is the library and epoch that were inspected and
 /// holds no unit; any failure to tell counts as not empty.
+#[cfg(test)]
 pub(crate) fn pending_binding(store: &PersistentStore) -> Result<Option<PendingBinding>> {
+    pending_binding_with_cancellation(store, None)
+}
+
+pub(super) fn pending_binding_with_cancellation(store: &PersistentStore, cancelled: Cancellation) -> Result<Option<PendingBinding>> {
     let state = store.lww_binding_state()?;
     if state.target != SyncTarget::Server("server".into()) || store.server_stored_config()?.is_some() {
         return Ok(None);
@@ -299,7 +351,7 @@ pub(crate) fn pending_binding(store: &PersistentStore) -> Result<Option<PendingB
         {
             return Ok(false);
         }
-        let core = candidate(store)?;
+        let core = candidate(store, cancelled)?;
         let head = core.client.resolve_identity()?;
         Ok(head.library_id == selected.config.library_id
             && head.epoch == selected.epoch
@@ -369,18 +421,20 @@ pub(crate) fn carry_operation_log(
         use rusqlite::OptionalExtension;
         let (old_text, new_text) = (old.0.to_string(), new.0.to_string());
         tx.execute(
-            "UPDATE OR REPLACE bootstrap SET authority=?2 WHERE authority=?1",
+            "UPDATE bootstrap SET authority=?2 WHERE authority=?1",
             rusqlite::params![old_text, new_text],
         )?;
         let page: Option<String> = tx
             .query_row("SELECT body FROM receive_pages WHERE authority=?1", [&old_text], |r| r.get(0))
             .optional()?;
         if let Some(page) = page {
-            let mut page: StageReceive = serde_json::from_str(&page)
-                .map_err(|_| SyncError::new("receive-page-integrity", 409))?;
-            page.header.binding_authority = new;
+            let mut page = super::lww_client::stored_page(&page)?;
+            if page.page.header.binding_authority != old {
+                return Err(SyncError::new("receive-page-changed", 409));
+            }
+            page.page.header.binding_authority = new;
             tx.execute(
-                "UPDATE OR REPLACE receive_pages SET authority=?2,body=?3 WHERE authority=?1",
+                "UPDATE receive_pages SET authority=?2,body=?3 WHERE authority=?1",
                 rusqlite::params![
                     old_text,
                     new_text,
@@ -402,30 +456,26 @@ fn readable(stored: &StoredConfig, root: &std::path::Path) -> Result<Option<supe
     }
 }
 /// Settles the stored registration's pending publications before a binding change. Without a
-/// readable credential nothing can be asked, and the change goes ahead. The change ends every
-/// operation of the old binding, so the working copies a failed one kept for its retry go too.
+/// readable credential nothing can be asked, and the change goes ahead.
+#[cfg(test)]
 pub(crate) fn fence_stored(store: &mut PersistentStore, new_device: bool) -> Result<()> {
-    let fenced = (|| {
-        let Some(stored) = store.server_stored_config()? else {
-            return Ok(());
-        };
-        let Some(config) = readable(&stored, store.repository_root())? else {
-            return Ok(());
-        };
-        let mut core = LwwClient::new(store.repository_root(), config)?;
-        core.access = Some(stored);
-        if new_device {
-            core.fence_new_device(store)
-        } else {
-            fence_for_binding_change(&core, store)
-        }
-    })();
-    if fenced.is_ok() {
-        if let Err(error) = super::management::remove_working_copies(store.repository_root()) {
-            crate::nlog!("warn", "Server sync working copies were not removed: {error}");
-        }
+    fence_stored_with_cancellation(store, new_device, None)
+}
+
+pub(super) fn fence_stored_with_cancellation(store: &mut PersistentStore, new_device: bool, cancelled: Cancellation) -> Result<()> {
+    let Some(stored) = store.server_stored_config()? else {
+        return Ok(());
+    };
+    let Some(config) = readable(&stored, store.repository_root())? else {
+        return Ok(());
+    };
+    let mut core = LwwClient::with_cancellation(store.repository_root(), config, cancelled)?;
+    core.access = Some(stored);
+    if new_device {
+        core.fence_new_device(store)
+    } else {
+        fence_for_binding_change(&core, store)
     }
-    fenced
 }
 /// Settles pending publications before a binding change. When a publication's server does not
 /// answer, the switch proceeds and carries or detaches that publication instead of waiting.
@@ -435,7 +485,12 @@ pub(crate) fn fence_for_binding_change(core: &LwwClient, store: &mut PersistentS
             return Ok(());
         }
     }
-    core.fence(store)
+    // A revoked registration cannot settle its old publication. Leave it pending for the
+    // explicit switch, just as when the old server is unreachable.
+    match core.fence(store) {
+        Err(error) if error.status == 401 => Ok(()),
+        result => result,
+    }
 }
 pub(crate) fn stage(
     store: &mut PersistentStore,
@@ -656,8 +711,18 @@ fn complete_fresh_writer(
     old: &StoredConfig,
     reservation: &FreshWriterReservation,
 ) -> Result<()> {
+    complete_fresh_writer_with_cancellation(store, log, authority, target, old, reservation, None)
+}
+
+fn complete_fresh_writer_with_cancellation(
+    store: &mut PersistentStore, log: &OperationLog, authority: DecimalU64, target: &VerifiedTarget,
+    old: &StoredConfig, reservation: &FreshWriterReservation, cancelled: Cancellation,
+) -> Result<()> {
+    // A writer claim can revoke the former credential. It needs the same admission
+    // as adopting that writer locally, including on activation after an interruption.
+    store.lww_recover_intents()?;
     let root = store.repository_root().to_owned();
-    let core = LwwClient::new(&root, target.config.resolve(&root)?)?;
+    let core = LwwClient::with_cancellation(&root, target.config.resolve(&root)?, cancelled)?;
     let (_, state): (_, NewDeviceClaimState) = core.client.json(
         reqwest::Method::GET,
         "session/claim-writer",
@@ -714,6 +779,7 @@ fn resume_fresh_writer(
     authority: DecimalU64,
     target: &VerifiedTarget,
     old: &StoredConfig,
+    cancelled: Cancellation,
 ) -> Result<()> {
     let writer = store.lww_clock_state()?.writer_id;
     if claimed_fresh_writer(log, target)?.is_some_and(|claimed| claimed == writer) {
@@ -725,7 +791,7 @@ fn resume_fresh_writer(
     )?;
     match reservation {
         Some(reservation) if reservation.old_writer_id == writer => {
-            complete_fresh_writer(store, log, authority, target, old, &reservation)
+            complete_fresh_writer_with_cancellation(store, log, authority, target, old, &reservation, cancelled)
         }
         _ => Ok(()),
     }
@@ -754,21 +820,24 @@ fn stopped_new_device_claim(
         && !installed)
         .then_some(claim))
 }
+#[cfg(test)]
 pub(crate) fn activate(
     store: &mut PersistentStore,
     header: &Header,
     authorization: Option<(&str, &str)>,
 ) -> Result<()> {
-    activate_with_retry(store, header, authorization, true)
+    activate_with_retry(store, header, authorization, true, None)
 }
+#[cfg(test)]
 pub(crate) fn activate_for_startup(store: &mut PersistentStore, header: &Header) -> Result<()> {
-    activate_with_retry(store, header, None, false)
+    activate_with_retry(store, header, None, false, None)
 }
-fn activate_with_retry(
+pub(super) fn activate_with_retry(
     store: &mut PersistentStore,
     header: &Header,
     authorization: Option<(&str, &str)>,
     retry_transient: bool,
+    renderer: Option<ReceiveRenderer<'_>>,
 ) -> Result<()> {
     assert_authority(store, header)?;
     let state = store.lww_binding_state()?;
@@ -776,6 +845,7 @@ fn activate_with_retry(
         return Err(SyncError::new("binding-target-changed", 409));
     }
     let log = OperationLog::open(store.repository_root())?;
+    let cancelled = renderer.map(maintenance_flag).transpose()?;
     let (mut target, stage) = if let Some((authorization_id, writer_id)) = authorization {
         let claim: VerifiedClaim = log.verified("claims", authorization_id)?;
         if claim.receipt.writer_id != writer_id
@@ -798,7 +868,7 @@ fn activate_with_retry(
                 && old.device_id != target.config.device_id
                 && target.authority == header.binding_authority
             {
-                resume_fresh_writer(store, &log, header.binding_authority, target, old)?;
+                resume_fresh_writer(store, &log, header.binding_authority, target, old, cancelled.clone())?;
             }
         }
         let selected = match selected {
@@ -851,9 +921,10 @@ fn activate_with_retry(
     if state.library_id.as_deref() != Some(&target.config.library_id) {
         return Err(SyncError::new("binding-library-mismatch", 409));
     }
-    let mut core = LwwClient::new(
+    let mut core = LwwClient::with_cancellation(
         store.repository_root(),
         target.config.resolve(store.repository_root())?,
+        cancelled,
     )?;
     core.access = Some(target.config.clone());
     core.client.retry_transient = retry_transient;
@@ -874,6 +945,7 @@ fn activate_with_retry(
     }
     target.config.endpoint = core.client.config().endpoint;
     core.access = Some(target.config.clone());
+    core.check()?;
     let transaction = store.server_config_transaction()?;
     assert_authority(store, header)?;
     store.server_save_config(&target.config)?;
@@ -889,38 +961,98 @@ fn activate_with_retry(
         [serde_json::to_string(&target).map_err(|_| SyncError::new("binding-integrity", 409))?],
     )?;
     transaction.commit()?;
-    if let Some(stage) = stage.filter(|stage| {
-        store
-            .lww_receive_progress(header.binding_authority)
-            .is_ok_and(|progress| {
-                !progress
-                    .iter()
-                    .any(|progress| progress.kind == "server" && progress.cursor >= stage.cursor)
-            })
-    }) {
-        let receive = StageReceive {
-            header: Header {
-                binding_authority: header.binding_authority,
-                request_id: format!("binding-{}", stage.receive_id),
-            },
-            changes: vec![],
-            progress: Progress {
-                kind: "server".into(),
-                cursor: stage.cursor,
-                writer_id: None,
-            },
-            admitted_time_upper_ms: core.fresh_admission()?,
-        };
-        store.lww_stage_receive(&receive)?;
-        store.lww_apply_receive(&ApplyReceive {
-            header: receive.header.clone(),
-            generating: vec![],
-        })?;
-        store.lww_finish_receive(&receive.header)?;
-        core.acknowledge_cursor(stage.cursor)?;
+    if let Some(stage) = stage {
+        finish_binding_receive(store, &core, header, stage, renderer)?;
     }
     store.lww_finish_initial_publication(header)?;
     Ok(())
+}
+
+fn finish_binding_receive(store: &mut PersistentStore, core: &LwwClient, header: &Header, stage: VerifiedStage,
+    renderer: Option<ReceiveRenderer<'_>>) -> Result<()> {
+    let header = Header { binding_authority: header.binding_authority, request_id: format!("binding-{}", stage.receive_id) };
+    let retained = store.recover_native_receive()?.into_iter().find(|entry|
+        matches!(&entry.source, Some(Source::Staged { header: owned }) if *owned == header));
+    let state = if let Some(retained) = retained {
+        retained.state
+    } else {
+        if store.lww_receive_progress(header.binding_authority)?.iter().any(|progress|
+            progress.kind == "server" && progress.cursor >= stage.cursor) {
+            return Ok(());
+        }
+        // Reuse the exact empty source if activation stopped after staging but before Begin.
+        let prior: Option<String> = store.device_store()?.connection().query_row(
+            "SELECT body FROM lww_receive WHERE authority=?1 AND request_id=?2",
+            rusqlite::params![header.binding_authority.0.to_string(), header.request_id], |row| row.get(0),
+        ).optional()?;
+        let upper = match prior {
+            Some(body) => serde_json::from_str::<StageReceive>(&body)
+                .map_err(|_| SyncError::new("binding-stage-integrity", 409))?.admitted_time_upper_ms,
+            None => core.fresh_admission()?,
+        };
+        store.lww_stage_receive_source(&StageReceive {
+            header: header.clone(), changes: vec![],
+            progress: Progress { kind: "server".into(), cursor: stage.cursor, writer_id: None },
+            admitted_time_upper_ms: upper,
+        })?;
+        let source = Source::Staged { header: header.clone() };
+        let request = BeginRequest { candidate: store.prepare_native_receive(&source)?, source, native_baseline: Some(receive_evidence(store)?) };
+        match store.begin_local_native_receive(&request)? {
+            BeginResult::Admitted { state } | BeginResult::Existing { state } => state,
+            BeginResult::Recovery { .. } => return Err(SyncError::new("library-operation-busy", 409)),
+        }
+    };
+    let state = drive_receive(store, state, &[], |store, request| {
+        let apply = |store: &PersistentStore| -> Result<AdvanceResult> {
+            core.check()?;
+            Ok(store.advance_local_native_receive(request)?)
+        };
+        match renderer {
+            Some(renderer) => renderer.with_receive_step(store, request, apply),
+            None => apply(store),
+        }
+    })?;
+    core.check()?;
+    store.lww_finish_native_receive(&header, &state.capability)?;
+    verify_ack_target(store, core, &header)?;
+    if !store.recover_native_receive()?.iter().any(|item| item.state.capability == state.capability &&
+        item.finished && matches!(&item.source, Some(Source::Staged { header: owned }) if *owned == header)) {
+        return Err(SyncError::new("binding-stage-integrity", 409));
+    }
+    core.acknowledge_cursor(stage.cursor)?;
+    let request = RetireRequest { capability: state.capability, roots: state.roots.ok_or_else(|| SyncError::new("native-receive-seal-required", 409))? };
+    if !matches!(store.retire_native_receive(None, &request)?, RetireResult::Retired) {
+        return Err(SyncError::new("native-receive-finish-required", 409));
+    }
+    while !store.cleanup_native_receive(&request.capability)? {}
+    Ok(())
+}
+
+pub(super) fn receive_evidence(store: &mut PersistentStore) -> Result<crate::persistent_store::receive_evidence::NativeReceiveEvidence> {
+    let lease = store.acquire_revision(store.revision()?)?.lease;
+    let evidence = store.read_native_receive_evidence(&lease);
+    store.release_revision(&lease)?;
+    Ok(evidence?)
+}
+
+// Binding activation publishes the native library before the renderer opens it. No effect
+// arrays cross this boundary. A recovery belonging to another source stays with its caller.
+pub(super) fn drive_receive(store: &mut PersistentStore, mut state: OperationState,
+    generating: &[crate::persistent_store::lww::MessageLocator],
+    mut advance: impl FnMut(&mut PersistentStore, &AdvanceRequest) -> Result<AdvanceResult>) -> Result<OperationState> {
+    while matches!(state.phase, Phase::Admitting | Phase::Producing | Phase::Finalizing) {
+        let request = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: generating.to_vec() };
+        let AdvanceResult::Advanced { state: next, .. } = advance(store, &request)? else {
+            return Err(SyncError::new("library-operation-busy", 409));
+        };
+        state = next;
+    }
+    if state.outcome != Some(Outcome::Processed) {
+        return Err(SyncError::new("native-receive-superseded", 409));
+    }
+    let roots = state.roots.ok_or_else(|| SyncError::new("native-receive-seal-required", 409))?;
+    let delivery = DeliveryRequest { capability: state.capability, roots, projection: receive_evidence(store)? };
+    Ok(store.acknowledge_native_receive_delivery(&delivery)?)
 }
 
 #[cfg(test)]
@@ -1336,6 +1468,8 @@ mod tests {
         core.log.prepare(&publication).unwrap();
         server.server.revoke_device(&old.device_id).unwrap();
         assert_eq!(core.fence(&mut store).unwrap_err().status, 401);
+        fence_for_binding_change(&core, &mut store).unwrap();
+        assert_eq!(core.log.pending().unwrap().len(), 1);
         core.fence_new_device(&mut store).unwrap();
         assert_eq!(core.log.pending().unwrap().len(), 1);
         configure(&server, &store);
@@ -1393,7 +1527,7 @@ mod tests {
     #[test]
     fn rebinding_the_same_library_publishes_offline_edits_and_keeps_receiving() {
         use crate::server_sync::lww_tests::{drain_publications, receive_available};
-        let server = LocalServerFixture::new();
+        let (server, requests) = recording_server();
         let (_a_root, mut a) = local();
         let (_b_root, mut b) = local();
         let peer = server.client(&b);
@@ -1407,8 +1541,20 @@ mod tests {
         receive_available(&peer, &mut b, &[]).unwrap();
         receive_available(&client, &mut a, &[]).unwrap();
         assert_eq!(a.read_root(None).unwrap().value["askRemoval"], true);
+        requests.lock().unwrap().clear();
+        let request = header(&a);
+        let page = client.receive_descriptor(&mut a, &request).unwrap();
+        assert_eq!(page.received_units, 0);
+        let delivered = client.apply_stored_batch(&mut a, &page.header, &[]).unwrap();
+        a.lww_finish_native_receive(&page.header, &delivered.capability).unwrap();
+        client.finish_registered_receive(&a, &page.header, &delivered.capability).unwrap();
+        assert_eq!(requests.lock().unwrap().as_slice(), ["GET /changes", "POST /ack"]);
+        while !a.cleanup_native_receive(&delivered.capability).unwrap() {}
         save(&mut a, &["root", "language"], serde_json::json!("ko"));
         switch_to(&mut a, SyncTarget::None, None);
+        // A lost ACK reply may be retried after the user has disconnected.
+        let delayed = client.finish_registered_receive(&a, &page.header, &delivered.capability).unwrap_err();
+        assert_eq!(delayed.code, "binding-target-changed");
         save(&mut a, &["root", "askRemoval"], serde_json::json!(false));
         let inspected = inspect(&a, &header(&a), false).unwrap();
         assert!(inspected.previously_bound_library);
@@ -1428,6 +1574,16 @@ mod tests {
         drain_publications(&peer, &mut b, &[]).unwrap();
         receive_available(&client, &mut a, &[]).unwrap();
         assert_eq!(a.read_root(None).unwrap().value["language"], "en");
+        let request = header(&a);
+        let page = client.receive_descriptor(&mut a, &request).unwrap();
+        let delivered = client.apply_stored_batch(&mut a, &page.header, &[]).unwrap();
+        a.lww_finish_native_receive(&page.header, &delivered.capability).unwrap();
+        server.server.rotate_restored_epoch().unwrap();
+        requests.lock().unwrap().clear();
+        let stale = client.finish_registered_receive(&a, &page.header, &delivered.capability).unwrap_err();
+        assert_eq!(stale.status, 401);
+        assert_eq!(requests.lock().unwrap().as_slice(), ["POST /ack"]);
+        assert_eq!(client.receive_descriptor(&mut a, &request).unwrap().header, page.header);
     }
     #[test]
     fn switching_away_from_an_unreachable_server_never_settles_its_publication_with_the_next_one() {
@@ -1973,53 +2129,6 @@ mod tests {
         assert_eq!(server_unit(&server, &fresh, &retained[0].0).unwrap().stamp, retained[0].1);
         assert!(server.server.authenticate(&old.library_id, &old.token).is_err());
     }
-    #[test]
-    fn startup_deletes_credentials_that_only_an_earlier_inspection_or_nothing_names() {
-        let (root, a) = local();
-        let persist = |device: &str| StoredConfig::persist(root.path(), &super::super::client::ServerConfig {
-            directory: None,
-            endpoint: "http://127.0.0.1:1".into(),
-            library_id: "fixture".into(),
-            device_id: device.into(),
-            token: "ab".repeat(32),
-        }).unwrap();
-        let (registered, candidate, selected, located, inspected, unnamed) =
-            (persist("registered"), persist("candidate"), persist("selected"), persist("located"), persist("inspected"), persist("unnamed"));
-        let (claimed, published, segmented) = (persist("claimed"), persist("published"), persist("segmented"));
-        a.server_save_config(&registered).unwrap();
-        let log = OperationLog::open(root.path()).unwrap();
-        log.save_config("candidate", &candidate).unwrap();
-        for (id, config) in [("selected", &selected), (uuid::Uuid::new_v4().to_string().as_str(), &inspected)] {
-            log.0.execute("INSERT INTO bindings VALUES(?1,?2)", rusqlite::params![id, serde_json::json!({"config": config}).to_string()]).unwrap();
-        }
-        // A new-device claim, an unsent publication and a published segment's server body each
-        // carry the configuration they need.
-        log.0.execute("INSERT INTO claims VALUES(?1,?2)", rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), serde_json::json!({"stage": {"target": {"config": claimed}}}).to_string()]).unwrap();
-        log.0.execute("INSERT INTO publications(id,digest,body,intent) VALUES(?1,'synthetic',x'7b7d',?2)", rusqlite::params![
-            uuid::Uuid::new_v4().to_string(), serde_json::json!({"config": published}).to_string()]).unwrap();
-        drop(log);
-        a.device_store().unwrap().connection().execute(
-            "INSERT INTO external_lww_segments VALUES('synthetic','synthetic','1','1',?1,X'',0)",
-            [serde_json::json!({"assets": [{"serverSource": {"config": segmented}}]}).to_string()]).unwrap();
-        drop(super::super::residency::Residency::open(root.path()).unwrap());
-        rusqlite::Connection::open(super::super::residency::Residency::path(root.path())).unwrap().execute(
-            "INSERT INTO contexts VALUES('synthetic','fixture','located','1',?1)", [serde_json::to_string(&located).unwrap()]).unwrap();
-        let ids = super::super::credentials::unnamed(&a).unwrap();
-        assert_eq!(ids.len(), 2);
-        for id in ids {
-            crate::device_secrets::remove(root.path(), crate::device_secrets::Purpose::ServerSync, &id).unwrap();
-        }
-        for kept in [&registered, &candidate, &selected, &located, &claimed, &published, &segmented] {
-            assert!(kept.resolve(root.path()).is_ok());
-        }
-        assert!(inspected.resolve(root.path()).is_err() && unnamed.resolve(root.path()).is_err());
-        // A store that cannot be read may name any credential.
-        let orphan = persist("orphan");
-        std::fs::write(OperationLog::path(root.path()), b"synthetic damage").unwrap();
-        assert!(super::super::credentials::unnamed(&a).is_err());
-        assert!(orphan.resolve(root.path()).is_ok());
-    }
     /// Saves `config` as the candidate under another spelling of its endpoint.
     fn configure_endpoint(
         store: &PersistentStore,
@@ -2370,12 +2479,7 @@ mod tests {
         drop(core);
         let retained = outbox(&a);
         a.server_stored_config().unwrap().unwrap().remove(root.path()).unwrap();
-        // What a failed operation kept for its retry goes with the old binding.
-        let copies = root.path().join("server-sync").join(super::super::lww_client::LWW_CACHE).join("send");
-        std::fs::create_dir_all(&copies).unwrap();
-        std::fs::write(copies.join("object"), b"synthetic").unwrap();
         fence_stored(&mut a, false).unwrap();
-        assert!(!copies.parent().unwrap().exists());
         fence_stored(&mut a, true).unwrap();
         let fresh = configure(&server, &a);
         let inspected = fresh_inspection(&a);

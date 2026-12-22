@@ -1,0 +1,2665 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/triggers.oracle.test.ts",
+  "fixtureSha256": "fc11a9e914ecd9a0ddf7d6d224c20c641c080af983a7b199653d81af795c0a18",
+  "tsSourceSha256": {
+    "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
+    "src/ts/process/memory/hypamemory.ts": "faeba0e8b215247f2fe5e80c105d0e6a222e16af92a7e5bb20ff2c2428abf16f",
+    "src/ts/process/memory/hypaCacheKey.ts": "a6c42ed599c02102fd790299e9b60e06a2d4aa61c031e42f993e243dd1ba5738",
+    "src/ts/storage/hypaEmbeddingCache.ts": "b6d7f069d90a8e29e34d4c1f356b235a0c74dc90866f5ca5f413146b2d9a0e74",
+    "src/ts/process/scriptConversationAccess.ts": "97e3056490e53cf7a2e8245ec775054c8bf12c5e322ec82ce26e37c4921cdbfa"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "similarity-v2-ranks",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "beta§gamma§alpha"
+          ],
+          [
+            "after",
+            "[beta§gamma§alpha]"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "beta§gamma§alpha"
+          ],
+          [
+            "$after",
+            "[beta§gamma§alpha]"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "alpha",
+              "beta",
+              "gamma"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q Bob"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "2c1d3d03f00c87ef3278d2a9cc508661831cd6e5a625f593beef6a2a26e7b564",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f00000000"
+            },
+            {
+              "key": "db910df156f3eb7bbcbe01131a6e3ced341a3df435666445ce92158672d40c2b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "000000000000803f"
+            },
+            {
+              "key": "cf4c41f6da5166ef0a50ab9ad42847228a93938be68a08e0785e69e5c834896f",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000003f0000003f"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "2c1d3d03f00c87ef3278d2a9cc508661831cd6e5a625f593beef6a2a26e7b564",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          },
+          {
+            "key": "cf4c41f6da5166ef0a50ab9ad42847228a93938be68a08e0785e69e5c834896f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000003f0000003f"
+          },
+          {
+            "key": "db910df156f3eb7bbcbe01131a6e3ced341a3df435666445ce92158672d40c2b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "000000000000803f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-v1-ranks",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "two§three§one"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "two§three§one"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "one",
+              "two",
+              "three"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "Bob"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "8194210312a4726b8c4b9848c381a6c978c865b13a9b4290df710d6e93988216",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803e00000000"
+            },
+            {
+              "key": "6ceae475cb24d3e3f3818e93bf77cdb834d1d226e786cf33e76dc417d0ea39ff",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f00000000"
+            },
+            {
+              "key": "6317f3b3e73cf7577080fcdb409e7260af0144ff97790c8e19a07ab3358ff503",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000003f00000000"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "6317f3b3e73cf7577080fcdb409e7260af0144ff97790c8e19a07ab3358ff503",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000003f00000000"
+          },
+          {
+            "key": "6ceae475cb24d3e3f3818e93bf77cdb834d1d226e786cf33e76dc417d0ea39ff",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          },
+          {
+            "key": "8194210312a4726b8c4b9848c381a6c978c865b13a9b4290df710d6e93988216",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803e00000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-equal-scores",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "b§d§c§a§e"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "b§d§c§a§e"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "a",
+              "b",
+              "c",
+              "d",
+              "e"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00004040"
+            },
+            {
+              "key": "30b2a5b52e374c5f2fe16e2214cec3e47943e2985dcad48a4a93cb080645c463",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "e4e51d5d9acaa170c932299d54460e9f6d1ab598ca166b6fb61bcc8bd8f81181",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00004040"
+            },
+            {
+              "key": "bb49075501266a237157db9bbc012a18b83959b83de8d683d8ca6fe080eb9e04",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "30b2a5b52e374c5f2fe16e2214cec3e47943e2985dcad48a4a93cb080645c463",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00004040"
+          },
+          {
+            "key": "bb49075501266a237157db9bbc012a18b83959b83de8d683d8ca6fe080eb9e04",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "e4e51d5d9acaa170c932299d54460e9f6d1ab598ca166b6fb61bcc8bd8f81181",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00004040"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-many-documents",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "d2§d5§d8§d11§d14§d17§d20§d23§d26§d29§d32§d35§d38§d41§d44§d47§d50§d53§d56§d59§d62§d65§d68§d1§d4§d7§d10§d13§d16§d19§d22§d25§d28§d31§d34§d37§d40§d43§d46§d49§d52§d55§d58§d61§d64§d67§d0§d3§d6§d9§d12§d15§d18§d21§d24§d27§d30§d33§d36§d39§d42§d45§d48§d51§d54§d57§d60§d63§d66§d69"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "d2§d5§d8§d11§d14§d17§d20§d23§d26§d29§d32§d35§d38§d41§d44§d47§d50§d53§d56§d59§d62§d65§d68§d1§d4§d7§d10§d13§d16§d19§d22§d25§d28§d31§d34§d37§d40§d43§d46§d49§d52§d55§d58§d61§d64§d67§d0§d3§d6§d9§d12§d15§d18§d21§d24§d27§d30§d33§d36§d39§d42§d45§d48§d51§d54§d57§d60§d63§d66§d69"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "d0",
+              "d1",
+              "d2",
+              "d3",
+              "d4",
+              "d5",
+              "d6",
+              "d7",
+              "d8",
+              "d9",
+              "d10",
+              "d11",
+              "d12",
+              "d13",
+              "d14",
+              "d15",
+              "d16",
+              "d17",
+              "d18",
+              "d19",
+              "d20",
+              "d21",
+              "d22",
+              "d23",
+              "d24",
+              "d25",
+              "d26",
+              "d27",
+              "d28",
+              "d29",
+              "d30",
+              "d31",
+              "d32",
+              "d33",
+              "d34",
+              "d35",
+              "d36",
+              "d37",
+              "d38",
+              "d39",
+              "d40",
+              "d41",
+              "d42",
+              "d43",
+              "d44",
+              "d45",
+              "d46",
+              "d47",
+              "d48",
+              "d49"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "d50",
+              "d51",
+              "d52",
+              "d53",
+              "d54",
+              "d55",
+              "d56",
+              "d57",
+              "d58",
+              "d59",
+              "d60",
+              "d61",
+              "d62",
+              "d63",
+              "d64",
+              "d65",
+              "d66",
+              "d67",
+              "d68",
+              "d69"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "465f6a854c03f67e6e0fbfdf2e3bc1db549ea01ad5acd24792633add106f79d1",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "116901fccaf902fe5fbae950c21e9c257332cbf919954de966680d671e0aff47",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "6db1ff3196f88c887f72a7a9d7fbe6a281bec5eaf94c382ab6fcda8a6a6a9485",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "f346f693b752fdb387befa0d362e4ccc3d36d9de6e3c8c2b41e68b823ffafe5d",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "717687770fa42ddad1dbcd076fa232bbdb3bae7bb0dfc11fd72b09fa14b0b658",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "5f9114fcc6a9635d37330b122d273d438489ae6ab20b0f620c8fb28a52f66438",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "139ae241918ca3bcdc1425e33231bf15de98662adbf4c72d3716f4b1decc8495",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "e844390a512c232a097a0fa0fb4f109a9ebe150115ffeffc3aa54563f058bed9",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "375bddd94c497f1ce6081fc9b4aaaecdca2c021106630aa242082853f0dd47c5",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "205d1b0f544ff5bd3e16ac50adeef3331bf899711690806beda42ec134e029ec",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "b00c6f2cd68ea4fcd4779e2606b84aa14e69f50bacd24b3e7a9b025319270091",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "7d3d6d551804c23d8e0b889ecc3a89acd294b9f68309e5216ae0e4404979317b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "a126c8b28776993a43ab546fe15346b5d911975ed1eb75111a95a7784840d54b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "3759ea64247b7142b19c5388ad86d64c83346d844af82e7d90b230c74e375e90",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "f3d44265848bad9ebe1892b830bf09d90e02c26d695c73bbe5d5f452f246f5ce",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "b2965eb9bfe1b02ed5a07e3bd557e11120927aabffb0aa8eba3711d588e401c1",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "ce80bc41fe2fd2adcf79f64697a588011e753b8a7305aceaee3f368d143b252a",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "3212fc78ecfa8ee809af9ecd9d0afbfc369ff4441182b80f6221401b413350d5",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "79335a660f96446b57225d04f7b8a6fc424b5ced8d1d0ff277bbcbf4df324a00",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "f94570494cc450aebdcc0c651eb1b5041e4031407387a64b51a7c3dee22e0a2f",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "0a5c997dec4dad7577528d14298eb4fad0f89d2dba1c9c6d0f8d77d2141924e7",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "a993aa906131c021de31037d1f7758f7cf4157b1938e60d8a0179739085507c9",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "775e320fe0aec577404a2e9cde80f1b21866a4dd2575e1029534d09cda204f40",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "45046f98ba153ee3deea21d5dcd9e9535c4b8ca7ce8fb3aaf3f156a5b753e1b0",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "f904b13e076776843a864ca141491f1d7bccf0c1998e08fb8607bb7b58e26f98",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "20781d5e20afc151c25eef96d0686e4e6953c8c51461364c2c99c605f16a09af",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "0b237b681f92e5f577a35cf7198730d81240c9a29ae348d153fadbce26ce6360",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "c207bcaed6c4ab755fea0c6c0913951b63f3010d8abcfede139ecf5bcf3fc8ec",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "e3175871cf3551419bf45915a5d03883ccb7456ee785db0ddfda7c3447a59629",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "f186d8dc9cbeec12b1cc29a9735807809ca2d78b2143c89fa34244d434703bfc",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "7fbfac99ff0f9cbbf1a64a8de2a4add58c1522429631ff9a1519e2ab8805363a",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "849b3dc31a67465a03170e99bcddc7ece25d5d47b37266e8893ab80bbb1a2a79",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "9a25128392283e3ba59d17be596f406e566f5587f7e2a28d160f120b11705e7b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "e1fd831732f6179ff18cbe4b0ba00f85d069731b81f6bad1e7f8604f22d691fd",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "906010d4cbbc86698aedaed02a15c5b8a3f6341a3fd54d92388e2fe712dcd657",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "70ab3bec56ece7ff3f2ca90cd7ce0bd534536735ba1b444826f62505dbfedc51",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "bc3e6f8616af2b9e6520f4c8d0cfbb77286065f48a1d3c0ca063e5ad0013afe3",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "1981b62890bd14065d71eabbd3a4ff5fbc76b6d5247490dad1e00a022f00aaf8",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "a82947992a697e05d54efd1581213d878eac2c8fd702531ae73b56f56d5eea90",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "1efe71b6b04101a2ea4f5d07da502de4a0ea7f5b37bbcdb0ab3d258df384a4cf",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "3f34d67a64637f384e64e683909ab55c9d62719965558b9bab23723ed9e01104",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "81acb69607a40d977e684579dcb11bc2cdabb24cecc8c41d21d3b138cf31a649",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "5c2358ce7adbdd0789437bdf34fad069f409d9e5ed42824f8bdf75b4228af312",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "952edad95f9f05325ff37350ddade7248e033912354d172d67a381b06af4c4f1",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "4fc5a98224a5b6ce85e235484bc07c9761915125f8888667994bc0f9f119ba1c",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "cfcb56ca1ff59f2ef98bfd6612affa8bac9870013ec5f7b8fcfc8da19ffdcfd9",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "6c678ba37e92d1343fa3bd5ac0ae022b060a55a4eb06cd992819c44267c666ea",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "e0e26eac6cab85f0b212fe992871daa372dc19e8c92d880610ea507ea37a897d",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "60358ee39657d4430175312a999991a8a2fca59cd9189ea5cbacf534059ba3f5",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "c18381ca12b9630df8ff03f72c89498c0cbb6573afe52ff9af63b40cbbfb637a",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "6ff8e3d1b0b0d2069b23b9909319ffd9e5653c99fcea5f226c46673be941e35c",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "8d76504643e1a7b7c1cd4dfd3c17fffd3571019a0ca4511d7eed5313ef8fdbe9",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "70899f8f50a72ae0ff7379b8e7dce59c5f2ee26eb493f6548e6313ac583ab944",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "e5d267a1aad0ecd624766bc7bd8b12f05919ba0cf79ae19f3fa56e7c67e3cf96",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "caece8e3f0f96919cf97afd8cc4ef0d921e3dff3620882362835b9126e67da9d",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "20ca06c2440cae52556795124d928a2f4a1e9a780e82ca66d27e8e8613574060",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "5d0658e7805e279b9f564b3f40e7d8faccb406e845692cba583362fa614c6d81",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "600e6f44ccc544dff4f64459d63c387c68e9a556738fdd73876dcb7e5d005a40",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "3d3ee1008d016334da2e068afbd77ce1a6d761716b6a4da2d4c76e5cda8a8f20",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "c6d3a72880e97af24e0f1ef07f47c14cffe04c566071eff5f10abe84259b8805",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "43ce3d1f6a6efa3cbcadea8ce31de1f3bb9cf96a583acbd8075cfc3a3be8107b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "8a6e3a79b2f9b0f79aba91afaee26e6a2c79a59fa2ffb665e99c3f42a4f4b3e0",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "79c2d2aa1adcb110f1f37ff90098f6ab583aa70f6c64fe7ce55323c699f9700e",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "6421658d651f8f2afebc03d57fb0214a6af9c9b8ead77e3e2dab0cdd4de13470",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "41b8f5c5451af4802813fff93ead890f6b11962e2da8f0fdac32be2b1e97586f",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "af0886edbf3d2d5b4cf8f0a0a6b3039d43e0c0202f31325f269da0f27503c11b",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "4e4919f98766d43e120b6d888ad989b61909c650b6fb41d85be5b00251fe0191",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            },
+            {
+              "key": "9f07bcc4f42a543cfbbf1e82f7735ce06ae4886d25ee207db84f6f5d4783926a",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "a6fb46d2487d26fc109a7e47de471ce70718d3aee4154a704db44511f248fd3a",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "b3f47295fcec28a3d3fcb3bf6c69fd7d90df905c3a0b4fa02962ba2b40531f5e",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000000"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "0a5c997dec4dad7577528d14298eb4fad0f89d2dba1c9c6d0f8d77d2141924e7",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "0b237b681f92e5f577a35cf7198730d81240c9a29ae348d153fadbce26ce6360",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "116901fccaf902fe5fbae950c21e9c257332cbf919954de966680d671e0aff47",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "139ae241918ca3bcdc1425e33231bf15de98662adbf4c72d3716f4b1decc8495",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "1981b62890bd14065d71eabbd3a4ff5fbc76b6d5247490dad1e00a022f00aaf8",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "1efe71b6b04101a2ea4f5d07da502de4a0ea7f5b37bbcdb0ab3d258df384a4cf",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "205d1b0f544ff5bd3e16ac50adeef3331bf899711690806beda42ec134e029ec",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "20781d5e20afc151c25eef96d0686e4e6953c8c51461364c2c99c605f16a09af",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "20ca06c2440cae52556795124d928a2f4a1e9a780e82ca66d27e8e8613574060",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "3212fc78ecfa8ee809af9ecd9d0afbfc369ff4441182b80f6221401b413350d5",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "3759ea64247b7142b19c5388ad86d64c83346d844af82e7d90b230c74e375e90",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "375bddd94c497f1ce6081fc9b4aaaecdca2c021106630aa242082853f0dd47c5",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "3d3ee1008d016334da2e068afbd77ce1a6d761716b6a4da2d4c76e5cda8a8f20",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "3f34d67a64637f384e64e683909ab55c9d62719965558b9bab23723ed9e01104",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "41b8f5c5451af4802813fff93ead890f6b11962e2da8f0fdac32be2b1e97586f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "43ce3d1f6a6efa3cbcadea8ce31de1f3bb9cf96a583acbd8075cfc3a3be8107b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "45046f98ba153ee3deea21d5dcd9e9535c4b8ca7ce8fb3aaf3f156a5b753e1b0",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "465f6a854c03f67e6e0fbfdf2e3bc1db549ea01ad5acd24792633add106f79d1",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "4e4919f98766d43e120b6d888ad989b61909c650b6fb41d85be5b00251fe0191",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "4fc5a98224a5b6ce85e235484bc07c9761915125f8888667994bc0f9f119ba1c",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "5c2358ce7adbdd0789437bdf34fad069f409d9e5ed42824f8bdf75b4228af312",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "5d0658e7805e279b9f564b3f40e7d8faccb406e845692cba583362fa614c6d81",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "5f9114fcc6a9635d37330b122d273d438489ae6ab20b0f620c8fb28a52f66438",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "600e6f44ccc544dff4f64459d63c387c68e9a556738fdd73876dcb7e5d005a40",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "60358ee39657d4430175312a999991a8a2fca59cd9189ea5cbacf534059ba3f5",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "6421658d651f8f2afebc03d57fb0214a6af9c9b8ead77e3e2dab0cdd4de13470",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "6c678ba37e92d1343fa3bd5ac0ae022b060a55a4eb06cd992819c44267c666ea",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "6db1ff3196f88c887f72a7a9d7fbe6a281bec5eaf94c382ab6fcda8a6a6a9485",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "6ff8e3d1b0b0d2069b23b9909319ffd9e5653c99fcea5f226c46673be941e35c",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "70899f8f50a72ae0ff7379b8e7dce59c5f2ee26eb493f6548e6313ac583ab944",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "70ab3bec56ece7ff3f2ca90cd7ce0bd534536735ba1b444826f62505dbfedc51",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "717687770fa42ddad1dbcd076fa232bbdb3bae7bb0dfc11fd72b09fa14b0b658",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "775e320fe0aec577404a2e9cde80f1b21866a4dd2575e1029534d09cda204f40",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "79335a660f96446b57225d04f7b8a6fc424b5ced8d1d0ff277bbcbf4df324a00",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "79c2d2aa1adcb110f1f37ff90098f6ab583aa70f6c64fe7ce55323c699f9700e",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "7d3d6d551804c23d8e0b889ecc3a89acd294b9f68309e5216ae0e4404979317b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "7fbfac99ff0f9cbbf1a64a8de2a4add58c1522429631ff9a1519e2ab8805363a",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "81acb69607a40d977e684579dcb11bc2cdabb24cecc8c41d21d3b138cf31a649",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "849b3dc31a67465a03170e99bcddc7ece25d5d47b37266e8893ab80bbb1a2a79",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "8a6e3a79b2f9b0f79aba91afaee26e6a2c79a59fa2ffb665e99c3f42a4f4b3e0",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "8d76504643e1a7b7c1cd4dfd3c17fffd3571019a0ca4511d7eed5313ef8fdbe9",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "906010d4cbbc86698aedaed02a15c5b8a3f6341a3fd54d92388e2fe712dcd657",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "952edad95f9f05325ff37350ddade7248e033912354d172d67a381b06af4c4f1",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "9a25128392283e3ba59d17be596f406e566f5587f7e2a28d160f120b11705e7b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "9f07bcc4f42a543cfbbf1e82f7735ce06ae4886d25ee207db84f6f5d4783926a",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "a126c8b28776993a43ab546fe15346b5d911975ed1eb75111a95a7784840d54b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "a6fb46d2487d26fc109a7e47de471ce70718d3aee4154a704db44511f248fd3a",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "a82947992a697e05d54efd1581213d878eac2c8fd702531ae73b56f56d5eea90",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "a993aa906131c021de31037d1f7758f7cf4157b1938e60d8a0179739085507c9",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "af0886edbf3d2d5b4cf8f0a0a6b3039d43e0c0202f31325f269da0f27503c11b",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "b00c6f2cd68ea4fcd4779e2606b84aa14e69f50bacd24b3e7a9b025319270091",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "b2965eb9bfe1b02ed5a07e3bd557e11120927aabffb0aa8eba3711d588e401c1",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "b3f47295fcec28a3d3fcb3bf6c69fd7d90df905c3a0b4fa02962ba2b40531f5e",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "bc3e6f8616af2b9e6520f4c8d0cfbb77286065f48a1d3c0ca063e5ad0013afe3",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "c18381ca12b9630df8ff03f72c89498c0cbb6573afe52ff9af63b40cbbfb637a",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "c207bcaed6c4ab755fea0c6c0913951b63f3010d8abcfede139ecf5bcf3fc8ec",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "c6d3a72880e97af24e0f1ef07f47c14cffe04c566071eff5f10abe84259b8805",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "caece8e3f0f96919cf97afd8cc4ef0d921e3dff3620882362835b9126e67da9d",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "ce80bc41fe2fd2adcf79f64697a588011e753b8a7305aceaee3f368d143b252a",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "cfcb56ca1ff59f2ef98bfd6612affa8bac9870013ec5f7b8fcfc8da19ffdcfd9",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "e0e26eac6cab85f0b212fe992871daa372dc19e8c92d880610ea507ea37a897d",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "e1fd831732f6179ff18cbe4b0ba00f85d069731b81f6bad1e7f8604f22d691fd",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "e3175871cf3551419bf45915a5d03883ccb7456ee785db0ddfda7c3447a59629",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "e5d267a1aad0ecd624766bc7bd8b12f05919ba0cf79ae19f3fa56e7c67e3cf96",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "e844390a512c232a097a0fa0fb4f109a9ebe150115ffeffc3aa54563f058bed9",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          },
+          {
+            "key": "f186d8dc9cbeec12b1cc29a9735807809ca2d78b2143c89fa34244d434703bfc",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "f346f693b752fdb387befa0d362e4ccc3d36d9de6e3c8c2b41e68b823ffafe5d",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "f3d44265848bad9ebe1892b830bf09d90e02c26d695c73bbe5d5f452f246f5ce",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000040"
+          },
+          {
+            "key": "f904b13e076776843a864ca141491f1d7bccf0c1998e08fb8607bb7b58e26f98",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00000000"
+          },
+          {
+            "key": "f94570494cc450aebdcc0c651eb1b5041e4031407387a64b51a7c3dee22e0a2f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-empty-value",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            ""
+          ],
+          [
+            "after",
+            "[]"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            ""
+          ],
+          [
+            "$after",
+            "[]"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              ""
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "3ca73db14521072a7bbb3b8a14e2b493e4a00d9690d1a0c3d736e9bd4470b666",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "3ca73db14521072a7bbb3b8a14e2b493e4a00d9690d1a0c3d736e9bd4470b666",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-empty-segments",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "§§a"
+          ],
+          [
+            "after",
+            "[§§a]"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "§§a"
+          ],
+          [
+            "$after",
+            "[§§a]"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "",
+              "a",
+              ""
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "3ca73db14521072a7bbb3b8a14e2b493e4a00d9690d1a0c3d736e9bd4470b666",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00000040"
+            },
+            {
+              "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "0000803f"
+            },
+            {
+              "key": "3ca73db14521072a7bbb3b8a14e2b493e4a00d9690d1a0c3d736e9bd4470b666",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 1,
+              "metadata": null,
+              "bytes": "00004040"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "3ca73db14521072a7bbb3b8a14e2b493e4a00d9690d1a0c3d736e9bd4470b666",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "00004040"
+          },
+          {
+            "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 1,
+            "metadata": null,
+            "bytes": "0000803f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-cached-ties",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "c§b§a"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "c§b§a"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "c",
+              "a"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [
+          {
+            "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          }
+        ],
+        "cacheWrites": [
+          [
+            {
+              "key": "30b2a5b52e374c5f2fe16e2214cec3e47943e2985dcad48a4a93cb080645c463",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f00000000"
+            },
+            {
+              "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "000000000000803f"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "30b2a5b52e374c5f2fe16e2214cec3e47943e2985dcad48a4a93cb080645c463",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          },
+          {
+            "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "000000000000803f"
+          },
+          {
+            "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-second-search-reads-the-first",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "y§x"
+          ],
+          [
+            "sim2",
+            "z§y"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "y§x"
+          ],
+          [
+            "$sim2",
+            "z§y"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "x",
+              "y"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "z"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "y§x"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [
+          [
+            {
+              "key": "c4bff74cf698996c6d94e9097c147ba3d5c7eb43edb139e7cb8b3a3e2e29be16",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f00000000"
+            },
+            {
+              "key": "22cedf9179acc377d8101685b19b382927b0b1f38cdab63f528e89cc7d52ceff",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "000000000000803f"
+            }
+          ],
+          [
+            {
+              "key": "92022da8bb9cceef7ba21bbc4379071fe6f59f298389156a0b3d8748f92844e9",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f0000803f"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "22cedf9179acc377d8101685b19b382927b0b1f38cdab63f528e89cc7d52ceff",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "000000000000803f"
+          },
+          {
+            "key": "92022da8bb9cceef7ba21bbc4379071fe6f59f298389156a0b3d8748f92844e9",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f0000803f"
+          },
+          {
+            "key": "c4bff74cf698996c6d94e9097c147ba3d5c7eb43edb139e7cb8b3a3e2e29be16",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-stale-dimensions",
+      "result": {
+        "returned": "result",
+        "writes": [
+          [
+            "sim",
+            "a§b"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$sim",
+            "a§b"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "b"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "a"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          },
+          {
+            "texts": [
+              "q"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [
+          {
+            "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 3,
+            "metadata": null,
+            "bytes": "0000803f0000803f0000803f"
+          }
+        ],
+        "cacheWrites": [
+          [
+            {
+              "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "000000000000803f"
+            },
+            {
+              "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+              "producer": "hypa-v1-text",
+              "model": "MiniLM",
+              "endpoint": null,
+              "preprocessVersion": 1,
+              "dimensions": 2,
+              "metadata": null,
+              "bytes": "0000803f00000000"
+            }
+          ]
+        ],
+        "durable": [
+          {
+            "key": "5a9b762f4e8cb3d6cad026cf8e13be44bf6a5c05a29f7accd20dfa3275bca877",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "0000803f00000000"
+          },
+          {
+            "key": "99783eadf94dede3999dd92c749d3828a7fa89bc53d4c1f9ff17f9224298cb0f",
+            "producer": "hypa-v1-text",
+            "model": "MiniLM",
+            "endpoint": null,
+            "preprocessVersion": 1,
+            "dimensions": 2,
+            "metadata": null,
+            "bytes": "000000000000803f"
+          }
+        ]
+      }
+    },
+    {
+      "id": "similarity-embedding-failure",
+      "result": {
+        "returned": "undefined",
+        "writes": [
+          [
+            "before",
+            "1"
+          ]
+        ],
+        "scriptstate": [
+          [
+            "$hp",
+            "10"
+          ],
+          [
+            "$name",
+            "Bob"
+          ],
+          [
+            "$arr",
+            "[\"a\",\"b\",\"c\"]"
+          ],
+          [
+            "$dict",
+            "{\"k\":\"v\",\"2\":\"two\"}"
+          ],
+          [
+            "$flag",
+            "true"
+          ],
+          [
+            "$num",
+            "1.0"
+          ],
+          [
+            "$before",
+            "1"
+          ]
+        ],
+        "calls": [
+          {
+            "texts": [
+              "a",
+              "b"
+            ],
+            "model": "Xenova/all-MiniLM-L6-v2",
+            "device": "wasm"
+          }
+        ],
+        "seeded": [],
+        "cacheWrites": [],
+        "durable": [],
+        "error": {
+          "name": "Error",
+          "message": "Synthetic MiniLM failure."
+        }
+      }
+    }
+  ]
+}

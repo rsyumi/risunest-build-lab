@@ -1,33 +1,33 @@
-import { captureVariables } from './selectedConversationLifecycle'
 import { isConversationSummaryStub } from './conversationResidency'
+import { isStoredMessageRow } from './selectedConversationLifecycle'
 import { isTauri } from '../platform'
 import { untrack } from 'svelte'
-import type { Chat, botPreset, character } from './database.svelte'
+import type { Chat, character } from './database.svelte'
 import {
     canonicalJson,
+    canonicalFieldJson,
     requiresWholeObjectCapture,
     pluginStorageJson,
     type PluginStorageCapture,
 } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
-import {
-    captureEntryValue,
-    captureRootEntries,
-    hasSerializationHook,
-    isMemberRootField,
-    reuseRootEntries,
-    sameEntryValue,
-    type RootEntries,
-} from './entryBaselines'
+import { canonicalJsonDigest } from './persistenceDigest'
+import { captureRootFields, sameRootDigests, type PersistentRootCapture } from './persistentRootBaseline'
 
 /** Production-only: read closures must expose the deeply reactive DBState working set. */
 export interface PersistenceCanonicalCapture {
+    readonly display?: {
+        rootDigests(): ReadonlyMap<string, string>
+        live: Omit<character, 'chats'>
+        chat: Omit<Chat, 'message'>
+    } | null
     characterShell?(): { value: Omit<character, 'chats'> & { chats: Array<Omit<Chat, 'message'>> }; json: string } | null
     materializedCharacters?(): ReadonlyMap<string, character>
     characters?(): ReadonlyMap<string, string>
-    rootEntries(): RootEntries
-    /** The captured preset list, which callers must not mutate. */
-    presets(): readonly botPreset[] | null
+    /** Every root field's digest, with the canonical JSON of the fields whose digest differs from `against`. */
+    root(against?: ReadonlyMap<string, string> | null): PersistentRootCapture
+    rootDigests(): ReadonlyMap<string, string>
+    presets(): string | null
     character(): string | null
     pluginStorage(): PluginStorageCapture | null
     seedPluginStorage?(capture: PluginStorageCapture): void
@@ -50,28 +50,24 @@ function completeObjectJson(value: object): string {
     return canonicalJson(captured)
 }
 
-// Produces the value JSON text would parse back to, so captured values compare structurally.
 function normalize(value: unknown, markVolatile: () => never): unknown {
-    if (typeof value === 'function' || typeof value === 'bigint') markVolatile()
-    if (typeof value === 'number') return Number.isFinite(value) ? value === 0 ? 0 : value : null
-    if (typeof value === 'symbol') return undefined
+    if (typeof value === 'function') markVolatile()
     if (!value || typeof value !== 'object') return value
     const prototype = Object.getPrototypeOf(value)
     if (prototype !== Object.prototype && prototype !== Array.prototype) markVolatile()
     if (!isDeepState(value)) markVolatile()
     if (Array.isArray(value)) {
-        const output: unknown[] = []
-        for (let index = 0; index < value.length; index++) {
+        return value.map((entry, index) => {
             if (Object.getOwnPropertyDescriptor(value, String(index))?.get) markVolatile()
-            output.push(normalize(value[index], markVolatile) ?? null)
-        }
-        return output
+            return normalize(entry, markVolatile)
+        })
     }
     const output: Record<string, unknown> = {}
     for (const key of Object.keys(value).sort()) {
         if (Object.getOwnPropertyDescriptor(value, key)?.get) markVolatile()
-        const entry = normalize((value as Record<string, unknown>)[key], markVolatile)
-        if (entry !== undefined) defineOwnEnumerableProperty(output, key, entry)
+        const entry = (value as Record<string, unknown>)[key]
+        if (entry !== undefined)
+            defineOwnEnumerableProperty(output, key, normalize(entry, markVolatile))
     }
     return output
 }
@@ -79,6 +75,7 @@ function normalize(value: unknown, markVolatile: () => never): unknown {
 function fieldCapture(
     read: () => unknown,
     takeStringSeed?: () => readonly [string, string] | undefined,
+    digestOnly = false,
 ) {
     const capture = () => {
         try {
@@ -86,15 +83,13 @@ function fieldCapture(
                 throw volatileValue
             })
             const seed = takeStringSeed?.()
-            let json: string | undefined | null = null
+            const text = typeof value === 'string' && seed?.[0] === value
+                ? seed[1]
+                : (JSON.stringify(value) as string | undefined)
             return {
                 value,
-                get json() {
-                    if (json === null) json = typeof value === 'string' && seed?.[0] === value
-                        ? seed[1]
-                        : (JSON.stringify(value) as string | undefined)
-                    return json
-                },
+                // A digest compares as the text does without holding a copy of it.
+                json: digestOnly && text !== undefined ? canonicalJsonDigest(text) : text,
                 volatile: false,
             }
         } catch (error) {
@@ -106,12 +101,13 @@ function fieldCapture(
     return () => cached
 }
 
+/** With `digestOnly`, each field keeps its owned value and the digest of its text, and the object has no joined text. */
 function objectCapture(
     read: () => Record<string, unknown> | null,
     omit: ReadonlySet<string>,
     ordered: boolean,
     stringSeeds?: Map<string, readonly [string, string]>,
-    transform?: (key: string, value: unknown) => unknown,
+    digestOnly = false,
 ) {
     const fields = new Map<string, ReturnType<typeof fieldCapture>>()
     let previous:
@@ -153,13 +149,14 @@ function objectCapture(
                             // Do not evaluate an external getter inside a cached derived.
                             if (value && Object.getOwnPropertyDescriptor(value, key)?.get)
                                 throw volatileValue
-                            return transform ? transform(key, value?.[key]) : value?.[key]
+                            return value?.[key]
                         },
                         () => {
                             const seed = stringSeeds?.get(key)
                             stringSeeds?.delete(key)
                             return seed
                         },
+                        digestOnly,
                     ),
                 )
                 fields.set(key, field)
@@ -186,6 +183,7 @@ function objectCapture(
         previous = {
             volatile: false as const,
             get json() {
+                if (digestOnly) throw new Error('A digest-only capture keeps no field text')
                 return (json ??=
                     '{' +
                     entries.map(([key, json]) => JSON.stringify(key) + ':' + json).join(',') +
@@ -196,139 +194,123 @@ function objectCapture(
         }
         return previous
     }
-    return () => {
+    return (reactiveOnly = false) => {
         const captured = snapshot()
         if (!captured) return null
         if (captured.volatile === false) return captured
+        if (reactiveOnly) return null
         // Plain objects, getters and callable hooks can change without a reactive
         // notification. Preserve their full-object JSON semantics on every read.
         const source = read()
         if (source === null) return null
         const value: Record<string, unknown> = {}
         for (const key of Object.keys(source))
-            if (!omit.has(key)) defineOwnEnumerableProperty(value, key, transform ? transform(key, source[key]) : source[key])
+            if (!omit.has(key)) defineOwnEnumerableProperty(value, key, source[key])
         const json = ordered ? pluginStorageJson(value) : canonicalJson(value)
         if (previousVolatile?.json === json) return previousVolatile
         return previousVolatile = { json, entries: null, values: undefined }
     }
 }
 
-// Keeps the previous captured value while a recaptured one has the same JSON.
-function stableValue() {
-    let raw: unknown
-    let shared: unknown
-    return (next: unknown) => {
-        if (next !== raw) {
-            raw = next
-            if (!sameEntryValue(shared, next)) shared = next
+type RootFieldState = { readonly digest: string | undefined; readonly volatile: boolean }
+
+function rootFieldCapture(read: () => unknown) {
+    const serialize = () => JSON.stringify(normalize(read(), () => {
+        throw volatileValue
+    })) as string | undefined
+    // The text the derived serialized last, held only until the capture that read it takes or drops it.
+    let computed: { state: RootFieldState; json: string | undefined } | null = null
+    const cached = $derived.by((): RootFieldState => {
+        try {
+            const json = serialize()
+            const state = { digest: json === undefined ? undefined : canonicalJsonDigest(json), volatile: false }
+            computed = { state, json }
+            return state
+        } catch (error) {
+            if (error !== volatileValue) throw error
+            computed = null
+            return { digest: undefined, volatile: true }
         }
-        return shared
+    })
+    return {
+        read: () => cached,
+        json(state: RootFieldState): string | undefined {
+            const handed = computed
+            computed = null
+            return handed?.state === state ? handed.json : untrack(serialize)
+        },
+        release() {
+            computed = null
+        },
     }
 }
 
-function rootEntriesCapture(
+/** Keeps a digest per root field; a field's text is serialized from live state only when a capture needs it. */
+function rootCapture(
     read: () => Record<string, unknown>,
     omit: ReadonlySet<string>,
     transform?: (key: string, value: unknown) => unknown,
 ) {
-    const fields = new Map<string, () => unknown>()
-    let previous: RootEntries | null = null
-    const fieldValue = (key: string) => {
+    const fields = new Map<string, ReturnType<typeof rootFieldCapture>>()
+    let previous: ReadonlyMap<string, string> | undefined
+    const fieldValue = (source: Record<string, unknown>, key: string) => transform ? transform(key, source[key]) : source[key]
+    return (against: ReadonlyMap<string, string> | null | undefined, withJson: boolean, reactiveOnly = false): PersistentRootCapture => {
         const source = read()
-        return transform ? transform(key, source[key]) : source[key]
-    }
-    const plainField = (key: string) => {
-        const field = untrack(() => fieldCapture(() => {
-            // Do not evaluate an external getter inside a cached derived.
-            if (Object.getOwnPropertyDescriptor(read(), key)?.get) throw volatileValue
-            return fieldValue(key)
-        }))
-        const stable = stableValue()
-        // Plain objects, getters and callable hooks can change without a reactive
-        // notification, so they are captured again on every read.
-        return () => {
-            const captured = field()
-            return stable(captured.volatile ? captureEntryValue(key, fieldValue(key)) : captured.value)
-        }
-    }
-    // Records, personas and keyed maps are captured member by member, so an edit
-    // normalizes only the member it changed.
-    const memberField = (key: string) => {
-        const members = new Map<object, { capture: ReturnType<typeof fieldCapture>; stable: ReturnType<typeof stableValue> }>()
-        const stable = stableValue()
-        let previousValue: unknown
-        const member = (value: unknown, name: string) => {
-            if (!value || typeof value !== 'object') return captureEntryValue(name, value)
-            let entry = members.get(value)
-            if (!entry) {
-                entry = { capture: untrack(() => fieldCapture(() => value)), stable: stableValue() }
-                members.set(value, entry)
-            }
-            const captured = entry.capture()
-            return entry.stable(captured.volatile ? captureEntryValue(name, value) : captured.value)
-        }
-        const whole = () => {
-            members.clear()
-            return previousValue = stable(captureEntryValue(key, fieldValue(key)))
-        }
-        return () => {
-            if (Object.getOwnPropertyDescriptor(read(), key)?.get) return whole()
-            const container = fieldValue(key)
-            if (!container || typeof container !== 'object' || !isDeepState(container) || requiresWholeObjectCapture(container)) return whole()
-            const prototype = Object.getPrototypeOf(container)
-            if (prototype !== Object.prototype && prototype !== Array.prototype) return whole()
-            const before = previousValue as Record<string, unknown> | undefined
-            const active = new Set<unknown>()
-            let unchanged = Boolean(before && typeof before === 'object' && Array.isArray(before) === Array.isArray(container))
-            let value: unknown
-            if (Array.isArray(container)) {
-                const list: unknown[] = []
-                for (let index = 0; index < container.length; index++) {
-                    const entry: unknown = container[index]
-                    active.add(entry)
-                    const captured = member(entry, String(index)) ?? null
-                    unchanged &&= (before as unknown as unknown[])[index] === captured
-                    list.push(captured)
-                }
-                unchanged &&= (before as unknown as unknown[]).length === list.length
-                value = list
-            } else {
-                const map: Record<string, unknown> = {}
-                for (const name of Object.keys(container).sort()) {
-                    const entry = (container as Record<string, unknown>)[name]
-                    active.add(entry)
-                    const captured = member(entry, name)
-                    if (captured === undefined) continue
-                    unchanged &&= Object.hasOwn(before!, name) && before![name] === captured
-                    defineOwnEnumerableProperty(map, name, captured)
-                }
-                unchanged &&= Object.keys(before!).length === Object.keys(map).length
-                value = map
-            }
-            for (const entry of members.keys()) if (!active.has(entry)) members.delete(entry)
-            return unchanged ? before : previousValue = value
-        }
-    }
-    return (): RootEntries => {
-        const source = read()
-        if (!isDeepState(source) || hasSerializationHook(source)) {
+        if (!isDeepState(source) || requiresWholeObjectCapture(source, omit)) {
+            if (reactiveOnly) throw volatileValue
+            // Plain objects, getters and callable hooks can change without a reactive
+            // notification. Preserve their full-object JSON semantics on every read.
             fields.clear()
-            return previous = captureRootEntries(source, previous, omit, transform)
+            previous = undefined
+            const value: Record<string, unknown> = {}
+            for (const key of Object.keys(source))
+                if (!omit.has(key)) defineOwnEnumerableProperty(value, key, fieldValue(source, key))
+            return captureRootFields(value, against, withJson)
         }
-        const keys = Object.keys(source).filter((key) => !omit.has(key)).sort()
+        const keys = Object.keys(source).filter((key) => !omit.has(key))
+        // Object JSON visits integer keys first, even after canonical sorting.
+        const order: Record<string, boolean> = {}
+        for (const key of keys.sort()) defineOwnEnumerableProperty(order, key, true)
         const active = new Set(keys)
         for (const key of fields.keys()) if (!active.has(key)) fields.delete(key)
-        const next = new Map<string, unknown>()
-        for (const key of keys) {
+        const digests = new Map<string, string>()
+        const json = new Map<string, string>()
+        for (const key of Object.keys(order)) {
             let field = fields.get(key)
             if (!field) {
-                field = isMemberRootField(key) ? memberField(key) : plainField(key)
+                field = untrack(() =>
+                    rootFieldCapture(() => {
+                        const value = read()
+                        // Do not evaluate an external getter inside a cached derived.
+                        if (value && Object.getOwnPropertyDescriptor(value, key)?.get) throw volatileValue
+                        return fieldValue(value, key)
+                    }),
+                )
                 fields.set(key, field)
             }
-            const value = field()
-            if (value !== undefined) next.set(key, value)
+            const state = field.read()
+            let text: string | undefined
+            let digest = state.digest
+            if (!state.volatile && digest !== undefined && withJson && against?.get(key) !== digest) {
+                try {
+                    text = field.json(state)
+                } catch (error) {
+                    if (error !== volatileValue) throw error
+                }
+            } else field.release()
+            // A value that cannot be cached is serialized again on every capture.
+            if (state.volatile || (text === undefined && digest !== undefined && withJson && against?.get(key) !== digest)) {
+                if (reactiveOnly) throw volatileValue
+                text = canonicalFieldJson(fieldValue(source, key))
+                digest = text === undefined ? undefined : canonicalJsonDigest(text)
+            }
+            if (digest === undefined) continue
+            digests.set(key, digest)
+            if (text !== undefined && withJson && against?.get(key) !== digest) json.set(key, text)
         }
-        return previous = reuseRootEntries(next, previous)
+        if (previous && sameRootDigests(previous, digests)) return { digests: previous, json }
+        previous = digests
+        return { digests, json }
     }
 }
 
@@ -340,7 +322,7 @@ export function createPersistenceCanonicalCapture(read: {
     characters?(): readonly (character)[]
     rootField?(key: string, value: unknown): unknown
 }): PersistenceCanonicalCapture {
-    const captureRoot = rootEntriesCapture(
+    const captureRoot = rootCapture(
         () => read.root() as Record<string, unknown>,
         new Set(['characters', 'botPresets', 'pluginCustomStorage', 'pluginStorageMeta', ...(isTauri ? ['account'] : [])]),
         read.rootField,
@@ -349,7 +331,27 @@ export function createPersistenceCanonicalCapture(read: {
     const characterCaptures = new Map<string, { value: character; capture: () => CharacterCapture }>()
     const ownedValue = (captured: NonNullable<ReturnType<ReturnType<typeof objectCapture>>>) =>
         captured.values ? Object.fromEntries(captured.values) : JSON.parse(captured.json)
-    const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false)
+    const shellDetail = objectCapture(() => read.character() as Record<string, unknown> | null, new Set(['chats']), false, undefined, true)
+    // Share one reactive read across rendered rows. Untracked fields cannot establish freshness.
+    const displayRoot = $derived.by(() => {
+        try {
+            return captureRoot(null, false, true).digests
+        } catch (error) {
+            if (error !== volatileValue) throw error
+            return null
+        }
+    })
+    const displayChat = objectCapture(() => {
+        const owner = read.character() as character | null
+        return (owner?.chats[owner.chatPage ?? 0] ?? null) as unknown as Record<string, unknown> | null
+    }, new Set(['message', 'scriptstate', 'isStreaming']), false, undefined, true)
+    const display = $derived.by(() => {
+        const digests = displayRoot
+        const detail = shellDetail(true)
+        const metadata = displayChat(true)
+        if (!digests || !detail || !metadata) return null
+        return { rootDigests: () => digests, live: ownedValue(detail), chat: ownedValue(metadata) }
+    })
     const shellChats = new Map<Chat, ReturnType<typeof objectCapture>>()
     let previousShellParts: unknown[] = []
     let previousShell: NonNullable<ReturnType<NonNullable<PersistenceCanonicalCapture['characterShell']>>> | null = null
@@ -370,7 +372,7 @@ export function createPersistenceCanonicalCapture(read: {
         const chats = character.chats.map((chat) => {
             let capture = shellChats.get(chat)
             if (!capture) {
-                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))
+                const fields = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false, undefined, true))
                 let previous: ReturnType<typeof fields>
                 capture = () => {
                     if (!requiresWholeObjectCapture(chat, new Set(['message']))) return fields()
@@ -383,11 +385,10 @@ export function createPersistenceCanonicalCapture(read: {
             }
             return capture()!
         })
-        const variables = character.chats.map(chat => captureVariables(chat))
-        const parts = [detail, ...chats, ...variables]
+        const parts = [detail, ...chats]
         if (previousShell && parts.length === previousShellParts.length && parts.every((part, index) => part === previousShellParts[index])) return previousShell
         previousShellParts = parts
-        const value = { ...ownedValue(detail), chats: chats.map((fields, index) => ({ ...ownedValue(fields), ...(variables[index] !== undefined && { scriptstate: variables[index] }) })) } as NonNullable<typeof previousShell>['value']
+        const value = { ...ownedValue(detail), chats: chats.map(ownedValue) } as NonNullable<typeof previousShell>['value']
         let json: string | undefined
         return previousShell = { value, get json() { return json ??= canonicalJson(value) } }
     }
@@ -396,7 +397,7 @@ export function createPersistenceCanonicalCapture(read: {
         for (const value of read.characters?.() ?? []) {
             let entry = characterCaptures.get(value.chaId)
             if (!entry || entry.value !== value) {
-                const detail = untrack(() => objectCapture(() => value as unknown as Record<string, unknown>, new Set(['chats']), false))
+                const detail = untrack(() => objectCapture(() => value as unknown as Record<string, unknown>, new Set(['chats']), false, undefined, true))
                 const chats = new Map<Chat, () => Chat>()
                 let previous: CharacterCapture | undefined
                 let previousDetail: unknown
@@ -413,10 +414,9 @@ export function createPersistenceCanonicalCapture(read: {
                     const chatValues = value.chats.map((chat) => {
                         let captureChat = chats.get(chat)
                         if (!captureChat) {
-                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message', 'scriptstate']), false))
+                            const metadata = untrack(() => objectCapture(() => chat as unknown as Record<string, unknown>, new Set(['message']), false, undefined, true))
                             const messages = new Map<object, () => Chat['message'][number]>()
                             const messageHooks = new Map<object, { json: string; value: Chat['message'][number] }>()
-                            let previousVariables: unknown
                             let previousMetadata: unknown
                             let previousChat: Chat | undefined
                             let previousMessages: Chat['message'] | undefined
@@ -440,7 +440,7 @@ export function createPersistenceCanonicalCapture(read: {
                                     for (const message of messages.keys()) if (!activeMessages.has(message)) messages.delete(message)
                                     for (const message of messageHooks.keys()) if (!activeMessages.has(message)) messageHooks.delete(message)
                                     const values = body.map((message, index) => {
-                                        if (requiresWholeObjectCapture(message)) {
+                                        if (!isStoredMessageRow(message) || requiresWholeObjectCapture(message)) {
                                             const json = canonicalJson({ [index]: message })
                                             let captured = messageHooks.get(message)
                                             if (captured?.json !== json) {
@@ -451,7 +451,7 @@ export function createPersistenceCanonicalCapture(read: {
                                         }
                                         let captureMessage = messages.get(message)
                                         if (!captureMessage) {
-                                            const fields = untrack(() => objectCapture(() => message as unknown as Record<string, unknown>, new Set(), false))
+                                            const fields = untrack(() => objectCapture(() => message as unknown as Record<string, unknown>, new Set(), false, undefined, true))
                                             let previousFields: unknown
                                             let previousValue: Chat['message'][number]
                                             captureMessage = () => {
@@ -469,12 +469,10 @@ export function createPersistenceCanonicalCapture(read: {
                                     nextMessages = previousMessages && values.length === previousMessages.length &&
                                         values.every((message, index) => message === previousMessages![index]) ? previousMessages : values
                                 }
-                                const variables = captureVariables(chat)
-                                if (previousChat && previousMetadata === capturedMetadata && previousMessages === nextMessages && previousVariables === variables) return previousChat
-                                previousVariables = variables
+                                if (previousChat && previousMetadata === capturedMetadata && previousMessages === nextMessages) return previousChat
                                 previousMetadata = capturedMetadata
                                 previousMessages = nextMessages
-                                previousChat = { ...ownedValue(capturedMetadata), ...(variables !== undefined && { scriptstate: variables }), ...(nextMessages ? { message: nextMessages } : {}) } as Chat
+                                previousChat = { ...ownedValue(capturedMetadata), ...(nextMessages ? { message: nextMessages } : {}) } as Chat
                                 return previousChat
                             }
                             chats.set(chat, captureChat)
@@ -499,9 +497,9 @@ export function createPersistenceCanonicalCapture(read: {
     const storageStringSeeds = new Map<string, readonly [string, string]>()
     const captureStorage = objectCapture(read.pluginStorage, new Set(), true, storageStringSeeds)
     const presets = fieldCapture(read.presets)
-    const stablePresets = stableValue()
     const character = fieldCapture(read.character)
     return {
+        get display() { return display },
         characterShell: captureShell,
         characters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.json])),
         materializedCharacters: () => new Map([...captureCharacters()].map(([id,value]) => [id,value.value])),
@@ -511,12 +509,12 @@ export function createPersistenceCanonicalCapture(read: {
                 storageStringSeeds.set(key, [value, json])
             }
         },
-        rootEntries: captureRoot,
+        root: (against) => captureRoot(against, true),
+        rootDigests: () => captureRoot(null, false).digests,
         presets: () => {
             const result = presets()
-            // Serialized alone, a hook on the list receives the empty key.
-            const value = result.volatile ? captureEntryValue('', read.presets()) : result.value
-            return (stablePresets(value) ?? null) as readonly botPreset[] | null
+            const json = result.volatile ? canonicalJson(read.presets()) : result.json
+            return json === 'null' || json === undefined ? null : json
         },
         character: () => {
             const selected = read.character() as character | null
@@ -533,6 +531,9 @@ export function createPersistenceCanonicalCapture(read: {
                     return captured.json
                 },
                 entries: captured.entries,
+                get value() {
+                    return JSON.parse(captured.json)
+                },
             }
         },
     }

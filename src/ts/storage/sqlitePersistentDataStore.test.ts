@@ -12,13 +12,130 @@ import { SqlitePersistentDataStore } from './sqlitePersistentDataStore'
 import { rendererDocument } from './rendererDocument'
 import { nativePersistentRevisionLease } from './nativePersistentExport'
 import { RevisionConflictError, SnapshotReleasedError } from './persistentDataStore'
-import { fixtureDatabase, nativeRootPageFrame } from './tests/persistentDataFixtures'
+import { fixtureDatabase } from './tests/persistentDataFixtures'
 import { PayloadTooLargeError } from './nativePersistenceValue'
 import { encodeNativeCommit, NativeCommitTransport, STAGED_REQUEST_BYTES } from './nativeCommitTransport'
 import type { botPreset, character, Database, Message } from './database.svelte'
 import type { PluginStorageValue } from './persistentDataStore'
 
 describe('SqlitePersistentDataStore', () => {
+    it('maps retained history through the native command and forwards the bounded capability through admission', async () => {
+        const packet = { kind: 'mapped', originalCount: 1, currentCount: 2, spans: [{ originalStart: 0, currentStart: 1, count: 1 }] }
+        mocks.invoke.mockImplementation(async (command: string, input: Record<string, unknown>) => {
+            if (command === 'pds_acquire_revision') return { lease: `snapshot-${input.revision}` }
+            if (command === 'pds_rebase_conversation_history') return packet
+            throw new Error(`Unexpected history payload command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
+        const baseline = await store.acquireRevision(3)
+        const current = await store.acquireRevision(4)
+        await expect(store.rebaseConversationHistory!({ baseline, current, characterId: 'character', conversationId: 'conversation' })).resolves.toEqual(packet)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_rebase_conversation_history', { request: {
+            baselineLease: 'snapshot-3', currentLease: 'snapshot-4', baselineRevision: 3, currentRevision: 4,
+            characterId: 'character', conversationId: 'conversation',
+        } })
+    })
+
+    it('reads receive evidence from the retained native lease without rounding the device fence', async () => {
+        const evidence = { identity: { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: 7 },
+            bindingAuthority: '9007199254740993', devicePlugins: { instanceId: 'device', revision: '9007199254740995' } }
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'pds_acquire_revision') return { lease: 'retained-source' }
+            if (command === 'pds_read_native_receive_evidence') return evidence
+            throw new Error(`Unexpected evidence command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
+        const lease = await store.acquireRevision(7)
+        await expect(store.readNativeReceiveEvidence!(lease)).resolves.toEqual(evidence)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_read_native_receive_evidence', { lease: 'retained-source' })
+    })
+
+    it('copies the captured edit from a native lease and preserves a lost response error for replay after cancellation', async () => {
+        const controller = new AbortController()
+        const lostResponse = new Error('Response lost')
+        const source = {
+            lease: 'retained-source', characterId: 'character', conversationId: 'chat', messageCount: 1,
+            identity: { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: 7 },
+        }
+        const replay = {
+            status: 'replayed', committedRevision: 9, requiresCurrentRecovery: true, currentIdentityMatches: false,
+            sourceCharacterId: 'character', sourceConversationId: 'chat', targetCharacterId: 'copy', targetConversationId: 'copied-chat',
+        }
+        mocks.invoke.mockImplementation(async (command: string) => {
+            if (command === 'pds_acquire_revision') return { lease: source.lease }
+            if (command === 'pds_read_conflict_copy_source') return source
+            if (command === 'pds_hydrate_conflict_copy') return undefined
+            if (command === 'pds_cancel_character_archive_operation') return true
+            if (command === 'pds_copy_conflicted_conversation') {
+                if (!controller.signal.aborted) {
+                    controller.abort()
+                    throw lostResponse
+                }
+                return replay
+            }
+            throw new Error(`Unexpected conflict copy command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), createStorageMutationGate({ locks: createInRealmStorageLockManager() }))
+        const lease = await store.acquireRevision(7)
+        const foreign = { ...lease }
+        Reflect.deleteProperty(foreign, nativePersistentRevisionLease)
+        await expect(store.readConflictCopySource!(foreign, 'character', 'chat')).rejects.toThrow(/native revision lease/)
+        const retained = await store.readConflictCopySource!(lease, 'character', 'chat')
+        expect(retained).toEqual(source)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_read_conflict_copy_source', {
+            lease: source.lease, characterId: 'character', conversationId: 'chat',
+        })
+        const request: import('./persistentDataStore').NativeConflictCopyRequest = {
+            header: { bindingAuthority: '9007199254740993', requestId: 'copy-edit' }, expectedRevision: 8, source: retained,
+            targetCharacterId: 'copy', targetConversationId: 'copied-chat', characterFields: [], conversationFields: [],
+            ranges: [{ start: 0, deleteCount: 1, messages: [{ role: 'user', data: 'Captured\uD800' }] }],
+            introducedAssetBindings: [], introducedOwnerHead: null,
+        }
+        const captured = structuredClone(request)
+        captured.ranges[0].messages[0].data = 'Captured\uFFFD'
+        await store.hydrateConflictCopy!(request, controller.signal)
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_hydrate_conflict_copy', { request: captured, operationId: expect.any(String) })
+        const copying = store.copyConflictedConversation!(request, controller.signal)
+        request.ranges[0].messages[0].data = 'Later edit'
+        await expect(copying).rejects.toBe(lostResponse)
+        const { operationId } = mocks.invoke.mock.calls.find(([command]) => command === 'pds_copy_conflicted_conversation')![1]
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_copy_conflicted_conversation', { request: captured, operationId: expect.any(String) })
+        expect(mocks.invoke).toHaveBeenLastCalledWith('pds_cancel_character_archive_operation', { operationId })
+        await expect(store.copyConflictedConversation!(captured)).resolves.toEqual(replay)
+    })
+
+    it('hydrates archive reconciliation before write admission and retains the captured request and replay result', async () => {
+        let entered!: () => void, release!: () => void
+        const enteredGate = new Promise<void>(resolve => { entered = resolve })
+        const holdGate = new Promise<void>(resolve => { release = resolve })
+        const gate = createStorageMutationGate({ locks: createInRealmStorageLockManager() })
+        let transitionReleased = false
+        const holding = gate.runTransition(async () => { entered(); await holdGate; transitionReleased = true })
+        await enteredGate
+        const request: import('./persistentDataStore').ArchiveReconcileRequest = {
+            header: { bindingAuthority: '1', requestId: 'archive-reconcile' }, expectedRevision: 3, selectionEpoch: 'selection',
+            characterId: 'character', histories: [], conversations: [], assetOwnerHeads: [],
+            unitMutations: [{ type: 'set', key: '["character","character","name"]', value: 'Captured name' }],
+        }
+        mocks.invoke.mockImplementation(async (command: string, input: Record<string, unknown>) => {
+            if (command === 'pds_hydrate_archive_reconcile') return undefined
+            if (command === 'pds_reconcile_archived_character') {
+                expect(transitionReleased).toBe(true)
+                expect(input.request).toMatchObject({ unitMutations: [{ value: 'Captured name' }] })
+                return { status: 'replayed', committedRevision: 4 }
+            }
+            throw new Error(`Unexpected archive command ${command}`)
+        })
+        const store = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), gate)
+        try {
+            await expect(store.hydrateArchiveReconcile!('character')).resolves.toBeUndefined()
+            const reconciled = store.reconcileArchivedCharacter!(request)
+            request.unitMutations[0] = { type: 'set', key: '["character","character","name"]', value: 'Later edit' }
+            release()
+            await holding
+            await expect(reconciled).resolves.toEqual({ status: 'replayed', committedRevision: 4 })
+        } finally { release(); await holding }
+    })
     it('activates a bound upstream staging generation through an immutable LWW replacement request', async () => {
         const header={bindingAuthority:'9007199254740993',requestId:'synthetic-import'}
         mocks.invoke.mockImplementation(async (command: string) => {
@@ -102,19 +219,79 @@ describe('SqlitePersistentDataStore', () => {
 
     it('forwards LWW commands with decimal controls and the exact shared request envelope', async () => {
         const store = new SqlitePersistentDataStore()
-        const header = {bindingAuthority:'authority', requestId:'request'}
+        const header = { bindingAuthority: '9007199254740993', requestId: 'request' }
+        const outbox = { ...header, limit: '64' }
+        const staged = { ...header, changes: [], progress: { kind: 'external' as const, cursor: '9007199254740993', writerId: 'writer' }, admittedTimeUpperMs: '9007199254740993' }
+        const replacement = { ...header, stagingId: 'staged' }
+        const native = store.nativeReceive
+        const capability = { incarnation: 'store', sequence: '9007199254740995', nonce: 'nonce', mode: 'staged' as const, sourceDigest: 'source', identityDigest: 'identity' }
+        const source = { mode: capability.mode, header }
+        const advance = { capability, expectedProgressToken: 'step', generating: [{ characterId: 'a', conversationId: 'same' }, { characterId: 'b', conversationId: 'same' }] }
+        const page = { capability, partition: 'device' as const, kind: 'effects' as const, ordinal: '9007199254740997', previousDigest: 'prior' }
         mocks.invoke.mockResolvedValue(undefined)
-        await store.lwwReadOutbox({...header, limit:'64'})
-        await store.lwwStageReceive({...header, changes:[], progress:{kind:'external',cursor:'9007199254740993',writerId:'writer'}, admittedTimeUpperMs:'9007199254740993'})
-        await store.lwwApplyReceive({...header, generating:[{characterId:'a',conversationId:'same'},{characterId:'b',conversationId:'same'}]})
-        await store.lwwFinishReceive(header)
-        await store.lwwDrainDeferred({...header,generating:[]})
-        await store.lwwCommitReplacement({...header,stagingId:'staged'})
-        expect(mocks.invoke.mock.calls.map(([command,args]) => [command,Object.keys(args)])).toEqual([
-            'pds_lww_read_outbox','pds_lww_stage_receive',
-            'pds_lww_apply_receive','pds_lww_finish_receive','pds_lww_drain_deferred','pds_lww_commit_replacement',
-        ].map((command) => [command,['request']]))
-        expect(mocks.invoke.mock.calls[2][1]).toEqual({request:{...header,generating:[{characterId:'a',conversationId:'same'},{characterId:'b',conversationId:'same'}]}})
+        await store.lwwReadOutbox(outbox)
+        await store.lwwStageReceive(staged)
+        await native.prepare(source)
+        await native.begin({ candidate: capability, source })
+        await native.advance(advance)
+        await native.readPage(page)
+        await native.finish(header, capability)
+        await native.prepare({ mode: 'drain', bindingAuthority: header.bindingAuthority })
+        await store.lwwCommitReplacement(replacement)
+        expect(mocks.invoke.mock.calls).toEqual([
+            ['pds_lww_read_outbox', { request: outbox }],
+            ['pds_lww_stage_receive', { request: staged }],
+            ['pds_native_receive_prepare', { request: source }],
+            ['pds_native_receive_begin', { request: { candidate: capability, source } }],
+            ['pds_native_receive_advance', { request: advance }],
+            ['pds_native_receive_read_page', { request: page }],
+            ['pds_lww_finish_receive', { request: header, capability }],
+            ['pds_native_receive_prepare', { request: { mode: 'drain', bindingAuthority: header.bindingAuthority } }],
+            ['pds_lww_commit_replacement', { request: replacement }],
+        ])
+        const busy = { code: 'commit-busy' }
+        const storedBusy = { code: 'library-operation-busy', status: 409, retryable: true }
+        const revoked = { code: 'invalid-device-token', status: 401, retryable: false }
+        mocks.invoke.mockRejectedValueOnce(JSON.stringify(busy)).mockRejectedValueOnce(JSON.stringify(storedBusy)).mockRejectedValueOnce(JSON.stringify(revoked))
+        await expect(native.begin({ candidate: capability, source })).rejects.toEqual(busy)
+        await expect(native.begin({ candidate: { ...capability, mode: 'stored' }, source: { mode: 'stored', header } })).rejects.toEqual(storedBusy)
+        await expect(native.stageStored(header)).rejects.toEqual(revoked)
+    })
+
+    it('captures the receive candidate and delivery proof before queued writes', async () => {
+        const gate = createStorageMutationGate({ locks: createInRealmStorageLockManager() })
+        const native = createMutationGatedPersistentDataStore(new SqlitePersistentDataStore(), gate).nativeReceive!
+        const header = { bindingAuthority: '9007199254740993', requestId: 'original' }
+        const candidate = { incarnation: 'store', sequence: '9007199254740995', nonce: 'nonce', mode: 'stored' as const, sourceDigest: 'source', identityDigest: 'identity' }
+        const source = { mode: candidate.mode, header }
+        const nativeBaseline = { identity: { storeId: 'store', libraryEpoch: 'library', generation: 'generation', selectionEpoch: 'selection', revision: 7 },
+            bindingAuthority: header.bindingAuthority, devicePlugins: { instanceId: 'device', revision: '9007199254740997' }, deviceRevision: '9007199254740999' }
+        const root = { pages: '1', root: 'library', dispositionPages: '0', dispositionRoot: 'empty' }
+        const roots = { library: root, device: { ...root, root: 'device' } }
+        const begin = { candidate, source, nativeBaseline }
+        const delivery = { capability: candidate, roots, projection: nativeBaseline }
+        const expected = structuredClone({ begin, delivery })
+        mocks.invoke.mockResolvedValueOnce([]).mockResolvedValue(undefined)
+        let pending!: Promise<unknown>
+        await gate.runTransition(async () => {
+            await expect(native.recover()).resolves.toEqual([])
+            pending = Promise.all([
+                native.stageStored(header), native.begin(begin), native.acknowledgeDelivery(delivery),
+                native.finish(header, candidate), native.retire({ capability: candidate, roots }), native.cleanup(candidate),
+            ])
+            header.requestId = 'later'
+            candidate.nonce = 'changed'
+            nativeBaseline.identity.revision++
+            roots.device.root = 'changed'
+            expect(mocks.invoke.mock.calls).toEqual([['pds_native_receive_recover']])
+        })
+        await pending
+        expect(mocks.invoke).toHaveBeenCalledWith('server_sync_lww_stage_receive', { request: expected.begin.source.header })
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_begin', { request: expected.begin })
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_acknowledge_delivery', { request: expected.delivery })
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_lww_finish_receive', { request: expected.begin.source.header, capability: expected.begin.candidate })
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_retire', { request: { capability: expected.begin.candidate, roots: expected.delivery.roots } })
+        expect(mocks.invoke).toHaveBeenCalledWith('pds_native_receive_cleanup', { request: expected.begin.candidate })
     })
 
     it('reads owner pages with one native call per page and a pinned lease', async () => {
@@ -180,7 +357,7 @@ describe('SqlitePersistentDataStore', () => {
         const owner = { kind: 'root-module-assets' as const, moduleId: 'module-0' }
 
         await store.open()
-        await store.readRootSelection({ fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } })
+        await store.readRoot()
         await store.readRevision()
         await store.queryPresets()
         await store.readPreset('1')
@@ -204,7 +381,7 @@ describe('SqlitePersistentDataStore', () => {
 
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_open', { document: rendererDocument() }],
-            ['pds_read_root_selection', { selection: { fields: ['username'], orders: ['modules'], members: { personas: ['persona'] } } }],
+            ['pds_read_root', {}],
             ['pds_read_revision', {}],
             ['pds_query_presets', {}],
             ['pds_read_preset', { id: '1' }],
@@ -632,7 +809,7 @@ describe('SqlitePersistentDataStore', () => {
 
         expect(lease[nativePersistentRevisionLease]).toBe('lease-7')
 
-        await lease.readRootSelection({ fields: ['username'] })
+        await lease.readRoot()
         await lease.queryPresets()
         await lease.readPreset('0')
         await lease.queryCharacters({ order: 'configured', trash: false, limit: 10 })
@@ -640,7 +817,6 @@ describe('SqlitePersistentDataStore', () => {
         await lease.queryConversations({ characterId: 'char-a', order: 'recent', limit: 10 })
         await lease.readConversation('char-a', 'conv-long')
         await lease.readConversationMetadata('char-a', 'conv-long')
-        await lease.readConversationSelection('char-a', 'conv-long', ['note'], ['$counter'])
         await lease.readConversationWindow({
             characterId: 'char-a',
             conversationId: 'conv-long',
@@ -652,13 +828,12 @@ describe('SqlitePersistentDataStore', () => {
         await lease.readAssetAlias({ kind: 'asset', key: 'assets/pinned.bin' })
         await lease.listAssetAliases({ kind: 'asset', limit: 2 })
         await lease.readAssetOwnerHead({ kind: 'root-module-assets', moduleId: 'module-0' })
-        await lease.readWorkingSetRootChanges!(3, 256)
         await lease.release()
         await lease.release()
 
         expect(mocks.invoke.mock.calls).toEqual([
             ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
-            ['pds_read_root_selection', { selection: { fields: ['username'] }, lease: 'lease-7' }],
+            ['pds_read_root', { lease: 'lease-7' }],
             ['pds_query_presets', { lease: 'lease-7' }],
             ['pds_read_preset', { id: '0', lease: 'lease-7' }],
             [
@@ -682,10 +857,6 @@ describe('SqlitePersistentDataStore', () => {
                 { characterId: 'char-a', conversationId: 'conv-long', lease: 'lease-7' },
             ],
             [
-                'pds_read_conversation_selection',
-                { characterId: 'char-a', conversationId: 'conv-long', fields: ['note'], scriptstateKeys: ['$counter'], lease: 'lease-7' },
-            ],
-            [
                 'pds_read_conversation_window',
                 {
                     query: { characterId: 'char-a', conversationId: 'conv-long', limit: 10 },
@@ -707,113 +878,16 @@ describe('SqlitePersistentDataStore', () => {
                 'pds_read_asset_owner_head',
                 { owner: { kind: 'root-module-assets', moduleId: 'module-0' }, lease: 'lease-7' },
             ],
-            ['pds_working_set_root_changes', { lease: 'lease-7', afterRevision: 3, limit: 256 }],
             ['pds_release_revision', { lease: 'lease-7' }],
         ])
         mocks.invoke.mockClear()
         await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
-        await expect(lease.readRootSelection({ fields: ['username'] })).rejects.toBeInstanceOf(SnapshotReleasedError)
         await expect(lease.readConversationMetadata('char-a', 'conv-long')).rejects.toBeInstanceOf(
             SnapshotReleasedError,
         )
         expect(mocks.invoke).not.toHaveBeenCalled()
     })
 
-
-    it('reads the root in pages under a lease of its own and builds it as the stored text parses', async () => {
-        const [field, map, collection, member, value] = [0, 1, 2, 3, 4]
-        const pages: Record<string, ArrayBuffer> = {
-            first: nativeRootPageFrame(7, 'c1', [
-                [field, '', '""', true],
-                [field, '__proto__', '{"a":1}', true],
-                [field, 'n', 'null', true],
-                [field, '이름', '"한국어 ', false],
-            ]),
-            c1: nativeRootPageFrame(7, 'c2', [
-                [field, '이름', '\uFEFF😀', false],
-                [field, '이름', '"', true],
-                [collection, 'modules', '', true],
-                [member, '', '{"id":"모듈-1","v":"', false],
-            ]),
-            c2: nativeRootPageFrame(7, null, [
-                [member, '', 'x"}', true],
-                [member, '', '{"id":"m2"}', true],
-                [map, 'explicitGlobalChatVariables', '', true],
-                [member, '__proto__', '"v"', true],
-                [member, '2', '"two"', true],
-                [member, '1', 'null', true],
-                [collection, 'personas', '', true],
-                [map, 'protectedPresetValues', '', true],
-                [field, 'b', '[]', true],
-                [field, 'e', '{}', true],
-            ]),
-        }
-        mocks.invoke.mockImplementation(async (command: string, args: { cursor?: string }) => {
-            if (command === 'pds_read_revision') return 7
-            if (command === 'pds_acquire_revision') return { lease: 'lease-7' }
-            if (command === 'pds_read_root_page') return pages[args.cursor ?? 'first']
-            if (command === 'pds_release_revision') return undefined
-            throw new Error(`Unexpected command ${command}`)
-        })
-
-        const read = await new SqlitePersistentDataStore().readRoot()
-
-        const text = '{"":"","__proto__":{"a":1},"n":null,"이름":"한국어 \uFEFF😀","modules":[{"id":"모듈-1","v":"x"},{"id":"m2"}],'
-            + '"explicitGlobalChatVariables":{"__proto__":"v","2":"two","1":null},"personas":[],"protectedPresetValues":{},"b":[],"e":{}}'
-        expect(read.revision).toBe(7)
-        expect(JSON.stringify(read.value)).toBe(JSON.stringify(JSON.parse(text)))
-        expect(Object.getPrototypeOf(read.value)).toBe(Object.prototype)
-        expect(mocks.invoke.mock.calls).toEqual([
-            ['pds_read_revision', {}],
-            ['pds_acquire_revision', { revision: 7, document: rendererDocument() }],
-            ['pds_read_root_page', { lease: 'lease-7' }],
-            ['pds_read_root_page', { lease: 'lease-7', cursor: 'c1' }],
-            ['pds_read_root_page', { lease: 'lease-7', cursor: 'c2' }],
-            ['pds_release_revision', { lease: 'lease-7' }],
-        ])
-
-        pages.first = nativeRootPageFrame(7, 'v1', [[value, '', '[1,"한', false]])
-        pages.v1 = nativeRootPageFrame(7, null, [[value, '', '😀"]', true]])
-        await expect(new SqlitePersistentDataStore().readRoot()).resolves.toEqual({ revision: 7, value: [1, '한😀'] })
-    })
-
-    it('drops a root read when its revision moves or its lease is released', async () => {
-        let revision = 7
-        let releaseDuringPage: (() => void) | undefined
-        mocks.invoke.mockImplementation(async (command: string, args: { revision?: number, lease?: string }) => {
-            if (command === 'pds_read_revision') return revision
-            if (command === 'pds_acquire_revision') {
-                if (args.revision !== revision) throw { code: 'revision-conflict', expected: args.revision, actual: revision }
-                return { lease: `lease-${revision}` }
-            }
-            if (command === 'pds_read_root_page') {
-                releaseDuringPage?.()
-                return nativeRootPageFrame(args.lease === 'lease-8' ? 9 : 7, null, [[0, 'username', '"synthetic"', true]])
-            }
-            if (command === 'pds_release_revision') return undefined
-            throw new Error(`Unexpected command ${command}`)
-        })
-        const store = new SqlitePersistentDataStore()
-
-        // A commit lands between the revision read and the lease, then the pinned page disagrees.
-        mocks.invoke.mockImplementationOnce(async () => {
-            revision = 8
-            return 7
-        })
-        await expect(store.readRoot()).rejects.toMatchObject({ expectedRevision: 8, actualRevision: 9 })
-        expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual([
-            'pds_read_revision', 'pds_acquire_revision', 'pds_read_revision', 'pds_acquire_revision',
-            'pds_read_root_page', 'pds_release_revision',
-        ])
-
-        // A release while the last page is in flight drops the root it completes.
-        revision = 7
-        mocks.invoke.mockClear()
-        const lease = await store.acquireRevision(7)
-        releaseDuringPage = () => void lease.release()
-        await expect(lease.readRoot()).rejects.toBeInstanceOf(SnapshotReleasedError)
-        expect(mocks.invoke.mock.calls.filter(([command]) => command === 'pds_read_root_page')).toHaveLength(1)
-    })
 
     it('keeps each native revision report without warning', async () => {
         const openResult = { revision: 3 }
@@ -843,7 +917,7 @@ describe('SqlitePersistentDataStore', () => {
                 if (releaseCalls === 1) throw releaseError
                 return undefined
             }
-            if (command === 'pds_read_root_page') return nativeRootPageFrame(7, null, [])
+            if (command === 'pds_read_root') return { revision: 7, value: {} }
             throw new Error(`Unexpected command ${command}`)
         })
         const store = new SqlitePersistentDataStore()

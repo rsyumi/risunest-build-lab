@@ -9,13 +9,9 @@ vi.mock('../../platform', async () => (await import('../../platform.testSupport'
 vi.mock('@tauri-apps/api/core', async importOriginal => ({
     ...await importOriginal<typeof import('@tauri-apps/api/core')>(), invoke: vi.fn(async () => {}),
 }))
-import { attachPluginReadProvenance, collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
-import { createPluginDatabaseAccess } from '../pluginDatabaseAccess'
-import type { PluginUnitMutation } from '../pluginUnitIntents'
-import type { Database } from '../../storage/database.svelte'
-import { createLeaseStub, createStoreStub } from '../../storage/persistentDataStore.testSupport'
-import { projectRootSelection } from '../../storage/storeSelectors'
+import { collectPluginReadProvenance, PluginReadBaselines } from '../pluginReadBaselines'
 import type { fetchNative, GlobalFetchArgs } from '../../globalApi.svelte'
+import type { PluginV2ProviderArgument, PluginV2ProviderOptions } from '../plugins.svelte'
 
 /**
  * The guest reports when its top level script has settled. A window the host
@@ -51,7 +47,7 @@ async function runGuest(host: SandboxHost, code: string, prepare?: (child: Windo
             ports: transfer as MessagePort[],
         }))
     })
-    const source = frame.srcdoc.match(/[\s\S]*<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
+    const source = frame.srcdoc.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)?.[1]
     if (!source) throw new Error('Sandbox guest script was not found')
     prepare?.(child)
     await childRealm.eval(source)
@@ -210,6 +206,109 @@ describe('sandbox script completion', () => {
         host.terminate()
     })
 
+    it('registers a provider callback with plain options but rejects a nested tokenizer function', async () => {
+        type Provider = (arg: Pick<PluginV2ProviderArgument, 'max_tokens'>) => Promise<{ success: boolean, content: string }>
+        const providers = new Map<string, { provider: Provider, options: PluginV2ProviderOptions }>()
+        const host = new SandboxHost({
+            ...bridgeStubs(),
+            addProvider(name: string, provider: Provider, options: PluginV2ProviderOptions) {
+                providers.set(name, { provider, options })
+            },
+        })
+        try {
+            const child = await runGuest(host, `
+                const provider = async arg => ({ success: true, content: 'tokens=' + arg.max_tokens });
+                await risuai.addProvider('plain', provider, { tokenizer: 'custom' });
+                try {
+                    await risuai.addProvider('nested', provider, { tokenizer: 'custom', tokenizerFunc: () => [1] });
+                } catch (error) {
+                    globalThis.registrationError = error.name;
+                }
+            `, frame => {
+                // The usual happy-dom message stub passes objects by reference across the iframe.
+                vi.mocked(frame.parent.postMessage).mockImplementation((data: unknown) => {
+                    window.dispatchEvent(new MessageEvent('message', { data: structuredClone(data), source: frame }))
+                })
+            })
+            await vi.waitFor(() => expect(host.hasScriptSettled()).toBe(true))
+            const plain = providers.get('plain')
+            expect(plain?.options).toEqual({ tokenizer: 'custom' })
+            await expect(plain?.provider({ max_tokens: 17 })).resolves.toEqual({ success: true, content: 'tokens=17' })
+            expect((child as any).registrationError).toBe('DataCloneError')
+            expect(providers.has('nested')).toBe(false)
+        } finally {
+            host.terminate()
+        }
+    })
+
+    it.each([true, false])('aborts a streaming provider fetch after return with headers received=%s', async afterHeaders => {
+        type Provider = (arg: Pick<PluginV2ProviderArgument, 'mode'>, signal: AbortSignal) =>
+            Promise<{ success: boolean, content: string | ReadableStream<string> }>
+        let provider!: Provider
+        let request!: AbortSignal
+        const host = new SandboxHost({
+            ...bridgeStubs(),
+            addProvider(_name: string, callback: Provider) { provider = callback },
+            nativeFetch(_url: string, { signal }: { signal: AbortSignal }) {
+                request = signal
+                if (!afterHeaders) return new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+                return new Response(new ReadableStream({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode('first'))
+                        signal.addEventListener('abort', () => controller.error(signal.reason), { once: true })
+                    },
+                }))
+            },
+        })
+        try {
+            const child = await runGuest(host, `
+                await risuai.addProvider('stream', async ({ mode }, signal) => {
+                    if (mode === 'buffered') {
+                        globalThis.bufferedSignal = signal;
+                        return { success: true, content: 'ready' };
+                    }
+                    const request = risuai.nativeFetch('https://provider.invalid', { signal });
+                    let first = 'first';
+                    if (mode === 'headers') {
+                        const reader = (await request).body.getReader();
+                        first = String.fromCharCode(...(await reader.read()).value);
+                        void reader.read().catch(() => {});
+                    }
+                    return { success: true, content: new ReadableStream({
+                        start(controller) { controller.enqueue(first); },
+                        cancel() { globalThis.abortedAtCancel = signal.aborted; }
+                    }) };
+                });
+            `, frame => {
+                Object.assign(frame, { MessageChannel })
+                vi.mocked(frame.parent.postMessage).mockImplementation(function (data: unknown) {
+                    window.dispatchEvent(new MessageEvent('message', {
+                        data: structuredClone(data), source: frame, ports: arguments[2] ?? [],
+                    }))
+                })
+            })
+            await vi.waitFor(() => expect(host.isIdle()).toBe(true))
+            const stop = new AbortController()
+            await expect(provider({ mode: 'buffered' }, stop.signal)).resolves.toEqual({ success: true, content: 'ready' })
+            let reader!: ReadableStreamDefaultReader<string>
+            // Exercise cancellation from an earlier abort listener as well as abort without cancellation.
+            if (afterHeaders) stop.signal.addEventListener('abort', () => { void reader.cancel() })
+            const { content } = await provider({ mode: afterHeaders ? 'headers' : 'pending' }, stop.signal)
+            if (typeof content === 'string') throw new Error('Expected a stream')
+            reader = content.getReader()
+            expect(await reader.read()).toEqual({ done: false, value: 'first' })
+            expect(request.aborted).toBe(false)
+            stop.abort()
+            await vi.waitFor(() => expect(request.aborted).toBe(true))
+            if (!afterHeaders) await reader.cancel()
+            await vi.waitFor(() => expect((child as any).abortedAtCancel).toBe(true))
+            expect((child as any).bufferedSignal.aborted).toBe(false)
+            await vi.waitFor(() => expect(host.isIdle()).toBe(true))
+        } finally {
+            host.terminate()
+        }
+    })
+
     it('stays busy after a callback returns until its stream finishes', async () => {
         let callback!: () => Promise<{content: ReadableStream}>
         const host = new SandboxHost({ register: (fn: typeof callback) => { callback = fn } })
@@ -264,7 +363,14 @@ describe('sandbox script completion', () => {
     it('releases an unread response without blocking plugin reload and rejects a late read', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const cancel = vi.fn()
-        const host = new SandboxHost({ ...bridgeStubs(), nativeFetch: () => ({ status: 200, body: new ReadableStream({ cancel }) }) })
+        let request!: AbortSignal
+        const host = new SandboxHost({
+            ...bridgeStubs(),
+            nativeFetch(_url: string, { signal }: { signal: AbortSignal }) {
+                request = signal
+                return { status: 200, body: new ReadableStream({ cancel }) }
+            },
+        })
         try {
             const child = await runGuest(host, `globalThis.response = await risuai.nativeFetch('https://synthetic.invalid')`)
             await vi.waitFor(() => expect((child as any).response?.status).toBe(200))
@@ -276,6 +382,7 @@ describe('sandbox script completion', () => {
             host.terminate()
             vi.useRealTimers()
         }
+        expect(request.aborted).toBe(false)
     })
 
     it('keeps a consumed response alive through backpressure and cancels it on unload', async () => {
@@ -389,33 +496,16 @@ describe('sandbox script completion', () => {
             slowCall,
         })
         host.onScriptSettled(settled)
-        let started = false
-        void host.whenScriptSettled().then(() => { started = true })
 
-        await runGuest(host, `window.answer = await risuai.slowCall()`)
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        const child = await runGuest(host, `void risuai.slowCall()`)
+        await vi.waitFor(() => expect(child.parent.postMessage).toHaveBeenCalledWith({ type: 'SCRIPT_SETTLED' }, '*'))
         expect(slowCall).toHaveBeenCalledTimes(1)
         expect(settled).not.toHaveBeenCalled()
-        expect(started).toBe(false)
+        expect(host.hasScriptSettled()).toBe(false)
 
         release?.()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(settled).toHaveBeenCalledTimes(1)
-        expect(started).toBe(true)
-        await host.whenScriptSettled()
-    })
-
-    it('stops waiting for a script that never settles once its sandbox ends', async () => {
-        const host = new SandboxHost(bridgeStubs())
-        let started = false
-        await runGuest(host, `await new Promise(() => {})`)
-        void host.whenScriptSettled().then(() => { started = true })
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(started).toBe(false)
-        host.terminate()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(started).toBe(true)
-        await host.whenScriptSettled()
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(1))
+        expect(host.hasScriptSettled()).toBe(true)
     })
 
     it('reports completion once even when the script throws', async () => {
@@ -485,7 +575,6 @@ describe('sandbox script completion', () => {
                             entryKey: '__proto__',
                             value: 'prototype-value',
                         })
-                        controller.enqueue({ type: 'provenance', entries: [] })
                         controller.close()
                     },
                 }),
@@ -505,128 +594,6 @@ describe('sandbox script completion', () => {
         expect(snapshot.pluginCustomStorage.constructor).toBe('constructor-value')
         expect(Object.hasOwn(snapshot.pluginCustomStorage, '__proto__')).toBe(true)
         expect(snapshot.pluginCustomStorage.__proto__).toBe('prototype-value')
-    })
-
-    it('assembles a whole-database read with its keys, order and presence and guards its writes', async () => {
-        // Values far over the frame target arrive in parts: a long string, a long list and own keys with special names.
-        const large = {
-            id: 'm4', name: 'large', notes: 'y'.repeat(300 * 1024),
-            lorebook: Array.from({ length: 3000 }, (_, index) => ({ key: `k${index}`, content: `entry ${index}` })),
-            special: Object.assign(JSON.parse('{"__proto__":"own","constructor":"value"}'), { filler: 'z'.repeat(300 * 1024) }),
-        }
-        const root = {
-            username: 'Stored user',
-            modules: [...['m1', 'm2', 'm3'].map(id => ({ id, name: id, lorebook: [{ key: id, content: `${id} body` }] })), large],
-            personas: [{ id: 'p1', name: 'Persona' }],
-            customCSS: null,
-            unrequested: 'unrelated root body',
-        }
-        const styles = 'c'.repeat(200 * 1024)
-        const frameLengths: number[] = []
-        const keys = ['characters', 'modules', 'username', 'customCSS', 'personas', 'absent']
-        let authority = 0
-        const commits: PluginUnitMutation[][] = []
-        const unexpected = () => { throw new Error('unexpected dependency call') }
-        const access = createPluginDatabaseAccess({
-            owner: 'synthetic-plugin',
-            store: createStoreStub({
-                open: async () => undefined,
-                readRevision: async () => 4,
-                acquireRevision: async revision => createLeaseStub({
-                    revision,
-                    readRootSelection: async selection => projectRootSelection(root, revision, selection),
-                    queryCharacters: async () => ({ revision, items: [] }),
-                    release: async () => undefined,
-                }),
-            }),
-            getPersistentRevision: () => 4,
-            commitPersistentUnitIntent: async (_reason, units, _conversations, _messages, _observer, check) => {
-                check?.validate()
-                commits.push([...units])
-                check?.committed()
-            },
-            flushPendingData: async () => undefined,
-            // Settings come from the working copy; collections stream from the store.
-            getCompatibilityDatabase: () => ({ characters: [], plugins: [], username: 'Fixture', customCSS: styles }) as unknown as Database,
-            getSelectedCharacterId: () => null,
-            captureSelectedConversationTarget: () => null,
-            acquireCompleteConversation: unexpected,
-            refreshSelectedConversationAfterReplacement: unexpected,
-            reportIdentityReplacementRejected: unexpected,
-            getNavigationGeneration: () => 0,
-            getStorageAuthorityEpoch: () => authority,
-            assertPersistentMutationAllowed: () => undefined,
-            readPluginStorageSnapshot: async () => ({}),
-            snapshot: value => structuredClone(value),
-        })
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            getDatabase: async () => ({ __type: 'IFRAME_OBJECT_STREAM', value: (await access.getDatabaseSnapshotStream('all', keys)).pipeThrough(new TransformStream({
-                transform(frame, controller) {
-                    frameLengths.push(JSON.stringify(frame).length)
-                    controller.enqueue(frame)
-                },
-            })) }),
-            // happy-dom's postMessage shim does not clone into the receiving realm; the host's read tokens ride along.
-            setDatabase: (database: Record<string, unknown>) => {
-                const received = structuredClone(database)
-                attachPluginReadProvenance(received, collectPluginReadProvenance(database))
-                return access.setDatabase(received, keys)
-            },
-            replaceSyntheticLibrary: () => { authority++ },
-        })
-        const child = await runGuest(host, `
-            const database = await risuai.getDatabase();
-            window.keys = Object.keys(database);
-            window.absent = Object.hasOwn(database, 'absent') && database.absent === undefined;
-            window.read = JSON.parse(JSON.stringify(database));
-            const special = database.modules[3].special;
-            window.special = [Object.hasOwn(special, '__proto__'), Object.getPrototypeOf(special) === Object.prototype, special.constructor];
-            database.modules[1].name = 'Edited';
-            await risuai.setDatabase(database);
-            await risuai.replaceSyntheticLibrary();
-            database.modules[0].name = 'Late edit';
-            try { await risuai.setDatabase(database) } catch (error) { window.lateWrite = String(error) }
-        `)
-        await vi.waitFor(() => expect((child as any).lateWrite).toBeDefined())
-        expect((child as any).keys).toEqual(keys)
-        expect((child as any).absent).toBe(true)
-        expect((child as any).read).toEqual({ characters: [], modules: root.modules, username: 'Fixture', customCSS: styles, personas: root.personas })
-        expect((child as any).special).toEqual([true, true, 'value'])
-        expect(Math.max(...frameLengths)).toBeLessThan(256 * 1024)
-        expect(commits).toEqual([[
-            { key: '["exists","modules","m2"]', type: 'set', value: true },
-            { key: '["record","modules","m2"]', type: 'set', value: { ...root.modules[1], name: 'Edited' } },
-        ]])
-        expect((child as any).lateWrite).toContain('stale read baseline')
-        host.terminate()
-    })
-
-    it.each([
-        ['a missing fragment', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueClose', index: 2 }], 'Invalid iframe object stream value part'],
-        ['a missing completion', [{ type: 'valuePut', value: 1 }], 'Incomplete iframe object stream'],
-        ['an unfinished value', [{ type: 'valueOpen', kind: 'string' }, { type: 'valueText', text: 'partial' }], 'Incomplete iframe object stream value'],
-        ['a chunk inside a value', [{ type: 'valueOpen', kind: 'object' }, { type: 'set', key: 'other', value: 1 }], 'Invalid iframe object stream value part'],
-        ['text outside a string', [{ type: 'valueOpen', kind: 'object' }, { type: 'valueText', text: 'stray' }], 'Invalid iframe object stream value part'],
-        ['a member without a name', [{ type: 'valueOpen', kind: 'object' }, { type: 'valuePut', value: 1 }], 'Invalid iframe object stream value part'],
-        ['a second value at the top', [{ type: 'valuePut', value: 1 }, { type: 'valuePut', value: 2 }], 'Invalid iframe object stream value part'],
-    ])('rejects %s and exposes nothing of it', async (_name, parts, message) => {
-        const host = new SandboxHost({
-            ...bridgeStubs(),
-            getDatabase: () => ({ __type: 'IFRAME_OBJECT_STREAM', value: new ReadableStream({
-                start(controller) {
-                    controller.enqueue({ type: 'set', key: 'username', value: 'Before' })
-                    controller.enqueue({ type: 'batch', chunks: [{ type: 'valueStart', chunk: { type: 'set', key: 'customCSS' } }, ...parts.map((part, index) => ({ index, ...part }))] })
-                    controller.close()
-                },
-            }) }),
-        })
-        const child = await runGuest(host, `
-            try { window.database = await risuai.getDatabase() } catch (error) { window.failure = String(error) }
-        `)
-        await vi.waitFor(() => expect((child as any).failure).toContain(message))
-        expect((child as any).database).toBeUndefined()
-        host.terminate()
     })
 
     it('transports nested read tokens separately from product values in both directions', async () => {

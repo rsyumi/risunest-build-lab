@@ -11,6 +11,7 @@ import { isConversationSummaryStub } from './storage/conversationResidency'
 import {
     applyConversationBindingPatch,
     conversationBindingHolds,
+    prepareOnboardingBinding,
     type ConversationBindingPatch,
 } from './storage/conversationBinding'
 import {
@@ -234,6 +235,22 @@ export async function finishOnboarding(
     }
     if (selection.characterId !== target.characterId || selection.conversationId !== target.conversationId) {
         return 'stale'
+    }
+    const runtime = getPersistentDataRuntime()
+    const authority = runtime.captureSelectedConversationAuthority()
+    if (authority) {
+        let blocked = false
+        const revision = await runtime.commitPreparedUnitIntent('chat-binding', async (reader) => {
+            const stored = await reader.readConversationMetadata(selection.characterId, selection.conversationId)
+            blocked = conversationMutationBlockedByGeneration(target.conversationId)
+            if (blocked || !stored || !target.isCurrent() ||
+                runtime.captureSelectedConversationAuthority()?.sessionToken !== authority.sessionToken) return null
+            return prepareOnboardingBinding(stored.value, answers)
+        })
+        if (revision === null) return blocked ? 'blocked' : 'stale'
+        refreshSelectedConversationRows(target.characterId, target.conversationId, target.conversation)
+        await saveChatBinding()
+        return 'applied'
     }
     let lease: Awaited<ReturnType<typeof acquireCompleteConversation>>
     try {

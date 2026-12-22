@@ -21,6 +21,7 @@ export interface NativeFileSelectionBridge {
 }
 
 export interface FileSelectionOptions {
+    isCurrent?: () => boolean
     accept?: string
     multiple?: boolean
     signal?: AbortSignal
@@ -94,7 +95,7 @@ async function withNativeSelection<T>(options: FileSelectionOptions, consume: (f
         }
         try {
             if (isTauriIOS) await nativeRoots()
-            if (options.signal?.aborted) return cancelled
+            if (options.signal?.aborted || options.isCurrent?.() === false) return cancelled
             const result = await native.pick(options.multiple ?? false)
             if (result.cancelled) return cancelled
             if (!Array.isArray(result.files) || !result.files.length) throw new Error('The file picker returned no document')
@@ -152,9 +153,34 @@ export interface SelectedFileSlices {
     slice(start?: number, end?: number): { arrayBuffer(): Promise<ArrayBuffer> }
 }
 
-/** Keep the picked file's app copy until a native reader given its path settles, then remove it. */
-export function withNativeSelectedPath<T>(options: Omit<FileSelectionOptions, 'multiple'>, consume: (file: NativeSelectedFile) => Promise<T>): Promise<T | null> {
-    return withNativeSelection<T | null>({ ...options, multiple: false }, async ([file]) => file ? consume(file) : null, null)
+/** Keep the app copies until their consumers settle, then discard the entire selection. */
+export function forEachNativeSelectedPath(
+    options: FileSelectionOptions,
+    consume: (file: NativeSelectedFile, readFile: () => Promise<Uint8Array<ArrayBuffer>>) => Promise<void>,
+): Promise<void> {
+    return withNativeSelection(options, async files => {
+        for (const file of files) {
+            options.signal?.throwIfAborted()
+            let active = true
+            try {
+                await consume(file, async () => {
+                    if (!active) throw new Error('The selected file has been released')
+                    return await readSelected(file, options.signal)
+                })
+            } finally { active = false }
+        }
+    }, undefined)
+}
+
+export async function withNativeSelectedPath<T>(
+    options: Omit<FileSelectionOptions, 'multiple'>,
+    consume: (file: NativeSelectedFile, readFile: () => Promise<Uint8Array<ArrayBuffer>>) => Promise<T>,
+): Promise<T | null> {
+    let result: T | null = null
+    await forEachNativeSelectedPath({ ...options, multiple: false }, async (file, read) => {
+        result = await consume(file, read)
+    })
+    return result
 }
 
 /** Keep the source until the consumer settles, allowing early release before navigation. */

@@ -18,26 +18,45 @@ import type {
     CharacterDetail,
 } from './persistentDataStore'
 import type { StorageMutationGate } from './storageMutationGate'
+import { prepareNativePersistenceValue } from './nativePersistenceValue'
 
 export function createMutationGatedPersistentDataStore(
     store: PersistentDataStore,
     gate: StorageMutationGate,
 ): PersistentDataStore {
+    const native = store.nativeReceive
+    function queueReceiveWrite<T, R>(request: T, operation: (captured: T) => Promise<R>): Promise<R> {
+        const captured = prepareNativePersistenceValue(request, 'commit')
+        return gate.runWrite(() => operation(captured))
+    }
+    const nativeReceive: PersistentDataStore['nativeReceive'] = native ? {
+        stageStored: (request) => queueReceiveWrite(request, captured => native.stageStored(captured)),
+        recover: () => native.recover(),
+        prepare: (source) => native.prepare(prepareNativePersistenceValue(source, 'commit')),
+        begin: (request) => queueReceiveWrite(request, captured => native.begin(captured)),
+        advance: (request) => queueReceiveWrite(request, captured => native.advance(captured)),
+        readPage: (request) => native.readPage(prepareNativePersistenceValue(request, 'commit')),
+        acknowledgeDelivery: (request) => queueReceiveWrite(request, captured => native.acknowledgeDelivery(captured)),
+        finish: (header, capability) => queueReceiveWrite({ header, capability }, captured => native.finish(captured.header, captured.capability)),
+        retire: (request) => queueReceiveWrite(request, captured => native.retire(captured)),
+        cleanup: (capability) => queueReceiveWrite(capability, captured => native.cleanup(captured)),
+    } : undefined
     const gated = {
+        nativeReceive,
         messageMetadataReadMode: store.messageMetadataReadMode,
         open: () => store.open(),
         lwwBindingState: store.lwwBindingState ? () => store.lwwBindingState!() : undefined,
         lwwReadOutbox: store.lwwReadOutbox ? (request) => store.lwwReadOutbox!(request) : undefined,
         lwwCommitReplacement: store.lwwCommitReplacement ? (request) => gate.runTransition(() => store.lwwCommitReplacement!(request)) : undefined,
-        lwwStageReceive: store.lwwStageReceive ? (request) => gate.runWrite(() => store.lwwStageReceive!(request)) : undefined,
+        lwwStageReceive: store.lwwStageReceive ? (request) => queueReceiveWrite(request, captured => store.lwwStageReceive!(captured)) : undefined,
         lwwApplyReceive: store.lwwApplyReceive ? (request) => gate.runWrite(() => store.lwwApplyReceive!(request)) : undefined,
         lwwFinishReceive: store.lwwFinishReceive ? (request) => gate.runWrite(() => store.lwwFinishReceive!(request)) : undefined,
         lwwDrainDeferred: store.lwwDrainDeferred ? (request) => gate.runWrite(() => store.lwwDrainDeferred!(request)) : undefined,
 
         readRoot: () => store.readRoot(),
-        readRootSelection: (selection) => store.readRootSelection(selection),
-        readRevision: () => store.readRevision(),
+        readRevision: store.readRevision ? () => store.readRevision!() : undefined,
         readLibraryIdentity: store.readLibraryIdentity ? () => store.readLibraryIdentity!() : undefined,
+        rebaseConversationHistory: store.rebaseConversationHistory ? (request) => store.rebaseConversationHistory!(request) : undefined,
         queryPresets: () => store.queryPresets(),
         readPreset: (id: string) => store.readPreset(id),
         queryCharacters: (input: CharacterQuery): Promise<CharacterPage> =>
@@ -76,6 +95,20 @@ export function createMutationGatedPersistentDataStore(
         deleteAssetAlias: (identity: AssetAliasIdentity, expectedRevision: DataRevision) =>
             gate.runWrite(() => store.deleteAssetAlias(identity, expectedRevision)),
         commit: (input: WorkingSetCommit) => gate.runWrite(() => store.commit(input)),
+        readNativeReceiveEvidence: store.readNativeReceiveEvidence ? (lease) => store.readNativeReceiveEvidence!(lease) : undefined,
+        readConflictCopySource: store.readConflictCopySource ? (...args) => store.readConflictCopySource!(...args) : undefined,
+        verifyConflictCopyTarget: store.verifyConflictCopyTarget ? (...args) => store.verifyConflictCopyTarget!(...args) : undefined,
+        hydrateConflictCopy: store.hydrateConflictCopy ? (...args) => store.hydrateConflictCopy!(...args) : undefined,
+        copyConflictedConversation: store.copyConflictedConversation ? (request, signal) => {
+            const captured = prepareNativePersistenceValue(request, 'commit')
+            return gate.runWrite(() => store.copyConflictedConversation!(captured, signal))
+        } : undefined,
+        archiveReconcileHistories: store.archiveReconcileHistories ? (...args) => store.archiveReconcileHistories!(...args) : undefined,
+        hydrateArchiveReconcile: store.hydrateArchiveReconcile ? (...args) => store.hydrateArchiveReconcile!(...args) : undefined,
+        reconcileArchivedCharacter: store.reconcileArchivedCharacter ? (request, signal) => {
+            const captured = prepareNativePersistenceValue(request, 'commit')
+            return gate.runWrite(() => store.reconcileArchivedCharacter!(captured, signal))
+        } : undefined,
         archivePreview: (characterId: string) => store.archivePreview(characterId),
         archiveCharacter: (
             characterId: string,

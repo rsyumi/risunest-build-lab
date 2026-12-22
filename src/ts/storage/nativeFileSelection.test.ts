@@ -80,6 +80,17 @@ describe('native mobile file selection', () => {
         expect(mocks.invoke.mock.calls.filter(([command]) => command === 'plugin:ios-native|discard_file')).toHaveLength(multiple ? 2 : 1)
     })
 
+    it('opens no iOS picker when the editor closed while the data root is pending', async () => {
+        const { forEachNativeSelectedPath, deliver } = await iOSSelectionBeforeDataRoot()
+        let mounted = true
+        const selection = forEachNativeSelectedPath({ isCurrent: () => mounted }, async () => {})
+        await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('app_paths_roots'))
+        mounted = false
+        deliver()
+        await selection
+        expect(iOSPickerCalls()).toEqual([])
+    })
+
     it('opens no iOS picker when cancelled while the data root is pending', async () => {
         const { selectNativeFileData, deliver } = await iOSSelectionBeforeDataRoot()
         const controller = new AbortController()
@@ -245,11 +256,14 @@ describe('native mobile file selection', () => {
     })
 
     it('keeps the picked copy while a native reader given its path runs, then removes it', async () => {
-        expect(await withNativeSelectedPath({}, async file => {
+        let lateRead!: () => Promise<Uint8Array>
+        expect(await withNativeSelectedPath({}, async (file, read) => {
             expect(mocks.discard).not.toHaveBeenCalled()
+            lateRead = read
             return file.path
         })).toBe('/owned/selection/source')
         expect(mocks.discard).toHaveBeenCalledWith('/owned/selection/source')
+        await expect(lateRead()).rejects.toThrow('selected file has been released')
         await expect(withNativeSelectedPath({}, async () => { throw new Error('unreadable') })).rejects.toThrow('unreadable')
         expect(mocks.discard).toHaveBeenCalledTimes(2)
         // The page reads none of the file itself.

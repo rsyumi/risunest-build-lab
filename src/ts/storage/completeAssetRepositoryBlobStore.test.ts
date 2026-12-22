@@ -49,7 +49,7 @@ function createCas(overrides: Partial<ImmutablePayloadCas> = {}): ImmutablePaylo
 
 function createStore(overrides: Partial<CompleteAssetAliasStore> = {}): CompleteAssetAliasStore {
     return {
-        readRevision: vi.fn(async () => 10),
+        readRoot: vi.fn(async () => ({ revision: 10, value: {} as never })),
         readAssetAlias: vi.fn(async () => null),
         commitAssetAlias: vi.fn(async () => ({ revision: 11 })),
         listAssetAliases: vi.fn(async () => ({ revision: 10, items: [] })),
@@ -505,11 +505,11 @@ describe('complete AssetRepository BlobStore facade', () => {
         expect(sealedRelease).toHaveBeenCalledExactlyOnceWith('aborted')
     })
 
-    it.each(['seal', 'revision', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
+    it.each(['seal', 'root', 'commit', 'conflict'] as const)('settles failed %s activation and prevents reactivation', async (point) => {
         const failure = point === 'conflict' ? new RevisionConflictError(10, 11) : new Error(point)
         const release = vi.fn(async () => undefined)
         const store = createStore({
-            ...(point === 'revision' ? { readRevision: vi.fn(async () => { throw failure }) } : {}),
+            ...(point === 'root' ? { readRoot: vi.fn(async () => { throw failure }) } : {}),
             ...(['commit', 'conflict'].includes(point) ? { commitAssetAlias: vi.fn(async () => { throw failure }) } : {}),
         })
         const { facade } = createFacade({ store, writeSessions: { begin: async () => ({
@@ -757,7 +757,7 @@ describe('complete AssetRepository BlobStore facade', () => {
         let revision = 1
         let alias: AssetAlias = { ...original, key: 'inlay-origin', size: 1, objectHash: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a', metadata: provenance }
         const store = createStore({
-            readRevision: async () => revision,
+            readRoot: async () => ({ revision, value: {} as never }),
             readAssetAlias: async () => ({ revision, value: structuredClone(alias) }),
             commitAssetAlias: async value => { alias = structuredClone(value); return { revision: ++revision } },
         })
@@ -785,6 +785,37 @@ describe('complete AssetRepository BlobStore facade', () => {
         const result = await facade.putNewInlayImage('preserved', new Uint8Array([1]), { name: 'loop.gif' })
         expect(result.preservationReason).toBe('animation-cost')
         expect(vi.mocked(store.commitAssetAlias).mock.calls[0][0]).not.toHaveProperty('preservationReason')
+    })
+
+    it.each(['during encoding', 'after a revision conflict'] as const)('preserves the previous inlay when avatar authority expires %s', async point => {
+        let current = true
+        let revision = 10
+        let alias = assetAlias({ kind: 'inlay', key: 'avatar.png', inlayType: 'image', objectHash: inlayHash })
+        const original = { ...alias }
+        const { facade, encodeNewInlayImage } = createFacade({ store: createStore({
+            readRoot: async () => ({ revision, value: {} as never }),
+            async commitAssetAlias(next) {
+                if (point === 'after a revision conflict' && revision === 10) {
+                    current = false
+                    revision = 11
+                    throw new RevisionConflictError(10, 11)
+                }
+                alias = next
+                return { revision: ++revision }
+            },
+        }) })
+        if (point === 'during encoding') {
+            const encoded = await encodeNewInlayImage()
+            encodeNewInlayImage.mockImplementationOnce(async () => {
+                current = false
+                return encoded
+            })
+        }
+        await expect(facade.putNewInlayImage('avatar.png', Uint8Array.of(1), {
+            name: 'assets/avatar.png',
+            assertCurrent() { if (!current) throw new Error('stale avatar') },
+        })).rejects.toThrow('stale avatar')
+        expect(alias).toEqual(original)
     })
 
     it('encodes a new Inlay once and publishes the returned encoded bytes without another transform', async () => {

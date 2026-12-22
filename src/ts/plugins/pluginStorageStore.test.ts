@@ -1,4 +1,13 @@
-import { advancePluginStorageRemoteChanges, setPluginStorageReloadHandler, type PluginStorageWriteCheck } from './pluginStorageProtection'
+import {
+    advancePluginStorageRemoteChanges,
+    beginPluginStorageReloadScope,
+    beginReceivePluginFences,
+    PluginStorageObservation,
+    observePluginRemoteChanges,
+    requestPluginStorageReload,
+    setPluginStorageReloadHandler,
+    type PluginStorageWriteCheck,
+} from './pluginStorageProtection'
 import { deletePluginDataItems } from './pluginDataInventory'
 import { pluginStorageStore } from './plugins.svelte'
 vi.mock('./plugins.svelte', () => ({ pluginStorageStore: { forOwner: vi.fn() } }))
@@ -6,6 +15,7 @@ const OWNER = 'test-plugin'
 import { describe, expect, it, vi } from 'vitest'
 import {
     RevisionConflictError,
+    type PersistentRoot,
     type PluginStorageMutation,
     type PluginStorageValueQuery,
 } from '../storage/persistentDataStore'
@@ -48,7 +58,7 @@ function harness(entries: Record<string, { byteSize: number; value: unknown }>, 
     })
     const store = createStoreStub({
         open: vi.fn(async () => undefined),
-        readRevision: vi.fn(async () => revision),
+        readRoot: vi.fn(async () => ({ revision, value: {} as PersistentRoot })),
         queryPluginStorage: vi.fn(async () => ({
             revision,
             items: Object.entries(entries)
@@ -465,6 +475,7 @@ describe('plugin storage V3 residency', () => {
             zero: 0,
         })
         expect(store.acquireRevision).toHaveBeenCalledWith(4)
+        expect(store.readRoot).not.toHaveBeenCalled()
     })
 
     it('retries a transient pinned snapshot release without duplicating successful cleanup', async () => {
@@ -525,9 +536,15 @@ describe('plugin storage V3 residency', () => {
         const { storage, store } = harness({
             zero: { byteSize: 1, value: 0 },
         }, 1)
-        vi.mocked(store.readRevision)
-            .mockResolvedValueOnce(4)
-            .mockResolvedValueOnce(5)
+        vi.mocked(store.readRoot)
+            .mockResolvedValueOnce({
+                revision: 4,
+                value: {} as any,
+            })
+            .mockResolvedValueOnce({
+                revision: 5,
+                value: {} as any,
+            })
         vi.mocked(store.acquireRevision)
             .mockRejectedValueOnce(new RevisionConflictError(4, 5))
 
@@ -604,6 +621,184 @@ it.each([false, true])('disposes an inventory deletion observer even after failu
     advancePluginStorageRemoteChanges([JSON.stringify(['plugin', owner, 'key'])])
     expect(reload).not.toHaveBeenCalled()
     setPluginStorageReloadHandler(() => {})
+})
+
+
+it('fences a repeated remote key observed between steps while deferring its reload', async () => {
+    const entries = { key: { value: 'original', byteSize: 8 } }
+    const { storage } = harness(entries)
+    const guest = storage.forOwner(OWNER)
+    const unit = JSON.stringify(['plugin', OWNER, 'key'])
+    const notifications: Array<readonly string[]> = []
+    const stopObserving = observePluginRemoteChanges(keys => { notifications.push(keys); return false })
+    const reload = vi.fn()
+    setPluginStorageReloadHandler(reload)
+    const { step, release } = beginReceivePluginFences({ onPluginStorageChanged: storage.invalidateOwner })
+    const fence = { keys: [unit], unknownLibrary: false, unknownDevice: false }
+    try {
+        await expect(guest.getItem('key')).resolves.toBe('original')
+        entries.key.value = 'first remote'
+        step(fence)
+        expect(notifications).toEqual([[unit]])
+        await expect(guest.getItem('key')).resolves.toBe('first remote')
+        entries.key.value = 'second remote'
+        step(fence)
+        expect(notifications).toEqual([[unit], [unit]])
+        await expect(guest.setItem('key', 'stale between steps')).rejects.toThrow('PLUGIN_STORAGE_STALE')
+        expect(entries.key.value).toBe('second remote')
+        expect(reload).not.toHaveBeenCalled()
+        release()
+        expect(reload).toHaveBeenCalledOnce()
+    } finally {
+        release()
+        stopObserving()
+        guest.dispose()
+        setPluginStorageReloadHandler(() => {})
+    }
+})
+
+it('shows received plugin key order between steps without staling unchanged values', async () => {
+    const { storage, store } = harness({ alpha: { value: 'a', byteSize: 1 }, beta: { value: 'b', byteSize: 1 } })
+    const guest = storage.forOwner(OWNER)
+    const reload = vi.fn()
+    setPluginStorageReloadHandler(reload)
+    const fences = beginReceivePluginFences({ onPluginStorageChanged: storage.invalidateOwner })
+    try {
+        await expect(guest.keys()).resolves.toEqual(['alpha', 'beta'])
+        await expect(guest.getItem('alpha')).resolves.toBe('a')
+        vi.mocked(store.queryPluginStorage).mockResolvedValueOnce({
+            revision: 5, items: ['beta', 'alpha'].map(key => ({ owner: OWNER, key, byteSize: 1 })),
+        })
+        fences.step({ keys: [JSON.stringify(['order', 'plugin-storage', OWNER])], unknownLibrary: false, unknownDevice: false })
+        await expect(guest.keys()).resolves.toEqual(['beta', 'alpha'])
+        await expect(guest.key(0)).resolves.toBe('beta')
+        fences.release()
+        expect(reload).not.toHaveBeenCalled()
+        await expect(guest.setItem('alpha', 'fresh')).resolves.toBeUndefined()
+    } finally {
+        fences.release()
+        guest.dispose()
+        setPluginStorageReloadHandler(() => {})
+    }
+})
+
+it('rejects a first snapshot page that crosses an unknown library commit', async () => {
+    const entries = { cached: { value: 'old', byteSize: 3 }, unseen: { value: 'original', byteSize: 8 } }
+    const { storage, readPluginStorageValues } = harness(entries)
+    const guest = storage.forOwner(OWNER)
+    const fences = beginReceivePluginFences({ onPluginStorageAuthorityChanged: storage.invalidate })
+    const read = readPluginStorageValues.getMockImplementation()!
+    readPluginStorageValues.mockImplementationOnce(async query => {
+        const page = await read(query)
+        entries.cached.value = 'fresh'
+        entries.unseen.value = 'remote'
+        fences.step({ keys: [], unknownLibrary: true, unknownDevice: false })
+        return page
+    })
+    try {
+        await expect(guest.getItem('cached')).resolves.toBe('old')
+        await expect(guest.snapshot()).resolves.toEqual({ cached: 'old', unseen: 'original' })
+        await expect(guest.setItem('unseen', 'stale')).rejects.toThrow('PLUGIN_STORAGE_STALE')
+        expect(entries.unseen.value).toBe('remote')
+        await expect(guest.getItem('cached')).resolves.toBe('fresh')
+        await expect(guest.snapshot()).resolves.toEqual({ cached: 'fresh', unseen: 'remote' })
+        await expect(guest.setItem('unseen', 'updated')).resolves.toBeUndefined()
+    } finally {
+        fences.release()
+        guest.dispose()
+    }
+})
+
+it('protects a reloaded empty snapshot after an unknown deletion', async () => {
+    const entries: Record<string, { value: string; byteSize: number }> = { deleted: { value: 'old', byteSize: 3 } }
+    const { storage } = harness(entries)
+    const original = storage.forOwner(OWNER)
+    const fences = beginReceivePluginFences({ onPluginStorageAuthorityChanged: storage.invalidate })
+    try {
+        await expect(original.getItem('deleted')).resolves.toBe('old')
+        delete entries.deleted
+        fences.unknown()
+    } finally {
+        fences.release()
+        original.dispose()
+    }
+    const reloaded = storage.forOwner(OWNER)
+    try {
+        await expect(reloaded.snapshot()).resolves.toEqual({})
+        entries.deleted = { value: 'remote', byteSize: 6 }
+        advancePluginStorageRemoteChanges([JSON.stringify(['plugin', OWNER, 'deleted'])])
+        await expect(reloaded.setItem('deleted', 'stale')).rejects.toThrow('PLUGIN_STORAGE_STALE')
+        expect(entries.deleted.value).toBe('remote')
+    } finally {
+        reloaded.dispose()
+    }
+})
+
+it.each(['remote', 'snapshot', 'request'] as const)('defers %s reloads until every scope releases', entrypoint => {
+    const observation = new PluginStorageObservation(`reload-scope-${entrypoint}`)
+    const unit = JSON.stringify(['plugin', observation.owner, 'key'])
+    const reload = vi.fn()
+    setPluginStorageReloadHandler(reload)
+    const releaseOuter = beginPluginStorageReloadScope()
+    const releaseInner = beginPluginStorageReloadScope()
+    try {
+        if (entrypoint === 'remote') {
+            observation.observe('key')
+            advancePluginStorageRemoteChanges([unit])
+        } else if (entrypoint === 'snapshot') {
+            const completeSnapshot = observation.beginSnapshot()
+            advancePluginStorageRemoteChanges([unit])
+            completeSnapshot(['key'])
+        } else {
+            requestPluginStorageReload()
+        }
+        expect(reload).not.toHaveBeenCalled()
+        releaseOuter()
+        releaseOuter()
+        expect(reload).not.toHaveBeenCalled()
+        releaseInner()
+        releaseInner()
+        expect(reload).toHaveBeenCalledOnce()
+        requestPluginStorageReload()
+        expect(reload).toHaveBeenCalledTimes(2)
+    } finally {
+        releaseOuter()
+        releaseInner()
+        observation.dispose()
+        setPluginStorageReloadHandler(() => {})
+    }
+})
+
+it('releases a pending reload after unknown fencing in an error finally block', async () => {
+    const observation = new PluginStorageObservation('reload-scope-error')
+    observation.observe('key')
+    const reload = vi.fn()
+    setPluginStorageReloadHandler(reload)
+    try {
+        const receive = async () => {
+            const { release, unknown } = beginReceivePluginFences({})
+            try {
+                throw new Error('receive interrupted')
+            } catch (error) {
+                unknown()
+                expect(() => observation.prepareWrite([{ type: 'clear', owner: observation.owner }]).validate())
+                    .toThrow('PLUGIN_STORAGE_STALE')
+                expect(reload).not.toHaveBeenCalled()
+                throw error
+            } finally {
+                release()
+                release()
+            }
+        }
+        await expect(receive()).rejects.toThrow('receive interrupted')
+        expect(reload).toHaveBeenCalledOnce()
+        const releaseEmpty = beginPluginStorageReloadScope()
+        releaseEmpty()
+        expect(reload).toHaveBeenCalledOnce()
+    } finally {
+        observation.dispose()
+        setPluginStorageReloadHandler(() => {})
+    }
 })
 
 it('drops stale unowned cold plugin storage references once and keeps every other value', async () => {

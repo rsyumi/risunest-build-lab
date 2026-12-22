@@ -2,6 +2,7 @@ import type {
     BlobMetadata,
     BlobStore,
     BlobWriteMetadata,
+    NewInlayImageInput,
 } from './blobStore'
 import {
     createCompleteAssetRepositoryBlobStore,
@@ -52,7 +53,7 @@ export type RuntimeAssetRepositoryDispatcher = BlobStore &
         stageNewInlayImage(
             key: string,
             ownedData: Uint8Array,
-            input: { name: string, metadata?: Record<string, unknown> },
+            input: NewInlayImageInput,
         ): Promise<StagedRuntimeAssetWrite>
         activateStagedWrite(staged: StagedRuntimeAssetWrite, expectedAlias?: AssetAlias): Promise<BlobMetadata>
         abortStagedWrite(staged: StagedRuntimeAssetWrite): Promise<void>

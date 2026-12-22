@@ -2,7 +2,6 @@
     import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
-    import { reserveUserGeneration } from 'src/ts/process/userGeneration'
     import { captureChatParserContextSeed, createChatParserContextSeed } from 'src/ts/chatParserContextSeed.svelte'
     import { ScreenshotPreparationError } from 'src/ts/chatScreenshotErrors'
     import { v4 } from 'uuid'
@@ -21,7 +20,7 @@
     import { shouldSendMessage } from 'src/ts/ui/messageSendKey';
     import { type Chat as ChatRecord, type Database, type character, type Message } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
-    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
+    import { chatProcessStage, doingChat, sendChat, notifyGenerationCompletion, getSelectedBoundedGenerationFallbackReason, getHistoryWindowMemoryMode, getNativeOllamaSendRoute, openSelectedHistoryWindow } from "../../ts/process/index.svelte";
     import { beginGenerationEndRun, type GenerationEndRun, type GenerationEndStatus } from "../../ts/process/generationEnd";
     import { generationCancellation, reserveGeneration, type GenerationReservation } from '../../ts/process/generationState';
     import { getPersonaPrompt, parseKeyValue, sleep } from "../../ts/util";
@@ -36,7 +35,8 @@
     import AssetInput from './AssetInput.svelte';
     import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, LocalWriter } from 'src/ts/globalApi.svelte';
     import { runTrigger } from 'src/ts/process/triggers';
-    import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type OpenResponseTail } from 'src/ts/durableReroll'
+    import { hasCbsSyntax } from 'src/ts/parser/cbsSyntax';
+    import { generateResponseCandidate, generateWindowedResponseCandidate, moveResponseCandidate, moveWindowedResponseCandidate, type NativeRerollAttempt, type OpenResponseTail } from 'src/ts/durableReroll'
     import { responseRange } from 'src/ts/responseVariants'
     import { processMultiCommand } from 'src/ts/process/command'
     import { postChatFile } from 'src/ts/process/files/multisend';
@@ -46,7 +46,7 @@
     import Button from '../UI/GUI/Button.svelte';
     import PluginDefinedIcon from '../Others/PluginDefinedIcon.svelte';
     import { getActiveOnboarding, isOnboardingPending } from 'src/ts/onboarding';
-    import { getActiveConversationSession, getPersistentDataRuntime } from '../../ts/storage/persistentDataRuntime.svelte';
+    import { getActiveConversationSession, getPersistentDataRuntime, mutateCharacterDetailFields } from '../../ts/storage/persistentDataRuntime.svelte';
     import type { ActiveConversationSession } from '../../ts/storage/activeConversationSession';
     import {
         appendConversationMessage,
@@ -55,6 +55,7 @@
         type ConversationMutationTarget,
     } from '../../ts/conversationMutations';
     import { appendDefaultChatInput } from './defaultChatInput';
+    import { nativeInputAvailable, submitNativeInput } from '../../ts/storage/nativeInput';
 
     import {
         LatestChatScrollRequestGuard,
@@ -108,7 +109,8 @@
     interface ConversationOperationContext {
         requireCurrent(): ConversationOperationAuthority
     }
-    import { readSelectedConversationLatestTail } from '../../ts/selectedConversationTail';
+    import { readSelectedConversationLatestTail, SelectedConversationTailStaleError } from '../../ts/selectedConversationTail';
+    import isEqual from 'lodash/isEqual';
     import { writeConversationSuggestions } from '../../ts/autoSuggestionMetadata';
     import { moveAlternateGreeting } from './conversationStartMutations';
 
@@ -126,6 +128,7 @@
     let sending = $state(false)
     let doingChatInputTranslate = false
     let toggleStickers: boolean = $state(false)
+    let fileInput: string[] = $state([])
     let showNewMessageButton = $state(false)
     let chatsInstance: ChatViewportHandle | undefined = $state()
     let isScrollingToMessage = $state(false)
@@ -160,13 +163,6 @@
             : null
     })
     const composer = $derived(composerOwner ? chatScreenState.getComposer(composerOwner) : emptyComposer)
-    $effect.pre(() => {
-        // The composer stays the same when a save republishes the current conversation.
-        void composer
-        openMenu = false
-        toggleStickers = false
-        showNewMessageButton = false
-    })
     const displayRecoveryChat = $derived(isDisplayRecoveryMarked(composerOwner) ? composerOwner : null)
     function turnDisplayBackOn(target: DisplayRecoveryTarget) {
         void forgetDisplayRecovery((chat) =>
@@ -396,7 +392,7 @@
     function reserveChatGeneration(): ChatGeneration | null {
         const controller = new AbortController()
         const reservation = reserveGeneration(() => controller.abort())
-        return reservation ? { ...reservation, signal: controller.signal } : null
+        return reservation ? Object.assign(reservation, { signal: controller.signal }) : null
     }
 
     async function send(){
@@ -412,46 +408,71 @@
         if($doingChat || sending || rerollBusy){
             return
         }
+        const generation = reserveChatGeneration()
+        if (!generation) return
         sending = true
-        const submittedFiles = [...submittedComposer.composer.attachments]
-        const releaseFiles = chatScreenState.holdSending(submittedFiles)
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
-        if (!generation) {
-            releaseFiles()
-            sending = false
-            return
-        }
         const submittedInput = submittedComposer.text
+        const submittedFiles = [...fileInput]
         let windowed = false
         try {
-            if (!submittedInput.startsWith('/') && historyLimitApplies()) {
+            const useInputWindow = !submittedInput.startsWith('/') && historyLimitApplies()
+            const selectedChat = currentCharacter?.chats[currentCharacter.chatPage]
+            if (selectedChat && !submittedInput.startsWith('/') && submittedFiles.length === 0 && !hasCbsSyntax(submittedInput) &&
+                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing))) {
+                const target = persistentRuntime.captureSelectedConversationTarget()
+                const nativeRoute = target && submittedInput !== '' && (!continueResponse || useInputWindow) &&
+                    await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: continueResponse, historyLimit: true }, selectedChat) === 'native'
+                if (generation.signal.aborted || (target && !isSelectedConversationTarget(target))) return
+                // Code triggers and Lua handlers can run for input regardless of their declared trigger type.
+                const nativeAppend = nativeRoute && ![...(currentCharacter.triggerscript ?? []), ...getModuleTriggers()]
+                    .some(trigger => trigger.type === 'input' || trigger.effect[0]?.type === 'triggercode' || trigger.effect[0]?.type === 'triggerlua')
+                const authority = target && (nativeAppend || (!useInputWindow && getSelectedBoundedGenerationFallbackReason() === null)) &&
+                    !pluginV2.editinput?.size &&
+                    ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
+                        .some((script) => script.type === 'editinput') &&
+                    persistentRuntime.captureSelectedConversationAuthority()
+                if (target && authority) {
+                    if (submittedInput !== '') {
+                        const chat = { ...cloneConversationMetadata(selectedChat), message: [] } as ChatRecord
+                        const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
+                        if (!controller) return
+                        try {
+                            if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
+                        } finally { controller.release() }
+                        chatScreenState.clearSubmittedComposer(submittedComposer)
+                        await persistentRuntime.flushPendingData('generation-input')
+                    }
+                    if (!isSelectedConversationTarget(target)) return
+                    updateInputSizeAll()
+                    return await sendChatMainRaw(continueResponse, generation)
+                }
+            }
+            const inputTarget = nativeInputAvailable() ? persistentRuntime.captureSelectedConversationTarget() : null
+            const nativeInputText = submittedInput + submittedFiles.map((file) => `{{inlayed::${file}}}`).join('')
+            // A blank continue over a history window keeps the tail read the TypeScript stage gives the native send.
+            const nativeInput = inputTarget && currentCharacter && !(nativeInputText === '' && continueResponse && useInputWindow)
+                ? await submitNativeInput(persistentRuntime, { target: inputTarget, character: currentCharacter, text: nativeInputText, historyWindow: useInputWindow,
+                    signal: generation.signal, stopped: () => generation.signal.aborted || !isSelectedConversationTarget(inputTarget) })
+                : null
+            if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
+                if (nativeInput.kind === 'stored' || nativeInput.stored) {
+                    chatScreenState.clearSubmittedComposer(submittedComposer)
+                    for (const file of submittedFiles) {
+                        const index = fileInput.indexOf(file)
+                        if (index >= 0) fileInput.splice(index, 1)
+                    }
+                }
+                if (nativeInput.kind === 'ended') {
+                    if (nativeInput.message && isSelectedConversationTarget(inputTarget)) alertError(nativeInput.message)
+                    return
+                }
+                if (!isSelectedConversationTarget(inputTarget)) return
+                updateInputSizeAll()
+                return await sendChatMainReserved(continueResponse, generation)
+            }
+            if (useInputWindow) {
                 windowed = true
                 return await sendMainWindowed(continueResponse, submittedInput, submittedFiles, submittedComposer, generation)
-            }
-            if (getSelectedBoundedGenerationFallbackReason() === null &&
-                !submittedInput.startsWith('/') && submittedFiles.length === 0 &&
-                (submittedInput !== '' || (continueResponse && !DBState.db.useSayNothing)) &&
-                !pluginV2.editinput?.size &&
-                ![...(DBState.db.presetRegex ?? []), ...(currentCharacter.customscript ?? []), ...getModuleRegexScripts()]
-                    .some((script) => script.type === 'editinput')) {
-                const target = persistentRuntime.captureSelectedConversationTarget()
-                const authority = persistentRuntime.captureSelectedConversationAuthority()
-                if (!target || !authority) return
-                if (submittedInput !== '') {
-                    const chat = { ...cloneConversationMetadata(currentCharacter.chats[currentCharacter.chatPage]), message: [] } as ChatRecord
-                    const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
-                    if (!controller) return
-                    try {
-                        if (!controller.applyRange(0, 0, [{ role: 'user', data: submittedInput, time: Date.now(), name: null, chatId: v4() }], 'append')) return
-                    } finally { controller.release() }
-                    chatScreenState.clearSubmittedComposer(submittedComposer)
-                    await persistentRuntime.flushPendingData('generation-input')
-                }
-                const current = persistentRuntime.captureSelectedConversationTarget()
-                if (!current || current.characterId !== target.characterId || current.conversationId !== target.conversationId || current.navigationGeneration !== target.navigationGeneration) return
-                updateInputSizeAll()
-                return await sendChatMainRaw(continueResponse, generation)
             }
             return await runSelectedConversationOperation(
                 continueResponse ? 'continue-response' : 'send-message',
@@ -462,7 +483,6 @@
             if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
         } finally {
             generation.release()
-            releaseFiles()
             sending = false
         }
     }
@@ -517,7 +537,21 @@
         for (const file of submittedFiles) {
             input += `{{inlayed::${file}}}`
         }
-        const window = await openSelectedHistoryWindow({ register: true, signal: generation.signal })
+        const selectedChat = character.chats[character.chatPage]
+        const nativeBlankContinue = continueResponse && input === '' && selectedChat &&
+            await getNativeOllamaSendRoute({ nativeIntent: 'ordinary', continue: true, historyLimit: true }, selectedChat) === 'native'
+        if (generation.signal.aborted || !isSelectedConversationTarget(target)) return
+        if (nativeBlankContinue && !DBState.db.useSayNothing) {
+            chatScreenState.clearSubmittedComposer(submittedComposer)
+            updateInputSizeAll()
+            return await sendChatMainRaw(continueResponse, generation)
+        }
+        // The default blank input needs only the last role. Generation selects its own prompt history.
+        const window = await openSelectedHistoryWindow({
+            register: true,
+            signal: generation.signal,
+            tailStart: nativeBlankContinue ? count => Math.max(0, count - 1) : undefined,
+        })
         if (!window) {
             if (!generation.signal.aborted) reportUnopenedHistoryWindow(target)
             return
@@ -557,7 +591,11 @@
         } finally {
             window.release()
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
+        chatScreenState.clearSubmittedComposer(submittedComposer)
+        for (const file of submittedFiles) {
+            const index = fileInput.indexOf(file)
+            if (index >= 0) fileInput.splice(index, 1)
+        }
         await persistentRuntime.flushPendingData('generation-input')
         await sleep(10)
         if (!isSelectedConversationTarget(target)) return
@@ -583,10 +621,19 @@
 
         if(input.startsWith('/')){
             const refusals = pluginStartupGate.refusalCount
-            const commandProcessed = await processMultiCommand(input, undefined, { signal: generation.signal, reservation: generation })
+            const commandTarget = persistentRuntime.captureSelectedConversationTarget()
+            const commandAuthority = persistentRuntime.getStorageAuthorityEpoch()
+            const commandProcessed = await processMultiCommand(input, undefined, {
+                signal: generation.signal, reservation: generation,
+            }, undefined, 'composer')
             if (generation.signal.aborted || refusals !== pluginStartupGate.refusalCount) return
-            context.requireCurrent()
             if(commandProcessed !== false){
+                if (commandTarget) {
+                    if (!isSelectedConversationTarget(commandTarget) ||
+                        persistentRuntime.getStorageAuthorityEpoch() !== commandAuthority) return
+                } else {
+                    context.requireCurrent()
+                }
                 chatScreenState.clearSubmittedComposer(submittedComposer)
                 return
             }
@@ -645,7 +692,11 @@
             if (!appended) return
             mutationTarget = requireConversationMutationTarget(context)
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
+        chatScreenState.clearSubmittedComposer(submittedComposer)
+        for (const file of submittedFiles) {
+            const index = fileInput.indexOf(file)
+            if (index >= 0) fileInput.splice(index, 1)
+        }
         mutationTarget = requireConversationMutationTarget(context)
         await sleep(10)
         context.requireCurrent()
@@ -661,26 +712,66 @@
         return rerollCandidate()
     }
 
+    // A restored document may finish its existing reply, but must not start another request.
+    function watchRerollPage({ signal, background }: ChatGeneration) {
+        const departure = new AbortController()
+        let hidden = false
+        let suspended: Promise<void> | undefined
+        let wake: (() => void) | undefined
+        const aborted = () => signal.aborted || !!background?.signal.aborted
+        const endWait = () => {
+            wake?.()
+            wake = undefined
+            suspended = undefined
+        }
+        const hide = (event: PageTransitionEvent) => {
+            hidden = true
+            if (event.persisted && !aborted()) suspended ??= new Promise<void>(resolve => { wake = resolve })
+            else endWait()
+            departure.abort()
+        }
+        const show = () => {
+            if (!suspended) return
+            hidden = false
+            endWait()
+        }
+        window.addEventListener('pagehide', hide)
+        window.addEventListener('pageshow', show)
+        signal.addEventListener('abort', endWait)
+        background?.signal.addEventListener('abort', endWait)
+        return {
+            departure: departure.signal,
+            get hidden() { return hidden },
+            get suspended() { return suspended },
+            get aborted() { return aborted() },
+            release() {
+                window.removeEventListener('pagehide', hide)
+                window.removeEventListener('pageshow', show)
+                signal.removeEventListener('abort', endWait)
+                background?.signal.removeEventListener('abort', endWait)
+                endWait()
+            },
+        }
+    }
+
     async function rerollCandidate(expectedLastMessage?: string) {
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
+        const generation = reserveChatGeneration()
+        if (!generation) return
         rerollBusy = true
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
-        if (!generation) {
-            rerollBusy = false
-            return
-        }
         const signal = generation.signal
+        const page = watchRerollPage(generation)
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
         const endRun = endTarget ? beginGenerationEndRun(endTarget, { reroll: true }) : null
-        const generate = captureGeneration(endRun, () => signal.aborted ? Promise.resolve(false) : sendChat({ signal, historyLimit: true }, generation))
+        const generate = (nativeReroll?: NativeRerollAttempt) => captureGeneration(endRun, () =>
+            page.departure.aborted || page.aborted ? Promise.resolve(false) : sendChat({ signal, nativeIntent: 'ordinary', historyLimit: true, nativeReroll }, generation))()
         let completed = false
         let windowed = false
         try {
             if (historyLimitApplies()) {
                 windowed = true
-                completed = await rerollWindowed(signal, generate, expectedLastMessage)
+                completed = await rerollWindowed(page, generate, expectedLastMessage)
                 return
             }
             await runSelectedConversationOperation('reroll-response', async (context) => {
@@ -695,6 +786,7 @@
                 }
                 const candidateCompleted = await generateResponseCandidate({
                     chat: conversation,
+                    page,
                     currentChat: current,
                     session: () => {
                         const session = getActiveConversationSession()
@@ -704,18 +796,20 @@
                     createId: v4,
                     flush: () => persistentRuntime.flushPendingData('reroll-candidate'),
                     generate,
-                    aborted: () => signal.aborted,
+                    aborted: () => page.aborted,
                 })
                 if (candidateCompleted) {
                     completed = true
                     await persistentRuntime.acknowledgeGenerationCompletion()
+                    if (page.hidden || page.aborted || !isCurrent()) return
                     await notifyGenerationCompletion(current()?.message.at(-1)?.data ?? '')
-                    if (DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
+                    if (!page.hidden && !page.aborted && isCurrent() && DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
                 }
             })
         } catch (error) {
-            if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
+            if (!page.hidden && (!windowed || !(error instanceof PersistentMutationFencedError))) alertError(error)
         } finally {
+            page.release()
             rerollBusy = false
             generation.release()
             if (endTarget) endRun?.finish(generationEndStatus(completed, signal, endTarget))
@@ -723,33 +817,36 @@
     }
 
     async function rerollWindowed(
-        signal: AbortSignal,
-        generate: () => Promise<boolean>,
+        page: ReturnType<typeof watchRerollPage>,
+        generate: (nativeReroll?: NativeRerollAttempt) => Promise<boolean>,
         expectedLastMessage?: string,
     ): Promise<boolean> {
         const target = persistentRuntime.captureSelectedConversationTarget()
         if (!target) return false
         const result = await generateWindowedResponseCandidate({
             open: openResponseTailWindow,
+            page,
             isCurrent: () => isSelectedConversationTarget(target),
             createId: v4,
             flush: () => persistentRuntime.flushPendingData('reroll-candidate'),
             generate,
-            aborted: () => signal.aborted,
+            aborted: () => page.aborted,
             expectedLastMessage,
         })
+        if (page.hidden) return false
         if (!result) {
             reportUnopenedHistoryWindow(target)
             return false
         }
         if (result.reopenFailed) {
-            if (!signal.aborted) reportUnopenedHistoryWindow(target, language.generationConversationChanged)
+            if (!page.aborted) reportUnopenedHistoryWindow(target, language.generationConversationChanged)
             return false
         }
         if (!result.completed) return false
         await persistentRuntime.acknowledgeGenerationCompletion()
+        if (page.hidden || page.aborted || !isSelectedConversationTarget(target)) return false
         await notifyGenerationCompletion(result.lastMessage ?? '')
-        if (DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
+        if (!page.hidden && !page.aborted && isSelectedConversationTarget(target) && DBState.db.playMessage) new Audio(sendSound).play().catch(() => {})
         return true
     }
 
@@ -813,28 +910,101 @@
         })
     }
 
-    async function writeSelectedConversationSuggestions(suggestions: readonly string[]): Promise<boolean> {
-        const result = await runSelectedConversationOperation('write-auto-suggestions', (context) => {
-            const authority = context.requireCurrent()
-            writeConversationSuggestions(authority.conversation, authority.session, suggestions)
+    async function updateSelectedConversationMetadata(
+        reason: string,
+        edit: (authority: ConversationOperationAuthority) => boolean,
+    ): Promise<boolean> {
+        const character = DBState.db.characters[$selectedCharID]
+        const conversation = character?.chats[character.chatPage]
+        if (!character || !conversation) return false
+        if (isMetadataOnlySelectedConversation(conversation)) {
+            const target = persistentRuntime.captureSelectedConversationTarget()
+            const authority = persistentRuntime.captureSelectedConversationAuthority()
+            if (!target || !authority || character.chaId !== target.characterId || conversation.id !== target.conversationId ||
+                authority.characterId !== target.characterId || authority.conversationId !== target.conversationId ||
+                authority.storeRevision !== target.storeRevision) return false
+            const chat = { ...cloneConversationMetadata(conversation), message: [] } as ChatRecord
+            const controller = persistentRuntime.captureWindowedConversationMutationController(target, chat, authority.totalMessages)
+            if (!controller) return false
+            try {
+                return edit({ character, conversation: chat, session: null }) &&
+                    controller.isCurrent() && controller.applyRange(0, 0, [], 'update-metadata')
+            } finally {
+                controller.release()
+            }
+        }
+        const result = await runSelectedConversationOperation(reason, (context) => {
+            if (!edit(context.requireCurrent())) return false
             context.requireCurrent()
             return true
         })
         return result === true
     }
 
+    async function readSuggestionRequest(signal?: AbortSignal) {
+        const target = persistentRuntime.captureSelectedConversationTarget()
+        const character = DBState.db.characters[$selectedCharID]
+        const conversation = character?.chats[character.chatPage]
+        if (!target || target.navigationGeneration !== persistentRuntime.getNavigationGeneration() ||
+            character?.chaId !== target.characterId || conversation?.id !== target.conversationId) return null
+        const previous = conversation.suggestMessages?.slice() ?? []
+        const messages = await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
+        const total = persistentRuntime.getActiveConversationViewportSource()?.snapshot().totalMessages
+        if (!total || !messages.length || !isSelectedConversationTarget(target)) return null
+        const start = total - messages.length
+        return {
+            messages,
+            async writeSuggestions(suggestions: readonly string[], isCurrent: () => boolean) {
+                // A save can advance the overlay before publishing the replacement viewport.
+                const pendingRevision = () => {
+                    const authority = persistentRuntime.captureSelectedConversationAuthority()
+                    return authority?.overlay && authority.overlay.revision !== authority.storeRevision
+                }
+                let waitedForSave = false
+                while (true) {
+                    if (!isCurrent() || !isSelectedConversationTarget(target)) return false
+                    const snapshot = persistentRuntime.getActiveConversationViewportSource()?.snapshot()
+                    if (snapshot?.totalMessages !== total) return false
+                    if (!pendingRevision()) {
+                        if (messages.every((_, index) => snapshot.rowAt(start + index))) break
+                        try {
+                            await readSelectedConversationLatestTail(persistentRuntime, 10, signal)
+                        } catch (error) {
+                            if (!(error instanceof SelectedConversationTailStaleError) || !pendingRevision()) throw error
+                        }
+                        if (!pendingRevision()) break
+                    }
+                    if (waitedForSave || !isCurrent() || !isSelectedConversationTarget(target)) return false
+                    waitedForSave = true
+                    await persistentRuntime.flushPendingDataLocally('write-auto-suggestions')
+                }
+                if (!isCurrent() || !isSelectedConversationTarget(target)) return false
+                return updateSelectedConversationMetadata('write-auto-suggestions', ({ character, conversation, session }) => {
+                    if (!isCurrent() || character.chaId !== target.characterId || conversation.id !== target.conversationId ||
+                        !isEqual(conversation.suggestMessages ?? [], previous)) return false
+                    const latest = persistentRuntime.getActiveConversationViewportSource()?.snapshot()
+                    if (latest?.totalMessages !== total) return false
+                    const authority = persistentRuntime.captureSelectedConversationAuthority()
+                    if (authority && (authority.totalMessages !== total || authority.storeRevision !== latest.storeRevision ||
+                        authority.overlay?.revision !== latest.storeRevision)) return false
+                    if (!messages.every((message, index) => isEqual(latest.rowAt(start + index)?.message, message))) return false
+                    writeConversationSuggestions(conversation, session, suggestions)
+                    return true
+                })
+            },
+        }
+    }
+
     async function selectAlternateGreeting(direction: -1 | 1): Promise<void> {
         try {
-            await runSelectedConversationOperation('select-alternate-greeting', (context) => {
-                const { character, conversation, session } = context.requireCurrent()
-
+            await updateSelectedConversationMetadata('select-alternate-greeting', ({ character, conversation, session }) => {
                 moveAlternateGreeting(
                     conversation,
                     session,
                     character.alternateGreetings.length,
                     direction,
                 )
-                context.requireCurrent()
+                return true
             })
         } catch (error) {
             alertError(error)
@@ -845,7 +1015,7 @@
         const character = DBState.db.characters[$selectedCharID]
         if (!character) return
         try {
-            const changed = await persistentRuntime.mutatePersistentCharacterDetail(
+            const changed = await mutateCharacterDetailFields(
                 character.chaId,
                 'remove-creator-quote',
                 ({ character: storedCharacter }) => {
@@ -860,20 +1030,24 @@
 
     async function sendChatMain(continued:boolean = false) {
         if (refuseGenerationWhilePluginsWait()) return
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
+        const generation = reserveChatGeneration()
         if (!generation) return
         try {
-            if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {
-                return await sendChatMainRaw(continued, generation)
-            }
-            return await runSelectedConversationOperation(
-                continued ? 'continue-generation' : 'generate-response',
-                (context) => sendChatMainComplete(context, continued, generation),
-            )
+            return await sendChatMainReserved(continued, generation)
         } finally {
             generation.release()
         }
+    }
+
+    // The send after the input is stored, under a generation the caller reserved.
+    async function sendChatMainReserved(continued: boolean, generation: ChatGeneration) {
+        if (historyLimitApplies() || getSelectedBoundedGenerationFallbackReason() === null) {
+            return await sendChatMainRaw(continued, generation)
+        }
+        return await runSelectedConversationOperation(
+            continued ? 'continue-generation' : 'generate-response',
+            (context) => sendChatMainComplete(context, continued, generation),
+        )
     }
 
     async function sendChatMainComplete(
@@ -896,6 +1070,7 @@
             completed = await captureGeneration(endRun, () => sendChat({
                 signal,
                 continue: continued,
+                nativeIntent: 'ordinary',
                 historyLimit,
             }, generation))()
         } catch (error) {
@@ -957,15 +1132,6 @@
     let inputEle:HTMLTextAreaElement = $state()
     let inputTranslateHeight = $state("44px")
     let inputTranslateEle:HTMLTextAreaElement = $state()
-
-    function appendPostedFiles(inputOwner: ChatComposerState, results: Awaited<ReturnType<typeof postChatFile>>) {
-        if (!results) return
-        for (const result of results) {
-            if (result?.type === 'asset') chatScreenState.attachUploaded(inputOwner, result.data, inputOwner === emptyComposer && !disposed)
-            if (result?.type === 'text') inputOwner.text += `{{file::${result.name}::${result.data}}}`
-        }
-        if (!disposed && composer === inputOwner) updateInputSizeAll()
-    }
 
     function updateInputSizeAll() {
         updateInputSize()
@@ -1133,6 +1299,7 @@
             subModel: DBState.db.subModel,
             language: DBState.db.language,
             promptTemplate: DBState.db.promptTemplate,
+            templateDefaultVariables: DBState.db.templateDefaultVariables,
             translatorType: DBState.db.translatorType,
             translator: DBState.db.translator,
             translatorInputLanguage: DBState.db.translatorInputLanguage,
@@ -1488,7 +1655,7 @@
             Loading...
         </div>
     {/if}
-    {#if $selectedCharID < 0 || !DBState.db.characters[$selectedCharID]}
+    {#if $selectedCharID < 0}
         {#if $PlaygroundStore === 0}
             <MainMenu />
         {:else}
@@ -1614,7 +1781,16 @@
                                             name: file.name,
                                             data: uint8
                                         })
-                                        appendPostedFiles(inputOwner, results)
+                                        if (!results || disposed || composer !== inputOwner) return
+                                        for(const res of results){
+                                            if(res?.type === 'asset'){
+                                                fileInput.push(res.data)
+                                            }
+                                            if(res?.type === 'text'){
+                                                composer.text += `{{file::${res.name}::${res.data}}}`
+                                            }
+                                        }
+                                        updateInputSizeAll()
                                     }
                                     reader.readAsArrayBuffer(file)
                                 }
@@ -1690,13 +1866,13 @@
                 </div>
             {/if}
 
-            {#if composer.attachments.length > 0}
+            {#if fileInput.length > 0}
                 <div class="flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md">
-                    {#each composer.attachments as file, i (file)}
+                    {#each fileInput as file, i (file)}
                         <div class="relative">
                             <InlayFilePreview id={file} />
                             <button class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared" onclick={() => {
-                                chatScreenState.removeAttachment(composer, i)
+                                fileInput.splice(i, 1)
                                 updateInputSizeAll()
                             }}>
                                 <XIcon size={18} />
@@ -1734,13 +1910,7 @@
                                 ? msg.replace(/ +\(.+?\) *$| - [^"'*]*?$/, '')
                                 : msg)}
                     {send}
-                    readLatestMessages={(signal) =>
-                        readSelectedConversationLatestTail(
-                            persistentRuntime,
-                            10,
-                            signal,
-                        )}
-                    writeSuggestions={writeSelectedConversationSuggestions}
+                    {readSuggestionRequest}
                     getNavigationGeneration={() =>
                         persistentRuntime.getNavigationGeneration()}
                 />
@@ -1816,7 +1986,7 @@
 
                     
                     <!-- svelte-ignore block_empty -->
-                    {#if DBState.db.characters[$selectedCharID]?.ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID]?.ttsMode === 'elevenlab'}
+                    {#if DBState.db.characters[$selectedCharID].ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID].ttsMode === 'elevenlab'}
                         <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                             stopTTS()
                         }}>
@@ -1871,10 +2041,7 @@
                         {#if (DBState.db.supaModelType !== 'none' && DBState.db.hypav2) || DBState.db.hypaV3}
                             <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                                 if (DBState.db.hypav2) {
-                                    const selectedCharacter = DBState.db.characters[$selectedCharID]
-                                    const selectedChat = selectedCharacter?.chats?.[selectedCharacter.chatPage]
-                                    if (!selectedChat) return
-                                    selectedChat.hypaV2Data ??= {
+                                    DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].hypaV2Data ??= {
                                         lastMainChunkID: 0,
                                         mainChunks: [],
                                         chunks: [],
@@ -1914,7 +2081,16 @@
                     <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={async () => {
                         const inputOwner = composer
                         const results = await postChatFile(inputOwner.text)
-                        appendPostedFiles(inputOwner, results)
+                        if (!results || disposed || composer !== inputOwner) return
+                        for(const res of results){
+                            if(res?.type === 'asset'){
+                                fileInput.push(res.data)
+                            }
+                            if(res?.type === 'text'){
+                                composer.text += `{{file::${res.name}::${res.data}}}`
+                            }
+                        }
+                        updateInputSizeAll()
                     }}>
 
                         <ImagePlusIcon />

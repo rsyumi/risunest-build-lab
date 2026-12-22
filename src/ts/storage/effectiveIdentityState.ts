@@ -1,7 +1,7 @@
 import type { Database, botPreset } from './database.svelte'
 import { safeStructuredClone } from '../safeStructuredClone'
 import { v4 } from 'uuid'
-import { canonicalClone, canonicalValuesEqual } from './saveCoordinatorHelpers'
+import { canonicalJson } from './saveCoordinatorHelpers'
 import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 import { isConversationSummaryStub } from './conversationResidency'
 import { isCatalogPresetLoaded } from './workingSetCatalog'
@@ -19,8 +19,6 @@ export const protectedPresetGroups = {
     seperateParameters: 'disableSeperateParameterChangeOnPresetChange',
 } as const
 export type ProtectedPresetField = keyof typeof protectedPresetGroups
-/** The root fields a preset operation reads or assigns: the selection, every mirror `setPreset` assigns and the switches that protect some of them. */
-export const presetRootFields: readonly string[] = ['botPresetsId', ...Object.keys(presetMirrorMap), ...new Set(Object.values(protectedPresetGroups))]
 
 type Snapshot = Record<string, unknown>
 type Conversation = Database['characters'][number]['chats'][number]
@@ -34,8 +32,7 @@ interface IdentityState {
     preset: Snapshot
     persona: Snapshot
     flags: Snapshot
-    /** A copy of the inputs the preset mirrors were last derived from. */
-    applied: unknown
+    applied: string | undefined
     variables: Record<string, string>
     binding: ToggleBinding | undefined
 }
@@ -46,7 +43,7 @@ const root = (db: Database): Snapshot => db as unknown as Snapshot
 const snapshot = (db: Database, map: Record<string, string>): Snapshot =>
     Object.fromEntries(Object.keys(map).map(key => [key, clone(root(db)[key])]))
 const equal = (left: unknown, right: unknown): boolean => left === undefined || right === undefined
-    ? left === right : canonicalValuesEqual(left, right)
+    ? left === right : canonicalJson(left) === canonicalJson(right)
 
 function state(db: Database): IdentityState {
     let current = states.get(db)
@@ -153,9 +150,9 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
     const id = getEffectivePresetId(db)
     const preset = id ? db.botPresets?.find(preset => preset.id === id) : undefined
     const flags = Object.fromEntries(Object.values(protectedPresetGroups).map(key => [key, root(db)[key]]))
-    const applied = { id: id ?? null, preset: preset ?? null, flags, protected: db.protectedPresetValues ?? null }
+    const applied = canonicalJson({ id: id ?? null, preset: preset ?? null, flags, protected: db.protectedPresetValues ?? null })
     // The same inputs over unedited mirrors would rewrite every field with equal copies.
-    if (equal(applied, current.applied) && Object.keys(presetMirrorMap).every(key => equal(root(db)[key], current.preset[key]))) {
+    if (applied === current.applied && Object.keys(presetMirrorMap).every(key => equal(root(db)[key], current.preset[key]))) {
         current.presetId = id
         current.flags = flags
         return
@@ -168,7 +165,7 @@ function derivePresetMirrors(db: Database, apply: ApplyPreset): void {
         }
     }
     current.presetId = id
-    current.applied = canonicalClone(applied)
+    current.applied = applied
     current.preset = snapshot(db, presetMirrorMap)
     current.flags = flags
 }
@@ -213,18 +210,17 @@ export function adoptEffectivePresetSelection(db: Database, apply: ApplyPreset):
 export interface PresetMirrorView {
     presetId: string
     values: Snapshot
-    /** Each field as the record last had it: the value itself, or a canonical copy of an object. */
+    /** Each field as the record last had it: the value itself, or the canonical JSON of an object. */
     saved: Snapshot
     /** Copies a field out of `values`; a reactive view supplies its own copy. */
     copy?: (value: unknown) => unknown
 }
 
-// An object is copied, since the value it came from can be edited in place afterwards.
 const fingerprint = (value: unknown): unknown =>
-    value !== null && typeof value === 'object' ? { copy: canonicalClone(value) } : value
+    value !== null && typeof value === 'object' ? { json: canonicalJson(value) } : value
 const sameFingerprint = (left: unknown, right: unknown): boolean =>
     left !== null && typeof left === 'object'
-        ? right !== null && typeof right === 'object' && canonicalValuesEqual((left as { copy: unknown }).copy, (right as { copy: unknown }).copy)
+        ? right !== null && typeof right === 'object' && (left as { json: string }).json === (right as { json: string }).json
         : left === right || Object.is(left, right)
 
 function presetMirrorSource(db: Database, presetId: string, apply: ApplyPreset): Snapshot | undefined {

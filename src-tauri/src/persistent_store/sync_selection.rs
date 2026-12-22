@@ -123,7 +123,7 @@ pub(crate) fn select(
 
 pub(crate) fn set_paused(tx: &Transaction<'_>, expected_epoch: &str, paused: bool) -> StoreResult<Selection> {
     let current = read(tx)?;
-    if current.epoch != expected_epoch || matches!(current.target, SyncTarget::None) {
+    if current.epoch != expected_epoch || !matches!(current.target, SyncTarget::External(_)) {
         return Err(invalid("Sync selection changed"));
     }
     tx.execute("UPDATE library_sync_selection SET paused=?1 WHERE singleton=1", [paused])?;
@@ -208,7 +208,7 @@ impl super::PersistentStore {
 
 #[tauri::command(async)]
 pub(crate) fn pds_lww_binding_content(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingContent> {
-    logged("pds_lww_binding_content", super::commands::with_store(state, |store| store.lww_binding_content()))
+    logged("pds_lww_binding_content", super::commands::with_binding_read(&state, |store| store.lww_binding_content()))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -249,20 +249,9 @@ pub(crate) fn apply_binding_selection(tx: &Transaction<'_>, change: &BindingSele
     }
     if let Some(inspection) = &change.inspection_id {
         tx.execute("UPDATE lww_binding_stages SET activation_epoch=?1 WHERE inspection_id=?2", params![change.new_epoch, inspection])?;
-        forget_unused_inspection(tx, inspection)?;
     }
     tx.execute("UPDATE external_storage_jobs SET phase='stale' WHERE role IN ('sync','restore') AND phase IN ('preparing','ready')", [])?;
     read(tx)
-}
-
-pub(super) fn forget_unused_inspection(db: &Connection, inspection: &str) -> StoreResult<()> {
-    db.execute(
-        "DELETE FROM lww_binding_inspections WHERE inspection_id=?1
-         AND NOT EXISTS(SELECT 1 FROM lww_binding_stages WHERE inspection_id=?1)
-         AND NOT EXISTS(SELECT 1 FROM lww_binding_sources WHERE inspection_id=?1)",
-        [inspection],
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -447,10 +436,6 @@ mod binding_tests {
         let (staging,receive)=staged(&mut store,&inspection,&[]);let state=switch(&mut store,&inspection,&target);
         let request=replacement(&state,&staging,&receive);
         store.replace_lww_binding(&request).unwrap();
-        for table in ["lww_binding_stages","lww_binding_sources","lww_binding_source_units"] {
-            let rows:i64=store.connection.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE staging_id=?1"),[&staging],|r|r.get(0)).unwrap();
-            assert_eq!(rows,0,"{table}");
-        }
         let content=store.lww_binding_content().unwrap();
         assert_eq!(content.plugin_local_value_count.0,0);
         assert_eq!(content.hypa_value_count.0,0);
@@ -498,22 +483,6 @@ mod binding_tests {
     }
 
     #[test]
-    fn the_binding_state_reports_a_pause_until_a_switch_or_unbinding_clears_it() {
-        let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
-        let server=SyncTarget::Server("server".into());let inspection=inspect(&store,&server);let bound=switch(&mut store,&inspection,&server);
-        assert!(!bound.paused);
-        store.external_set_paused(&bound.selection_epoch,true).unwrap();
-        let paused=store.lww_binding_state().unwrap();
-        assert!(paused.paused);
-        assert_eq!((paused.selection_epoch.as_str(),paused.target_authority),(bound.selection_epoch.as_str(),bound.target_authority));
-        let other=SyncTarget::External("other".into());let inspection=inspect_as(&store,&other,"other-target","remote-library");
-        let switched=switch(&mut store,&inspection,&other);
-        assert!(!switched.paused);
-        store.external_set_paused(&switched.selection_epoch,true).unwrap();
-        assert!(!unbind(&mut store).paused);
-    }
-
-    #[test]
     fn binding_switch_fences_old_mutations_and_never_relays_pending_versions() {
         use super::super::device_store::plugin_values::PluginDeviceMutation;
         let dir=tempfile::tempdir().unwrap();let mut store=super::super::PersistentStore::open(dir.path()).unwrap();
@@ -529,35 +498,95 @@ mod binding_tests {
     }
 
     #[test]
-    fn the_first_publication_queues_the_library_and_device_units_saved_before_binding() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = super::super::PersistentStore::open(dir.path()).unwrap();
-        store.device_store().unwrap().connection().execute("UPDATE device_sections SET participating=1 WHERE section='local-plugins'",[]).unwrap();
-        let mut worker = store.open_native_job_store().unwrap();
-        pending_root_value(&mut store, "before");
-        pending_plugin_value(&mut worker, "before");
-        let old = store.lww_binding_state().unwrap();
-        let header = super::super::lww::Header { binding_authority: old.target_authority, request_id: "first".into() };
-        let units = store.lww_queue_unit_state_page(&header, None, 100).unwrap().entries;
-        assert_eq!(units.len(), 2);
-        assert!(outbox_keys(&store, old.target_authority).is_empty());
+    fn explicit_unbind_replays_over_an_interrupted_stored_receive() {
+        use super::super::{receive_batches::*, PersistentStore};
+        use crate::server_sync::lww_tests::{header, local, publish_cycle, save, LocalServerFixture};
+        let server = LocalServerFixture::new();
+        let (_source_dir, mut sender) = local();
+        let (dir, mut store) = local();
         let target = SyncTarget::Server("server".into());
         let inspection = inspect(&store, &target);
-        let bound = store.switch_lww_binding(&SwitchBindingRequest {
-            header, expected_selection_epoch: old.selection_epoch, target,
-            inspection_id: Some(inspection), initial_publication: true,
-        }).unwrap();
-        let header = super::super::lww::Header { binding_authority: bound.target_authority, request_id: "publish".into() };
-        assert!(store.lww_finish_initial_publication(&header).unwrap());
-        let queued = store.lww_read_outbox(bound.target_authority, 100).unwrap().entries;
-        assert_eq!(queued.len(), units.len());
-        for unit in units {
-            let entry = queued.iter().find(|entry| entry.key == unit.key).unwrap();
-            assert_eq!((&entry.stamp, &entry.value), (&unit.stamp, &unit.value));
+        let bound = switch(&mut store, &inspection, &target);
+        store.device_store().unwrap().connection().execute("UPDATE device_sections SET participating=1 WHERE section='local-plugins'", []).unwrap();
+        pending_plugin_value(&mut store, "pending");
+        let pending = outbox_keys(&store, bound.target_authority);
+        assert!(!pending.is_empty());
+
+        let sender_client = server.client(&sender);
+        let receiver = server.client(&store);
+        save(&mut sender, &["root", "language"], serde_json::json!("ko"));
+        publish_cycle(&sender_client, &mut sender, &[]).unwrap().unwrap();
+        let origin = header(&store);
+        let page = receiver.receive_descriptor(&mut store, &origin).unwrap();
+        receiver.stage_stored_receive(&mut store, &page.header).unwrap();
+        let source = Source::Stored { header: page.header.clone() };
+        let candidate = store.prepare_native_receive(&source).unwrap();
+        let begin = BeginRequest { candidate: candidate.clone(), source, native_baseline: None };
+        assert!(matches!(store.begin_stored_native_receive(&receiver.log.0, &begin).unwrap(), BeginResult::Admitted { .. }));
+        let step = |store: &PersistentStore| {
+            let state = store.read_native_receive_state(&candidate).unwrap();
+            store.advance_stored_native_receive(&receiver.log.0, &AdvanceRequest {
+                capability: candidate.clone(), expected_progress_token: state.progress_token, generating: vec![],
+            }).unwrap();
+        };
+        for _ in 0..100 {
+            if store.read_root(None).unwrap().value["language"] == "ko" { break; }
+            step(&store);
         }
-        let unbound = unbind(&mut store);
-        pending_plugin_value(&mut worker, "after");
-        assert_eq!(outbox_keys(&store, unbound.target_authority).len(), 3);
+        let read = ReadPage { capability: candidate.clone(), partition: Partition::Library, kind: PageKind::Effects,
+            ordinal: 0.into(), previous_digest: "0".repeat(64) };
+        let HistoryPage::Effects { digest, .. } = store.read_native_receive_page(&read).unwrap() else { panic!() };
+        store.server_stored_config().unwrap().unwrap().remove(dir.path()).unwrap();
+        assert!(matches!(store.lww_recover_intents(), Err(StoreError::CommitBusy)));
+        let mut request = SwitchBindingRequest { header: header(&store), expected_selection_epoch: "stale".into(),
+            target: SyncTarget::None, inspection_id: None, initial_publication: false };
+        assert!(store.switch_lww_binding(&request).is_err());
+        assert!(store.recover_native_receive().unwrap()[0].source.is_some());
+        request.expected_selection_epoch = bound.selection_epoch;
+        let same = SwitchBindingRequest { header: header(&store), expected_selection_epoch: request.expected_selection_epoch.clone(),
+            target: target.clone(), inspection_id: Some(inspect(&store, &target)), initial_publication: false };
+        assert!(store.switch_lww_binding(&same).is_err());
+        let original: String = receiver.log.0.query_row("SELECT body FROM receive_pages", [], |row| row.get(0)).unwrap();
+        receiver.log.0.execute("UPDATE receive_pages SET body=json_set(body, '$.requestId', 'different-page')", []).unwrap();
+        assert!(matches!(store.switch_lww_binding(&request), Err(StoreError::Validation { message })
+            if message == "native-receive-stored-page-changed"));
+        receiver.log.0.execute("UPDATE receive_pages SET body=?1", [&original]).unwrap();
+        assert_eq!(store.lww_binding_state().unwrap().target, target);
+        store.stop_next_switch_after_library_commit();
+        assert!(matches!(store.switch_lww_binding(&request), Err(StoreError::Validation { message })
+            if message == "switch-stopped-after-library-commit"));
+        store.connection.execute("DELETE FROM lww_binding_switch_retained WHERE request_id=?1", [&request.header.request_id]).unwrap();
+        assert!(matches!(store.switch_lww_binding(&request), Err(StoreError::Validation { message })
+            if message == "Binding switch retention missing"));
+        assert_eq!(outbox_keys(&store, bound.target_authority), pending);
+        store.connection.execute("INSERT INTO lww_binding_switch_retained VALUES(?1)", [&request.header.request_id]).unwrap();
+        let new_authority = (bound.target_authority.0 + 1).into();
+        crate::server_sync::carry_operation_log(dir.path(), bound.target_authority, new_authority, true).unwrap();
+        drop(store);
+
+        let mut store = PersistentStore::open(dir.path()).unwrap();
+        let state = store.lww_binding_state().unwrap();
+        assert_eq!(state.target, SyncTarget::None);
+        assert_eq!(state.target_authority.0, bound.target_authority.0 + 1);
+        assert_eq!(state.progress, serde_json::json!([]));
+        assert_eq!(outbox_keys(&store, state.target_authority), pending);
+        for _ in 0..100 {
+            if store.read_native_receive_state(&candidate).unwrap().phase == Phase::Sealed { break; }
+            step(&store);
+        }
+        let sealed = store.read_native_receive_state(&candidate).unwrap();
+        assert_eq!(sealed.outcome, Some(Outcome::Superseded));
+        assert_eq!(sealed.roots.unwrap().library.root, digest);
+        assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
+        assert!(store.require_native_receive_transport(&receiver.log.0, &page.header, Some(&candidate)).is_err());
+        assert_eq!(store.switch_lww_binding(&request).unwrap().target_authority, state.target_authority);
+        let rebound = inspect(&store, &target);
+        let rebound = switch(&mut store, &rebound, &target);
+        let carried = receiver.log.0.query_row("SELECT body FROM receive_pages WHERE authority=?1",
+            [rebound.target_authority.0.to_string()], |row| row.get::<_, String>(0)).unwrap();
+        let mut expected: serde_json::Value = serde_json::from_str(&original).unwrap();
+        expected["bindingAuthority"] = serde_json::json!(rebound.target_authority);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&carried).unwrap(), expected);
     }
 
     #[test]
@@ -646,9 +675,6 @@ pub(crate) struct BindingState {
     pub selection_epoch: String,
     pub library_id: Option<String>,
     pub progress: serde_json::Value,
-    /// The user paused sync with this selection on this device.
-    #[serde(default)]
-    pub paused: bool,
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -680,7 +706,7 @@ impl super::PersistentStore {
         let mut statement = self.device_store()?.connection().prepare("SELECT kind,writer_id,cursor FROM lww_progress WHERE authority=?1 ORDER BY kind,writer_id")?;
         let rows = statement.query_map([self.lww_binding_authority()?.0.to_string()], |r| Ok(serde_json::json!({"kind":r.get::<_,String>(0)?,"writerId":r.get::<_,String>(1)?,"cursor":r.get::<_,String>(2)?})))?;
         let progress = rows.collect::<Result<Vec<_>, _>>()?;
-        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress), paused: selection.paused })
+        Ok(BindingState { target: selection.target, target_authority: self.lww_binding_authority()?, selection_epoch: selection.epoch, library_id, progress: serde_json::Value::Array(progress) })
     }
 
     pub(crate) fn lww_previously_bound(&self, library_id: &str, target_id: &str) -> StoreResult<bool> {
@@ -776,14 +802,13 @@ impl super::PersistentStore {
     }
 
     pub(crate) fn replace_lww_binding(&mut self, request: &ReplaceBindingRequest) -> StoreResult<super::RevisionResult> {
-        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let state = self.lww_binding_state()?;
         if state.target_authority != request.header.binding_authority || state.selection_epoch != request.expected_selection_epoch || matches!(state.target,SyncTarget::None) { return Err(invalid("Sync binding changed")); }
         let (library,target):(Option<String>,Option<String>) = self.connection.query_row("SELECT library_id,target_id FROM lww_binding_identity WHERE singleton=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
         if library.as_deref() != Some(request.library_id.as_str()) || target.as_deref() != Some(request.target_id.as_str()) { return Err(invalid("Wrong replacement target")); }
-        if let Some(result) = self.lww_target_receipt(&request.header, &request.staging_id)? { return Ok(result); }
         let (receive,_encoded,epoch,stage_library,stage_target):(String,String,Option<String>,String,String) = self.connection.query_row("SELECT s.receive_id,s.changes,s.activation_epoch,i.library_id,i.target_id FROM lww_binding_stages s JOIN lww_binding_inspections i USING(inspection_id) WHERE s.staging_id=?1", [&request.staging_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         if receive != request.receive_id || epoch.as_deref() != Some(request.expected_selection_epoch.as_str()) || stage_library != request.library_id || stage_target != request.target_id { return Err(invalid("Stale or wrong-target replacement stage")); }
+        if request.header.request_id != request.receive_id { return Err(invalid("Binding receive request identity changed")); }
         let library_committed:bool = self.connection.query_row("SELECT EXISTS(SELECT 1 FROM lww_requests WHERE request_id=?1)", [&request.header.request_id], |r| r.get(0))?;
         let changes = super::lww::binding_source_rows(&self.connection, &self.repository_root, &request.staging_id)?;
         // The stage catalog is proved once, inside the activation transaction.
@@ -796,6 +821,39 @@ impl super::PersistentStore {
 
 pub(super) fn switch_retains_binding_state(db: &Connection, request_id: &str) -> StoreResult<bool> {
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM lww_binding_switch_retained WHERE request_id=?1)", [request_id], |r| r.get(0))?)
+}
+
+/// Only a recorded explicit change of target may interrupt a stored receive.
+/// Reconnecting the same registration keeps its authority and resumes the page.
+pub(super) fn verify_receive_switch(db: &Connection, header: &super::lww::Header,
+    change: &BindingSelectionChange, replay_digest: Option<&str>) -> StoreResult<bool> {
+    let recorded: Option<(String, String)> = db.query_row(
+        "SELECT body,change FROM lww_binding_switch_requests WHERE request_id=?1", [&header.request_id],
+        |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    let request = SwitchBindingRequest { header: header.clone(), expected_selection_epoch: change.expected_epoch.clone(),
+        target: change.target.clone(), inspection_id: change.inspection_id.clone(), initial_publication: change.initial_publication };
+    if recorded != Some((serde_json::to_string(&request)?, serde_json::to_string(change)?)) ||
+        change.new_epoch.is_empty() || change.new_epoch == change.expected_epoch {
+        return Err(invalid("Binding switch request identity changed"));
+    }
+    let retained = switch_retains_binding_state(db, &header.request_id)?;
+    if change.target == SyncTarget::None && !retained {
+        return Err(invalid("Binding switch retention missing"));
+    }
+    let selection = read(db)?;
+    let receipt: Option<String> = db.query_row("SELECT digest FROM lww_requests WHERE request_id=?1",
+        [&header.request_id], |row| row.get(0)).optional()?;
+    if let Some(receipt) = receipt {
+        if Some(receipt.as_str()) != replay_digest || selection.epoch != change.new_epoch || selection.target != change.target {
+            return Err(invalid("Stale binding switch completion"));
+        }
+        return Ok(retained);
+    }
+    if selection.epoch != change.expected_epoch || !matches!(selection.target, SyncTarget::Server(_)) ||
+        (selection.target == change.target && retained) {
+        return Err(invalid("Sync binding changed"));
+    }
+    Ok(false)
 }
 
 fn validate_binding_inspection_stages(store: &super::PersistentStore, inspection: &str, authority: risunest_sync_wire::stamp::DecimalU64) -> StoreResult<()> {
@@ -813,11 +871,11 @@ fn validate_binding_inspection_stages(store: &super::PersistentStore, inspection
 
 #[tauri::command(async)]
 pub(crate) fn pds_lww_binding_state(state: tauri::State<'_, super::commands::PersistentStoreState>) -> StoreResult<BindingState> {
-    logged("pds_lww_binding_state", super::commands::with_store_mut(state, |store| { store.lww_recover_intents()?; store.lww_binding_state() }))
+    logged("pds_lww_binding_state", super::commands::with_binding_read(&state, |store| store.lww_binding_state()))
 }
 #[tauri::command(async)]
 pub(crate) fn pds_lww_switch_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: SwitchBindingRequest) -> StoreResult<BindingState> {
-    logged("pds_lww_switch_target", super::commands::with_store_mut(state, |store| store.switch_lww_binding(&request)))
+    logged("pds_lww_switch_target", super::commands::with_binding_read(&state, |store| store.switch_lww_binding(&request)))
 }
 #[tauri::command(async)]
 pub(crate) fn pds_lww_replace_from_target(state: tauri::State<'_, super::commands::PersistentStoreState>, request: ReplaceBindingRequest) -> StoreResult<super::RevisionResult> {

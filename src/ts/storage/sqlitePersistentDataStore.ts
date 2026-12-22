@@ -1,14 +1,15 @@
+import type { ConversationHistoryMapping, ConversationHistoryRebaseRequest } from './conversationJournalRebase'
 import { stableSelectionRoot, projectSelectionIndexes } from './persistentSelectionBoundary'
 import { jsonByteLength, prepareNativePersistenceValue, type PayloadTooLargeKind } from './nativePersistenceValue'
 import { invoke } from '@tauri-apps/api/core'
 import { nativeCommitTransport, STAGED_REQUEST_BYTES, type NativeCommitTransport } from './nativeCommitTransport'
 import { rendererDocument } from './rendererDocument'
 import { withCommitAssetExtensions } from './assetTuples'
-import { defineOwnEnumerableProperty } from './ownEnumerableProperty'
 
 import type { Chat, Database, botPreset } from './database.svelte'
 import {
     nativePersistentRevisionLease,
+    hasNativePersistentRevisionLease,
     type NativePersistentRevisionLease,
 } from './nativePersistentExport'
 import {
@@ -16,10 +17,17 @@ import {
     SnapshotReleasedError,
     validateConversationWindowQuery,
     validatePluginStorageValueQuery,
-    validateRootSelection,
     type PluginStorageValueQuery,
     type PluginStorageValuePage,
     type ArchivePreview,
+    type ArchiveHistoryWitness,
+    type NativeConflictCopyRequest,
+    type NativeConflictCopyResult,
+    type NativeConflictCopySource,
+    type NativeReceiveEvidence,
+    type NativeReceiveStore,
+    type ArchiveReconcileRequest,
+    type ArchiveReconcileResult,
     type AssetAlias,
     type AssetAliasIdentity,
     type AssetAliasKind,
@@ -44,10 +52,6 @@ import {
     type PersistentConversationMetadata,
     type PersistentRevisionLease,
     type PersistentRoot,
-    type RootChangeSelector,
-    type RootMemberField,
-    type RootSelection,
-    type RootSelectionResult,
     type PluginStorageCatalog,
     type PluginStorageListItem,
     type PluginStorageValue,
@@ -56,14 +60,10 @@ import {
     type WorkingSetCommit,
     type LwwStageReceive,
     type LwwOutboxRequest, type LwwOutboxPage, type LwwReplacementRequest,
-    type LwwApplyReceive,
-    type LwwApplyResult,
-    type LwwReceiveHeader,
 } from './persistentDataStore'
 
 const MAX_STAGED_CHARACTER_COUNT = 16
 const MAX_STAGED_ASSET_RECORDS = 512
-const ROOT_READ_ATTEMPTS = 3
 
 /** Mirrors the Rust `PersistentStoreOpenResult` returned by the `pds_open` command. */
 export interface PersistentStoreOpenResult {
@@ -73,13 +73,14 @@ export interface PersistentStoreOpenResult {
 
 interface NativeStoreError {
     code?: string
-    kind?: string
     message?: string
     expected?: number
     actual?: number
 }
 
-function restoreStoreError(error: unknown): unknown {
+export { restoreStoreError }
+
+function restoreStoreError(error: unknown, receive = false): unknown {
     if (error instanceof Error) return error
 
     let nativeError = error
@@ -92,28 +93,30 @@ function restoreStoreError(error: unknown): unknown {
     }
     if (!nativeError || typeof nativeError !== 'object') return error
 
-    const { code, kind, message, expected, actual } = nativeError as NativeStoreError
+    const { code, message, expected, actual } = nativeError as NativeStoreError
     if (code === 'revision-conflict' && expected !== undefined && actual !== undefined) {
         return new RevisionConflictError(expected, actual)
     }
     if (code === 'snapshot-released') return new SnapshotReleasedError()
-    if (code === 'store-error' && kind === 'localStorageFull') return Object.assign(new Error(message), { code, kind })
     if ((code === 'validation' || code === 'store-error' || code === 'commit-decode' || code === 'schema-mismatch') && message !== undefined) {
         return Object.assign(new Error(message), { code })
     }
-    return error
+    // Receive commands return either a store code or a transport envelope with retry policy.
+    return receive && code ? nativeError : error
 }
 
 async function invokeStore<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     try {
         return args === undefined ? await invoke<T>(command) : await invoke<T>(command, args)
     } catch (error) {
-        throw restoreStoreError(error)
+        const receive = command.startsWith('pds_native_receive_') || command === 'server_sync_lww_stage_receive' || command === 'pds_lww_finish_receive'
+        throw restoreStoreError(error, receive)
     }
 }
 
 async function invokeArchiveOperation<T>(
-    command: 'pds_archive_character' | 'pds_restore_character',
+    command: 'pds_archive_character' | 'pds_restore_character' | 'pds_hydrate_archive_reconcile' | 'pds_reconcile_archived_character'
+        | 'pds_hydrate_conflict_copy' | 'pds_copy_conflicted_conversation',
     args: Record<string, unknown>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -128,105 +131,14 @@ async function invokeArchiveOperation<T>(
     try {
         return await invokeStore<T>(command, { ...args, operationId })
     } catch (error) {
-        if (signal?.aborted) {
+        // A lost copy response can hide a commit even when cancellation was requested.
+        if (signal?.aborted && command !== 'pds_copy_conflicted_conversation') {
             throw new DOMException('Character archive operation was cancelled', 'AbortError')
         }
         throw error
     } finally {
         signal?.removeEventListener('abort', cancel)
     }
-}
-
-// The part kinds of a `pds_read_root_page` frame.
-const ROOT_PART_FIELD = 0
-const ROOT_PART_MAP = 1
-const ROOT_PART_COLLECTION = 2
-const ROOT_PART_MEMBER = 3
-const ROOT_PART_VALUE = 4
-
-type RootPagePart = [kind: number, name: string, length: number, done: boolean]
-
-interface RootPageHeader {
-    revision: DataRevision
-    next: string | null
-    parts: RootPagePart[]
-}
-
-const invalidRootPage = () => new Error('The native root page is malformed')
-
-function binaryResponse(response: unknown): Uint8Array {
-    if (response instanceof ArrayBuffer) return new Uint8Array(response)
-    if (response instanceof Uint8Array) return response
-    if (Array.isArray(response)) return Uint8Array.from(response as number[])
-    throw invalidRootPage()
-}
-
-/**
- * Reads the root that a native lease pins, one bounded page at a time, and builds it as an
- * owned object. Each value is decoded and parsed once its last fragment arrives, so no text of
- * the whole root exists on either side. `assertReading` runs after every page and throws once
- * the lease is being released, which drops everything read so far.
- */
-async function readRootPages(
-    lease: string,
-    revision: DataRevision,
-    assertReading: () => void,
-): Promise<Versioned<PersistentRoot>> {
-    // A value may begin with U+FEFF after a fragment cut, so the decoder keeps it.
-    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-    const root: Record<string, unknown> = {}
-    // A root that is not an object arrives as one value.
-    let result: unknown = root
-    let container: Record<string, unknown> | unknown[] | null = null
-    let fragments: string[] = []
-    let cursor: string | null = null
-    do {
-        const bytes = binaryResponse(await invokeStore<unknown>(
-            'pds_read_root_page',
-            cursor === null ? { lease } : { lease, cursor },
-        ))
-        assertReading()
-        if (bytes.byteLength < 4) throw invalidRootPage()
-        const headerEnd = 4 + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true)
-        if (headerEnd > bytes.byteLength) throw invalidRootPage()
-        const header = JSON.parse(decoder.decode(bytes.subarray(4, headerEnd))) as RootPageHeader
-        if (header.revision !== revision) throw new RevisionConflictError(revision, header.revision)
-        let offset = headerEnd
-        for (const [kind, name, length, done] of header.parts) {
-            const end = offset + length
-            if (end > bytes.byteLength) throw invalidRootPage()
-            if (kind === ROOT_PART_MAP || kind === ROOT_PART_COLLECTION) {
-                if (fragments.length > 0) throw invalidRootPage()
-                container = kind === ROOT_PART_MAP ? {} : []
-                defineOwnEnumerableProperty(root, name, container)
-            } else if (kind === ROOT_PART_FIELD || kind === ROOT_PART_MEMBER || kind === ROOT_PART_VALUE) {
-                fragments.push(decoder.decode(bytes.subarray(offset, end)))
-                if (done) {
-                    const value: unknown = JSON.parse(fragments.length === 1 ? fragments[0] : fragments.join(''))
-                    fragments = []
-                    if (kind === ROOT_PART_VALUE) {
-                        result = value
-                    } else if (kind === ROOT_PART_FIELD) {
-                        container = null
-                        defineOwnEnumerableProperty(root, name, value)
-                    } else if (Array.isArray(container)) {
-                        container.push(value)
-                    } else if (container !== null) {
-                        defineOwnEnumerableProperty(container, name, value)
-                    } else {
-                        throw invalidRootPage()
-                    }
-                }
-            } else {
-                throw invalidRootPage()
-            }
-            offset = end
-        }
-        if (offset !== bytes.byteLength) throw invalidRootPage()
-        cursor = header.next
-    } while (cursor !== null)
-    if (fragments.length > 0) throw invalidRootPage()
-    return { revision, value: result as PersistentRoot }
 }
 
 type StageRequest = (command: string, kind: PayloadTooLargeKind, args: Record<string, unknown>) => Promise<void>
@@ -373,30 +285,8 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         this.lastOpenResult = result
     }
 
-    /** The current root, read under a lease of its own. */
-    async readRoot(): Promise<Versioned<PersistentRoot>> {
-        for (let attempt = 1; ; attempt++) {
-            let lease: PersistentRevisionLease
-            try {
-                lease = await this.acquireRevision(await this.readRevision())
-            } catch (error) {
-                // A commit landed between the two reads; the next attempt pins the newer revision.
-                if (error instanceof RevisionConflictError && attempt < ROOT_READ_ATTEMPTS) continue
-                throw error
-            }
-            try {
-                return await lease.readRoot()
-            } finally {
-                await lease.release()
-            }
-        }
-    }
-
-    readRootSelection<F extends keyof PersistentRoot = never, O extends RootMemberField = never, M extends RootMemberField = never>(
-        selection: RootSelection<F, O, M>,
-    ): Promise<RootSelectionResult<F, O, M>> {
-        validateRootSelection(selection)
-        return invokeStore('pds_read_root_selection', { selection })
+    readRoot(): Promise<Versioned<PersistentRoot>> {
+        return invokeStore('pds_read_root', {})
     }
 
     readRevision(): Promise<DataRevision> {
@@ -540,16 +430,55 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
         return invokeStore('pds_lww_stage_receive', { request })
     }
 
-    lwwApplyReceive(request: LwwApplyReceive): Promise<LwwApplyResult> {
-        return invokeStore('pds_lww_apply_receive', { request })
+    readonly nativeReceive: NativeReceiveStore = {
+        stageStored: request => invokeStore('server_sync_lww_stage_receive', { request }),
+        recover: () => invokeStore('pds_native_receive_recover'),
+        prepare: request => invokeStore('pds_native_receive_prepare', { request }),
+        begin: request => invokeStore('pds_native_receive_begin', { request }),
+        advance: request => invokeStore('pds_native_receive_advance', { request }),
+        readPage: request => invokeStore('pds_native_receive_read_page', { request }),
+        acknowledgeDelivery: request => invokeStore('pds_native_receive_acknowledge_delivery', { request }),
+        finish: (request, capability) => invokeStore('pds_lww_finish_receive', { request, capability }),
+        retire: request => invokeStore('pds_native_receive_retire', { request }),
+        cleanup: request => invokeStore('pds_native_receive_cleanup', { request }),
     }
 
-    lwwFinishReceive(request: LwwReceiveHeader): Promise<void> {
-        return invokeStore('pds_lww_finish_receive', { request })
+    readNativeReceiveEvidence(lease: PersistentRevisionLease): Promise<NativeReceiveEvidence> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Receive evidence requires a native revision lease'))
+        return invokeStore('pds_read_native_receive_evidence', { lease: lease[nativePersistentRevisionLease] })
     }
 
-    lwwDrainDeferred(request: LwwApplyReceive): Promise<LwwApplyResult> {
-        return invokeStore('pds_lww_drain_deferred', { request })
+    readConflictCopySource(lease: PersistentRevisionLease, characterId: string, conversationId: string): Promise<NativeConflictCopySource> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
+        return invokeStore('pds_read_conflict_copy_source', { lease: lease[nativePersistentRevisionLease], characterId, conversationId })
+    }
+
+    verifyConflictCopyTarget(lease: PersistentRevisionLease, request: NativeConflictCopyRequest): Promise<void> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Conflict copy requires a native revision lease'))
+        return invokeStore('pds_verify_conflict_copy_target', {
+            lease: lease[nativePersistentRevisionLease], request: prepareNativePersistenceValue(request, 'commit'),
+        })
+    }
+
+    hydrateConflictCopy(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<void> {
+        return invokeArchiveOperation('pds_hydrate_conflict_copy', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
+    }
+
+    copyConflictedConversation(request: NativeConflictCopyRequest, signal?: AbortSignal): Promise<NativeConflictCopyResult> {
+        return invokeArchiveOperation('pds_copy_conflicted_conversation', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
+    }
+
+    archiveReconcileHistories(lease: PersistentRevisionLease, characterId: string, conversationIds: string[]): Promise<ArchiveHistoryWitness[]> {
+        if (!hasNativePersistentRevisionLease(lease)) return Promise.reject(new Error('Archive reconciliation requires a native revision lease'))
+        return invokeStore('pds_archive_reconcile_histories', { lease: lease[nativePersistentRevisionLease], characterId, conversationIds: [...conversationIds] })
+    }
+
+    hydrateArchiveReconcile(characterId: string, signal?: AbortSignal): Promise<void> {
+        return invokeArchiveOperation('pds_hydrate_archive_reconcile', { characterId }, signal)
+    }
+
+    reconcileArchivedCharacter(request: ArchiveReconcileRequest, signal?: AbortSignal): Promise<ArchiveReconcileResult> {
+        return invokeArchiveOperation('pds_reconcile_archived_character', { request: prepareNativePersistenceValue(request, 'commit') }, signal)
     }
 
     archivePreview(characterId: string): Promise<ArchivePreview> {
@@ -650,6 +579,17 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             : invokeStore<Database>('pds_materialize', { revision })).then(projectSelectionIndexes)
     }
 
+    rebaseConversationHistory(request: ConversationHistoryRebaseRequest): Promise<ConversationHistoryMapping> {
+        if (!hasNativePersistentRevisionLease(request.baseline) || !hasNativePersistentRevisionLease(request.current)) {
+            throw new TypeError('Native conversation reconciliation requires native revision leases')
+        }
+        return invokeStore('pds_rebase_conversation_history', { request: {
+            baselineLease: request.baseline[nativePersistentRevisionLease], currentLease: request.current[nativePersistentRevisionLease],
+            baselineRevision: request.baseline.revision, currentRevision: request.current.revision,
+            characterId: request.characterId, conversationId: request.conversationId,
+        } })
+    }
+
     async acquireRevision(revision: DataRevision): Promise<PersistentRevisionLease> {
         const { lease } = await invokeStore<{ lease: string }>('pds_acquire_revision', {
             revision,
@@ -667,14 +607,7 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
             [nativePersistentRevisionLease]: lease,
             readRoot: async () => {
                 assertActive()
-                return readRootPages(lease, revision, () => {
-                    if (released || releasePromise) throw new SnapshotReleasedError()
-                })
-            },
-            readRootSelection: async (selection) => {
-                assertActive()
-                validateRootSelection(selection)
-                return invokeStore('pds_read_root_selection', { selection, lease })
+                return invokeStore('pds_read_root', { lease })
             },
             queryPresets: async () => {
                 assertActive()
@@ -711,14 +644,6 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     limit,
                 })
             },
-            readWorkingSetRootChanges: async (afterRevision, limit) => {
-                assertActive()
-                return invokeStore<RootChangeSelector[] | null>('pds_working_set_root_changes', {
-                    lease,
-                    afterRevision,
-                    limit,
-                })
-            },
             queryConversations: async (input) => {
                 assertActive()
                 return invokeStore('pds_query_conversations', { query: input, lease })
@@ -730,10 +655,6 @@ export class SqlitePersistentDataStore implements PersistentDataStore {
                     conversationId,
                     lease,
                 })
-            },
-            readConversationSelection: async (characterId, conversationId, fields, scriptstateKeys) => {
-                assertActive()
-                return invokeStore('pds_read_conversation_selection', { characterId, conversationId, fields, scriptstateKeys, lease })
             },
             readConversationMetadata: async (characterId, conversationId) => {
                 assertActive()

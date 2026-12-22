@@ -1,36 +1,5 @@
 export const languageGerman = {
     risuNest: {
-        startup: {
-            upgradePreparing: 'Umstellung des Datenbankformats wird vorbereitet',
-            upgrading: 'Datenbankformat wird umgestellt ({0} %)',
-            upgradeVerifying: 'Umgestellte Datenbank wird geprüft ({0} %)',
-            upgradeSaving: 'Umgestellte Datenbank wird gespeichert',
-        },
-        dataHealth: {
-            upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
-        },
-        serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
-        boot: {
-            title: 'RisuNest konnte nicht gestartet werden',
-            upgradeNoSpace: 'Beim Start fehlten etwa {0} Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
-            upgradeNoSpaceUnknown: 'Zu wenig Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',
-            upgradeFailed: 'Das Datenbankformat konnte nicht umgestellt werden. Wenn nach dem Neustart derselbe Fehler erscheint, sichern Sie zuerst die Originaldaten und fügen Sie die Fehlerdetails bei, wenn Sie das Problem melden.',
-            reclaimTitle: 'Speicherplatz freigeben',
-            reclaimHelp: 'Sie können Speicherplatz freigeben, indem Sie diese Elemente löschen.',
-            reclaimFailed: 'Löschen fehlgeschlagen. Versuchen Sie es erneut.',
-            restart: 'Neu starten',
-        },
-        storage: {
-            downloadedModels: 'Heruntergeladene Modelle',
-            translationModels: 'Übersetzungsmodelle',
-            preservedSources: 'Bereich für aufbewahrte Quelldateien',
-            downloadedModelsHelp: 'Modelle, die heruntergeladen wurden, um Embedding, Zusammenfassung, TTS und Ähnliches auf diesem Gerät auszuführen.',
-            translationModelsHelp: 'Modelle, die beim Übersetzen mit dem Übersetzertyp Firefox heruntergeladen werden.',
-            preservedSourcesHelp: 'Dateien, die beim Wiederherstellen einer Sicherung separat aufbewahrt wurden, weil die wiederhergestellte Bibliothek sie nicht benötigt.',
-            deleteDownloadedModelsConfirm: 'Heruntergeladene Modelle löschen? Modelle werden bei Bedarf erneut heruntergeladen.',
-            deleteTranslationModelsConfirm: 'Übersetzungsmodelle löschen? Modelle werden beim Übersetzen erneut heruntergeladen.',
-            deletePreservedSourcesConfirm: 'Dateien im Bereich für aufbewahrte Quelldateien löschen? Gelöschte Dateien können nicht wiederhergestellt werden.',
-        },
         importDialog: {
             warningUpstreamRestoreLosses: 'Einige Kaltlager- oder Inlay-Daten konnten nicht wiederhergestellt werden. Prüfen Sie die wiederhergestellten Daten.',
         },
@@ -1541,6 +1510,7 @@ export const languageGerman = {
         downloadThenConnect: "Herunterladen, dann verbinden",
         downloadFailedNotConnected: "Die Dateien konnten nicht heruntergeladen werden, daher wurde keine Verbindung hergestellt. Versuchen Sie es erneut oder verbinden Sie ohne Herunterladen.",
         previousStorageUnavailable: "Dateien, die nur auf dem zuvor verwendeten Server oder externen Speicher liegen, konnten nicht abgerufen werden, daher wurde die Synchronisierung angehalten. Versuchen Sie es erneut, sobald er erreichbar ist.",
+        disconnectServerFirst: "Trennen Sie in den Einstellungen die Verbindung zum persönlichen Synchronisierungsserver und versuchen Sie dann erneut, eine Verbindung herzustellen.",
         registrationRevoked: "Die Registrierung dieses Geräts wurde auf dem Server entfernt, daher kann es nicht synchronisieren. Registrieren Sie dieses Gerät erneut auf dem Server und geben Sie dann den neuen Registrierungscode ein.",
         registrationUsed: "Dieser Registrierungscode wurde bereits verwendet, daher kann sich dieses Gerät damit nicht verbinden. Registrieren Sie auf dem Server ein neues Gerät und geben Sie dann den neuen Registrierungscode ein.",
         registrationUsedOnboarding: "Dieser Registrierungscode wurde bereits verwendet, daher kann sich dieses Gerät damit nicht verbinden. Registrieren Sie auf dem Server ein neues Gerät und geben Sie dann den neuen Registrierungscode ein.",

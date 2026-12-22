@@ -7,6 +7,7 @@ import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceV
 import { createLeaseStub, createStoreStub } from './persistentDataStore.testSupport'
 import { canonicalJson, PersistentMutationFencedError } from './saveCoordinator'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
+import { createPersistentSaveObserverHarness } from './tests/persistentSaveObserverHarness.svelte'
 import {
     ActiveConversationSession,
     cloneConversationMetadata,
@@ -17,8 +18,6 @@ import {
     deferred,
     makeDatabase,
     makeStore,
-    publishRootMutations,
-    recordedDiagnostics,
     SaveCoordinator,
 } from './saveCoordinator.testSupport'
 
@@ -412,13 +411,11 @@ describe('SaveCoordinator', () => {
         ]
         const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
         const store = makeStore(commit)
-        const { diagnostics, phases } = recordedDiagnostics()
         const coordinator = new SaveCoordinator({
             store,
             captureRoot: () => captureRoot(database),
             captureSelectedCharacter: () => database.characters[0],
             replaceDatabase: () => undefined,
-            diagnostics,
         })
         coordinator.initialize(2)
 
@@ -455,20 +452,6 @@ describe('SaveCoordinator', () => {
         const combined = committedChanges(commit.mock.calls[2][0])
         expect(combined).toMatchObject({ expectedRevision: 4, replaceCharacter: { name: 'Combined character' } })
         expect(combined.rootChanges).toEqual({ username: 'Combined root' })
-
-        database.username = 'With module'
-        database.modules = [{ id: 'module-a', name: 'Module', description: '' }] as Database['modules']
-        coordinator.markPersistentDataDirty(1)
-        await coordinator.flushPendingData('module')
-        database.personas = [{ id: 'persona-a', name: 'Persona' }] as Database['personas']
-        coordinator.markPersistentDataDirty(1)
-        await coordinator.flushPendingData('persona')
-        // Background saves report by the root-level units they write; a character-only save reports none.
-        const save = (operation: string, expected: number) => ['write-entry', 'write-outcome', 'settled']
-            .map((phase, index) => ({ operation, phase, revision: index ? expected + 1 : expected }))
-        await vi.waitFor(() => expect(phases()).toEqual([
-            ...save('settings-save', 2), ...save('settings-save', 4), ...save('module-save', 5), ...save('persona-save', 6),
-        ]))
     })
 
     function makeChattyDatabase() {
@@ -533,6 +516,7 @@ describe('SaveCoordinator', () => {
                 start: 0,
                 deleteCount: 1,
                 messages: [{ role: 'user', data: 'session edit' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
             {
                 type: 'replace-range',
@@ -541,6 +525,7 @@ describe('SaveCoordinator', () => {
                 start: 2,
                 deleteCount: 0,
                 messages: [{ role: 'char', data: 'session append' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
         ])
         expect(onPersisted).toHaveBeenCalledOnce()
@@ -615,6 +600,9 @@ describe('SaveCoordinator', () => {
                     start: 0,
                     deleteCount: 1,
                     messages: [{ role: 'user', data: 'parsed first' }],
+                    conversation: expect.objectContaining({
+                        scriptstate: { '$counter': '2' },
+                    }),
                 },
                 {
                     type: 'replace-range',
@@ -623,7 +611,9 @@ describe('SaveCoordinator', () => {
                     start: 1,
                     deleteCount: 1,
                     messages: [{ role: 'char', data: 'parsed second' }],
-                    patch: { scriptstate: { set: [['$counter', '2']], delete: [] } },
+                    conversation: expect.objectContaining({
+                        scriptstate: { '$counter': '2' },
+                    }),
                 },
             ],
         })
@@ -671,6 +661,7 @@ describe('SaveCoordinator', () => {
             start: 0,
             deleteCount: 1,
             messages: [{ role: 'user', data: 'hello two' }],
+            conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
         }])
         expect(session.persistedVersion).toBe(1)
         expect(session.storeRevision).toBe(3)
@@ -896,6 +887,42 @@ describe('SaveCoordinator', () => {
         })
         return { coordinator, session, persisted }
     }
+
+    it('keeps a folded reply after a discard confirmation even when its text returns to the captured value', async () => {
+        const database = makeChattyDatabase()
+        const owner = database.characters[0]
+        owner.chatPage = 1
+        const storage = await createPersistentStoreHarness(structuredClone(database))
+        const coordinator = new SaveCoordinator({
+            store: storage.store, captureRoot: () => captureRoot(database),
+            captureCharacters: () => database.characters, captureSelectedCharacter: () => owner,
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(storage.revision)
+        const capture = () => coordinator.captureReceiveConversationEdits('char-a', 'two', storage.revision)
+        expect(capture().canDiscard).toBe(false)
+        const session = new ActiveConversationSession({
+            characterId: 'char-a', conversationId: 'two', conversation: owner.chats[1], storeRevision: storage.revision,
+            onMutation: event => coordinator.recordActiveConversationMutation(event),
+        })
+        const reply = { role: 'char' as const, data: 'First draft' }
+        const appended = session.append(reply)
+        const captured = capture()
+        expect(captured.canDiscard).toBe(true)
+        const publication = captured.prepareDiscard()
+        const edited = session.edit(appended, { ...reply, data: 'Temporary edit' })
+        session.edit(edited, reply)
+        expect(() => captured.assertPrefixCurrent()).not.toThrow()
+        expect(captured.isCurrent()).toBe(false)
+        expect(() => publication.assertCurrent()).toThrow('journal-changed')
+        const fresh = capture().prepareDiscard()
+        owner.chats[0].note = 'Separate pending note'
+        expect(capture().canDiscard).toBe(false)
+        expect(() => fresh.assertCurrent()).toThrow('concurrent-conversation-list')
+        await coordinator.flushPendingDataLocally('save-newer-reply')
+        expect((await storage.store.readConversation('char-a', 'two'))!.value.message.at(-1)?.data).toBe(reply.data)
+        expect((await storage.store.readConversation('char-a', 'one'))!.value.note).toBe('Separate pending note')
+    })
 
     it('folds a reply streamed while the store is blocked into one catch-up range under the commit limit', async () => {
         const database = makeChattyDatabase()
@@ -1494,8 +1521,12 @@ describe('SaveCoordinator', () => {
             conversationId: 'two',
             ...expected,
         })
-        const name = database.characters[0].chats[1].name
-        expect(mutation.patch).toEqual(name === 'Two' ? undefined : { set: [['name', name]], delete: [] })
+        expect(mutation.conversation).toEqual({
+            id: 'two',
+            name: database.characters[0].chats[1].name,
+            localLore: [],
+            note: '',
+        })
     })
 
     it('preserves a shared suffix around a middle message edit', async () => {
@@ -1550,6 +1581,7 @@ describe('SaveCoordinator', () => {
                 start: 2,
                 deleteCount: 0,
                 messages: [{ role: 'user', data: 'follow-up' }],
+                conversation: { id: 'two', name: 'Two', localLore: [], note: '' },
             },
         ])
         expect(coordinator.revision).toBe(3)
@@ -1965,7 +1997,7 @@ describe('SaveCoordinator', () => {
             replaceDatabase: replacement => Object.assign(database, replacement),
             publishCharacterMutation: state => {
                 database.characters = database.characters.filter(character => character.chaId !== state.characterId)
-                publishRootMutations(database, state.rootMutations)
+                Object.assign(database, state.root)
             },
         })
         coordinator.initialize(storage.revision)
@@ -2073,7 +2105,7 @@ describe('SaveCoordinator', () => {
         else await flushed
 
         expect(commit.mock.calls[0][0]).toMatchObject({ conversations: [expect.objectContaining({
-            type: 'replace-range', characterId: 'char-a', conversationId: 'one', patch: { set: [['name', 'Renamed']], delete: [] },
+            type: 'replace-range', characterId: 'char-a', conversationId: 'one', conversation: expect.objectContaining({ name: 'Renamed' }),
         })] })
         expect(commit).toHaveBeenCalledTimes(commits)
         expect(readWorkingSetChangePage).toHaveBeenCalledWith(2, null, expect.any(Number))
@@ -2495,6 +2527,88 @@ describe('SaveCoordinator', () => {
         expect(commit.mock.calls.map((call) => call[0].expectedRevision)).toEqual([1, 2, 3])
         expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual(
             ['one', 'two', 'three'].map((username) => ({ username })),
+        )
+    })
+
+    it('saves a root edit that keeps the length of a long field', async () => {
+        const database = makeDatabase()
+        database.username = 'a'.repeat(64)
+        const commit = vi.fn().mockResolvedValue({ revision: 2 })
+        const coordinator = new SaveCoordinator({
+            store: makeStore(commit),
+            captureRoot: () => captureRoot(database),
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(1)
+        database.username = 'b'.repeat(64)
+        coordinator.markPersistentDataDirty(1)
+
+        await coordinator.flushPendingData('test')
+
+        expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual([{ username: 'b'.repeat(64) }])
+    })
+
+    it('settles a flush when a loaded preset record was removed from the store elsewhere', async () => {
+        const database = makeDatabase()
+        let presetRecords: Record<string, unknown>[] = []
+        // A bounded read count stands in for a flush that never settles.
+        const readPreset = vi.fn(async () => {
+            if (readPreset.mock.calls.length > 4) throw new Error('The flush did not settle')
+            return null
+        })
+        const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
+        const coordinator = new SaveCoordinator({
+            store: makeStore(commit, { readPreset }),
+            captureRoot: () => captureRoot(database),
+            capturePresetRecords: () => presetRecords as never,
+            captureSelectedCharacter: () => database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(1)
+        presetRecords = [{ id: 'removed-preset', name: 'Loaded before removal' }]
+        database.username = 'Saved'
+        coordinator.markPersistentDataDirty(1)
+
+        await coordinator.flushPendingData('test')
+
+        expect(commit.mock.calls.map((call) => committedChanges(call[0]))).toEqual([{ expectedRevision: 1, rootChanges: { username: 'Saved' } }])
+        expect(coordinator.hasPendingPersistenceWork).toBe(false)
+    })
+
+    it('commits the reactive root value captured before an edit made while the flush reads the store', async () => {
+        const state = createPersistentSaveObserverHarness(makeDatabase())
+        let presetRecords: Record<string, unknown>[] = []
+        const presetRead = deferred<{ revision: number; value: Record<string, unknown> }>()
+        const readPreset = vi.fn(() => presetRead.promise as never)
+        const commit = vi.fn(async ({ expectedRevision }) => ({ revision: expectedRevision + 1 }))
+        const coordinator = new SaveCoordinator({
+            store: makeStore(commit, { readPreset }),
+            canonicalCapture: createPersistenceCanonicalCapture({
+                root: () => state.database,
+                presets: () => null,
+                pluginStorage: () => null,
+                character: () => state.database.characters[0],
+            }),
+            captureRoot: () => captureRoot(state.database),
+            capturePresetRecords: () => presetRecords as never,
+            captureSelectedCharacter: () => state.database.characters[0],
+            replaceDatabase: () => undefined,
+        })
+        coordinator.initialize(1)
+        presetRecords = [{ id: 'unread-preset' }]
+        state.database.username = 'Captured'
+        coordinator.markPersistentDataDirty(1)
+        const flushing = coordinator.flushPendingData('test')
+        await vi.waitFor(() => expect(readPreset).toHaveBeenCalled())
+        state.database.username = 'Edited during the flush'
+        coordinator.markPersistentDataDirty(1)
+        presetRead.resolve({ revision: 1, value: { id: 'unread-preset' } })
+
+        await flushing
+
+        expect(commit.mock.calls.map((call) => committedChanges(call[0]).rootChanges)).toEqual(
+            ['Captured', 'Edited during the flush'].map((username) => ({ username })),
         )
     })
 
@@ -3109,6 +3223,12 @@ describe('SaveCoordinator', () => {
                             data: 'After message edit',
                         },
                     ],
+                    conversation: {
+                        id: 'chat-a',
+                        name: 'Selected chat',
+                        note: '',
+                        localLore: [],
+                    },
                 },
             ],
         })

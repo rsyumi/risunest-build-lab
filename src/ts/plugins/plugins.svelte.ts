@@ -1,19 +1,21 @@
-import { configurePluginStartup, pausePluginReloadWhileIdle, pluginStartupGate } from './pluginStartupGate'
+import { configurePluginStartup, pluginStartupGate } from './pluginStartupGate'
 import { setPluginStorageReloadHandler } from './pluginStorageProtection'
-import { derived, writable } from "svelte/store";
+import { writable } from "svelte/store";
 import { language } from "../../lang";
 import { getDatabase, setDatabase, setDatabaseLite } from "../storage/database.svelte";
 import { alertConfirm, alertError } from "../alert";
-import { alertStore, showsDialog } from '../alertQueue'
-import { syncExitDialogOpen } from '../storage/syncExitProduction'
 import { selectSingleFile } from "../util";
 import { markBootSuspect } from "../storage/bootAttempt";
 import type { BlobReadOptions } from "../storage/blobStore";
 import type { OpenAIChat } from "../process/index.svelte";
 import { fetchNative, globalFetch, readImage, saveAsset } from "../globalApi.svelte";
-import { DBState, hotReloading } from "../stores.svelte";
+import { bodyIntercepterStore, DBState, hotReloading } from "../stores.svelte";
+import type { NativePluginParticipation } from "../storage/nativeGeneration";
+import type { ModelModeExtended } from "../process/request/shared";
+import { prepareNativePersistenceValue } from "../storage/nativePersistenceValue";
+import { registeredCustomPluginMCPs } from "../process/mcp/pluginmcp";
 import type { ScriptMode } from "../process/scripts";
-import { areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity, waitForV3PluginStartup } from "./apiV3/v3.svelte";
+import { areV3PluginScriptsSettled, areV3PluginsIdle, canInterruptV3Plugins, customV3ProviderMetaStore, loadV3Plugins, prepareV3PluginsForReload, subscribeV3PluginActivity } from "./apiV3/v3.svelte";
 import { pluginCodeTranspiler } from "./apiV3/transpiler";
 import {
     createPluginLoadOrchestrator,
@@ -36,14 +38,6 @@ import { UNOWNED_PLUGIN_OWNER } from "./pluginOwner";
 import { compareVersions, parsePluginHeader, stripPluginBom } from "./pluginHeader";
 import { applyPluginDatabaseUpdate } from "./pluginDatabaseAccess";
 import type { ChatOutputListener } from './pluginChatOutputListeners'
-import { doingChat } from '../process/generationState'
-import {
-    installUserActivityTracking,
-    PLUGIN_RELOAD_IDLE_MS,
-    pluginReloadWaiting, pluginIdleScreen,
-    trackPluginReload,
-    userActivity,
-} from './pluginReloadActivity'
 
 export const customProviderStore = writable([] as string[])
 
@@ -316,86 +310,31 @@ setPluginStorageReloadHandler(requestPluginReloadAfterSync)
 
 const applyPluginLoad = createPluginLoadOrchestrator<RisuPlugin>({
     resetRegistry: resetPluginRuntimeRegistry,
-    loadV3: async (plugins, isCurrent, starts) => {
+    loadV3: async (plugins, isCurrent) => {
         const started = await loadV3Plugins([...plugins], isCurrent)
-        if (started && starts && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
+        if (started && isCurrent()) for (const listener of [...pluginStartListeners]) await listener()
     },
 })
 const pluginLoadReentrancy = createPluginLoadReentrancyGuard((error) => console.error(error))
 let syncReload: ReturnType<typeof createDeferredPluginReload> | undefined
-let directLoads = 0
-installUserActivityTracking(doingChat)
 
-/** How long a reload that user input released waits for plugin work before interrupting it. */
+/** How long a received plugin change waits for plugin work before interrupting it. */
 export const PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS = 60_000
 
-// A direct load in progress outranks the unload, so the unload does not start and replace it.
-async function unloadPluginsForReload(isCurrent: () => boolean, admit: () => boolean): Promise<boolean> {
-    const allowed = () => isCurrent() && !pluginsOffForThisStart
-    if (!allowed() || directLoads > 0) return false
-    let unloaded = false
-    await applyPluginLoad([], () => (unloaded = allowed() && admit() && prepareV3PluginsForReload()), allowed, false)
-    return unloaded && allowed()
-}
-
-function syncReloadController() {
-    return syncReload ??= createDeferredPluginReload({
+export function requestPluginReloadAfterSync(): void {
+    syncReload ??= createDeferredPluginReload({
         isIdle: areV3PluginsIdle,
         canInterrupt: canInterruptV3Plugins,
         subscribe: subscribeV3PluginActivity,
-        reload: (isCurrent, interrupt) => trackPluginReload(loadPluginsNow({ isCurrent, interrupt })),
-        unload: unloadPluginsForReload,
-        onError(error, operation) {
-            console.error(error)
-            const copy = language.risuNest.pluginStartup
-            alertError(operation === 'unload' ? copy.unloadFailed
-                : error instanceof PluginStartupTimeout ? copy.reloadTimedOut : copy.reloadFailed)
-        },
-        onWaitingChanged: (since) => pluginReloadWaiting.set(since),
-        onScreenChanged: (phase) => pluginIdleScreen.set(phase),
-        activity: userActivity,
-        idleAfterMs: PLUGIN_RELOAD_IDLE_MS,
+        reload: (isCurrent, interrupt) => loadPlugins(true, isCurrent, interrupt),
+        onError: (error) => console.error(error),
         waitLimitMs: PLUGIN_SYNC_RELOAD_WAIT_LIMIT_MS,
     })
-}
-
-/** A received change needs the plugins restarted; they restart on the next user input. */
-export function requestPluginReloadAfterSync(): void {
-    if (pluginsOffForThisStart) return
-    syncReloadController().request(pausePluginReloadWhileIdle())
+    syncReload.request()
 }
 
 export function cancelPluginReloadAfterSync(): void {
     syncReload?.cancel()
-}
-
-class PluginStartupTimeout extends Error {}
-
-async function waitForReloadedScripts() {
-    // Only charge time while the user has no dialog to answer.
-    const dialogOpen = derived([alertStore, syncExitDialogOpen], ([alert, exiting]) => exiting || showsDialog(alert))
-    let remaining = 60_000
-    let started = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let unsubscribe: (() => void) | undefined
-    const stalled = new Promise<never>((_, reject) => {
-        unsubscribe = dialogOpen.subscribe(open => {
-            if (open) {
-                if (timer === undefined) return
-                clearTimeout(timer)
-                timer = undefined
-                remaining -= Math.max(0, Date.now() - started)
-            } else {
-                started = Date.now()
-                timer = setTimeout(() => reject(new PluginStartupTimeout('Plugin startup timed out')), remaining)
-            }
-        })
-    })
-    try { await Promise.race([waitForV3PluginStartup(), stalled]) }
-    finally {
-        unsubscribe?.()
-        clearTimeout(timer)
-    }
 }
 
 function isSupportedPluginVersion(plugin: RisuPlugin): boolean {
@@ -428,6 +367,7 @@ async function reportUnsupportedPlugins(plugins: readonly RisuPlugin[]): Promise
 }
 
 let pluginsOffForThisStart = false
+let activePluginLoads = 0
 
 /** Startup left plugins off, so nothing loads them until the app starts again. */
 export function keepPluginsOffForThisStart() {
@@ -441,44 +381,35 @@ export function afterPluginsStarted(listener: () => void | Promise<void>): () =>
 }
 configurePluginStartup(() => getDatabase().plugins?.some(plugin => plugin.enabled && isSupportedPluginVersion(plugin)) ?? false, () => loadPlugins())
 
-/** An automatic install waits for work to finish without requiring sync or new input. */
-export function requestDefaultPluginReload(isCurrent: () => boolean) {
-    if (!pluginsOffForThisStart) syncReloadController().requestWhenIdle(isCurrent)
-}
-
-export async function loadPlugins() {
+export async function loadPlugins(whenIdle = false, isCurrent: () => boolean = () => true, interrupt = false) {
+    if (!whenIdle) cancelPluginReloadAfterSync()
     if (pluginsOffForThisStart) return
-    cancelPluginReloadAfterSync()
-    directLoads++
-    try { await loadPluginsNow() }
-    finally { directLoads-- }
-}
+    activePluginLoads++
+    try {
+        if (!await pluginStartupGate.ensure()) return
+        if (!isCurrent() || pluginsOffForThisStart) return
+        const startupVersion = pluginStartupGate.version
+        const allowed = () => isCurrent() && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
+        console.log('Loading plugins...')
+        let db = getDatabase()
 
-async function loadPluginsNow(deferred?: { isCurrent(): boolean, interrupt: boolean }) {
-    if (pluginsOffForThisStart) return
-    if (!await pluginStartupGate.ensure()) return
-    if (deferred?.isCurrent() === false || pluginsOffForThisStart) return
-    const startupVersion = pluginStartupGate.version
-    const allowed = () => deferred?.isCurrent() !== false && startupVersion === pluginStartupGate.version && !pluginsOffForThisStart
-    console.log('Loading plugins...')
-    let db = getDatabase()
+        const plugins = safeStructuredClone(db.plugins)
+        const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
+        await reportUnsupportedPlugins(
+            enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
+        )
+        try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
+        catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
 
-    const plugins = safeStructuredClone(db.plugins)
-    const enabledPlugins = plugins.filter((p: RisuPlugin) => p.enabled)
-    await reportUnsupportedPlugins(
-        enabledPlugins.filter((plugin: RisuPlugin) => !isSupportedPluginVersion(plugin)),
-    )
-    try { await dropStaleColdPluginReferences(getPersistentDataStore(), pluginStorageStore) }
-    catch (error) { console.warn('Stale cold plugin storage references were not removed', error) }
-
-    let busy = false
-    await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
-        if (!allowed()) return false
-        busy = !!deferred && !prepareV3PluginsForReload(deferred.interrupt)
-        return !busy
-    }, allowed)
-    if (busy) return 'busy' as const
-    if (deferred && allowed()) await waitForReloadedScripts()
+        await applyPluginLoad(enabledPlugins.filter(isSupportedPluginVersion), () => {
+            if (!allowed()) return false
+            if (!whenIdle || prepareV3PluginsForReload(interrupt)) return true
+            requestPluginReloadAfterSync()
+            return false
+        }, allowed)
+    } finally {
+        activePluginLoads--
+    }
 }
 
 export async function loadPluginsAfterAuthoritativeRestore(alreadyRestarted = false) {
@@ -530,6 +461,111 @@ export const pluginV2 = {
     unload: new Set<() => void | Promise<void>>(),
     loaded: false
 }
+const pluginParticipationRegistries = {
+    providers: 'reported',
+    providerOptions: 'reported',
+    editdisplay: 'reported',
+    editoutput: 'reported',
+    editprocess: 'reported',
+    editinput: 'outside-route',
+    replacerbeforeRequest: 'reported',
+    replacerafterRequest: 'reported',
+    chatOutput: 'reported',
+    unload: 'outside-route',
+    loaded: 'outside-route',
+} satisfies Record<keyof typeof pluginV2, 'reported' | 'outside-route'>
+
+function selectedProvider(id: string) {
+    const custom = id === 'custom'
+    if (!custom && (typeof id !== 'string' || !id.startsWith('pluginmodel:::'))) return
+    const name = custom ? getDatabase().currentPluginProvider ?? '' : id.slice('pluginmodel:::'.length)
+    const registered = !pluginsOffForThisStart && pluginV2.providers.has(name)
+    const model = registered && !custom ? customV3ProviderMetaStore.find(model => model.id === id) : undefined
+    return { name, registered, model }
+}
+
+function captureProvider(id: string): NativePluginParticipation['requestProvider'] {
+    const selected = selectedProvider(id)
+    if (!selected) return
+    const { name, registered, model } = selected
+    return { name, registered, ...(model && { model: structuredClone(model) }) }
+}
+
+function captureBaseProvider(id: string): NativePluginParticipation['provider'] {
+    const provider = captureProvider(id)
+    if (!provider) return
+    const options = provider.registered ? pluginV2.providerOptions.get(provider.name) : undefined
+    const tokenizer: unknown = options?.tokenizer
+    return {
+        ...provider,
+        ...(tokenizer != null && { tokenizer: typeof tokenizer === 'string' ? tokenizer : tokenizer ? 'none' : '' }),
+        tokenizerFunction: typeof options?.tokenizerFunc === 'function',
+    }
+}
+
+// Request targets outside the base model need only the wrapper name, registration and model flags.
+function captureTargetProviders(ids: string[], base?: string, request?: string): NonNullable<NativePluginParticipation['auxProviders']> {
+    const providers: NonNullable<NativePluginParticipation['auxProviders']> = []
+    for (const id of new Set(ids)) {
+        if (id === base || id === request) continue
+        const entry = selectedProvider(id)
+        if (!entry) continue
+        const { name, registered, model } = entry
+        const flags = Array.isArray(model?.flags) ? [...model.flags] : []
+        providers.push({ name, registered, ...(model && { model: { id: model.id, flags } }) })
+    }
+    return providers
+}
+
+function captureAuxProviders(...modes: ModelModeExtended[]): NonNullable<NativePluginParticipation['auxProviders']> {
+    const db = getDatabase()
+    const ids: string[] = []
+    for (const mode of modes) {
+        const separate = db?.seperateModelsForAxModels && db.seperateModels?.[mode]
+        const selected = separate || (mode === 'model' ? db?.aiModel : db?.subModel)
+        const configured = db?.fallbackModels?.[mode]
+        const fallback = Array.isArray(configured) ? configured : []
+        ids.push(fallback[0] || selected)
+        for (let i = 1; i < fallback.length; i++) ids.push(fallback[i])
+    }
+    return captureTargetProviders(ids)
+}
+
+export function capturePluginParticipation(auxMode?: ModelModeExtended, requestModel?: string,
+    fallbackModels?: string[], includeScriptProviders = false): NativePluginParticipation {
+    const count = (registry: {
+        [Key in keyof typeof pluginParticipationRegistries]:
+            typeof pluginParticipationRegistries[Key] extends 'reported' ? Key : never
+    }[keyof typeof pluginParticipationRegistries]) => pluginsOffForThisStart ? 0 : pluginV2[registry].size
+    // Compared with the stored `mcp.url`, so in the form the store keeps text.
+    const mcpIds = prepareNativePersistenceValue([...registeredCustomPluginMCPs.keys()], 'plugin MCP ids')
+    const baseModel = getDatabase()?.aiModel
+    const provider = captureBaseProvider(baseModel)
+    const selected = fallbackModels?.[0] ? undefined : requestModel
+    const requestProvider = selected && selected !== baseModel && captureProvider(selected)
+    const fallbackProviders = fallbackModels?.length ? captureTargetProviders(fallbackModels, baseModel, selected) : undefined
+    const auxProviders = auxMode && captureAuxProviders(auxMode)
+    const scriptProviders = includeScriptProviders && captureAuxProviders('model', 'submodel')
+
+    return {
+        settled: pluginsOffForThisStart || (!pluginStartupGate.isWaiting() && activePluginLoads === 0
+            && !syncReload?.pending && areV3PluginScriptsSettled()),
+        editProcess: count('editprocess'),
+        editOutput: count('editoutput'),
+        editDisplay: count('editdisplay'),
+        replacerBeforeRequest: count('replacerbeforeRequest'),
+        replacerAfterRequest: count('replacerafterRequest'),
+        chatOutput: count('chatOutput'),
+        bodyIntercepters: pluginsOffForThisStart ? 0 : bodyIntercepterStore.length,
+        ...(mcpIds.length ? { mcpIds } : {}),
+        ...(provider && { provider }),
+        ...(requestProvider && { requestProvider }),
+        ...(fallbackProviders?.length && { fallbackProviders }),
+        ...(auxProviders?.length && { auxProviders }),
+        ...(scriptProviders && scriptProviders.length && { scriptProviders }),
+    }
+}
+
 export const allowedDbKeys = [
     'characters',
     'modules',

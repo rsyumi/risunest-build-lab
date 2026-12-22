@@ -111,11 +111,16 @@ it('closes an editor when its module is removed instead of recreating it', async
 })
 
 it('keeps concurrent regex edits when an import finishes after publication', async () => {
+    const incoming = [
+        { comment: 'Imported first', in: '', out: '', type: 'editinput' as const },
+        { comment: 'Imported second', in: 's', out: 'S', type: 'editoutput' as const, flag: 'g', ableFlag: true, extra: 'kept' },
+    ]
+    const concurrent = { comment: 'Concurrent', in: '', out: '', type: 'editinput' as const }
     let finish!: () => void
     const selected = new Promise<void>(resolve => { finish = resolve })
     vi.mocked(importRegex).mockImplementationOnce(async (scripts = []) => {
         await selected
-        scripts.push({ comment: 'Imported', in: '', out: '', type: 'editinput' })
+        scripts.push(...incoming)
         return scripts
     })
     await editSecondModule()
@@ -123,12 +128,12 @@ it('keeps concurrent regex edits when an import finishes after publication', asy
     regexTab.click()
     await tick()
     Array.from(document.querySelectorAll<HTMLButtonElement>('button.font-medium')).at(-1)!.click()
-    DBState.db.modules = DBState.db.modules.map(module => ({ ...module, regex: [
-        { comment: 'Concurrent', in: '', out: '', type: 'editinput' },
-    ] }))
+    const [first, second, third] = DBState.db.modules.map(module => ({ ...module, regex: [concurrent] }))
+    DBState.db.modules = [second, third, first]
     await tick()
     finish()
-    await vi.waitFor(() => expect(DBState.db.modules[1].regex?.map(script => script.comment)).toEqual(['Concurrent', 'Imported']))
+    await vi.waitFor(() => expect(DBState.db.modules.find(module => module.id === 'Second')?.regex).toEqual([concurrent, ...incoming]))
+    expect(DBState.db.modules.filter(module => module.id !== 'Second').map(module => module.regex)).toEqual([[concurrent], [concurrent]])
 })
 
 it('does not remove the last module when a pending deletion target has already disappeared', async () => {
@@ -162,34 +167,4 @@ it('deletes the assets of a removed module once the removal is saved', async () 
     expect(runtime.flushPendingData).toHaveBeenCalledWith('module-delete')
     expect(runtime.flushPendingData.mock.invocationCallOrder[0]).toBeLessThan(core.invoke.mock.invocationCallOrder[0])
     expect(DBState.db.modules.map(module => module.id)).toEqual(['Second'])
-})
-
-it('drops the approval of a local MCP command once no remaining module runs it', async () => {
-    const { approveLocalMCP } = await import('src/ts/process/mcp/stdioApproval')
-    const { getDeviceMarkers } = await import('src/ts/storage/deviceMarkers')
-    const shared = { command: 'node', args: ['shared.js'] }
-    const single = { command: 'node', args: ['single.js'] }
-    await approveLocalMCP(shared)
-    await approveLocalMCP(single)
-    const approvals = () => JSON.parse(getDeviceMarkers().getItem('mcpStdioApprovals') ?? '[]') as string[]
-    const [sharedKey, singleKey] = approvals()
-    DBState.db.modules = [
-        { id: 'A', name: 'Shared A', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
-        { id: 'B', name: 'Shared B', description: '', mcp: { url: `stdio:${JSON.stringify(shared)}` } },
-        { id: 'C', name: 'Single', description: '', mcp: { url: `stdio:${JSON.stringify(single)}` } },
-    ] as any
-    instance = mount(ModuleSettings, { target: document.body })
-    await tick()
-    const remove = async (name: string) => {
-        const row = [...document.querySelectorAll('span')].find(span => span.textContent === name)!.parentElement!
-        ;[...row.querySelectorAll<HTMLButtonElement>('button')].at(-1)!.click()
-        await vi.waitFor(() => expect(DBState.db.modules.some(module => module.name === name)).toBe(false))
-    }
-    // Removed first, so its approval check has settled once the later removal shows.
-    await remove('Shared A')
-    await remove('Single')
-    await vi.waitFor(() => expect(approvals()).toEqual([sharedKey]))
-    expect(singleKey).not.toBe(sharedKey)
-    await remove('Shared B')
-    await vi.waitFor(() => expect(getDeviceMarkers().getItem('mcpStdioApprovals')).toBeNull())
 })

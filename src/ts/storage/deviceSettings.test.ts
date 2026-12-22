@@ -20,17 +20,11 @@ const defaults = {
     generationHistoryLimitEnabled: false,
     generationHistoryLimitMultiplier: 2,
     messageSendKey: 'enter',
-    sidebarColumns: 1,
     pluginOutputCurrentChatOnly: false,
     automaticSnapshotsEnabled: true,
     snapshotKeepCount: 8,
     personaListView: 'list',
     androidKeepRunningInBackground: false,
-    iosKeepAliveDuringTasks: true,
-    iosKeepRunningInBackground: false,
-    iosLiveActivity: true,
-    iosPreventFocusZoom: false,
-    iosAllowPinchZoom: true,
 }
 
 describe('device settings', () => {
@@ -53,6 +47,67 @@ describe('device settings', () => {
         expect(getDeviceSettings()).toEqual(defaults)
     })
 
+    it('reads the native Ollama opt-in as off unless the stored value is exactly true', async () => {
+        const absent = await loadDeviceSettings()
+        expect(absent.getNativeOllamaGeneration()).toBe(false)
+
+        for (const stored of ['false', '', 'TRUE', '1', '{"enabled":true}']) {
+            localStorage.setItem('risuNestNativeOllamaGeneration', stored)
+            const device = await loadDeviceSettings()
+            expect(device.getNativeOllamaGeneration(), stored).toBe(false)
+        }
+    })
+
+    it('keeps the native Ollama opt-in across reloads outside the settings blob', async () => {
+        localStorage.setItem('risuNestDeviceSettings', JSON.stringify({ ...defaults, performanceProfile: 'low-spec' }))
+        const device = await loadDeviceSettings()
+        device.updateNativeOllamaGeneration(true)
+        await device.flushDeviceSettings()
+
+        const reloaded = await loadDeviceSettings()
+        expect(reloaded.getNativeOllamaGeneration()).toBe(true)
+        expect(reloaded.getDeviceSettings()).toEqual({ ...defaults, performanceProfile: 'low-spec' })
+        expect(JSON.parse(localStorage.getItem('risuNestDeviceSettings')!)).toEqual({ ...defaults, performanceProfile: 'low-spec' })
+
+        reloaded.updateNativeOllamaGeneration(false)
+        const off = await loadDeviceSettings()
+        expect(off.getNativeOllamaGeneration()).toBe(false)
+    })
+
+    it('reports a failed opt-in write without throwing and keeps the previous value', async () => {
+        const device = await loadDeviceSettings()
+        const { createNativeDeviceMarkers, DEVICE_MARKER_KEYS } = await import('./deviceMarkers')
+        const markers = createNativeDeviceMarkers({
+            get: async () => null, readMany: async () => [], set: async () => {}, patch: async () => {},
+        }, DEVICE_MARKER_KEYS.map(() => null))
+        device.loadDeviceSettings(markers)
+        vi.spyOn(markers, 'setItem').mockImplementation(() => { throw new Error('store unavailable') })
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+        expect(device.updateNativeOllamaGeneration(true)).toBe(false)
+        expect(device.getNativeOllamaGeneration()).toBe(false)
+        expect(report).toHaveBeenCalledWith('A device setting could not be stored', expect.any(Error))
+    })
+
+    it('stores the native Ollama opt-in as its own device marker and leaves it when other settings change', async () => {
+        const device = await loadDeviceSettings()
+        const { createNativeDeviceMarkers, DEVICE_MARKER_KEYS } = await import('./deviceMarkers')
+        const set = vi.fn(async (_key: string, _value: unknown) => {})
+        device.loadDeviceSettings(createNativeDeviceMarkers({
+            get: async () => null, readMany: async () => [], set, patch: async () => {},
+        }, DEVICE_MARKER_KEYS.map(() => null)))
+
+        device.updateNativeOllamaGeneration(true)
+        await device.flushDeviceSettings()
+        expect(set).toHaveBeenCalledExactlyOnceWith('risuNestNativeOllamaGeneration', 'true')
+
+        set.mockClear()
+        device.updateDeviceSettings({ messageSendKey: 'button' })
+        await device.flushDeviceSettings()
+        expect(set.mock.calls.map(([key]) => key)).toEqual(['risuNestDeviceSettings'])
+        expect(device.getNativeOllamaGeneration()).toBe(true)
+    })
+
     it('preserves an explicitly disabled generation keep-alive after reload', async () => {
         const { updateDeviceSettings } = await loadDeviceSettings()
         updateDeviceSettings({ androidKeepAliveDuringGeneration: false })
@@ -70,13 +125,7 @@ describe('device settings', () => {
         expect(reloaded.getDeviceSettings().messageSendKey).toBe(messageSendKey)
     })
 
-    it('recovers an invalid sidebar column count without losing other preferences', async () => {
-        localStorage.setItem('risuNestDeviceSettings', JSON.stringify({ ...defaults, sidebarColumns: 4, messageSendKey: 'button' }))
-        const device = await loadDeviceSettings()
-        expect(device.getDeviceSettings()).toEqual({ ...defaults, messageSendKey: 'button' })
-    })
-
-    it('keeps send keys and sidebar columns independent between device stores', async () => {
+    it('keeps send keys independent between device stores', async () => {
         const device = await loadDeviceSettings()
         const { createNativeDeviceMarkers, DEVICE_MARKER_KEYS } = await import('./deviceMarkers')
         const firstWrite = vi.fn(async () => {})
@@ -87,29 +136,19 @@ describe('device settings', () => {
         const first = store(firstWrite)
         const second = store(secondWrite)
         device.loadDeviceSettings(first)
-        device.updateDeviceSettings({ messageSendKey: 'button', sidebarColumns: 3 })
+        device.updateDeviceSettings({ messageSendKey: 'button' })
         await device.flushDeviceSettings()
         device.loadDeviceSettings(second)
         expect(device.getDeviceSettings().messageSendKey).toBe('enter')
-        expect(device.getDeviceSettings().sidebarColumns).toBe(1)
         expect(secondWrite).not.toHaveBeenCalled()
         device.updateDeviceSettings({ messageSendKey: 'ctrl-shift-enter' })
         await device.flushDeviceSettings()
         device.loadDeviceSettings(first)
         expect(device.getDeviceSettings().messageSendKey).toBe('button')
-        expect(device.getDeviceSettings().sidebarColumns).toBe(3)
         expect(firstWrite).toHaveBeenCalledExactlyOnceWith('risuNestDeviceSettings', expect.any(String))
         expect(secondWrite).toHaveBeenCalledExactlyOnceWith('risuNestDeviceSettings', expect.any(String))
     })
 
-
-    it('keeps a zoom choice when another setting changes while the write is pending', async () => {
-        const device = await loadDeviceSettings()
-        const zoom = device.commitIOSZoomSetting('iosPreventFocusZoom', true)
-        device.updateDeviceSettings({ iosKeepAliveDuringTasks: false })
-        await zoom
-        expect(device.reloadDeviceSettings()).toMatchObject({ iosPreventFocusZoom: true, iosKeepAliveDuringTasks: false })
-    })
 
     it('recovers defaults from malformed stored JSON', async () => {
         localStorage.setItem('risuNestDeviceSettings', '{not json')
@@ -258,11 +297,6 @@ describe('device settings', () => {
         ['a non-boolean automatic snapshot switch', { automaticSnapshotsEnabled: 'off' }],
         ['an unknown persona list view', { personaListView: 'table' }],
         ['a non-boolean keep running switch', { androidKeepRunningInBackground: 'on' }],
-        ['a non-boolean iOS keep-alive switch', { iosKeepAliveDuringTasks: 'on' }],
-        ['a non-boolean iOS keep running switch', { iosKeepRunningInBackground: 'on' }],
-        ['a non-boolean Live Activity switch', { iosLiveActivity: 'on' }],
-        ['a non-boolean focus zoom switch', { iosPreventFocusZoom: 1 }],
-        ['a non-boolean pinch zoom switch', { iosAllowPinchZoom: 'on' }],
     ])('refuses %s and keeps every stored setting', async (_name, update) => {
         const { getDeviceSettings, subscribeDeviceSettings, updateDeviceSettings } = await loadDeviceSettings()
         updateDeviceSettings({ performanceProfile: 'low-spec', nativeFileLogEnabled: false })
@@ -318,14 +352,10 @@ describe('device settings', () => {
     })
 
     it.each([
-        ['the plugin output history field', ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
-        ['the snapshot fields', ['automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
-        ['the persona list view', ['personaListView', 'androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
-        ['the keep running switch', ['androidKeepRunningInBackground', 'iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
-        ['the iOS keep-alive switches', ['iosKeepAliveDuringTasks', 'iosKeepRunningInBackground', 'iosLiveActivity']],
-        ['the Live Activity switch', ['iosLiveActivity']],
-        ['the iOS zoom switches', ['iosPreventFocusZoom', 'iosAllowPinchZoom']],
-        ['the sidebar column choice', ['sidebarColumns']],
+        ['the plugin output history field', ['pluginOutputCurrentChatOnly', 'automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground']],
+        ['the snapshot fields', ['automaticSnapshotsEnabled', 'snapshotKeepCount', 'personaListView', 'androidKeepRunningInBackground']],
+        ['the persona list view', ['personaListView', 'androidKeepRunningInBackground']],
+        ['the keep running switch', ['androidKeepRunningInBackground']],
     ])('keeps settings stored before %s and takes the new defaults', async (_case, added) => {
         const released = Object.fromEntries(Object.entries(defaults).filter(([key]) => !added.includes(key)))
         localStorage.setItem('risuNestDeviceSettings', JSON.stringify({
@@ -340,7 +370,7 @@ describe('device settings', () => {
             generationHistoryLimitEnabled: true,
         })
 
-        updateDeviceSettings({ pluginOutputCurrentChatOnly: true, automaticSnapshotsEnabled: false, snapshotKeepCount: 3, personaListView: 'grid', androidKeepRunningInBackground: true, iosKeepAliveDuringTasks: false, iosKeepRunningInBackground: true, iosLiveActivity: false })
+        updateDeviceSettings({ pluginOutputCurrentChatOnly: true, automaticSnapshotsEnabled: false, snapshotKeepCount: 3, personaListView: 'grid', androidKeepRunningInBackground: true })
         const reloaded = await loadDeviceSettings()
         expect(reloaded.getDeviceSettings()).toMatchObject({
             performanceProfile: 'low-spec',
@@ -349,9 +379,6 @@ describe('device settings', () => {
             snapshotKeepCount: 3,
             personaListView: 'grid',
             androidKeepRunningInBackground: true,
-            iosKeepAliveDuringTasks: false,
-            iosKeepRunningInBackground: true,
-            iosLiveActivity: false,
         })
     })
 

@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 const RISU_SAVE_HEADER: &[u8] = b"RISUSAVE\0";
-const LEGACY_RISU_SAVE_PREFIX: &[u8] = b"\0RISUSAVE\0";
-const HISTORICAL_RISU_PREFIX: &[u8] = b"\0\0RISU";
+pub(super) const LEGACY_RISU_SAVE_PREFIX: &[u8] = b"\0RISUSAVE\0";
+pub(super) const HISTORICAL_RISU_PREFIX: &[u8] = b"\0\0RISU";
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 const CHARACTER_BATCH_COUNT: usize = 16;
 const CHARACTER_BATCH_BYTES: usize = 8 * 1024 * 1024;
@@ -67,6 +67,9 @@ pub(crate) trait ReplacementSink: Send + Sync {
     fn begin(&self) -> StoreResult<StagingResult>;
     fn put_root(&self, staging_id: &str, root: &Value) -> StoreResult<()>;
     fn put_presets(&self, staging_id: &str, presets: &[Value]) -> StoreResult<()>;
+    fn put_prepared_metadata(&self, _staging_id: &str, _root: &Value, _presets: &[Value]) -> StoreResult<()> {
+        Err(StoreError::Store { message: "prepared restore metadata staging is unavailable".into() })
+    }
     fn put_legacy_root(&self, _staging_id: &str, _root: &RootSpool) -> StoreResult<()> {
         Err(StoreError::Store { message: "streamed legacy root staging is unavailable".into() })
     }
@@ -270,6 +273,28 @@ pub(crate) fn restore_started_risu_save(
     )
 }
 
+pub(super) fn restore_prepared_legacy(
+    mut source: OpenedJobSource,
+    database: Value,
+    expected_revision: i64,
+    job: &JobControl,
+    sink: &dyn ReplacementSink,
+) -> Result<JobResultSummary, NativeJobError> {
+    source.file.rewind().map_err(|error| invalid_source(format!("source rewind failed: {error}")))?;
+    let total = source.total_bytes;
+    let scale = RestoreProgressScale { base_bytes: total, total_bytes: Some(total * 2), ..Default::default() };
+    let mut reader = TrackedReader::new_with_scale(source.file, total, job, scale);
+    reader.set_stage(JobStage::DecodingDatabase)?;
+    let mut chunk = [0; READ_CHUNK_BYTES];
+    while reader.completed < total { reader.read_chunk(&mut chunk)?; }
+    reader.require_eof()?;
+    if job.is_cancel_requested() { return Err(cancelled("restore cancelled before staging")); }
+    restore_staged(job, sink, expected_revision, |staging_id| {
+        let parsed = stage_prepared_legacy(database, staging_id, job, sink, &mut reader)?;
+        Ok((parsed, reader.source_fingerprint()))
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn restore_risu_save(
     source: &std::path::Path,
@@ -410,27 +435,39 @@ fn restore_risu_save_reader_controlled<R: Read>(
     let mut reader = TrackedReader::new_with_scale(io::Cursor::new(prefix).chain(source), total_bytes, job, scale);
     let format = match unframed { Some(format) => format, None => read_risu_save_format(&mut reader)? };
 
-    let staging_id = sink.begin().map_err(store_error)?.staging_id;
-    let outcome = (|| {
+    restore_staged(job, sink, expected_revision, |staging_id| {
         let parsed = match format {
-            RisuSaveFormat::Block => parse_and_stage(&mut reader, &staging_id, job, sink, limits, spool_directory.as_deref().ok_or_else(|| store_error(StoreError::Store { message: "Restore spool directory is unavailable".into() }))?)?,
+            RisuSaveFormat::Block => parse_and_stage(&mut reader, staging_id, job, sink, limits, spool_directory.as_deref().ok_or_else(|| store_error(StoreError::Store { message: "Restore spool directory is unavailable".into() }))?)?,
             RisuSaveFormat::LegacyRaw => {
-                parse_and_stage_legacy(&mut reader, &staging_id, job, sink, limits)?
+                parse_and_stage_legacy(&mut reader, staging_id, job, sink, limits)?
             }
             RisuSaveFormat::HistoricalPrefixed => {
-                parse_and_stage_legacy(&mut reader, &staging_id, job, sink, limits)?
+                parse_and_stage_legacy(&mut reader, staging_id, job, sink, limits)?
             }
             RisuSaveFormat::LegacyCompressed => {
-                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
             }
             RisuSaveFormat::LegacyStream => {
-                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
             }
             RisuSaveFormat::HistoricalCompressed => {
-                parse_and_stage_compressed_legacy(&mut reader, &staging_id, job, sink, limits)?
+                parse_and_stage_compressed_legacy(&mut reader, staging_id, job, sink, limits)?
             }
         };
         reader.require_eof()?;
+        Ok((parsed, reader.source_fingerprint()))
+    })
+}
+
+fn restore_staged(
+    job: &JobControl,
+    sink: &dyn ReplacementSink,
+    expected_revision: i64,
+    stage: impl FnOnce(&str) -> Result<(ParsedCounts, (u64, String)), NativeJobError>,
+) -> Result<JobResultSummary, NativeJobError> {
+    let staging_id = sink.begin().map_err(store_error)?.staging_id;
+    let outcome = (|| {
+        let (parsed, (source_bytes, source_sha256)) = stage(&staging_id)?;
         if job.is_cancel_requested() {
             return Err(cancelled("restore cancelled before activation"));
         }
@@ -468,8 +505,8 @@ fn restore_risu_save_reader_controlled<R: Read>(
         let mut result = JobResultSummary {
             export_exclusions: None,
             revision: 0,
-            source_bytes: reader.scale.result_source.as_ref().map_or(reader.completed, |source| source.0),
-            source_sha256: reader.scale.result_source.as_ref().map(|source| source.1.clone()).unwrap_or_else(|| hex::encode(reader.hasher.clone().finalize())),
+            source_bytes,
+            source_sha256,
             source_fingerprint_kind: crate::native_file_jobs::SourceFingerprintKind::WholeFileSha256,
             character_count: parsed.character_count,
             preset_count: parsed.preset_count,
@@ -576,6 +613,75 @@ fn read_risu_save_format<R: Read>(
 struct ParsedCounts {
     character_count: u64,
     preset_count: u64,
+}
+
+fn stage_prepared_legacy<R: Read>(
+    database: Value,
+    staging_id: &str,
+    job: &JobControl,
+    sink: &dyn ReplacementSink,
+    reader: &mut TrackedReader<'_, R>,
+) -> Result<ParsedCounts, NativeJobError> {
+    let Value::Object(mut root) = database else { return Err(invalid("prepared restore root must be an object")); };
+    let characters = take_prepared_records(&mut root, "characters")?;
+    let presets = take_prepared_records(&mut root, "botPresets")?;
+    if let Some(index) = root.get("botPresetsId") {
+        let selected = prepared_selection_id(&presets, index);
+        root.insert("botPresetsId".into(), selected);
+    }
+    if let Some(index) = root.get("selectedPersona") {
+        let personas = root.get("personas").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let selected = prepared_selection_id(personas, index);
+        root.insert("selectedPersona".into(), selected);
+    }
+
+    job.set_phase(JobPhase::StagingDatabase).map_err(|error| job_error(job, error))?;
+    let character_count = characters.len() as u64;
+    let preset_count = presets.len() as u64;
+    sink.put_prepared_metadata(staging_id, &Value::Object(root), &presets).map_err(store_error)?;
+    reader.counts.presets = preset_count;
+    reader.report_stage_items(JobStage::FinalizingStaging, 0, Some(character_count))?;
+    let mut start = 0;
+    let mut bytes = 0;
+    for (index, character) in characters.iter().enumerate() {
+        if job.is_cancel_requested() { return Err(cancelled("restore cancelled while staging characters")); }
+        let size = retained_json_bytes::<serde_json::Error>(character, RESTORE_RECORD_BYTES)
+            .map_err(|_| limit_error("prepared restore character exceeds the record limit"))?;
+        if index > start && (index - start == CHARACTER_BATCH_COUNT || bytes + size > CHARACTER_BATCH_BYTES as u64) {
+            sink.add_characters(staging_id, &characters[start..index]).map_err(store_error)?;
+            start = index;
+            bytes = 0;
+            reader.counts.characters = index as u64;
+            reader.report_stage_items(JobStage::FinalizingStaging, index as u64, Some(character_count))?;
+        }
+        bytes += size;
+    }
+    if start < characters.len() {
+        sink.add_characters(staging_id, &characters[start..]).map_err(store_error)?;
+        reader.counts.characters = character_count;
+        reader.report_stage_items(JobStage::FinalizingStaging, character_count, Some(character_count))?;
+    }
+    Ok(ParsedCounts { character_count, preset_count })
+}
+
+fn take_prepared_records(root: &mut Map<String, Value>, key: &str) -> Result<Vec<Value>, NativeJobError> {
+    match root.shift_remove(key) {
+        Some(Value::Array(records)) => Ok(records),
+        Some(Value::Null) | None => Ok(Vec::new()),
+        _ => Err(invalid("prepared restore records must be an array")),
+    }
+}
+
+fn prepared_selection_id(records: &[Value], index: &Value) -> Value {
+    let index = match index {
+        Value::String(key) => javascript_array_index(key),
+        Value::Number(number) => number.as_f64()
+            .filter(|index| index.fract() == 0.0 && *index >= 0.0 && *index < f64::from(u32::MAX))
+            .map(|index| index as u32),
+        _ => None,
+    };
+    index.and_then(|index| records.get(index as usize)).and_then(|record| record.get("id"))
+        .filter(|id| !id.is_null()).cloned().unwrap_or_else(|| Value::String(String::new()))
 }
 
 fn parse_and_stage_legacy<R: Read>(
@@ -1276,6 +1382,12 @@ fn messagepack_to_json(value: MessagePackValue, job: &JobControl) -> Result<Json
         Some(value) => JsonSlot::Value(value.into_value()),
         None => JsonSlot::Undefined,
     })
+}
+
+// The prepared account route preflights the ordinary MessagePack grammar and
+// extensions before using the same conversion as streamed legacy restores.
+pub(super) fn prepared_legacy_json(value: MessagePackValue, job: &JobControl) -> Result<Option<Value>, NativeJobError> {
+    Ok(messagepack_to_converted(value, job)?.map(Converted::into_value))
 }
 
 /// `None` is a value JavaScript reads as undefined.
@@ -2153,7 +2265,7 @@ impl<'de> DeserializeSeed<'de> for BoundedValueSeed<'_> {
     }
 }
 
-fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
+pub(super) fn retained_json_bytes<E: de::Error>(value: &impl serde::Serialize, limit: u64) -> Result<u64, E> {
     struct SizeWriter(u64, u64);
     impl Write for SizeWriter {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -3084,6 +3196,10 @@ impl<'a, R: Read> TrackedReader<'a, R> {
         }
     }
 
+    fn source_fingerprint(&self) -> (u64, String) {
+        self.scale.result_source.clone().unwrap_or_else(|| (self.completed, hex::encode(self.hasher.clone().finalize())))
+    }
+
     /// Reports the byte-level database read under the current stage.
     fn report(&mut self) -> Result<(), NativeJobError> {
         self.report_progress()?;
@@ -3329,14 +3445,15 @@ pub(super) fn store_error(error: StoreError) -> NativeJobError {
         StoreError::SnapshotReleased => {
             NativeJobError::new("store-error", "persistent snapshot was released")
         }
+        StoreError::RawBodyUnavailable | StoreError::CommitBusy | StoreError::SnapshotPinned { .. } => NativeJobError::new("store-error", error.to_string()),
+        StoreError::AssetInventoryBusy => NativeJobError::new("library-operation-busy", error.to_string()),
         // A sync binding switch before activation refuses the commit like a concurrent revision.
         StoreError::Validation { message } if message == "binding-authority-changed" => {
             NativeJobError::new("revision-conflict", message)
         }
-        StoreError::CommitDecode { message } | StoreError::Validation { message } => {
+        StoreError::Committed { message, .. } | StoreError::CommitDecode { message } | StoreError::Validation { message } | StoreError::SchemaMismatch { message } | StoreError::Store { message } => {
             NativeJobError::new("store-error", message)
         }
-        error => super::error::store_error(error),
     }
 }
 
@@ -3427,6 +3544,19 @@ pub(super) mod tests {
                 .lock()
                 .unwrap()
                 .replace_put_upstream_presets(staging_id, presets)
+        }
+
+        fn put_prepared_metadata(&self, staging_id: &str, root: &Value, presets: &[Value]) -> StoreResult<()> {
+            let mut store = self.store.lock().unwrap();
+            store.replace_put_root(staging_id, root)?;
+            store.replace_put_presets(staging_id, presets)
+        }
+
+        fn staged_plugin_preview(
+            &self,
+            staging_id: &str,
+        ) -> StoreResult<crate::persistent_store::commit::StagedPluginPreview> {
+            self.store.lock().unwrap().staged_plugin_preview(staging_id)
         }
 
         fn put_legacy_root(&self, staging_id: &str, root: &RootSpool) -> StoreResult<()> {
@@ -4658,16 +4788,20 @@ pub(super) mod tests {
         bytes
     }
 
+    pub(crate) fn legacy_wire_for_database(database: &Value) -> Vec<u8> {
+        let payload = super::legacy_stream_tests::messagepack_bytes(
+            &super::legacy_stream_tests::messagepack_from_json(database),
+        );
+        legacy_wire(7, &payload)
+    }
+
     fn stage_legacy_json(
         database: &Value,
         staging_id: &str,
         job: &JobControl,
         sink: &dyn ReplacementSink,
     ) -> Result<ParsedCounts, NativeJobError> {
-        let payload = super::legacy_stream_tests::messagepack_bytes(
-            &super::legacy_stream_tests::messagepack_from_json(database),
-        );
-        let wire = legacy_wire(7, &payload);
+        let wire = legacy_wire_for_database(database);
         let mut reader = TrackedReader::new(wire.as_slice(), wire.len() as u64, job);
         read_risu_save_format(&mut reader)?;
         let parsed =
@@ -6476,12 +6610,11 @@ pub(super) mod tests {
         let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
         restore_risu_save(&source, 1, &job, &sink).unwrap();
         let store = sink.store.lock().unwrap();
-        let root = active_rows(&store, |rows| rows.root()).unwrap().unwrap();
-        let units = released_units(&store, &[
-            ["record", "modules", "module-large"],
-            ["record", "modules", "module-second"],
-            ["persona", "persona", "embeddedModule"],
-        ]);
+        let rows = store.library_rows();
+        let root: String = rows.query_row("SELECT value FROM root WHERE generation=(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')", [], |row| row.get(0)).unwrap();
+        let units: Vec<(String, String)> = rows.prepare("SELECT key,value FROM lww_units ORDER BY key").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(units.iter().any(|(key, value)| key.contains("module-large") && value.contains("\"object\"")));
         assert!(units.iter().any(|(key, value)| key.contains("module-small") && value.contains("\"inline\"")));
         let mut digest = Sha256::new();
         for (key, value) in &units {
@@ -6504,85 +6637,21 @@ pub(super) mod tests {
 
     fn character_rows_digest(store: &PersistentStore) -> (Vec<i64>, String) {
         rows_digest(store, &[
-            Rows::Released("characters", &["character_id", "configured_index", "recent_at", "trashed", "name", "image", "conversation_count", "type", "creator_notes", "trash_time", "detail"], "character_id"),
-            Rows::Released("conversations", &["character_id", "conversation_id", "configured_index", "recent_at", "name", "message_count", "detail"], "character_id,conversation_id"),
-            Rows::Sql("SELECT character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size FROM messages WHERE generation={active} ORDER BY character_id,conversation_id,message_index"),
-            Rows::Units(&[]),
+            "SELECT character_id,configured_index,recent_at,trashed,name,image,conversation_count,type,creator_notes,trash_time,detail FROM characters WHERE generation={active} ORDER BY character_id",
+            "SELECT character_id,conversation_id,configured_index,recent_at,name,message_count,detail FROM conversations WHERE generation={active} ORDER BY character_id,conversation_id",
+            "SELECT character_id,conversation_id,message_index,message_id,value,canonical_hash,canonical_size FROM messages WHERE generation={active} ORDER BY character_id,conversation_id,message_index",
+            "SELECT key,value FROM lww_units ORDER BY key",
         ])
     }
 
-    /// Runs `read` over the active generation in the released table shape.
-    fn active_rows<T>(store: &PersistentStore, read: impl FnOnce(crate::persistent_store::portable::PortableSource<'_>) -> T) -> T {
-        let rows = store.library_rows();
-        let generation: String = rows.query_row("SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration'", [], |row| row.get(0)).unwrap();
-        read(crate::persistent_store::portable::PortableSource::Generation(rows, &generation))
-    }
-
-    /// Compare the original Level 2 rows byte for byte. For the large fields
-    /// require Level 3 and hash the actual validated parts as one old object.
-    fn released_units(store: &PersistentStore, split: &[[&str; 3]]) -> Vec<(String, String)> {
-        use crate::persistent_store::value_parts;
-        use risunest_sync_wire::{descriptor::RecordDescriptor, unit::{UnitKey, UnitValue}};
-        let mut units: Vec<(String, String)> = store.library_rows().prepare("SELECT key,value FROM lww_units ORDER BY key").unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
-        for parts in split {
-            let key = UnitKey::new(parts).unwrap();
-            let (_, text) = units.iter_mut().find(|(k, _)| k == key.as_str()).unwrap_or_else(|| panic!("missing {parts:?}"));
-            let unit: UnitValue = serde_json::from_str(text).unwrap();
-            unit.validate().unwrap();
-            assert!(matches!(&unit, UnitValue::Object { descriptor, .. } if value_parts::is_parts(descriptor)), "{parts:?}");
-            let mut body = Vec::new();
-            value_parts::stream(&unit, false, &[], |hash| Ok(store.lww_object_body(hash)?.unwrap()), &mut body).unwrap();
-            let whole = UnitValue::object(RecordDescriptor::content(risunest_sync_wire::hash(&body))).unwrap();
-            *text = serde_json::to_string(&whole).unwrap();
-        }
-        units
-    }
-
-    enum Rows<'a> {
-        /// A query, with `{active}` naming the active generation.
-        Sql(&'a str),
-        /// A table with these columns in this order, as the released layout stored it.
-        Released(&'a str, &'a [&'a str], &'a str),
-        Units(&'a [[&'a str; 3]]),
-    }
-
-    /// The row counts and a digest of the rows of each item.
-    fn rows_digest(store: &PersistentStore, queries: &[Rows<'_>]) -> (Vec<i64>, String) {
+    /// The row counts and a digest of what `queries` select, with `{active}`
+    /// naming the active generation.
+    fn rows_digest(store: &PersistentStore, queries: &[&str]) -> (Vec<i64>, String) {
         let rows = store.library_rows();
         let active = "(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')";
         let mut counts = Vec::new();
         let mut digest = Sha256::new();
-        for query in queries {
-            let sql = match query {
-                Rows::Sql(sql) => sql,
-                Rows::Units(split) => {
-                    let units = released_units(store, split);
-                    counts.push(units.len() as i64);
-                    for (key, value) in units {
-                        for text in [key, value] {
-                            digest.update(format!("{:?}", rusqlite::types::Value::Text(text)).as_bytes());
-                            digest.update([0]);
-                        }
-                        digest.update([1]);
-                    }
-                    digest.update([2]);
-                    continue;
-                }
-                Rows::Released(table, columns, order) => {
-                    let count = active_rows(store, |rows| rows.visit(table, columns, order, &mut |values| {
-                        for value in values {
-                            digest.update(format!("{:?}", <rusqlite::types::Value as rusqlite::types::FromSql>::column_result(*value).unwrap()).as_bytes());
-                            digest.update([0]);
-                        }
-                        digest.update([1]);
-                        Ok(true)
-                    })).unwrap();
-                    digest.update([2]);
-                    counts.push(count as i64);
-                    continue;
-                }
-            };
+        for sql in queries {
             let mut statement = rows.prepare(&sql.replace("{active}", active)).unwrap();
             let columns = statement.column_count();
             let mut query = statement.query([]).unwrap();
@@ -6738,7 +6807,11 @@ pub(super) mod tests {
         let job = JobRegistry::default().create(JobKind::RestoreBlockRisuSave).unwrap();
         restore_risu_save(&source, 1, &job, &sink).unwrap();
         let store = sink.store.lock().unwrap();
-        let preset = active_rows(&store, |rows| rows.record("bot_presets", "preset-binary", "")).unwrap().unwrap();
+        let preset: String = store.library_rows().query_row(
+            "SELECT value FROM bot_presets WHERE preset_id='preset-binary'
+             AND generation=(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')",
+            [], |row| row.get(0),
+        ).unwrap();
         let preset: Value = serde_json::from_str(&preset).unwrap();
         let keys: Vec<&str> = preset.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["id", "name", "namedMessageRole", "NAISettings", "image", "messageNameTemplate"]);
@@ -6747,13 +6820,10 @@ pub(super) mod tests {
         // were staged as values. A change to them changes stored rows.
         assert_eq!(
             rows_digest(&store, &[
-                Rows::Released("bot_presets", &["preset_id", "configured_index", "name", "image", "value"], "configured_index"),
-                Rows::Sql("SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id IS NULL FROM plugin_storage WHERE generation={active} ORDER BY owner,storage_key"),
-                Rows::Released("root", &["value"], ""),
-                Rows::Units(&[
-                    ["preset", "preset-binary", "NAISettings"],
-                    ["plugin", "synthetic-plugin", "owned"],
-                ]),
+                "SELECT preset_id,configured_index,name,image,value FROM bot_presets WHERE generation={active} ORDER BY configured_index",
+                "SELECT owner,storage_key,byte_size,ordinal,value,import_batch_id IS NULL FROM plugin_storage WHERE generation={active} ORDER BY owner,storage_key",
+                "SELECT value FROM root WHERE generation={active}",
+                "SELECT key,value FROM lww_units ORDER BY key",
             ]),
             (vec![2, 3, 1, 18], "5a98cbd7ba91c885a2020ffb61a2d0bad88c84bb7bedc60760cc704f361b8a04".to_owned())
         );
@@ -6783,15 +6853,13 @@ pub(super) mod tests {
         let store = sink.store.lock().unwrap();
         let rows = store.library_rows();
         let active = "(SELECT json_extract(value,'$') FROM meta WHERE key='activeGeneration')";
-        let character: String = rows.query_row(&format!("SELECT character_id FROM characters WHERE generation={active} AND character_id<>'holder'"), [], |row| row.get(0)).unwrap();
-        let detail = active_rows(&store, |rows| rows.record("characters", &character, "")).unwrap().unwrap();
+        let (character, detail): (String, String) = rows.query_row(&format!("SELECT character_id,detail FROM characters WHERE generation={active} AND character_id<>'holder'"), [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(detail, format!(concat!(
             r#"{{"0":0,"1":7,"2":14,"3":21,"4":28,"chaId":"{character}","name":"","type":"character","chatPage":0,"#,
             r#""customscript":[],"firstMessage":"","globalLore":[],"viewScreen":"none","emotionImages":[],"bias":[],"#,
             r#""characterVersion":"","creator":"","desc":"","utilityBot":false,"tags":[],"systemPrompt":"","scenario":""}}"#,
         ), character = character));
-        let chat: String = rows.query_row(&format!("SELECT conversation_id FROM conversations WHERE generation={active} AND character_id='holder'"), [], |row| row.get(0)).unwrap();
-        let detail = active_rows(&store, |rows| rows.record("conversations", "holder", &chat)).unwrap().unwrap();
+        let (chat, detail): (String, String) = rows.query_row(&format!("SELECT conversation_id,detail FROM conversations WHERE generation={active} AND character_id='holder'"), [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert_eq!(detail, format!(r#"{{"0":0,"1":7,"2":14,"id":"{chat}","name":""}}"#));
     }
 

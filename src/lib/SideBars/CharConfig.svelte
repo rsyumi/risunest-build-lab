@@ -1,12 +1,13 @@
 <script lang="ts">
     import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { mapSelectedFiles } from "src/ts/util"
+    import { getPersonaPrompt, mapSelectedFiles } from "src/ts/util"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import type { AssetSection } from "src/ts/gallery/assetGallery";
     let galleryOwner = $state<{ id: string; section: AssetSection } | null>(null)
     import { language } from "../../lang";
-    import { forgetStrongBan, tokenizeAccurate } from "../../ts/tokenizer";
+    import { tokenizeAccurateList } from "../../ts/tokenizer";
+    import { hasCbsSyntax } from "../../ts/parser/cbsSyntax";
     import { getCurrentCharacter, type character } from "../../ts/storage/database.svelte";
     import { DBState } from 'src/ts/stores.svelte';
     import { untrack } from 'svelte';
@@ -17,12 +18,11 @@
     import { archiveCharacterWithConfirmation, archiveIsAvailable } from "../../ts/storage/characterArchive";
     import LoreBook from "./LoreBook/LoreBookSetting.svelte";
     import { alertError, alertNormal, alertRisuServiceTOS, showHypaV2Alert } from "../../ts/alert";
-    import { backgroundErrorMessage } from "../../ts/storage/backgroundErrorMessage";
     import BarIcon from "./BarIcon.svelte";
     import { selectMultipleFile, selectSingleFile } from "../../ts/util";
     import Help from "../Others/Help.svelte";
     import { exportChar, importCharacter } from "src/ts/characterCards";
-    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices } from "src/ts/process/tts";
+    import { getElevenTTSVoices, getWebSpeechTTSVoices, getVOICEVOXVoices, oaiVoices, getNovelAIVoices, getFishSpeechModels } from "src/ts/process/tts";
     import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
 
     import TextInput from "../UI/GUI/TextInput.svelte";
@@ -37,6 +37,8 @@
     import CheckInput from "../UI/GUI/CheckInput.svelte";
     import { updateInlayScreen } from "src/ts/process/inlayScreen";
     import { registerOnnxModel } from "src/ts/process/transformers";
+    import { isTauri } from "src/ts/platform";
+    import { importNativeVitsModelFromPicker } from "src/ts/storage/nativeVitsModelImport";
     import MultiLangInput from "../UI/GUI/MultiLangInput.svelte";
     import { applyModule } from "src/ts/process/modules";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
@@ -47,44 +49,45 @@
     import AuthorNoteInput from "./AuthorNoteInput.svelte";
     import { effectiveAuthorNote } from "src/ts/authorNotePresets";
     import { mutatePersistentCharacterDetail } from "src/ts/storage/persistentDataRuntime.svelte";
+    import { missingCharacterTtsConfig } from "src/ts/storage/characterTtsConfig";
+    import { characterTtsConfigReady, windowedEditorNeedsHistory } from "./characterEditor";
+    import SelectedConversationEditor from "./SelectedConversationEditor.svelte";
 
     let iconRemoveMode = $state(false)
     let viewSubMenu = $state(0)
     let emos:[string, string][] = $state([])
     let iconButtonSize = window.innerWidth > 360 ? 24 as const : 20 as const
-    let tokens = $state({
-        desc: 0,
-        firstMsg: 0,
-        localNote: 0,
-        charaNote: 0
-    })
+    const tokenFields = ['desc', 'firstMsg', 'localNote'] as const
+    type TokenCount = { text: string, count: number | null }
+    let tokens = $state<Partial<Record<typeof tokenFields[number], TokenCount>>>({})
+    let tokenChatId: string | undefined
 
-    let lasttokens = {
-        desc: '',
-        firstMsg: '',
-        localNote: '',
-        charaNote: ''
+    async function loadTokenize(chatId: string | undefined, texts: readonly string[]) {
+        const pending: TokenCount[] = []
+        const inputs: string[] = []
+        untrack(() => {
+            if (tokenChatId !== chatId) {
+                tokenChatId = chatId
+                tokens = {}
+            }
+            tokenFields.forEach((field, index) => {
+                const text = texts[index] ?? ''
+                const cached = tokens[field]
+                if (cached && cached.text === text && !hasCbsSyntax(text)) return
+                const initiallyEmpty = !cached && !text
+                tokens[field] = { text, count: initiallyEmpty ? 0 : null }
+                if (!initiallyEmpty) {
+                    inputs.push(text)
+                    pending.push(tokens[field])
+                }
+            })
+        })
+        if (!pending.length) return
+        // CBS expands synchronously, so the effect tracks the fields and messages it reads.
+        const counts = await tokenizeAccurateList(inputs)
+        // Each result belongs to its original entry, even if an edit or promotion replaced it.
+        pending.forEach((entry, index) => entry.count = counts[index])
     }
-
-    async function loadTokenize(
-        desc: string | null,
-        firstMsg: string | null,
-        localNote: string
-    ) {
-        if (desc !== null && lasttokens.desc !== desc) {
-            lasttokens.desc = desc
-            tokens.desc = await tokenizeAccurate(desc)
-        }
-        if (firstMsg !== null && lasttokens.firstMsg !== firstMsg) {
-            lasttokens.firstMsg = firstMsg
-            tokens.firstMsg = await tokenizeAccurate(firstMsg)
-        }
-        if (lasttokens.localNote !== localNote) {
-            lasttokens.localNote = localNote
-            tokens.localNote = await tokenizeAccurate(localNote)
-        }
-    }
-
 
     let assetFileExtensions:string[] = $state([])
     let assetFilePath:string[] = $state([])
@@ -94,15 +97,23 @@
         emos = DBState.db.characters[$selectedCharID].emotionImages
     });
 
-    $effect.pre(() => {
+    const tokenTexts = $derived.by(() => {
         const chara = DBState.db.characters[$selectedCharID]
         const desc = (chara as character).desc
         const firstMsg = chara.firstMessage
         const localNote = effectiveAuthorNote(DBState.db.authorNotePresets, chara.chats[chara.chatPage])
+        return [desc, firstMsg, localNote] as const
+    })
+    const waitingForTokenHistory = $derived(windowedEditorNeedsHistory(DBState.db, $selectedCharID, tokenTexts, getPersonaPrompt, 'editor-count'))
 
-        untrack(() => {
-            loadTokenize(desc, firstMsg, localNote)
-        })
+    $effect.pre(() => {
+        if (waitingForTokenHistory) {
+            tokens = {}
+            return
+        }
+        const chara = DBState.db.characters[$selectedCharID]
+        const chat = chara.chats[chara.chatPage]
+        void loadTokenize(chat?.id, tokenTexts)
     });
 
     $effect(() => {
@@ -126,112 +137,15 @@
         licensed = (DBState.db.characters[$selectedCharID] as character).license
     });
     $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'novelai' && (DBState.db.characters[$selectedCharID] as character).naittsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).naittsConfig = {
-                customvoice: false,
-                voice: 'Aini',
-                version: 'v2'
-            };
-        }
-    });
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'gptsovits' && (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).gptSoVitsConfig = {
-                url: '',
-                use_auto_path: false,
-                ref_audio_path: '',
-                use_long_audio: false,
-                ref_audio_data: {
-                    fileName: '',
-                    assetId: ''  
-                },
-                volume: 1.0,
-                text_lang: 'auto',
-                text: 'en',
-                use_prompt: false,
-                prompt_lang: 'en',
-                top_p: 1,
-                temperature: 0.7,
-                speed: 1,
-                top_k: 5,
-                text_split_method: 'cut0',
-            };
-        }
-    });
-
-    let fishSpeechModels:{
-        _id:string,
-        title:string,
-        description:string
-    }[] = $state([])
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).fishSpeechConfig = {
-                model: {
-                    _id: '',
-                    title: '',
-                    description: ''
-                },
-                chunk_length: 200,
-                normalize: false,
-            };
-        }
-    });
-
-    $effect.pre(() => {
-        if (DBState.db.characters[$selectedCharID].ttsMode === 'openai' && (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig === undefined) {
-            (DBState.db.characters[$selectedCharID] as character).oaiTTSConfig = {
-                enabled: false,
-                format: 'mp3',
-            };
-        }
-    });
-
-    $effect.pre(() => {
-
-
+        const chara = DBState.db.characters[$selectedCharID]
+        const config = missingCharacterTtsConfig(chara)
+        if (config) Object.assign(chara, { [config.field]: config.value })
     });
 
     // The forms bind directly to these configs, and blocks can update before
-    // $effect.pre runs, so hold a form back until the effects above have created its config.
-    const ttsConfigReady = $derived.by(() => {
-        const chara = DBState.db.characters[$selectedCharID] as character
-        switch (chara.ttsMode) {
-            case 'novelai': return chara.naittsConfig !== undefined
-            case 'gptsovits': return chara.gptSoVitsConfig !== undefined
-            case 'fishspeech': return chara.fishSpeechConfig !== undefined
-            case 'openai': return chara.oaiTTSConfig !== undefined
-            default: return true
-        }
-    })
+    // $effect.pre runs, so hold a form back until the effect above has created its config.
+    const ttsConfigReady = $derived(characterTtsConfigReady(DBState.db.characters[$selectedCharID]))
 
-    async function getFishSpeechModels() {
-        try {
-            const res = await fetch(`https://api.fish.audio/model?self=true`, {
-                headers: {
-                    'Authorization': `Bearer ${DBState.db.fishSpeechKey}`
-                }
-            });
-            const data = await res.json();
-            console.log(data.items);
-            console.log(DBState.db.characters[$selectedCharID])
-            
-            if (Array.isArray(data.items)) {
-                fishSpeechModels = data.items.map((item) => ({
-                    _id: item._id || '',
-                    title: item.title || '',
-                    description: item.description || ''
-                }));
-            } else {
-                console.error('Expected an array of items, but received:', data.items);
-                fishSpeechModels = [];
-            }
-        } catch (error) {
-            console.error('Error fetching fish speech models:', error);
-            fishSpeechModels = [];
-        }
-    }
 
     function moveAlternateGreetingUp(index: number) {
         if(index === 0) return
@@ -252,6 +166,10 @@
     }
 
 </script>
+
+{#snippet tokenCount(count: number | null | undefined)}
+    <span class="text-textcolor2 mb-6 text-sm min-h-[1lh]">{#if count != null}{count} {language.tokens}{/if}</span>
+{/snippet}
 
 {#if licensed !== 'private' && !$MobileGUI}
     <div class="flex mb-2" class:gap-2={iconButtonSize === 24} class:gap-1={iconButtonSize < 24}>
@@ -281,18 +199,21 @@
 
 
 {#if $CharConfigSubMenu === 0}
+    {#if waitingForTokenHistory}
+        <SelectedConversationEditor />
+    {/if}
     {#if licensed !== 'private'}
         <TextInput size="xl" marginBottom placeholder="Character Name" bind:value={DBState.db.characters[$selectedCharID].name} />
         <span class="text-textcolor">{language.description} <Help key="charDesc"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={(DBState.db.characters[$selectedCharID] as character).desc}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.desc} {language.tokens}</span>
+        {@render tokenCount(tokens.desc?.count)}
         <span class="text-textcolor">{language.firstMessage} <Help key="charFirstMessage"/></span>
         <TextAreaInput highlight margin="both" autocomplete="off" bind:value={DBState.db.characters[$selectedCharID].firstMessage}></TextAreaInput>
-        <span class="text-textcolor2 mb-6 text-sm">{tokens.firstMsg} {language.tokens}</span>
+        {@render tokenCount(tokens.firstMsg?.count)}
     {/if}
     <span class="text-textcolor">{language.authorNote} <Help key="chatNote"/></span>
     <AuthorNoteInput />
-    <span class="text-textcolor2 mb-6 text-sm">{tokens.localNote} {language.tokens}</span>
+    {@render tokenCount(tokens.localNote?.count)}
 
     {#if !$MobileGUI}
         <Toggles bind:chara={DBState.db.characters[$selectedCharID]} noContainer />
@@ -644,7 +565,7 @@
                 const characterId = DBState.db.characters[$selectedCharID].chaId
                 const scripts = await importRegex()
                 if (scripts.length) await mutatePersistentCharacterDetail(characterId, 'import-character-regex', ({ character }) => {
-                    character.customscript.push(...scripts)
+                    for (const script of scripts) character.customscript.push(script)
                 })
             }}><HardDriveUploadIcon /></button>
         </div>
@@ -700,11 +621,7 @@
     {/if}
 
     <Button onclick={async () => {
-        try {
-            await removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
-        } catch (error) {
-            alertError(backgroundErrorMessage(error))
-        }
+        removeChar($selectedCharID, DBState.db.characters[$selectedCharID].name)
     }} className="mt-2" size="sm">{ language.removeCharacter}</Button>
     
 {:else if $CharConfigSubMenu === 5}
@@ -869,6 +786,10 @@
             {/if}
             <Button onclick={async () => {
                 const characterId = DBState.db.characters[$selectedCharID].chaId
+                if (isTauri) {
+                    await importNativeVitsModelFromPicker(characterId).catch(alertError)
+                    return
+                }
                 const model = await registerOnnxModel()
                 if (model) await mutatePersistentCharacterDetail(characterId, 'select-character-voice-model', ({ character }) => {
                     character.vits = model
@@ -982,7 +903,7 @@
         {:else if DBState.db.characters[$selectedCharID].ttsMode === 'fishspeech' && ttsConfigReady}
             {#await getFishSpeechModels()}
                 <span class="text-textcolor">Loading...</span>
-            {:then}
+            {:then fishSpeechModels}
                 <span class="text-textcolor">Model</span>
                 <SelectInput className="mb-4 mt-2" bind:value={DBState.db.characters[$selectedCharID].fishSpeechConfig.model._id}>
                     <OptionInput value="">Not selected</OptionInput>
@@ -1039,22 +960,16 @@
             {#each (DBState.db.characters[$selectedCharID] as character).bias as bias, i}
                 <tr class="align-middle text-center">
                     <td class="font-medium truncate w-1/2">
-                        <TextInput fullh fullwidth bind:value={() => bias[0], (text) => {
-                            if (bias[1] === -101) forgetStrongBan(bias[0])
-                            bias[0] = text
-                        }} placeholder="string" />
+                        <TextInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][0]} placeholder="string" />
                     </td> 
                     <td class="font-medium truncate w-1/3">
-                        <NumberInput fullh fullwidth bind:value={() => bias[1], (value) => {
-                            if (bias[1] === -101 && value !== -101) forgetStrongBan(bias[0])
-                            bias[1] = value
-                        }} max={100} min={-100} />
+                        <NumberInput fullh fullwidth bind:value={(DBState.db.characters[$selectedCharID] as character).bias[i][1]} max={100} min={-100} />
                     </td>
                     <td>
                         <button class="font-medium flex justify-center items-center w-full h-full cursor-pointer hover:text-green-500" onclick={() => {
-                            const rows = (DBState.db.characters[$selectedCharID] as character).bias
-                            if (bias[1] === -101) forgetStrongBan(bias[0])
-                            rows.splice(i, 1)
+                            {
+                                (DBState.db.characters[$selectedCharID] as character).bias.splice(i, 1)
+                            }
                         }}><TrashIcon /></button>
                     </td>
                 </tr>

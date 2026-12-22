@@ -1,36 +1,5 @@
 export const languageChineseTraditional = {
     risuNest: {
-        startup: {
-            upgradePreparing: '正在準備轉換資料庫格式',
-            upgrading: '正在轉換資料庫格式 {0}%',
-            upgradeVerifying: '正在檢查轉換後的資料庫 {0}%',
-            upgradeSaving: '正在儲存轉換後的資料庫',
-        },
-        dataHealth: {
-            upgradePending: '轉換資料庫格式後即可檢查資料。啟動後會轉換格式。',
-        },
-        serverSync: { localStorageFull: '裝置儲存空間不足。請釋出空間後再試一次。' },
-        boot: {
-            title: '無法啟動 RisuNest',
-            upgradeNoSpace: '啟動時還差約 {0} 的儲存空間，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
-            upgradeNoSpaceUnknown: '儲存空間不足，無法轉換資料庫格式。請釋出空間後重新啟動 RisuNest。',
-            upgradeFailed: '無法轉換資料庫格式。如果重新啟動後仍出現相同錯誤，請先儲存原始資料，並在回報問題時附上錯誤詳細資訊。',
-            reclaimTitle: '釋出儲存空間',
-            reclaimHelp: '刪除以下項目即可釋出儲存空間。',
-            reclaimFailed: '無法刪除。請再試一次。',
-            restart: '重新啟動',
-        },
-        storage: {
-            downloadedModels: '已下載的模型',
-            translationModels: '翻譯模型',
-            preservedSources: '來源檔案保留區',
-            downloadedModelsHelp: '在此裝置上執行嵌入、摘要、TTS 等功能時下載的模型。',
-            translationModelsHelp: '將翻譯器類型設為 Firefox 並進行翻譯時下載的模型。',
-            preservedSourcesHelp: '還原備份時，因還原的資料庫不需要而另外保留的檔案。',
-            deleteDownloadedModelsConfirm: '要刪除已下載的模型嗎？需要時會重新下載模型。',
-            deleteTranslationModelsConfirm: '要刪除翻譯模型嗎？翻譯時會重新下載模型。',
-            deletePreservedSourcesConfirm: '要刪除來源檔案保留區中的檔案嗎？刪除的檔案無法復原。',
-        },
         importDialog: {
             warningUpstreamRestoreLosses: '部分冷儲存或嵌入資料無法復原。請檢查復原的資料。',
         },
@@ -1765,6 +1734,7 @@ export const languageChineseTraditional = {
         downloadThenConnect: "下載後連線",
         downloadFailedNotConnected: "無法下載檔案，因此未進行連線。請重試，或不下載直接連線。",
         previousStorageUnavailable: "無法取得僅儲存在先前使用的伺服器或外部儲存空間中的檔案，同步已停止。請在可以連線時重試。",
+        disconnectServerFirst: "請在設定中中斷與個人同步伺服器的連線，然後重新連線。",
         registrationRevoked: "此裝置在伺服器上的註冊已被移除，無法同步。請在伺服器上重新註冊此裝置，然後輸入新的註冊碼。",
         registrationUsed: "此註冊碼已被使用，此裝置無法用它連線。請在伺服器上註冊新裝置，然後輸入新的註冊碼。",
         registrationUsedOnboarding: "此註冊碼已被使用，此裝置無法用它連線。請在伺服器上註冊新裝置，然後輸入新的註冊碼。",

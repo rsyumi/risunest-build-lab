@@ -45,6 +45,22 @@ class MainActivityBehaviorTest {
     }
     assertEquals(false, isNativeContentSource("database.risudat"))
     assertEquals(false, isNativeContentSource("program.exe"))
+    for (name in listOf("preset.json", "preset.PRESET", "preset.risupreset", "preset.RISUP")) {
+      assertTrue(name, isNativeContentSource(name, SafContentImportDestination.PRESET))
+    }
+    for (name in listOf("card.png", "module.risum", "card.charx", "preset.risup.txt")) {
+      assertFalse(name, isNativeContentSource(name, SafContentImportDestination.PRESET))
+    }
+    val translator = requireNotNull(SafContentImportDestination.fromWireName("translatorPreset"))
+    assertTrue(isNativeContentSource("translation.RISUTL", translator))
+    for (name in listOf("preset.risup", "preset.json", "translation.risutl.txt")) {
+      assertFalse(name, isNativeContentSource(name, translator))
+    }
+    assertFalse(isNativeContentSource("translation.risutl", SafContentImportDestination.PRESET))
+    assertFalse(isNativeContentSource("translation.risutl"))
+    assertFalse(shouldUseNativeFileJobSpool("translation.risutl"))
+    assertFalse(isNativeContentSource("preset.risup", SafContentImportDestination.CHARACTER))
+    assertFalse(isNativeContentSource("preset.risupreset", SafContentImportDestination.MODULE))
   }
 
   @Test
@@ -62,6 +78,26 @@ class MainActivityBehaviorTest {
       listOf(SafSpoolFailure("notes.txt", "unsupported-source"), SafSpoolFailure("backup.bin", "unsupported-source")),
       contentRefused,
     )
+
+    val presets = listOf(source("preset.risup"), source("preset.PRESET"), source("card.png"))
+    val (preset, presetRefused) = partitionDocumentSources(
+      presets, content = true, destination = SafContentImportDestination.PRESET,
+    )
+    assertEquals(listOf("preset.risup", "preset.PRESET"), preset.map { it.displayName })
+    assertEquals(listOf(SafSpoolFailure("card.png", "unsupported-source")), presetRefused)
+
+    val anyTranslator = requireNotNull(SafContentImportDestination.fromWireName("translatorPresetAny"))
+    for (name in listOf("renamed.json", "renamed.risudat", "renamed.png", "renamed")) {
+      val file = listOf(source(name))
+      val (strict, refused) = partitionDocumentSources(
+        file, content = true, destination = SafContentImportDestination.TRANSLATOR_PRESET,
+      )
+      assertTrue(strict.isEmpty())
+      assertEquals(listOf(SafSpoolFailure(name, "unsupported-source")), refused)
+      val (allowed, failures) = partitionDocumentSources(file, content = true, destination = anyTranslator)
+      assertEquals(listOf(name), allowed.map { it.displayName })
+      assertTrue(failures.isEmpty())
+    }
 
     val (backup, backupRefused) = partitionDocumentSources(picked, content = false)
     assertEquals(listOf("backup.bin"), backup.map { it.displayName })
@@ -97,6 +133,15 @@ class MainActivityBehaviorTest {
 
   @Test
   fun `long native SAF candidate names preserve their persisted extension for dispatch`() {
+    for (suffix in listOf(".preset", ".risupreset", ".RISUP")) {
+      val preset = safeSafDisplayName("a".repeat(181) + suffix)
+      assertEquals(180, preset.length)
+      assertTrue(preset.endsWith(suffix))
+      assertTrue(isNativeContentSource(preset, SafContentImportDestination.PRESET))
+    }
+    val translator = safeSafDisplayName("a".repeat(181) + ".RISUTL")
+    assertEquals(180, translator.length)
+    assertTrue(translator.endsWith(".RISUTL"))
     val character = safeSafDisplayName("a".repeat(181) + ".charx")
     val risuSave = safeSafDisplayName("b".repeat(181) + ".risudat")
     val png = safeSafDisplayName("p".repeat(181) + ".PNG")
@@ -803,69 +848,6 @@ class MainActivityBehaviorTest {
       listOf("source.risup", "source.risup.delivered"),
       cleanupLegacyOpenedFiles(directory, nowMillis = 2_000, staleAfterMillis = 100),
     )
-  }
-
-  @Test
-  fun `an acknowledged opened file loses its copy before its path is given back`() {
-    val directory = temporaryFolder.newFolder("acknowledged-legacy")
-    val source = java.io.File(directory, "source.risup").apply { writeText("synthetic") }
-    java.io.File(directory, "source.risup.pending").writeText("")
-    java.io.File(directory, "source.risup.delivered").writeText("")
-    val outside = temporaryFolder.newFile("outside.risup")
-    java.io.File("${outside.absolutePath}.pending").writeText("")
-    val released = mutableListOf<Pair<String, List<String>>>()
-
-    for (path in listOf(outside.absolutePath, source.absolutePath, source.absolutePath)) {
-      acknowledgeLegacyOpenedFileCopy(directory, path) { released += it to directory.list().orEmpty().sorted() }
-    }
-
-    assertEquals(listOf(source.absolutePath to emptyList<String>()), released)
-    assertTrue(outside.exists())
-  }
-
-  @Test
-  fun `the start sweep removes file copies an earlier process left and keeps those of this process`() {
-    val selected = temporaryFolder.newFolder("selected_documents")
-    fun document(modifiedMillis: Long) = java.io.File(selected, java.util.UUID.randomUUID().toString()).apply {
-      mkdirs()
-      resolve("source").writeText("synthetic")
-      setLastModified(modifiedMillis)
-    }
-    val spools = temporaryFolder.newFolder("sources")
-    fun spool(name: String, token: String, createdAtMillis: Long) = spools.resolve(name).apply {
-      mkdirs()
-      resolve("ownership.json").writeText(
-        "{\"format\":\"risunest-android-saf-spool\",\"version\":1,\"token\":\"$token\",\"createdAtMillis\":$createdAtMillis}",
-      )
-    }
-    val earlierDocument = document(1_000)
-    val currentDocument = document(3_000)
-    val earlierToken = "11111111-1111-4111-8111-111111111111"
-    val currentToken = "22222222-2222-4222-8222-222222222222"
-    val readyToken = "33333333-3333-4333-8333-333333333333"
-    val earlierStaging = spool(".spooling-$earlierToken", earlierToken, 1_000)
-    val currentStaging = spool(".spooling-$currentToken", currentToken, 3_000)
-    // A ready spool of an earlier process is offered again.
-    val ready = spool(readyToken, readyToken, 1_000)
-    val publisher = SafAtomicPublisher { temporary, target ->
-      java.nio.file.Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
-    val errors = mutableListOf<Exception>()
-
-    sweepEarlierProcessFileCopies(
-      selected,
-      SafSpoolStore(spools, atomicPublisher = publisher),
-      processStartMillis = 2_000,
-      nowMillis = 4_000,
-    ) { errors += it }
-
-    assertFalse(earlierDocument.exists())
-    assertTrue(currentDocument.resolve("source").isFile)
-    assertFalse(earlierStaging.exists())
-    assertTrue(currentStaging.isDirectory)
-    assertTrue(ready.isDirectory)
-    assertEquals(listOf(".spooling-$currentToken", readyToken), spools.list().orEmpty().sorted())
-    assertEquals(emptyList<Exception>(), errors)
   }
 
   @Test

@@ -1,6 +1,7 @@
 import { userScriptConsole } from '../../userScriptConsole'
 import { pluginStartupGate } from '../pluginStartupGate'
 import { parseRisuChat } from '../parseRisuChat'
+import { bindNativeOutputHandler } from '../../process/generationRequestPhase'
 import { createPluginDeviceKeyspace } from '../pluginDeviceKeyspace'
 import type { PluginOwnerStorage } from '../pluginStorageStore'
 import { Mutex } from "src/ts/mutex";
@@ -64,6 +65,8 @@ import type { CompleteConversationLease } from "src/ts/storage/activeWorkingSet.
 import { getPersistentRevision, commitPersistentUnitIntent } from "src/ts/storage/persistentDataRuntime.svelte";
 import { invalidatePluginDeviceKeyspaces } from '../pluginDeviceKeyspace';
 import { appendCurrentConversationMessage } from "src/ts/conversationMutations";
+import { cloneConversationMetadata, isMetadataOnlySelectedConversation } from "src/ts/storage/selectedConversationLifecycle";
+import { rollbackAppendedMessage, rollbackGenerationMessage } from '../generationConversationOwner';
 import {
     registerChatOutputListener,
     removeChatOutputListener,
@@ -87,7 +90,6 @@ import { conversationPatchAccess } from '../conversationPatchHost';
 import { hostToolBridge, registerOwnedPluginMCP } from '../hostToolHost';
 import { additionalMessageButtons, normalizeMessageButtonRoles, type MessageButtonDef, type MessageButtonTarget } from '../messageButtons.svelte';
 import { recordPluginProvider } from '../pluginProviderOwners';
-import { recordUserInput } from '../pluginReloadActivity';
 
 /*
     V3 API for RisuAI Plugins
@@ -700,7 +702,6 @@ interface PluginPermissionContext {
     signal: AbortSignal
     epoch: number
     decisions: Map<PluginPermission, { granted: boolean; grantedAt: number }>
-    pending: Map<PluginPermission, { periodic: boolean; answer: Promise<boolean> }>
 }
 
 export async function resetAllPluginPermissions() {
@@ -718,30 +719,14 @@ const getPluginPermission = async (context: PluginPermissionContext, permissionD
     if (context.signal.aborted) return false
     if (context.epoch !== permissionEpoch) {
         context.decisions.clear()
-        context.pending.clear()
         context.epoch = permissionEpoch
     }
+    const epoch = permissionEpoch
     const periodic = reconfirm === 'periodically' || periodicPermissions.has(permissionDesc)
     const cached = context.decisions.get(permissionDesc)
     if (reconfirm !== true && cached && (!cached.granted || !periodic
         || Date.now() - cached.grantedAt < permissionReconfirmInterval)) return cached.granted
 
-    // Parallel calls from one plugin share the question until the answer is recorded.
-    const pending = context.pending.get(permissionDesc)
-    if (reconfirm !== true && pending?.periodic === periodic) return pending.answer
-    const answer = resolvePluginPermission(context, permissionDesc, periodic, reconfirm === true)
-    if (reconfirm === true) return answer
-    context.pending.set(permissionDesc, { periodic, answer })
-    try {
-        return await answer
-    } finally {
-        // A reset can start a fresh question while the previous one is open.
-        if (context.pending.get(permissionDesc)?.answer === answer) context.pending.delete(permissionDesc)
-    }
-}
-
-async function resolvePluginPermission(context: PluginPermissionContext, permissionDesc: PluginPermission, periodic: boolean, force: boolean) {
-    const epoch = permissionEpoch
     const pluginName = context.name
     const pluginHash = await context.hash
     const permissions = getPluginPermissionStore()
@@ -749,7 +734,7 @@ async function resolvePluginPermission(context: PluginPermissionContext, permiss
         lastGrantAt: periodic ? await permissions.lastGrantAt(pluginName, permissionDesc) : 0,
         persistedGrant: await permissions.isGranted(pluginHash, permissionDesc),
     }))
-    const requiresReconfirm = force || (periodic && (!lastGrantAt
+    const requiresReconfirm = reconfirm === true || (periodic && (!lastGrantAt
         || Date.now() - lastGrantAt >= permissionReconfirmInterval))
     if (!requiresReconfirm && persistedGrant) {
         if (context.signal.aborted || epoch !== permissionEpoch) return false
@@ -832,7 +817,6 @@ const makeRisuaiAPIV3 = (
         signal: pluginLifetime.signal,
         epoch: permissionEpoch,
         decisions: new Map(),
-        pending: new Map(),
     }
     // An unload waits for the write calls in flight, so they stop waiting for the answer when it starts.
     const writePermissionUntilUnload = (permissionDesc: PluginPermission) => new Promise<boolean>((resolve, reject) => {
@@ -852,6 +836,7 @@ const makeRisuaiAPIV3 = (
     const risunest = createRisunestPrivateApi({
         databaseAccess,
         patchAccess: conversationPatchAccess,
+        permissionEpoch: () => permissionEpoch,
         hostTools: hostToolBridge.forPlugin(plugin.name),
         chatView: chatViewEvents.forOwner(plugin.name),
         generationEnd: generationEndEvents.forOwner(plugin.name),
@@ -986,7 +971,10 @@ const makeRisuaiAPIV3 = (
             registerTTSPostprocessor(func);
             addPluginUnloadCallback(plugin.name, () => unregisterTTSPostprocessor(func));
         },
-        addRisuScriptHandler: oldApis.addRisuScriptHandler,
+        addRisuScriptHandler: (...args: Parameters<typeof oldApis.addRisuScriptHandler>) => {
+            oldApis.addRisuScriptHandler(...args)
+            if (args[0] === 'output' || args[0] === 'editoutput') bindNativeOutputHandler(args[1], pluginLifetime.signal)
+        },
         removeRisuScriptHandler: oldApis.removeRisuScriptHandler,
         addRisuReplacer: async (name:string,func:Function) => {
             //permission check for replacer
@@ -1673,7 +1661,7 @@ const makeRisuaiAPIV3 = (
             staticModel?: string
             allowPlugins?: boolean
         }) => {
-            return holdModelCall(signal => requestChatDataMain({
+            const arg = {
                 formated: options.messages,
                 bias: {},
                 staticModel: options.staticModel,
@@ -1686,7 +1674,17 @@ const makeRisuaiAPIV3 = (
                 // explicitly with `allowPlugins: true`, accepting responsibility
                 // for avoiding provider-to-provider call loops.
                 blockPlugins: !options.allowPlugins,
-            }, options.mode, signal), pluginLifetime.signal)
+            }
+            return holdModelCall(async signal => {
+                if (isTauri) {
+                    if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused } as const
+                    const { requestNativeAux } = await import('src/ts/process/request/nativeAuxRequest')
+                    const response = await requestNativeAux(arg, options.mode, signal ?? null, 'plugin')
+                    if (response) return response
+                    if (signal?.aborted) return { type: 'fail', result: 'Aborted' } as const
+                }
+                return requestChatDataMain(arg, options.mode, signal)
+            }, pluginLifetime.signal)
         },
         sendChat: async (message: string) => {
             const authorityEpoch = getPersistentStorageAuthorityEpoch();
@@ -1724,47 +1722,32 @@ const makeRisuaiAPIV3 = (
             let completeLease: CompleteConversationLease | null = null;
             let endRun: GenerationEndRun | null = null;
             let completed = false;
-            const reservation = reserveGeneration();
+            const reservation = reserveGeneration(undefined, 'plugin-v3');
             if(!reservation){
                 throw new Error("A chat is already in progress");
             }
-            let appendedMessageId: string | null = null;
-            let appendedCharacter: (typeof DBState.db.characters)[number] | null = null;
-            let appendedChat: (typeof DBState.db.characters)[number]['chats'][number] | null = null;
-            const rollbackAppendedMessage = () => {
-                if(!appendedMessageId || !appendedCharacter || !appendedChat) return;
+            const currentChat = () => {
                 try {
                     assertPersistentMutationAllowed(authorityEpoch);
                 } catch {
                     return;
                 }
-                const currentCharacter = DBState.db.characters[get(selectedCharID)];
-                if(currentCharacter !== appendedCharacter){
-                    return;
-                }
-                const currentChat = currentCharacter.chats[currentCharacter.chatPage];
-                if(currentChat !== appendedChat){
-                    return;
-                }
-                const messageIndex = currentChat.message.findIndex(
-                    (candidate) => candidate.chatId === appendedMessageId,
-                );
-                if(messageIndex < 0) return;
-                const currentSession = getActiveConversationSession();
-                if(currentSession?.matchesConversation(currentCharacter.chaId, currentChat)){
-                    currentSession.delete(currentSession.locate(messageIndex));
-                }
-                else if(!currentSession){
-                    currentChat.message.splice(messageIndex, 1);
-                }
+                if(!isCurrentTarget()) return;
+                const current = DBState.db.characters[get(selectedCharID)];
+                return current?.chats[current.chatPage];
             };
+            let rollback: (() => void | Promise<void>) | undefined;
             try {
                 const target = captureSelectedConversationTarget();
-                if(target){
+                const runtime = getPersistentDataRuntime();
+                const authority = target && runtime.captureSelectedConversationAuthority();
+                if(target && (target.characterId !== characterId || target.conversationId !== conversationId)) return false;
+                // The send engine owns promotion if the chosen route needs complete history.
+                if(target && !authority){
                     completeLease = await acquireCompleteConversation('plugin-v3-send-chat', target);
                 }
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!isCurrentTarget()) return false;
+                if(!isCurrentTarget() || !reservation.isCurrent()) return false;
                 const charId = get(selectedCharID);
                 const char = DBState.db.characters[charId];
                 if(!char){
@@ -1775,43 +1758,51 @@ const makeRisuaiAPIV3 = (
                 if(!chat){
                     throw new Error("No active chat found");
                 }
-                const activeSession = completeLease?.session ?? getActiveConversationSession();
-                if(completeLease && !activeSession.matchesConversation(char.chaId, chat)){
+                if(isMetadataOnlySelectedConversation(chat) !== !!authority) return false;
+                if(target && authority && target.navigationGeneration !== navigationGeneration) return false;
+                if(completeLease && !completeLease.session.matchesConversation(char.chaId, chat)){
                     return false;
                 }
                 if(message){
-                    appendedMessageId = v4();
-                    appendedCharacter = char;
-                    appendedChat = chat;
-                    appendCurrentConversationMessage(char, chat, activeSession, {
-                        role: 'user',
-                        data: message,
-                        time: Date.now(),
-                        chatId: appendedMessageId,
-                    });
+                    const chatId = v4();
+                    const row = { role: 'user' as const, data: message, time: Date.now(), chatId };
+                    if(target && authority){
+                        const tail = { ...cloneConversationMetadata(chat), message: [] };
+                        const controller = runtime.captureWindowedConversationMutationController(target, tail, authority.totalMessages);
+                        if(!controller) return false;
+                        try {
+                            if(!controller.applyRange(0, 0, [row], 'append')) return false;
+                        } finally {
+                            controller.release();
+                        }
+                    } else {
+                        appendCurrentConversationMessage(char, chat, completeLease?.session ?? getActiveConversationSession(), row);
+                    }
+                    const pending = authority?.overlay && {
+                        overlay: authority.overlay, version: authority.overlay.version,
+                        sessionVersion: authority.sessionVersion + 1, index: authority.totalMessages,
+                    };
+                    rollback = () => {
+                        if(target) return rollbackGenerationMessage(target, chatId, runtime, currentChat, pending);
+                        const selected = currentChat();
+                        if(selected) rollbackAppendedMessage(characterId, selected, getActiveConversationSession(), chatId);
+                    };
                 }
 
                 endRun = target ? beginGenerationEndRun(target) : null;
-                const generate = () => processSendChat({}, reservation);
-                const sent = await (endRun ? endRun.capture(generate) : generate());
-                completed = sent;
+                const generate = () => processSendChat({ nativeIntent: 'ordinary' }, reservation);
+                completed = await (endRun ? endRun.capture(generate) : generate());
                 assertPersistentMutationAllowed(authorityEpoch);
-                if(!sent){
-                    rollbackAppendedMessage();
-                    return false;
-                }
-            } catch(error) {
-                rollbackAppendedMessage();
-                throw error;
+                return completed;
             } finally {
-                // Plugin API path does not pass through the UI unlock logic,
-                // so release doingChat here on both success and failure.
-                reservation.release();
-                completeLease?.release();
-                endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                try {
+                    if(!completed && rollback) await rollback();
+                } finally {
+                    reservation.release();
+                    completeLease?.release();
+                    endRun?.finish(completed ? 'completed' : isCurrentTarget() ? 'failed' : 'aborted');
+                }
             }
-
-            return true;
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             let channels = pluginChannel.get(plugin.name);
@@ -1863,6 +1854,8 @@ const makeRisuaiAPIV3 = (
     }
 }
 
+export type RisuaiAPIV3 = ReturnType<typeof makeRisuaiAPIV3>;
+
 type V3PluginInstance = {
     name: string;
     host: SandboxHost;
@@ -1894,9 +1887,9 @@ export function areV3PluginsIdle(): boolean {
         && v3PluginInstances.every(({ host }) => host.isIdle?.() ?? true);
 }
 
-/** Resolves once every running plugin's top level script has settled, so its providers and hooks are registered. */
-export async function waitForV3PluginStartup(): Promise<void> {
-    await Promise.all(v3PluginInstances.map(({ host }) => host.whenScriptSettled?.()));
+export function areV3PluginScriptsSettled(): boolean {
+    return !authorityReplacementFenced && !pluginLoadMutex.isLocked
+        && v3PluginInstances.every(({ host }) => host.hasScriptSettled());
 }
 
 export function prepareV3PluginsForReload(interrupt = false): boolean {
@@ -1981,7 +1974,6 @@ export async function executePluginV3(plugin:RisuPlugin, isCurrent: () => boolea
         reportError: error => alertError(String(error)),
     }) : undefined);
     host.onActivityChanged?.(notifyPluginActivity);
-    host.onUserInput?.(recordUserInput);
     v3PluginInstances.push({
         name: plugin.name,
         host

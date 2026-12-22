@@ -4,6 +4,7 @@ import { spawnMCPProcess, writeMCPMessage } from './stdio'
 const mocks = vi.hoisted(() => ({
     configured: [] as string[],
     stdout: undefined as undefined | ((line: string) => void),
+    events: {} as Partial<Record<'close' | 'error', () => void>>,
     write: vi.fn(),
     spawn: vi.fn(),
     create: vi.fn(),
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
     database: { modules: [] as Array<{ mcp: { url: string } }> },
     desktop: true,
 }))
+vi.mock('@tauri-apps/api/core', async () => (await import('src/ts/globalApi.testSupport')).tauriCoreModule())
+vi.mock(import('src/ts/globalApi.svelte'), () => ({ fetchNative: vi.fn(), openURL: vi.fn() }))
 vi.mock('src/ts/storage/database.svelte', () => ({ getDatabase: () => mocks.database, getCurrentChat: vi.fn() }))
 vi.mock('src/ts/stores.svelte', () => ({ DBState: { db: {} } }))
 vi.mock('../modules', () => ({ getModuleMcps: () => [...mocks.configured] }))
@@ -32,21 +35,349 @@ vi.mock('./mcplib', () => ({
     },
 }))
 
+async function nativePage() {
+    localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
+    const { invoke } = await import('@tauri-apps/api/core')
+    const mcp = await import('./mcp')
+    mcp.MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+    return { ...mcp, invoke: vi.mocked(invoke) }
+}
+
+async function sendApproval(entry: string, answer: (value: unknown) => void, release?: () => void) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const { serveNativeMcpPage } = await import('./nativeMcp')
+    let close!: () => void
+    const closed = new Promise<void>(resolve => { close = resolve })
+    vi.mocked(invoke).mockImplementation(async (command: string, data?: unknown) => {
+        const args = data as Record<string, unknown>
+        if (command === 'native_mcp_page_next') {
+            if (args.after === 0) return { state: 'requests', through: 1, requests: [{ kind: 'approveStdio', entry, id: 1 }] }
+            await closed
+            return { state: 'closed' }
+        }
+        if (command === 'native_mcp_page_answer') {
+            answer(args.answer)
+            close()
+            return
+        }
+        if (command === 'native_mcp_close' && args.entry === entry) return release?.()
+        throw new Error(command)
+    })
+    serveNativeMcpPage()
+}
+
 describe('desktop MCP stdio framing', () => {
     beforeEach(() => {
         vi.resetModules()
         vi.clearAllMocks()
         localStorage.removeItem('mcpStdioApprovals')
+        localStorage.removeItem('risuNestNativeOllamaGeneration')
         mocks.stdout = undefined
         mocks.configured = []
         mocks.database.modules = []
         mocks.desktop = true
         mocks.confirm.mockResolvedValue(false)
-        mocks.create.mockImplementation(() => ({
-            stdout: { on: (_event: string, listener: (line: string) => void) => { mocks.stdout = listener } },
-            spawn: mocks.spawn,
-        }))
+        mocks.create.mockImplementation(() => {
+            const events: typeof mocks.events = {}
+            mocks.events = events
+            return {
+                on: (event: 'close' | 'error', listener: () => void) => { events[event] = listener },
+                stdout: { on: (_event: string, listener: (line: string) => void) => { mocks.stdout = listener } },
+                spawn: mocks.spawn,
+            }
+        })
         mocks.spawn.mockResolvedValue({ write: mocks.write, kill: vi.fn() })
+    })
+
+    it('registers the native selection before opening clients and keeps the returned order', async () => {
+        const { invoke, getMCPTools } = await nativePage()
+        const remote = 'https://synthetic.invalid/mcp'
+        const entry = 'stdio:{"command":"node","args":["local.js"]}'
+        mocks.configured = [remote]
+        const registrations: unknown[] = []
+        let firstSelection: unknown
+        invoke.mockImplementation(async (command: string, data?: unknown) => {
+            const args = data as Record<string, unknown>
+            switch (command) {
+                case 'native_mcp_order':
+                    registrations.push(args)
+                    return [entry, remote, 'internal:risuai']
+                case 'native_mcp_open':
+                    if (args.entry === remote) firstSelection = registrations.at(-1)
+                    return { state: 'opened', instance: args.entry === remote ? 1 : 2 }
+                case 'native_mcp_page_next': return { state: 'closed' }
+                case 'native_mcp_connect': return { state: 'returned' }
+                case 'native_mcp_list_tools': return { state: 'returned', value: [{ name: 'lookup' }] }
+                default: throw new Error(command)
+            }
+        })
+        const tools = await getMCPTools([entry])
+        const selection = { selected: [remote, entry, 'internal:risuai'], callOnly: ['internal:risuai'] }
+        expect(firstSelection, 'native selection at first open').toEqual(selection)
+        expect(registrations).toEqual([selection])
+        expect(tools.map(tool => tool.mcpURL)).toEqual([entry, remote])
+    })
+
+    it('does not replace newer page clients after a slow native listing', async () => {
+        const { invoke, getMCPMeta, MCPs } = await nativePage()
+        const slow = 'https://slow.invalid/mcp'
+        const current = 'stdio:{"command":"node","args":["current.js"]}'
+        let resume!: () => void
+        const pending = new Promise<void>(resolve => { resume = resolve })
+        let waiting = false
+        invoke.mockImplementation(async (command: string, data?: unknown) => {
+            const args = data as Record<string, unknown>
+            switch (command) {
+                case 'native_mcp_order': return args.selected
+                case 'native_mcp_open': return { state: 'opened', instance: args.entry === slow ? 1 : 2 }
+                case 'native_mcp_page_next': return { state: 'closed' }
+                case 'native_mcp_connect':
+                    if (args.instance === 1) {
+                        waiting = true
+                        await pending
+                    }
+                    return { state: 'returned' }
+                default: throw new Error(command)
+            }
+        })
+        const first = getMCPMeta([slow])
+        try {
+            await vi.waitFor(() => expect(waiting).toBe(true))
+            await getMCPMeta([current])
+        } finally {
+            resume()
+        }
+        await expect(first).rejects.toThrow('MCP client changed')
+        expect(Object.keys(MCPs), 'clients after late native listing').toEqual([current])
+    })
+
+    it('authorizes the exact native stdio registration before exposing tools', async () => {
+        const { invoke, getMCPTools, getMCPMeta, MCPs } = await nativePage()
+        const config = { command: 'node', args: 'synthetic.js', env: { B: 'two', A: 'one' } }
+        const entry = `stdio:${JSON.stringify(config)}`
+        const tool = { name: 'lookup', description: 'Lookup', inputSchema: { type: 'object' } }
+        mocks.confirm.mockResolvedValue(true)
+        let subscriber: unknown
+        let reply: unknown
+        let close!: () => void
+        const closed = new Promise<void>(resolve => { close = resolve })
+        invoke.mockImplementation(async (command: string, data?: unknown) => {
+            const args = data as Record<string, unknown>
+            switch (command) {
+                case 'native_mcp_page_next':
+                    if (args.after === 0) {
+                        subscriber = args.consumer
+                        return { state: 'requests', through: 1, requests: [{ kind: 'approveStdio', entry, id: 1 }] }
+                    }
+                    await closed
+                    return { state: 'closed' }
+                case 'native_mcp_page_answer':
+                    reply = args
+                    return
+                case 'native_mcp_open':
+                    if (!subscriber || args.consumer !== subscriber || args.entry !== entry || args.url !== '') throw new Error('Missing stdio subscriber')
+                    await vi.waitFor(() => expect(reply).toEqual({ consumer: subscriber, id: 1, answer: 'true' }))
+                    return { state: 'opened', instance: 9 }
+                case 'native_mcp_connect': return { state: 'returned', serverInfo: { serverInfo: { name: 'Local' } } }
+                case 'native_mcp_order': return args.selected
+                case 'native_mcp_list_tools': return { state: 'returned', value: [tool] }
+                case 'native_mcp_call_tool': return { state: 'gone' }
+                case 'native_mcp_close': return
+                default: throw new Error(command)
+            }
+        })
+        try {
+            await expect(getMCPTools([entry])).resolves.toEqual([{ ...tool, mcpURL: entry }])
+            expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith((await import('src/lang')).language.mcpStdioRegisterConfirm + '\n\n' + JSON.stringify(config, null, 2))
+            expect(JSON.parse(localStorage.getItem('mcpStdioApprovals')!)).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/)])
+            await expect(MCPs[entry].callTool('lookup', {})).rejects.toThrow('MCP client stopped')
+            expect(invoke.mock.calls.filter(([name]) => name === 'native_mcp_call_tool')).toHaveLength(1)
+            expect(mocks.create).not.toHaveBeenCalled()
+
+            localStorage.setItem('risuNestNativeOllamaGeneration', 'false')
+            mocks.write.mockImplementation(async (line: string) => {
+                const message = JSON.parse(line)
+                if (message.method === 'ping') mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }))
+            })
+            MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+            await expect(getMCPMeta([entry])).resolves.toEqual({ [entry]: { serverInfo: { name: 'Synthetic MCP', version: '1' } } })
+            expect(invoke).toHaveBeenCalledWith('native_mcp_close', { entry })
+            expect(mocks.create).toHaveBeenCalledWith('node', [config.args], { env: config.env, encoding: 'utf-8' })
+            expect(mocks.confirm).toHaveBeenCalledOnce()
+        } finally {
+            close()
+        }
+    })
+
+    it('transfers the local client between the page and Send without overlapping children', async () => {
+        const { getMCPMeta, MCPs } = await nativePage()
+        const entry = 'stdio:{"command":"node","args":["handoff.js"]}'
+        localStorage.setItem('risuNestNativeOllamaGeneration', 'false')
+        let shellLive = false
+        let nativeLive = false
+        let overlap: boolean | undefined
+        mocks.confirm.mockResolvedValue(true)
+        mocks.spawn.mockImplementation(async () => {
+            if (nativeLive || shellLive) throw new Error('overlapping children')
+            shellLive = true
+            return { write: mocks.write, kill: async () => { shellLive = false } }
+        })
+        mocks.write.mockImplementation(async (line: string) => {
+            const message = JSON.parse(line)
+            if (message.method === 'ping') mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }))
+        })
+        await getMCPMeta([entry])
+        expect(shellLive).toBe(true)
+        localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
+        await sendApproval(entry, value => {
+            overlap = shellLive
+            nativeLive = value === 'true'
+        }, () => { nativeLive = false })
+        await vi.waitFor(() => expect(nativeLive).toBe(true))
+        expect(overlap, 'old shell still live at native approval').toBe(false)
+        expect(MCPs[entry]).toBeUndefined()
+
+        localStorage.setItem('risuNestNativeOllamaGeneration', 'false')
+        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        await getMCPMeta([entry])
+        expect(nativeLive).toBe(false)
+        expect(shellLive).toBe(true)
+        expect(mocks.confirm).toHaveBeenCalledOnce()
+    })
+
+    async function pageShell() {
+        const { getMCPMeta, MCPs } = await import('./mcp')
+        const { MCPClient } = await vi.importActual<typeof import('./mcplib')>('./mcplib')
+        const entry = 'stdio:{"command":"node","args":["local.js"]}'
+        mocks.confirm.mockResolvedValue(true)
+        mocks.write.mockImplementation(async (line: string) => {
+            const { method, id } = JSON.parse(line)
+            if (method === 'ping') mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id, result: {} }))
+        })
+        const start = async () => {
+            MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+            await getMCPMeta([entry])
+            const client = new MCPClient(entry)
+            client.customTransport = (MCPs[entry] as InstanceType<typeof MCPClient>).customTransport
+            return client
+        }
+        return { entry, MCPs, start }
+    }
+
+    it('rejects an exit during page spawn', async () => {
+        const { start, MCPs, entry } = await pageShell()
+        mocks.spawn.mockImplementationOnce(async () => {
+            mocks.events.close?.()
+            return { write: mocks.write, kill: vi.fn() }
+        })
+        await expect(start(), 'early page exit').rejects.toThrow('MCP client stopped')
+        expect(MCPs[entry]).toBeUndefined()
+        expect(mocks.write).not.toHaveBeenCalled()
+    })
+
+    it.each(['close', 'error'] as const)('ends a pending page request on %s', async event => {
+        const { start, MCPs, entry } = await pageShell()
+        const client = await start()
+        const previous = mocks.events
+        mocks.write.mockImplementationOnce(async () => { previous[event]?.() })
+        let failure: unknown
+        const request = client.request('tools/list').catch(error => { failure = error })
+        await vi.waitFor(() => expect(String(failure), 'lost page request').toContain('MCP client stopped'))
+        await request
+        expect(MCPs[entry]).toBeUndefined()
+        await start()
+        const replacement = MCPs[entry]
+        previous.close?.()
+        expect(MCPs[entry]).toBe(replacement)
+    })
+
+    it('rejects an ordinary failed page write', async () => {
+        const { start } = await pageShell()
+        const client = await start()
+        mocks.write.mockRejectedValueOnce(new Error('synthetic private detail'))
+        let failure: unknown
+        const request = client.request('tools/call').catch(error => { failure = error })
+        await vi.waitFor(() => expect(String(failure), 'failed page write').toBe('Error: Failed to send stdio MCP request'))
+        await request
+    })
+
+    it('settles a pending page handshake when Send takes over', async () => {
+        const { getMCPMeta, MCPs } = await nativePage()
+        const entry = 'stdio:{"command":"node","args":["slow.js"]}'
+        localStorage.setItem('risuNestNativeOllamaGeneration', 'false')
+        const { MCPClient } = await vi.importActual<typeof import('./mcplib')>('./mcplib')
+        const { MCPClient: fixture } = await import('./mcplib')
+        vi.spyOn(fixture.prototype, 'checkHandshake').mockImplementationOnce(function (this: InstanceType<typeof MCPClient>) {
+            const client = new MCPClient(entry)
+            client.customTransport = this.customTransport
+            return client.checkHandshake()
+        })
+        mocks.confirm.mockResolvedValue(true)
+        let waiting = false
+        mocks.write.mockImplementation(async (line: string) => {
+            const message = JSON.parse(line)
+            if (message.method === 'ping') mocks.stdout?.(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }))
+            if (message.method === 'initialize') waiting = true
+        })
+        let failure: unknown
+        const listing = getMCPMeta([entry]).catch(error => { failure = error })
+        await vi.waitFor(() => expect(waiting).toBe(true))
+        localStorage.setItem('risuNestNativeOllamaGeneration', 'true')
+        let reply: unknown
+        await sendApproval(entry, value => { reply = value })
+        await vi.waitFor(() => expect(reply).toBe('true'))
+        await vi.waitFor(() => expect(String(failure), 'pending page handshake').toContain('MCP client stopped'))
+        await listing
+        expect(MCPs[entry]).toBeUndefined()
+    })
+
+    it('refuses a pending native launch after switching off', async () => {
+        await nativePage()
+        mocks.confirm.mockImplementationOnce(async () => {
+            localStorage.setItem('risuNestNativeOllamaGeneration', 'false')
+            return true
+        })
+        let reply: unknown
+        await sendApproval('stdio:{"command":"node","args":["pending.js"]}', value => { reply = value })
+        await vi.waitFor(() => expect(reply).toBeDefined())
+        expect(reply, 'stale native approval').toBeNull()
+        expect(mocks.create).not.toHaveBeenCalled()
+    })
+
+    it('skips denied native stdio but stops on launch failure', async () => {
+        const { invoke, getMCPMeta, MCPs } = await nativePage()
+        const denied = 'stdio:{"command":"node","args":["denied.js"]}'
+        const failure = 'Failed to initialize stdio MCP: Could not start MCP command'
+        invoke.mockImplementation(async (command: string, data?: unknown) => {
+            const args = data as Record<string, unknown>
+            if (command === 'native_mcp_page_next') return { state: 'closed' }
+            if (command === 'native_mcp_order') return args.selected
+            if (command === 'native_mcp_open') return args.entry === denied
+                ? { state: 'denied' } : { state: 'failed', message: failure }
+            throw new Error(command)
+        })
+        await expect(getMCPMeta([denied])).resolves.toEqual({})
+        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
+        await expect(getMCPMeta(['stdio:{"command":"node","args":["failed.js"]}'])).rejects.toThrow(failure)
+        expect(mocks.create).not.toHaveBeenCalled()
+    })
+
+    it('prefers the remote URL in a mixed native stdio entry', async () => {
+        const { invoke, getMCPMeta } = await nativePage()
+        const url = 'https://synthetic.invalid/mcp'
+        const entry = `stdio:${JSON.stringify({ url, command: 'node', args: [] })}`
+        const info = { serverInfo: { name: 'Remote', version: '1' } }
+        invoke.mockImplementation(async (command: string, data?: unknown) => {
+            const args = data as Record<string, unknown>
+            if (command === 'native_mcp_page_next') return { state: 'closed' }
+            if (command === 'native_mcp_order') return args.selected
+            if (command === 'native_mcp_open' && args.url === url && args.entry === entry) return { state: 'opened', instance: 7 }
+            if (command === 'native_mcp_connect') return { state: 'returned', value: info, serverInfo: info }
+            throw new Error(command)
+        })
+        await expect(getMCPMeta([entry])).resolves.toEqual({ [entry]: info })
+        expect(mocks.confirm).not.toHaveBeenCalled()
+        expect(mocks.create).not.toHaveBeenCalled()
     })
 
     it('does not start or register a directly entered local MCP when confirmation is declined', async () => {
@@ -84,18 +415,6 @@ describe('desktop MCP stdio framing', () => {
         await initializeMCPs()
         expect(mocks.confirm).toHaveBeenCalledOnce()
         expect(mocks.spawn).toHaveBeenCalledOnce()
-    })
-
-    it('drops the approval of a confirmed local MCP that could not be added', async () => {
-        mocks.input.mockResolvedValue('stdio:{"command":"node","args":["synthetic.js"]}')
-        mocks.confirm.mockResolvedValue(true)
-        mocks.spawn.mockRejectedValue(new Error('Synthetic start failure'))
-        const { importMCPModule, MCPs } = await import('./mcp')
-        MCPs['internal:risuai'] = { checkHandshake: async () => ({}) } as never
-        await importMCPModule()
-        expect(mocks.confirm).toHaveBeenCalledOnce()
-        expect(mocks.database.modules).toEqual([])
-        expect(localStorage.getItem('mcpStdioApprovals')).toBeNull()
     })
 
     it.each(['https://synthetic.invalid/mcp', 'stdio:{"url":"https://synthetic.invalid/mcp"}'])('registers %s without a local process confirmation', async url => {
@@ -177,7 +496,7 @@ describe('desktop MCP stdio framing', () => {
         await (MCPs[url] as import('./mcplib').MCPClient).customTransport!.send(normal)
         expect(received.map(message => message.method)).toEqual(['ping', 'initialize', 'tools/list'])
         expect(unread).toBe('')
-        expect(mocks.create).toHaveBeenCalledWith('node', ['synthetic.js'], { env: configuration.env })
+        expect(mocks.create).toHaveBeenCalledWith('node', ['synthetic.js'], { env: configuration.env, encoding: 'utf-8' })
         expect(mocks.spawn).toHaveBeenCalledOnce()
     })
 

@@ -1,5 +1,4 @@
 import { configurePluginStartup, pluginStartupState } from 'src/ts/plugins/pluginStartupGate'
-import { trackPluginReload } from 'src/ts/plugins/pluginReloadActivity'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { mount, settled as domSettled, unmount } from 'svelte'
 import { get, writable } from 'svelte/store'
@@ -17,12 +16,13 @@ import { ActiveConversationSession } from 'src/ts/storage/activeConversationSess
 import { installDisplayRecovery } from 'src/ts/displayRecovery.svelte'
 import { recoveryStore } from 'src/ts/displayRecovery.testSupport'
 
-const mocks = vi.hoisted(() => ({ trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
-    bounded: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
+const mocks = vi.hoisted(() => ({ command: vi.fn(), trigger: vi.fn(), generate: vi.fn(), process: vi.fn(), error: vi.fn(), postFile: vi.fn(),
+    bounded: false, native: false, appended: [] as any[], acquireComplete: vi.fn(), flush: vi.fn(async () => {}),
     historyLimit: false, targetCaptures: 0, openWindow: vi.fn(), notify: vi.fn(async () => {}), scope: { finish: vi.fn(), release: vi.fn() }, createScope: vi.fn(),
     translate: vi.fn(), chatsProps: null as any, confirm: vi.fn(async () => false), session: null as ActiveConversationSession | null,
     viewport: { jumpTo: async () => true, jumpToTop: vi.fn(async () => true), jumpToBottom: vi.fn(async () => true), navigateMessage: vi.fn(async () => true) },
     target: { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' },
+    nativeInputAvailable: false, nativeInput: vi.fn(),
 }))
 vi.mock('src/ts/stores.svelte', () => {
     const DBState = $state({ db: {} })
@@ -33,21 +33,22 @@ vi.mock('src/ts/stores.svelte', () => {
         ScriptDisplayRebuildPointer: writable(0), ScriptDisplayRefreshPointer: writable(0), ReloadChatPointer: writable({}) }
 })
 vi.mock('src/ts/process/index.svelte', async () => ({ doingChat: (await import('src/ts/process/generationState')).doingChat, chatProcessStage: writable(0), sendChat: mocks.generate, getSelectedBoundedGenerationFallbackReason: () => mocks.bounded ? null : 'test-complete-conversation',
-    getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
+    getNativeOllamaSendRoute: () => mocks.native ? 'native' : 'unavailable', getHistoryWindowMemoryMode: (historyLimit: boolean) => historyLimit && mocks.historyLimit ? 'none' : null, openSelectedHistoryWindow: mocks.openWindow, notifyGenerationCompletion: mocks.notify }))
 vi.mock('src/ts/util', () => ({ sleep: async () => {}, getPersonaPrompt: () => '' }))
 vi.mock('src/ts/alert', () => ({ alertError: mocks.error, alertConfirm: mocks.confirm }))
 vi.mock('src/ts/translator/translator', () => ({ translate: mocks.translate, isExpTranslator: () => false }))
 vi.mock('src/ts/process/scripts', () => ({ processScript: mocks.process, createPromptScriptOperationScope: mocks.createScope }))
 vi.mock('src/ts/process/triggers', () => ({ runTrigger: mocks.trigger }))
 vi.mock('src/ts/process/tts', () => ({}))
-vi.mock('src/ts/process/command', () => ({}))
+vi.mock('src/ts/process/command', () => ({ processMultiCommand: mocks.command }))
 vi.mock('src/ts/process/files/multisend', () => ({ postChatFile: mocks.postFile }))
 vi.mock('src/ts/globalApi.svelte', () => ({ aiLawApplies: false, chatFoldedState: writable(false), chatFoldedStateMessageIndex: writable(0) }))
 vi.mock('src/ts/storage/persistentDataRuntime.svelte', () => ({
     getActiveConversationSession: () => mocks.session,
     getPersistentDataRuntime: () => ({
-        captureSelectedConversationTarget: () => mocks.bounded || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
+        captureSelectedConversationTarget: () => mocks.bounded || mocks.native || mocks.historyLimit || mocks.targetCaptures-- > 0 ? mocks.target : null, getActiveConversationSession: () => mocks.session,
         acknowledgeGenerationCompletion: async () => {},
+        getStorageAuthorityEpoch: () => 1,
         captureSelectedConversationAuthority: () => ({ totalMessages: 1500 }),
         acquireCompleteConversation: mocks.acquireComplete,
         flushPendingData: mocks.flush,
@@ -64,9 +65,10 @@ vi.mock('src/ts/chatScreenshotSourceLease', () => ({}))
 vi.mock('src/ts/chatScreenshotArchive', () => ({}))
 vi.mock('src/ts/nativeScreenshotArchiveWriter', () => ({}))
 vi.mock('src/ts/storage/androidSafBridge', () => ({}))
-vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [] }))
+vi.mock('src/ts/process/modules', () => ({ getModuleRegexScripts: () => [], getModuleTriggers: () => [] }))
 vi.mock('src/ts/gui/colorscheme', () => ({ ColorSchemeTypeStore: writable('dark') }))
 vi.mock('src/ts/plugins/plugins.svelte', () => ({ pluginV2: { editdisplay: new Set() } }))
+vi.mock('src/ts/storage/nativeInput', () => ({ nativeInputAvailable: () => mocks.nativeInputAvailable, submitNativeInput: mocks.nativeInput }))
 vi.mock('src/ts/parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./Suggestion.svelte', () => ({ default: () => {} }))
 vi.mock('./Chats.svelte', () => ({ default: (_anchor: unknown, props: unknown) => {
@@ -98,7 +100,9 @@ beforeEach(async () => {
     chatScreenState.clear()
     mocks.translate.mockResolvedValue('')
     mocks.bounded = false
+    mocks.native = false
     mocks.historyLimit = false
+    mocks.nativeInputAvailable = false
     mocks.targetCaptures = 0
     mocks.session = null
     mocks.target = { characterId: 'character', conversationId: 'chat', navigationGeneration: 1, storeRevision: 1, sessionToken: 'windowed' }
@@ -121,6 +125,7 @@ it('sends plain input through the bounded controller without complete-history ac
     send()
     await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
     expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Bounded submitted text' })])
+    expect(mocks.generate.mock.calls[0][0]).toMatchObject({ nativeIntent: 'ordinary', continue: false })
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(mocks.trigger).not.toHaveBeenCalled()
     expect(mocks.flush).toHaveBeenCalledWith('generation-input')
@@ -186,69 +191,6 @@ it('admits only one send while input processing is pending', async () => {
     expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
 })
 
-it('holds a send until the plugin reload its input started has loaded, then sends it once', async () => {
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        send()
-        await domSettled()
-        expect(DBState.db.characters[0].chats[0].message).toEqual([])
-        expect(get(doingChat)).toBe(false)
-        finishReload()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        send()
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats[0].message.map(message => message.data)).toEqual(['Submitted'])
-    } finally { finishReload() }
-})
-
-it('drops a held send when another conversation opens before the plugins reload', async () => {
-    DBState.db.characters[0].chats.push({ id: 'other', message: [] } as any)
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        type('Submitted')
-        send()
-        await domSettled()
-        DBState.db.characters[0].chatPage = 1
-        await domSettled()
-        finishReload()
-        await reload
-        await domSettled()
-        expect(mocks.trigger).not.toHaveBeenCalled()
-        // The dropped send released its guard, so the next one goes ahead.
-        DBState.db.characters[0].chatPage = 0
-        await domSettled()
-        type('Again')
-        send()
-        await vi.waitFor(() => expect(mocks.trigger).toHaveBeenCalledTimes(1))
-        finishTrigger()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-        expect(DBState.db.characters[0].chats.map(chat => chat.message.map(message => message.data))).toEqual([['Again'], []])
-    } finally { finishReload() }
-})
-
-it('holds a reroll until the plugin reload its input started has loaded', async () => {
-    DBState.db.characters[0].chats[0].message = [{ role: 'user', data: 'Question' }, { role: 'char', data: 'Answer' }] as any
-    await domSettled()
-    let finishReload!: () => void
-    const reload = new Promise<void>(resolve => { finishReload = resolve })
-    void trackPluginReload(reload)
-    try {
-        document.querySelector('textarea.input-text')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
-        await domSettled()
-        expect(get(doingChat)).toBe(false)
-        expect(mocks.generate).not.toHaveBeenCalled()
-        finishReload()
-        await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(1))
-    } finally { finishReload() }
-})
-
 it('sends the submitted text and preserves the next draft typed during input processing', async () => {
     type('Submitted')
     send()
@@ -288,59 +230,19 @@ it('holds the reroll shortcut until the submitted input has finished', async () 
     expect(mocks.error).not.toHaveBeenCalled()
 })
 
-it.each(['picker', 'paste'])('keeps a pending file with its original draft after switching chats (%s)', async (source) => {
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    let finish!: (items: unknown[]) => void
-    mocks.postFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const first = type('First')
-    if (source === 'paste') {
-        const clipboardData = new DataTransfer()
-        clipboardData.items.add(new File(['image'], 'photo.png', { type: 'image/png' }))
-        first.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
-    } else {
-        document.querySelector<HTMLButtonElement>('.button-icon-send + button')!.click()
-        await domSettled()
-        const fileItem = [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
-        fileItem!.parentElement!.click()
-    }
-    character.chatPage = 1
-    await domSettled()
-    const second = type('Second')
-    await vi.waitFor(() => expect(finish).toBeDefined())
-    const image = { type: 'asset', data: 'image-a' }
-    finish(source === 'paste' ? [image] : [image, { type: 'text', name: 'note.txt', data: 'test' }])
-    await domSettled()
-    expect(second.value).toBe('Second')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value)
-        .toBe(source === 'paste' ? 'First' : 'First{{file::note.txt::test}}')
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
-})
-
-it('keeps attachments with their draft across chat switches, failed input and the next send', async () => {
+it('retains attachments on input failure and preserves files added for the next send', async () => {
     async function attach(id: string) {
         mocks.postFile.mockResolvedValueOnce([{ type: 'asset', data: id }])
         const fileItem = () => [...document.querySelectorAll('span')].find(span => span.textContent === language.postFile)
         if (!fileItem()) {
-            const menu = document.querySelector<HTMLButtonElement>('.button-icon-send + button, button[aria-labelledby="cancel"] + button')
-            menu!.click()
+            const menu = document.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
+            menu.click()
             await domSettled()
         }
         fileItem()!.parentElement!.click()
         await domSettled()
     }
     await attach('file-a')
-    const character = DBState.db.characters[0]
-    character.chats.push({ id: 'other', message: [] } as any)
-    character.chatPage = 1
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(0)
-    character.chatPage = 0
-    await domSettled()
-    expect(document.querySelectorAll('button[class*="-right-1"]')).toHaveLength(1)
     mocks.trigger.mockRejectedValueOnce(new Error('Synthetic input failure'))
     type('Submitted')
     send()
@@ -386,6 +288,42 @@ const stored = (count: number) => Array.from({ length: count }, (_, index) => ({
     role: index % 2 ? 'char' : 'user', data: `m${index}`, chatId: `id-${index}`,
 }))
 
+it.each([false, true])('clears the submitted slash command only on the same navigation (%s)', async moved => {
+    mocks.bounded = true
+    const character = DBState.db.characters[0]
+    const conversation = character.chats[0]
+    const session = new ActiveConversationSession({
+        characterId: 'character', conversationId: 'chat', conversation, storeRevision: 1,
+    })
+    mocks.session = session
+    const release = vi.fn()
+    mocks.acquireComplete.mockResolvedValueOnce({ session, target: mocks.target, release })
+    mocks.command.mockImplementationOnce(async () => {
+        character.chats[0] = { ...conversation, message: [{ role: 'char', data: 'response' }] }
+        session.invalidate()
+        mocks.session = new ActiveConversationSession({
+            characterId: 'character', conversationId: 'chat', conversation: character.chats[0], storeRevision: 2,
+        })
+        mocks.target = {
+            ...mocks.target, storeRevision: 2,
+            navigationGeneration: mocks.target.navigationGeneration + Number(moved),
+        }
+        return ''
+    })
+
+    const input = '/multisend one'
+    type(input)
+    send()
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+    await domSettled()
+
+    expect(mocks.command).toHaveBeenCalledExactlyOnceWith(
+        input, undefined, expect.objectContaining({ signal: expect.any(AbortSignal) }), undefined, 'composer',
+    )
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe(moved ? input : '')
+    expect(mocks.error).not.toHaveBeenCalled()
+})
+
 it('runs the input step over a history window when the loading limit is on', async () => {
     mocks.historyLimit = true
     const store = stored(4)
@@ -418,6 +356,83 @@ it('runs the input step over a history window when the loading limit is on', asy
     expect(mocks.acquireComplete).not.toHaveBeenCalled()
     expect(DBState.db.characters[0].chats[0].message).toEqual([])
     expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
+})
+
+it('sends a natively stored input under the reserved generation without the TypeScript input stage', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'stored' })
+    type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), { target: mocks.target, character: DBState.db.characters[0],
+        text: '{{user}} says hi', historyWindow: false, signal: expect.any(AbortSignal), stopped: expect.any(Function) })
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ nativeIntent: 'ordinary', continue: false }), expect.objectContaining({ isCurrent: expect.any(Function) }))
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+    expect(mocks.appended).toEqual([])
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('')
+})
+
+it.each([
+    ['keeps the composer and reports a failed or stale run', { kind: 'ended', stored: false, message: 'Native generation input: cbs.lorebook' }, 'kept'],
+    ['clears the composer without sending when the stored input waits for a refresh', { kind: 'ended', stored: true, message: null }, 'cleared'],
+] as const)('%s', async (_name, outcome, composer) => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue(outcome)
+    type('{{user}} says hi')
+    send()
+    const input = document.querySelector<HTMLTextAreaElement>('textarea.input-text')!
+    await vi.waitFor(() => expect(mocks.nativeInput).toHaveBeenCalledOnce())
+    await vi.waitFor(() => composer === 'kept' ? expect(mocks.error).toHaveBeenCalled() : expect(input.value).toBe(''))
+    expect(input.value).toBe(composer === 'kept' ? '{{user}} says hi' : '')
+    expect(mocks.error.mock.calls).toEqual(outcome.message ? [[outcome.message]] : [])
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(mocks.trigger).not.toHaveBeenCalled()
+    expect(mocks.process).not.toHaveBeenCalled()
+})
+
+it('lets the native input stage see the Stop and a conversation change of its send', async () => {
+    mocks.bounded = true
+    mocks.nativeInputAvailable = true
+    const seen: [boolean, boolean][] = []
+    mocks.nativeInput.mockImplementation(async (_runtime, submit: { signal: AbortSignal; stopped: () => boolean }) => {
+        const observe = () => seen.push([submit.signal.aborted, submit.stopped()])
+        observe()
+        const target = mocks.target
+        mocks.target = { ...target, navigationGeneration: 2 }
+        observe()
+        mocks.target = target
+        await domSettled()
+        document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
+        observe()
+        return { kind: 'ended', stored: false, message: null }
+    })
+    const input = type('{{user}} says hi')
+    send()
+    await vi.waitFor(() => expect(seen).toHaveLength(3))
+    expect(seen).toEqual([[false, false], [false, true], [true, true]])
+    await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+    expect(input.value).toBe('{{user}} says hi')
+    expect(mocks.error).not.toHaveBeenCalled()
+    expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it('runs the TypeScript input stage over the window when native declines the input', async () => {
+    mocks.historyLimit = true
+    mocks.nativeInputAvailable = true
+    mocks.nativeInput.mockResolvedValue({ kind: 'declined', name: 'trigger' })
+    const store = stored(4)
+    mocks.openWindow.mockResolvedValue(windowOver(store, 2))
+    mocks.trigger.mockResolvedValue(null)
+    mocks.process.mockImplementation(async (_character, value) => `${value} processed`)
+    type('Hello')
+    send()
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce())
+    expect(mocks.nativeInput).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ text: 'Hello', historyWindow: true }))
+    expect(mocks.process).toHaveBeenCalledWith(DBState.db.characters[0], 'Hello', 'editinput', {}, { promptOperationScope: mocks.scope })
+    expect(store.at(-1)).toEqual(expect.objectContaining({ role: 'user', data: 'Hello processed' }))
 })
 
 it('appends the says-nothing message over the window for an empty send', async () => {
@@ -645,6 +660,23 @@ it('does not start generation when input processing finishes after Stop', async 
     finishTrigger()
     await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
     expect(mocks.generate).not.toHaveBeenCalled()
+})
+
+it.each(['Stop', 'selection change'])('keeps the appended input but skips native generation after %s during the flush', async action => {
+    mocks.native = true
+    let finishFlush!: () => void
+    mocks.flush.mockReturnValueOnce(new Promise<void>(resolve => { finishFlush = resolve }))
+    type('Saved input')
+    send()
+    await vi.waitFor(() => expect(mocks.flush).toHaveBeenCalledWith('generation-input'))
+    type('Next draft')
+    if (action === 'Stop') document.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')!.click()
+    else mocks.target = { ...mocks.target, navigationGeneration: 2 }
+    finishFlush()
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('.button-icon-send')?.disabled).toBe(false))
+    expect(mocks.appended).toEqual([expect.objectContaining({ role: 'user', data: 'Saved input' })])
+    expect(mocks.generate).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLTextAreaElement>('textarea.input-text')!.value).toBe('Next draft')
 })
 
 it.each([false, true])('uses the current raw input on translation failure (reverse: %s) and alerts once per streak', async (reverse) => {

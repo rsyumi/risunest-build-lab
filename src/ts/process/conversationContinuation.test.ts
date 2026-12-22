@@ -1,5 +1,4 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import { safeStructuredClone } from '../safeStructuredClone'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
 import type { Chat, character } from '../storage/database.svelte'
 import { DBState, selectedCharID } from '../stores.svelte'
@@ -21,7 +20,7 @@ vi.mock('./modules', async (importOriginal) => ({
     ...(await importOriginal<typeof import('./modules')>()),
     getModuleTriggers: () => [],
 }))
-vi.mock('../tokenizer', () => ({ tokenize: vi.fn(async () => 0) }))
+vi.mock('../tokenizer', async () => (await import('./tests/scriptingsTestHarness')).tokenizerModule({ tokenize: vi.fn(async () => 0) }))
 vi.mock('../parser/parser.svelte', async () => (await import('src/ts/parser/parser.testSupport')).parserStubModule())
 vi.mock('./command', () => ({ processMultiCommand: vi.fn() }))
 vi.mock('./request/request', () => ({ requestChatData: vi.fn() }))
@@ -135,7 +134,7 @@ test.each(['success', 'streaming'] as const)(
             const listeners = vi.fn(async () => {
                 if (action !== 'metadata') return
                 session.acknowledgePersisted(session.sessionToken, session.version, 20)
-                const persisted = safeStructuredClone(chat)
+                const persisted = structuredClone(chat)
                 Object.assign(persisted.message[2], { __translation: 'record' })
                 expect(session.adoptPersistedMetadata(persisted, 21)).toBe(true)
             })

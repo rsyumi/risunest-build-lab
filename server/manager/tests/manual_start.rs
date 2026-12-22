@@ -13,11 +13,7 @@ struct Registration {
 }
 impl Drop for Registration {
     fn drop(&mut self) {
-        let _ = platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(&self.root),
-            &self.executable,
-            "remove",
-        );
+        let _ = platform::startup(&self.root, &self.executable, "remove");
     }
 }
 
@@ -93,41 +89,24 @@ async fn manual_start_is_independent_of_login_and_survives_registration_changes(
         executable: executable.clone(),
     };
     let client = Client::new(root.path().to_owned()).unwrap();
-    platform::start(
-        &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-        &executable,
-    )
-    .unwrap();
+    platform::start(root.path(), &executable).unwrap();
     let first = ready(&client).await;
     assert_eq!(first["listener"], format!("127.0.0.1:{port}"));
-    let state = platform::startup(
-        &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-        &executable,
-        "status",
-    )
-    .unwrap();
+    let state = platform::startup(root.path(), &executable, "status").unwrap();
     assert!(!state.registered && !state.enabled);
     assert!(
-        platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "install"
-        )
-        .unwrap()
-        .enabled
+        platform::startup(root.path(), &executable, "install")
+            .unwrap()
+            .enabled
     );
     assert_eq!(
         client.status().await.unwrap()["revision"],
         first["revision"]
     );
     assert!(
-        !platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "remove"
-        )
-        .unwrap()
-        .enabled
+        !platform::startup(root.path(), &executable, "remove")
+            .unwrap()
+            .enabled
     );
     assert_eq!(
         client.status().await.unwrap()["revision"],
@@ -135,21 +114,13 @@ async fn manual_start_is_independent_of_login_and_survives_registration_changes(
     );
     stop(&client).await;
     wait_owner_release(root.path()).await;
-    platform::start(
-        &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-        &executable,
-    )
-    .unwrap();
+    platform::start(root.path(), &executable).unwrap();
     let second = ready(&client).await;
     assert_ne!(first["revision"], second["revision"]);
     assert!(
-        !platform::startup(
-            &risunest_sync_manager::data_dir::DataDir::plain(root.path()),
-            &executable,
-            "status"
-        )
-        .unwrap()
-        .enabled
+        !platform::startup(root.path(), &executable, "status")
+            .unwrap()
+            .enabled
     );
     stop(&client).await;
     wait_owner_release(root.path()).await;

@@ -8,8 +8,6 @@ export interface SyncBindingState {
     selectionEpoch: string
     libraryId: string | null
     progress: unknown
-    /** The user paused sync with this selection on this device. */
-    paused?: boolean
 }
 export interface InspectedSyncTarget {
     inspectionId: string
@@ -54,22 +52,13 @@ export interface PreviousStorageFilesContext extends BindingContext {
     targetId: string
 }
 export const PREVIOUS_FILES_DOWNLOAD_FAILED = 'previous-files-download-failed'
+export const SERVER_DISCONNECT_REQUIRED = 'server-disconnect-required'
 export class PreviousStorageFilesDownloadError extends Error {
     readonly code = PREVIOUS_FILES_DOWNLOAD_FAILED
     constructor(cause: unknown) {
         super('The files held by the previous storage could not be downloaded', { cause })
     }
 }
-export const SYNC_PAUSED = 'sync-paused'
-/** Refuses work that would sync, or replace the library from, a target the user paused. */
-export class SyncPausedError extends Error {
-    readonly code = SYNC_PAUSED
-    constructor() {
-        super('Sync is paused')
-        this.name = 'SyncPausedError'
-    }
-}
-export const isSyncPaused = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === SYNC_PAUSED
 export interface SyncBindingTransport {
     heldForCommittedRestore?(): boolean
     observeBinding?(operation: () => Promise<BindingOutcome>): Promise<BindingOutcome>
@@ -84,8 +73,6 @@ export interface SyncBindingTransport {
     publishInitialSharedState(context: BindingContext): Promise<void>
     resumeBinding(context: BindingContext): Promise<void>
     fenceOldJobs(context: BindingContext): Promise<void>
-    // Stops sync for a pause: starts nothing more and lets running requests finish, without fencing the binding.
-    pauseBinding?(context: BindingContext): Promise<void>
     // Told when sync stopped because the transport could not resume after a committed switch.
     reportStopped?(error: unknown): void
     // Claims a fresh writer for a changed registration to the library this device was bound to, keeping local data.
@@ -97,11 +84,10 @@ export interface SyncBindingTransport {
 }
 export interface SyncBindingNative {
     state(): Promise<SyncBindingState>
+    prepareServerSwitch?(): Promise<void>
     // initialPublication persists that the switched-to target still needs this device's shared state queued.
     switchTarget(expected: SyncBindingState, target: BindingTarget, inspection: InspectedSyncTarget | null, requestId: string, initialPublication: boolean): Promise<SyncBindingState>
     assertAuthority(state: SyncBindingState): Promise<void>
-    // Keeps the selection epoch, so the binding stays the same one.
-    setPaused?(expected: SyncBindingState, paused: boolean): Promise<SyncBindingState>
 }
 export interface BindingPluginLifecycle {
     fenceExecution(): Promise<void>
@@ -121,7 +107,7 @@ export interface SyncBindingDependencies {
     resolveTransport?(target: Exclude<BindingTarget, { kind: 'none' }>): SyncBindingTransport | undefined
     gate: StorageMutationGate
     plugins: BindingPluginLifecycle
-    withPausedWrites<T>(operation: () => Promise<T>): Promise<T>
+    withPausedWrites<T>(operation: () => Promise<T>, mode?: 'resume' | 'unbind'): Promise<T>
     // A device without characters is replaced without asking.
     hasLocalCharacters(): Promise<boolean>
     hasNonDefaultSharedData(): Promise<boolean>
@@ -138,9 +124,6 @@ export type BindingOutcome = { kind: 'cancelled' } | { kind: 'bound'; action: 'i
 function sameTarget(a: BindingTarget, b: BindingTarget): boolean {
     return a.kind === b.kind && (a.kind === 'none' || (b.kind !== 'none' && a.connectionId === b.connectionId))
 }
-
-const sameBinding = (a: SyncBindingState, b: SyncBindingState) => a.targetAuthority === b.targetAuthority &&
-    a.selectionEpoch === b.selectionEpoch && a.libraryId === b.libraryId && sameTarget(a.target, b.target)
 
 function bindingContext(state: SyncBindingState, signal: AbortSignal, mode?: BindingMode): BindingContext {
     return { state, signal, ...(mode ? { mode } : {}) }
@@ -189,8 +172,6 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
     const resumeOld = async (mode?: BindingMode) => {
         if (!active) return
         await dependencies.native.assertAuthority(active.context.state)
-        // A paused binding stays stopped; its next resume starts it.
-        if (active.context.state.paused) { active.resumed = false; return }
         const controller = new AbortController()
         active = { ...active, controller, context: bindingContext(active.context.state, controller.signal) }
         await active.transport.resumeBinding(bindingContext(active.context.state, controller.signal, mode))
@@ -212,7 +193,6 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
             try {
                 const state = await dependencies.native.state()
                 if (!sameTarget(state.target, expectedTarget)) throw new Error('Sync binding changed')
-                if (state.paused) throw new SyncPausedError()
                 if (active?.resumed && !active.context.signal.aborted && active.context.state.targetAuthority === state.targetAuthority &&
                     active.context.state.selectionEpoch === state.selectionEpoch && active.context.state.libraryId === state.libraryId && sameTarget(active.context.state.target, state.target)) return
                 if (active) {
@@ -234,37 +214,6 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                         throw error
                     }
                 }
-            } finally { running = false }
-        },
-        /** Persists the pause first, so nothing restarts sync while the transport stops, and returns the paused state. */
-        async pauseCurrent(expectedTarget: BindingTarget, persisted?: (state: SyncBindingState) => void): Promise<SyncBindingState> {
-            if (running) throw new Error('A sync binding change is already running')
-            if (!dependencies.native.setPaused) throw new Error('Sync pause is unavailable')
-            running = true
-            try {
-                const state = await dependencies.native.state()
-                if (state.target.kind === 'none' || !sameTarget(state.target, expectedTarget)) throw new Error('Sync binding changed')
-                const paused = state.paused ? state : await dependencies.native.setPaused(state, true)
-                persisted?.(paused)
-                const current = active && sameBinding(active.context.state, paused) ? active : undefined
-                if (current) current.resumed = false
-                const transport = current?.transport ?? (paused.target.kind === 'none' ? undefined : dependencies.resolveTransport?.(paused.target))
-                try { await transport?.pauseBinding?.(bindingContext(paused, current?.context.signal ?? new AbortController().signal)) }
-                finally {
-                    // Unlike a binding change, a pause leaves the binding unfenced; the next resume adopts it again.
-                    active?.controller.abort()
-                    active = undefined
-                }
-                return paused
-            } finally { running = false }
-        },
-        async clearPause(expectedTarget: BindingTarget): Promise<SyncBindingState> {
-            if (running) throw new Error('A sync binding change is already running')
-            running = true
-            try {
-                const state = await dependencies.native.state()
-                if (!sameTarget(state.target, expectedTarget)) throw new Error('Sync binding changed')
-                return state.paused ? await dependencies.native.setPaused!(state, false) : state
             } finally { running = false }
         },
         async bind(target: Exclude<BindingTarget, { kind: 'none' }>, transport: SyncBindingTransport, options: SyncBindingOptions = {}): Promise<BindingOutcome> {
@@ -317,6 +266,8 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                 const reason: ReplacementReason | undefined = inspected.serverRestored === true ? 'server-restored' : undefined
                 const replace = newDevice || (!inspected.empty && !inspected.previouslyBoundLibrary)
                 const switchRequired = replace || !sameTarget(state.target, target) || state.libraryId !== inspected.libraryId
+                const leavingServer = state.target.kind === 'server' && (switchRequired || freshWriter)
+                if (leavingServer) await dependencies.native.prepareServerSwitch?.()
                 let acknowledged = false
                 if (replace && await dependencies.hasLocalCharacters()) {
                     if (!await confirm(() => dependencies.confirmReplacement(reason))) return { kind: 'cancelled' }
@@ -336,6 +287,8 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                 }
                 jobsFenced = true
                 await fenceOld(transport, context)
+                // A receive could have started during confirmation or staging.
+                if (leavingServer) await dependencies.native.prepareServerSwitch?.()
                 if (previousFiles === 'download-then-connect') {
                     try { await dependencies.downloadPreviousStorageFiles!({ ...context, target, libraryId: inspected.libraryId, targetId: inspected.targetId }) } catch (error) {
                         if (!isCancelled(error)) throw new PreviousStorageFilesDownloadError(error)
@@ -365,10 +318,8 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                         await check(bindingContext(activated, controller.signal, mode))
                         return activated
                     }
-                    // A switch clears a pause natively; connecting again to the same binding clears it here.
                     const next = !switchRequired
-                        ? state.paused ? await dependencies.native.setPaused!(state, false) : state
-                        : await dependencies.native.switchTarget(state, target, inspected, switchRequestId, initialPublication)
+                        ? state : await dependencies.native.switchTarget(state, target, inspected, switchRequestId, initialPublication)
                     if (!sameTarget(next.target, target) || next.libraryId !== inspected.libraryId) throw new Error('Sync target changed during activation')
                     const nextContext = bindingContext(next, controller.signal, mode)
                     await check(nextContext)
@@ -448,7 +399,7 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                     }
                     await check(nextContext)
                     return { kind: 'bound', action: newDevice ? 'new-device' : staged ? 'replaced' : inspected.empty ? 'initialized' : 'resumed', state: next, ...(newDeviceResult ? { newDevice: newDeviceResult } : {}) }
-                })
+                }, !switchRequired && !freshWriter && target.kind === 'server' ? 'resume' : undefined)
                 if (result.kind === 'cancelled') {
                     jobsFenced = false
                     await resumeOld(mode)
@@ -496,7 +447,7 @@ export function createSyncBindingFlow(dependencies: SyncBindingDependencies) {
                     const next = await dependencies.gate.runTransition(() => dependencies.native.switchTarget(state, { kind: 'none' }, null, crypto.randomUUID(), false))
                     active = undefined
                     return next
-                })
+                }, state.target.kind === 'server' ? 'unbind' : undefined)
             } finally { running = false }
         },
     }

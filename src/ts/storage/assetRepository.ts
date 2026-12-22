@@ -8,6 +8,7 @@ import {
     type BlobWriteMetadata,
     type InlayEncodeOptions,
     type InlayBlobMetadata,
+    type NewInlayImageInput,
 } from './blobStore'
 import { validImageDimensions } from './imageGeometry'
 import {
@@ -234,7 +235,7 @@ function createTypedAssetRepositoryReader(
 }
 
 export interface CompleteAssetAliasStore extends AssetAliasCatalog,
-    Pick<PersistentDataStore, 'readRevision' | 'commitAssetAlias'> {
+    Pick<PersistentDataStore, 'readRoot' | 'readRevision' | 'commitAssetAlias'> {
     readAssetAliasesByKeys?: PersistentDataStore['readAssetAliasesByKeys']
     readLibraryIdentity?: PersistentDataStore['readLibraryIdentity']
 }
@@ -311,7 +312,7 @@ export type CompleteAssetRepositoryBlobStore = BlobStore &
         prepareOwnedNewInlayImage(
             key: string,
             ownedData: Uint8Array,
-            input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+            input: NewInlayImageInput,
         ): Promise<PreparedCompleteAssetWrite>
     }
 
@@ -326,7 +327,7 @@ export interface CompleteTypedAssetRepository {
     prepareOwnedNewInlayImage(
         identity: AssetAliasIdentity,
         ownedData: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<PreparedCompleteAssetWrite>
     put(
         identity: AssetAliasIdentity,
@@ -336,7 +337,7 @@ export interface CompleteTypedAssetRepository {
     putNewInlayImage(
         identity: AssetAliasIdentity,
         data: Uint8Array,
-        input: { name: string, options?: InlayEncodeOptions, metadata?: Record<string, unknown> },
+        input: NewInlayImageInput,
     ): Promise<InlayBlobMetadata>
     read(identity: AssetAliasIdentity, range?: BlobReadRange, options?: BlobReadOptions): Promise<Uint8Array | null>
     stat(identity: AssetAliasIdentity): Promise<BlobMetadata | null>
@@ -386,6 +387,7 @@ export function createCompleteTypedAssetRepository(
         ownedData: Uint8Array,
         metadata: Parameters<BlobStore['put']>[2],
         verifyContent = false,
+        assertCurrent?: () => void,
     ): Promise<PreparedCompleteAssetWrite> => {
         validateAssetAliasIdentity(identity)
         if (metadata.kind !== identity.kind) {
@@ -437,6 +439,7 @@ export function createCompleteTypedAssetRepository(
                                     throw new ConditionalAssetWriteConflictError()
                                 }
                             }
+                            assertCurrent?.()
                             try {
                                 if (expectedLibrary === undefined) await options.store.commitAssetAlias(alias, revision)
                                 else await options.store.commitAssetAlias(alias, revision, expectedLibrary)
@@ -503,7 +506,7 @@ export function createCompleteTypedAssetRepository(
     const prepareNewInlayImage = async (
         identity: AssetAliasIdentity,
         ownedData: Uint8Array,
-        input: { name: string, metadata?: Record<string, unknown> },
+        { assertCurrent, ...input }: NewInlayImageInput,
     ): Promise<PreparedCompleteAssetWrite> => {
         validateAssetAliasIdentity(identity)
         if (identity.kind !== 'inlay') {
@@ -521,7 +524,9 @@ export function createCompleteTypedAssetRepository(
             throw new TypeError('New Inlay image encoder must return Inlay metadata')
         }
         const { preservationReason, ...metadata } = encoded.metadata
-        const prepared = await preparePublish(identity, encoded.data, { ...metadata, ...(input.metadata === undefined ? {} : { metadata: input.metadata }) })
+        const prepared = await preparePublish(identity, encoded.data, {
+            ...metadata, ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+        }, false, assertCurrent)
         return {
             ...prepared,
             async activate(expectedAlias?: AssetAlias) {

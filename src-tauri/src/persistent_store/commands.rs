@@ -4,7 +4,11 @@ pub(crate) mod gallery;
 pub(crate) mod image_geometry;
 pub(crate) mod hypa;
 
+#[cfg(test)]
+pub(crate) use hypa::native_cache_tests::{active_cache_segments, allocation_observer, composition_cache};
+
 use super::archive::ArchivePreview;
+use super::conflict_copy::{self, ConflictCopyRequest, ConflictCopyResult, CopyConflict, CopySource};
 use super::asset_alias_orphans::{OrphanAliasScope, OWNED_ASSET_KEY_PREFIX};
 use super::device_store::plugin_values::{
     PluginDeviceHydration, PluginDeviceListItem, PluginDeviceMutation, PluginDeviceRead, PluginDeviceRange,
@@ -14,24 +18,24 @@ use super::export::ExportedRisuSave;
 #[cfg(feature = "native-kei-upload-pilot")]
 use super::kei::KeiUploadResult;
 use super::content_change_index::{ContentChangeWindow, ContentKey};
+use super::lww::{AdmissionWait, IntentAdmissionGuard};
+use super::receive_batches as receive;
 use super::{
     AssetAlias, AssetAliasListQuery, AssetAliasPage, AssetOwnerHead, AssetOwnerLocator,
     AssignedPluginStorage, CharacterPage, CharacterQuery,
     CharacterSummary, CheckpointMode, ClaimedPluginValue, ConversationPage, ConversationQuery,
     ConversationWindow, ConversationWindowQuery, LeaseResult, PersistentStorageStats,
     PersistentStore, PluginStorageCatalog, PluginStorageListItem, PresetCatalog, RevisionResult,
-    RootSelection, RootSelectionResult, SnapshotCreated, SnapshotInfo, StagingResult, StoreError, StoreResult,
-    Versioned, WorkingSetCommit,
+    SnapshotCreated, SnapshotInfo, StagingResult, StoreError, StoreResult, Versioned, WorkingSetCommit,
 };
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 use crate::native_log::logged;
-use crate::native_file_jobs::admission::Admission;
 
 #[cfg(feature = "official-publication-upload-pilot")]
 use crate::publication_upload::{
@@ -45,11 +49,19 @@ pub(crate) struct PersistentStoreState {
     snapshot_operations: Mutex<()>,
     renderer_gate: Arc<RendererGate>,
     archive_operations: Mutex<HashMap<String, Arc<AtomicBool>>>,
-    opened_once: AtomicBool,
-    upgrade_listener: Mutex<Option<std::sync::Weak<UpgradeListener>>>,
     retired_purge_started: AtomicBool,
+    // How long a renderer command waits for another connection's commit to release device admission.
+    admission_wait: AdmissionWait,
     renderer_documents: Mutex<RendererDocuments>,
+    // Set by the first store open of the process, before any native generation of the process can run.
+    opened_in_process: &'static AtomicBool,
 }
+
+#[cfg(not(test))]
+static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(false);
+// Tests open many stores in one process; only a test that supplies its own flag sees a first open.
+#[cfg(test)]
+static STORE_OPENED_IN_PROCESS: AtomicBool = AtomicBool::new(true);
 
 /// Page documents name themselves when they open sessions that outlive a
 /// command. A document that a later one replaced in `pds_open` gets no new
@@ -165,21 +177,32 @@ impl RendererGate {
 #[derive(Default)]
 struct RendererGateState {
     maintenance_active: bool,
+    /// Device maintenance, which refuses native jobs instead of letting them wait.
+    device_maintenance_active: bool,
     /// The maintenance is a page reset, which operations wait out instead of failing.
     resetting: bool,
     /// A page started during other maintenance. When that maintenance ends,
     /// admission passes to the page's reset instead of reopening.
     reset_after_maintenance: bool,
     operations: usize,
+    #[cfg(test)]
+    native_reset_waiters: usize,
     /// Advances whenever renderer maintenance starts.
     epoch: u64,
     /// Long operations that stop when maintenance starts instead of delaying it.
     cancellations: Vec<std::sync::Weak<AtomicBool>>,
+    device_cancellations: Vec<std::sync::Weak<AtomicBool>>,
 }
 
 impl RendererGateState {
-    fn begin_maintenance(&mut self) {
+    fn begin_maintenance(&mut self, device: bool) {
         self.maintenance_active = true;
+        self.device_maintenance_active = device;
+        if device {
+            for cancel in self.device_cancellations.drain(..) {
+                if let Some(cancel) = cancel.upgrade() { cancel.store(true, Ordering::Release); }
+            }
+        }
         for cancel in self.cancellations.drain(..) {
             if let Some(cancel) = cancel.upgrade() { cancel.store(true, Ordering::Release); }
         }
@@ -221,13 +244,19 @@ impl Drop for DeviceMaintenanceGuard {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Device maintenance ends either way; a page reset that takes over keeps
+        // admission closed only as a reset, which native jobs wait out.
+        state.device_maintenance_active = false;
         if std::mem::take(&mut state.reset_after_maintenance) {
             state.resetting = true;
         } else {
             state.maintenance_active = false;
             state.resetting = false;
         }
+        drop(state);
         self.gate.reopened.notify_all();
+        // Native jobs wait out a reset on the drain signal.
+        self.gate.drained.notify_all();
     }
 }
 
@@ -356,6 +385,39 @@ impl PersistentStoreState {
             .ok_or_else(renderer_gate_error)
     }
 
+    /// A renderer reset only releases its leases. Native segments wait for that reset
+    /// without holding an operation permit; device maintenance still refuses them.
+    pub(crate) fn admit_native_job_operation(&self) -> StoreResult<RendererOperationGuard> {
+        let mut state = self.renderer_gate.state.lock().map_err(|_| renderer_gate_error())?;
+        while state.maintenance_active && !state.device_maintenance_active {
+            #[cfg(test)]
+            { state.native_reset_waiters += 1; }
+            state = self.renderer_gate.drained.wait(state).map_err(|_| renderer_gate_error())?;
+            #[cfg(test)]
+            { state.native_reset_waiters -= 1; }
+        }
+        if state.device_maintenance_active { return Err(renderer_gate_error()); }
+        state.operations += 1;
+        Ok(RendererOperationGuard { gate: Arc::clone(&self.renderer_gate) })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_job_waiting_for_reset(&self) -> bool {
+        self.renderer_gate.state.lock().unwrap().native_reset_waiters > 0
+    }
+
+    /// Native owners survive renderer resets, but stop for device maintenance.
+    pub(crate) fn cancel_on_device_maintenance(&self, cancel: &Arc<AtomicBool>) -> StoreResult<()> {
+        let mut state = self.renderer_gate.state.lock().map_err(|_| renderer_gate_error())?;
+        if state.device_maintenance_active {
+            cancel.store(true, Ordering::Release);
+            return Ok(());
+        }
+        state.device_cancellations.retain(|registered| registered.strong_count() > 0);
+        state.device_cancellations.push(Arc::downgrade(cancel));
+        Ok(())
+    }
+
     /// Sets `cancel` when renderer maintenance starts, so an admitted operation
     /// that may run for minutes does not hold maintenance until it finishes.
     pub(crate) fn cancel_on_renderer_maintenance(&self, cancel: &Arc<AtomicBool>) -> StoreResult<()> {
@@ -429,6 +491,13 @@ impl PersistentStoreState {
         with_store_mutex_admitted(self, operation, PersistentStore::open_native_job_store)
     }
 
+    pub(crate) fn open_admitted_receive_job_store(
+        &self,
+        operation: &RendererOperationGuard,
+    ) -> StoreResult<PersistentStore> {
+        with_store_admission(self, operation, admit_binding_read, |store| store.open_native_job_store())
+    }
+
     #[track_caller]
     pub(crate) fn with_status_job_store<T>(&self, operation: impl FnOnce(&PersistentStore) -> T) -> StoreResult<T> {
         let permit = self.admit_renderer_operation()?;
@@ -448,7 +517,7 @@ impl PersistentStoreState {
         let mut state = self.renderer_gate.wait_out_reset(state, deadline)?;
         if state.maintenance_active { return Err(renderer_gate_error()); }
         state.epoch += 1;
-        state.begin_maintenance();
+        state.begin_maintenance(true);
         let maintenance = DeviceMaintenanceGuard { gate: Arc::clone(&self.renderer_gate) };
         while state.operations != 0 {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -506,7 +575,7 @@ impl PersistentStoreState {
         if state.maintenance_active {
             return Ok(None);
         }
-        state.begin_maintenance();
+        state.begin_maintenance(true);
         let maintenance = DeviceMaintenanceGuard {
             gate: Arc::clone(&self.renderer_gate),
         };
@@ -537,7 +606,25 @@ impl PersistentStoreState {
         let mut store = lock_store(&self.store).map_err(|error| StoreError::Store {
             message: format!("persistent store mutex poisoned: {error}"),
         })?;
-        open_persistent_store(self, app_data_dir, &mut store).map(|_| ())
+        let opening = store.is_none();
+        open_persistent_store(app_data_dir, &mut store)?;
+        if opening { self.opened_store(&mut store, false); }
+        Ok(())
+    }
+
+    /// The first store open of the process resets a native generation journal that does not decode,
+    /// when the renderer opens it: no run of this process can exist yet. It then drops the attempts
+    /// of earlier processes that can no longer resolve.
+    fn opened_store(&self, store: &mut Option<PersistentStore>, renderer: bool) {
+        if self.opened_in_process.swap(true, Ordering::AcqRel) || !renderer { return; }
+        if let Some(store) = store.as_mut() {
+            if let Err(error) = store.generation_reset_undecodable_journal() {
+                crate::nlog!("warn", "The native generation journal was not checked at the first store open: {error}");
+            }
+            if let Err(error) = store.generation_drop_unresolvable_attempts() {
+                crate::nlog!("warn", "Unresolvable native generation attempts were not checked at the first store open: {error}");
+            }
+        }
     }
 
     /// Starts the reset for a new main document without waiting, since a page
@@ -568,7 +655,7 @@ impl PersistentStoreState {
                 gate: Some(Arc::clone(&self.renderer_gate)),
             }));
         }
-        state.begin_maintenance();
+        state.begin_maintenance(false);
         state.resetting = true;
         Ok(RendererReset::Started(DeviceMaintenanceGuard {
             gate: Arc::clone(&self.renderer_gate),
@@ -679,26 +766,24 @@ impl Default for PersistentStoreState {
             snapshot_operations: Mutex::new(()),
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
-            opened_once: AtomicBool::new(false),
-            upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
+            admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
+            opened_in_process: &STORE_OPENED_IN_PROCESS,
         }
     }
 }
 
 const RETIRED_PURGE_BATCH_ROWS: usize = 512;
-/// Completed intents whose whole body one idle step replaces with its receipt.
-const RETIRED_PURGE_BATCH_INTENTS: usize = 16;
 const RETIRED_PURGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 const RETIRED_PURGE_BUSY: std::time::Duration = std::time::Duration::from_secs(1);
 const RETIRED_PURGE_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl PersistentStoreState {
     /// One bounded purge step that never waits for the store. Returns whether
-    /// purge or receipt work remains and whether a purge just finished. While the
-    /// store is busy, closed or under device maintenance it returns nothing.
-    fn purge_retired_step(&self, limit_rows: usize) -> StoreResult<Option<(bool, bool)>> {
+    /// retired libraries remain, or nothing while the store is busy, closed or
+    /// under device maintenance.
+    fn purge_retired_step(&self, limit_rows: usize) -> StoreResult<Option<bool>> {
         let Some(_operation) = self.try_admit_renderer_operation()? else {
             return Ok(None);
         };
@@ -715,11 +800,7 @@ impl PersistentStoreState {
             return Ok(None);
         };
         if let Ok(device) = store.device_store_mut() { device.plugin_writes.expire(); }
-        let before = store.connection.total_changes();
-        if store.purge_retired_batch(limit_rows)? { return Ok(Some((true, false))); }
-        if before != store.connection.total_changes() { return Ok(Some((false, true))); }
-        let pending = store.lww_keep_receipts(RETIRED_PURGE_BATCH_INTENTS)?;
-        Ok(Some((pending, false)))
+        store.purge_retired_batch(limit_rows).map(Some)
     }
 }
 
@@ -740,14 +821,9 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
                     "pds_retired_purge",
                     state.purge_retired_step(RETIRED_PURGE_BATCH_ROWS),
                 ) {
+                    Ok(Some(true)) => RETIRED_PURGE_PAUSE,
                     Ok(None) => RETIRED_PURGE_BUSY,
-                    Ok(Some((pending, finished))) => {
-                        if finished {
-                            let _ = tauri::Emitter::emit(&app, "pds-retired-purge-complete", ());
-                        }
-                        if pending || finished { RETIRED_PURGE_PAUSE } else { RETIRED_PURGE_IDLE }
-                    }
-                    Err(_) => RETIRED_PURGE_IDLE,
+                    Ok(Some(false)) | Err(_) => RETIRED_PURGE_IDLE,
                 };
                 std::thread::sleep(pause);
             }
@@ -760,11 +836,7 @@ fn start_retired_purge<R: tauri::Runtime>(app: &AppHandle<R>, state: &Persistent
 #[cfg(test)]
 impl PersistentStoreState {
     pub(crate) fn with_test_store(store: PersistentStore) -> Self {
-        Self { store: Mutex::new(Some(store)), opened_once: AtomicBool::new(true), ..Self::default() }
-    }
-
-    pub(crate) fn take_test_store(&self) -> PersistentStore {
-        lock_store(&self.store).unwrap().take().unwrap()
+        Self { store: Mutex::new(Some(store)), ..Self::default() }
     }
 
     /// Closes both stores, as device maintenance does, without its admission
@@ -777,6 +849,11 @@ impl PersistentStoreState {
     /// A store the renderer has not opened yet, whose opening starts no purge.
     pub(crate) fn unopened_without_purge() -> Self {
         Self { retired_purge_started: AtomicBool::new(true), ..Self::default() }
+    }
+
+    /// An unopened store whose process has not opened a store before, per `flag`.
+    pub(crate) fn unopened_in_fresh_process(flag: &'static AtomicBool) -> Self {
+        Self { retired_purge_started: AtomicBool::new(true), opened_in_process: flag, ..Self::default() }
     }
 }
 
@@ -859,11 +936,8 @@ impl RendererOperationGuard {
     }
 }
 
-/// Runs `operation` on the snapshot directory. Before the store opens, as on the panel of a
-/// start that failed, the directory is found under the app's data root.
 fn with_snapshot_directory<T>(
     state: &PersistentStoreState,
-    data_root: impl FnOnce() -> StoreResult<PathBuf>,
     operation: impl FnOnce(&Path) -> StoreResult<T>,
 ) -> StoreResult<T> {
     let _operation = state.admit_renderer_operation()?;
@@ -871,34 +945,16 @@ fn with_snapshot_directory<T>(
         let store = lock_store(&state.store).map_err(|error| StoreError::Store {
             message: format!("persistent store mutex poisoned: {error}"),
         })?;
-        match store.as_ref() {
-            Some(store) => store.snapshots_dir.clone(),
-            None => super::snapshots_directory(&data_root()?),
-        }
+        store
+            .as_ref()
+            .ok_or_else(|| StoreError::Validation {
+                message: "persistent store has not been opened".to_owned(),
+            })?
+            .snapshots_dir
+            .clone()
     };
     // The archive owns its cross-process lock; a snapshot list or delete does not need the live database.
     operation(&directory)
-}
-
-/// Runs `operation` on the library's data root under the store mutex: the open store's, or the
-/// app's data root while no store is open, which keeps a start from opening it meanwhile.
-fn with_library_root<T>(
-    state: &PersistentStoreState,
-    data_root: impl FnOnce() -> StoreResult<PathBuf>,
-    operation: impl FnOnce(&Path) -> StoreResult<T>,
-) -> StoreResult<T> {
-    let _operation = state.admit_renderer_operation()?;
-    let store = lock_store(&state.store).map_err(|error| StoreError::Store {
-        message: format!("persistent store mutex poisoned: {error}"),
-    })?;
-    match store.as_ref() {
-        Some(store) => operation(store.repository_root()),
-        None => operation(&data_root()?),
-    }
-}
-
-fn app_data_root<R: tauri::Runtime>(app: &AppHandle<R>) -> StoreResult<PathBuf> {
-    crate::app_paths::data_root(app).map_err(|message| StoreError::Store { message })
 }
 
 #[track_caller]
@@ -933,24 +989,83 @@ fn with_store_mutex_mut_admitted<T>(
     operation_guard: &RendererOperationGuard,
     operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
 ) -> StoreResult<T> {
+    with_store_admission(state, operation_guard, PersistentStore::lww_try_recover_intents, operation)
+}
+
+fn admit_store_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, |_, _| Ok(()))
+}
+
+fn admit_binding_read(store: &mut PersistentStore) -> StoreResult<bool> {
+    admit_for_read(store, PersistentStore::recover_receive_switch_holding)
+}
+
+/// A retained producer excludes generic intent replay. Only binding operations
+/// may resume the switch that interrupted that producer.
+fn admit_for_read(
+    store: &mut PersistentStore,
+    retained: impl FnOnce(&mut PersistentStore, &IntentAdmissionGuard) -> StoreResult<()>,
+) -> StoreResult<bool> {
+    let device = store.device_store()?.connection();
+    let Some(admission) = IntentAdmissionGuard::try_acquire(device, &store.connection)? else {
+        return Ok(false);
+    };
+    if let Some(active) = receive::read_coordinator(device)?.and_then(|state| state.active_producer) {
+        if active.mode == receive::Mode::Stored {
+            retained(store, &admission)?;
+        }
+        return Ok(true);
+    }
+    store.recover_intents_holding(false, &admission)
+}
+
+#[track_caller]
+fn with_store_for_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_store_read, operation)
+}
+
+#[track_caller]
+pub(super) fn with_binding_read<T>(
+    state: &PersistentStoreState,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
+    let guard = state.admit_renderer_operation()?;
+    with_store_admission(state, &guard, admit_binding_read, operation)
+}
+
+#[track_caller]
+fn with_store_admission<T>(
+    state: &PersistentStoreState,
+    operation_guard: &RendererOperationGuard,
+    admit: impl Fn(&mut PersistentStore) -> StoreResult<bool>,
+    operation: impl FnOnce(&mut PersistentStore) -> StoreResult<T>,
+) -> StoreResult<T> {
     if !operation_guard.belongs_to(state) {
         return Err(StoreError::Validation {
             message: "renderer operation permit belongs to another persistent store".to_owned(),
         });
     }
-    let mut store = lock_store(&state.store).map_err(|error| StoreError::Store {
-        message: format!("persistent store mutex poisoned: {error}"),
-    })?;
-    let store = store.as_mut().ok_or_else(|| StoreError::Validation {
-        message: "persistent store has not been opened".to_owned(),
-    })?;
-    let changes = store.connection.total_changes();
-    store.lww_recover_intents()?;
-    let result = operation(store);
-    if store.connection.total_changes() != changes {
-        crate::generation_diagnostics::root_bytes_observed(store.logical_root_bytes());
+    let mut backoff = state.admission_wait.start();
+    loop {
+        let mut guard = lock_store(&state.store).map_err(|error| StoreError::Store {
+            message: format!("persistent store mutex poisoned: {error}"),
+        })?;
+        let store = guard.as_mut().ok_or_else(|| StoreError::Validation {
+            message: "persistent store has not been opened".to_owned(),
+        })?;
+        if admit(store)? {
+            return operation(store);
+        }
+        // Other commands can use the store while this one waits for the commit to end.
+        drop(guard);
+        if !backoff.pause() {
+            return Err(StoreError::CommitBusy);
+        }
     }
-    result
 }
 
 #[track_caller]
@@ -1004,10 +1119,6 @@ pub(crate) fn open_for_renderer<R: tauri::Runtime>(
             }
         }
         crate::external_storage::leftovers::collect_released_content_later(app);
-        crate::external_storage::runtime::abort_left_uploads_later(app);
-        crate::native_file_jobs::resume_snapshot_bodies_later(app);
-        // Jobs whose process ended before their spool was released.
-        crate::external_storage::leftovers::reclaim_terminal_spools_later(app, None);
     }
     Ok(opened)
 }
@@ -1022,7 +1133,7 @@ fn release_replaced_document_sessions<R: tauri::Runtime>(
     operation_guard: &RendererOperationGuard,
 ) {
     let replaced = |document: &str| state.is_replaced_document(document);
-    if let Err(error) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
+    if let Err(error) = with_store_admission(state, operation_guard, admit_store_read, |store| {
         store.release_revision_leases_of(&replaced)
     }) {
         crate::nlog!("warn", "Revision leases of a replaced page await the next page start: {error}");
@@ -1048,7 +1159,7 @@ pub(crate) fn open_renderer_persistent_store(
     open_renderer_persistent_store_admitted(state, &operation_guard, app_data_dir).map(|(opened, _)| opened)
 }
 
-/// Also returns whether this was the first open of the process.
+/// Also returns whether this call opened the store.
 fn open_renderer_persistent_store_admitted(
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
@@ -1062,8 +1173,10 @@ fn open_renderer_persistent_store_admitted(
     let mut store = lock_store(&state.store).map_err(|error| StoreError::Store {
         message: format!("persistent store mutex poisoned: {error}"),
     })?;
-    let first_open = store.is_none() && !state.opened_once.load(Ordering::Acquire);
-    open_persistent_store(state, app_data_dir, &mut store).map(|opened| (opened, first_open))
+    let opening = store.is_none();
+    let opened = open_persistent_store(app_data_dir, &mut store)?;
+    if opening { state.opened_store(&mut store, true); }
+    Ok((opened, opening))
 }
 
 /// Compacts the store files before the renderer opens the store when the
@@ -1143,137 +1256,6 @@ fn compact_requested_store<S: Fn(&Path) -> std::io::Result<u64>>(
     Ok(Some(compacted))
 }
 
-/// Converts a released library before the renderer opens the store, reporting through
-/// `progress`. Returns `None` when the library needs no upgrade. A renderer that replaces one
-/// whose upgrade still runs shows that upgrade's progress and then finds the library converted.
-/// With `device_recovery` it converts only when device recovery is about to resume a restore on
-/// the library; that recovery's maintenance keeps renderer operations out instead of a permit.
-#[tauri::command(async)]
-pub(crate) fn pds_store_upgrade_at_start(
-    app: AppHandle,
-    state: State<'_, PersistentStoreState>,
-    progress: tauri::ipc::Channel<super::upgrade_v2::UpgradeProgress>,
-    device_recovery: Option<bool>,
-) -> Result<Option<StartUpgrade>, StoreError> {
-    logged("pds_store_upgrade_at_start", (|| {
-        let operation_guard = if device_recovery == Some(true) {
-            let resumes = app.try_state::<crate::device_backup::DeviceBackupState>()
-                .map(|device| device.resumes_library())
-                .transpose()
-                .map_err(|failure| StoreError::Store { message: failure.to_string() })?;
-            if resumes != Some(true) {
-                return Ok(None);
-            }
-            None
-        } else {
-            Some(state.admit_renderer_operation()?)
-        };
-        let app_data_dir = crate::app_paths::data_root(&app).map_err(|message| StoreError::Store { message })?;
-        let admission = app.try_state::<crate::native_file_jobs::NativeFileJobState>()
-            .map(|jobs| Arc::clone(&jobs.admission))
-            .ok_or_else(|| StoreError::Store { message: "native file admission is unavailable".to_owned() })?;
-        upgrade_store_at_start(&state, operation_guard.as_ref(), &app_data_dir, StoreUpgrade {
-            admission: &admission,
-            repository_lock: crate::asset_repository::coordinator::try_lock_repository_mutation,
-            available_space: |path: &Path| fs2::available_space(path),
-            progress_interval: super::compaction::PROGRESS_INTERVAL,
-        }, move |value| { let _ = progress.send(value); })
-    })())
-}
-
-/// How an upgrading start ended.
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
-pub(crate) enum StartUpgrade {
-    Upgraded,
-    /// The library stays in the released layout. The shortfall is known only when the
-    /// estimate before the conversion found it.
-    NoSpace { shortfall_bytes: Option<u64> },
-    /// Another window or app has the library open; the library stays in the released layout.
-    Busy,
-    /// The conversion failed and the library stays in the released layout.
-    Failed { message: String },
-}
-
-struct StoreUpgrade<'a, S> {
-    admission: &'a Arc<crate::native_file_jobs::admission::Admission>,
-    /// Returns `None` when the repository mutation lock is busy.
-    repository_lock: fn() -> std::io::Result<Option<std::sync::MutexGuard<'static, ()>>>,
-    available_space: S,
-    progress_interval: std::time::Duration,
-}
-
-type UpgradeListener = dyn Fn(super::upgrade_v2::UpgradeProgress) + Send + Sync;
-
-/// Runs the upgrade while the store is not open, holding the file admission and the repository
-/// lock when they are free so native jobs, server sync and asset job releases wait. The upgrade
-/// itself takes the database file exclusively and refuses while anything has it open. Without
-/// `operation_guard`, device maintenance holds the renderer gate.
-fn upgrade_store_at_start<S: Fn(&Path) -> std::io::Result<u64>>(
-    state: &PersistentStoreState,
-    operation_guard: Option<&RendererOperationGuard>,
-    app_data_dir: &Path,
-    upgrade: StoreUpgrade<'_, S>,
-    report: impl Fn(super::upgrade_v2::UpgradeProgress) + Send + Sync + 'static,
-) -> StoreResult<Option<StartUpgrade>> {
-    use super::upgrade_v2::{upgrade_library, Upgrade, UpgradeContext, UpgradePhase};
-    if operation_guard.is_some_and(|guard| !guard.belongs_to(state)) {
-        return Err(StoreError::Validation {
-            message: "renderer operation permit belongs to another persistent store".to_owned(),
-        });
-    }
-    // A waiting renderer takes over progress. Only its command owns the channel.
-    let report: Arc<UpgradeListener> = Arc::new(report);
-    *state.upgrade_listener.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&report));
-    let store = lock_store(&state.store).map_err(|error| StoreError::Store {
-        message: format!("persistent store mutex poisoned: {error}"),
-    })?;
-    if store.is_some() {
-        return Ok(None);
-    }
-    let database = app_data_dir.join("persistent").join(super::DATABASE_FILE);
-    if !super::upgrade_v2::pending(&database)? { return Ok(None); }
-    // Device recovery already holds exclusive file admission for its entire session.
-    let permit = operation_guard.map(|_| upgrade.admission.file(true))
-        .transpose().map_err(|_| StoreError::AssetInventoryBusy)?;
-    let repository = (upgrade.repository_lock)()?.ok_or(StoreError::AssetInventoryBusy)?;
-    let retained_stage = crate::device_backup::active_native_portable_stage(app_data_dir)
-        .map_err(|failure| StoreError::Validation { message: failure.to_string() })?;
-    // A phase change goes out at once, progress within a phase at the interval.
-    let mut sent: Option<(UpgradePhase, std::time::Instant)> = None;
-    let upgraded = upgrade_library(
-        &database,
-        &UpgradeContext { retained_stage: retained_stage.as_deref(), available_space: &upgrade.available_space },
-        &mut |value| {
-            let now = std::time::Instant::now();
-            if sent.is_some_and(|(phase, at)| phase == value.phase && now.duration_since(at) < upgrade.progress_interval) {
-                return Ok(());
-            }
-            sent = Some((value.phase, now));
-            let listener = state.upgrade_listener.lock().unwrap_or_else(|e| e.into_inner())
-                .as_ref().and_then(std::sync::Weak::upgrade);
-            if let Some(listener) = listener {
-                listener(value);
-            }
-            Ok(())
-        },
-    );
-    drop((permit, repository, store));
-    Ok(match upgraded {
-        Ok(Upgrade::NotNeeded) => None,
-        Ok(Upgrade::Upgraded) => Some(StartUpgrade::Upgraded),
-        Ok(Upgrade::NoSpace { shortfall_bytes }) => Some(StartUpgrade::NoSpace { shortfall_bytes }),
-        Err(StoreError::DiskFull { .. }) => Some(StartUpgrade::NoSpace { shortfall_bytes: None }),
-        Ok(Upgrade::Busy) => Some(StartUpgrade::Busy),
-        // Every failure leaves the released library as it was, so the start reports it instead of
-        // counting it as a start that stopped.
-        Err(error) => {
-            crate::nlog!("error", "library upgrade failed: {error}");
-            Some(StartUpgrade::Failed { message: error.to_string() })
-        }
-    })
-}
-
 #[tauri::command(async)]
 pub(crate) fn pds_store_compaction_request(
     state: State<'_, PersistentStoreState>,
@@ -1303,7 +1285,6 @@ pub(crate) fn pds_store_compaction_offer(
 }
 
 fn open_persistent_store(
-    state: &PersistentStoreState,
     app_data_dir: &Path,
     store: &mut Option<PersistentStore>,
 ) -> StoreResult<PersistentStoreOpenResult> {
@@ -1314,30 +1295,9 @@ fn open_persistent_store(
         });
     }
 
-    let first_open = !state.opened_once.load(Ordering::Acquire);
-    let mut persistent_store = PersistentStore::open_at_start_or_reopen(app_data_dir, first_open)?;
+    let persistent_store = PersistentStore::open(app_data_dir)?;
     let revision = persistent_store.revision()?;
-    crate::generation_diagnostics::root_bytes_observed(persistent_store.logical_root_bytes());
-    // The first open of the process lists what ended processes left while it still holds the
-    // store, so no work of this run can have created such a name yet.
-    if first_open {
-        if let Err(error) = persistent_store.cleanup_image_geometry() {
-            crate::nlog!("warn", "Orphaned image geometry awaits cleanup: {error}");
-        }
-        if let Ok(device) = persistent_store.device_store() {
-            if let Err(error) = super::device_store::now_ms().and_then(|now| super::external_lww::expire_proofs(device.connection(), now)) {
-                crate::nlog!("warn", "Expired external proofs await cleanup: {error}");
-            }
-        }
-        persistent_store.cleanup_external_jobs();
-        crate::trust_boundary::remove_owned_entries_later(persistent_store.start_leftovers(), "Persistent store");
-        match crate::server_sync::credentials::unnamed(&persistent_store) {
-            Ok(ids) => crate::server_sync::credentials::remove_unnamed_later(app_data_dir, ids),
-            Err(error) => crate::nlog!("warn", "Server credentials were not examined: {}", error.code),
-        }
-    }
     *store = Some(persistent_store);
-    state.opened_once.store(true, Ordering::Release);
 
     Ok(PersistentStoreOpenResult {
         revision,
@@ -1346,23 +1306,23 @@ fn open_persistent_store(
 
 #[tauri::command(async)]
 pub(crate) fn pds_asset_gc_maintenance(
-    jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
 ) -> Result<crate::asset_repository::migration_gc::AssetGcDryRunPage, StoreError> {
     logged("pds_asset_gc_maintenance", with_store_mut(state, |store| {
-        store.asset_gc_product_maintenance_page(current_time_ms()?, jobs.admission.external_active())
+        store.asset_gc_product_maintenance_page(current_time_ms()?)
     }))
 }
 
-/// A true result requests another idle slice to finish expired marks.
-/// None means another operation held the library. Retry after a pause.
+/// Sweeps message objects in each store for up to the periodic budget,
+/// continuing from each store's cursor. It skips while device maintenance
+/// holds the renderer gate.
 #[tauri::command(async)]
 pub(crate) fn pds_message_object_sweep(
     app: AppHandle,
     state: State<'_, PersistentStoreState>,
-) -> Result<Option<bool>, StoreError> {
+) -> Result<(), StoreError> {
     let Some(operation_guard) = state.try_admit_renderer_operation()? else {
-        return Ok(None);
+        return Ok(());
     };
     logged(
         "pds_message_object_sweep",
@@ -1377,29 +1337,12 @@ fn file_admission(app: &AppHandle) -> Option<Arc<crate::native_file_jobs::admiss
         .map(|jobs| Arc::clone(&jobs.admission))
 }
 
-/// One page of the root a revision lease pins, as a binary frame; see `RootPage::into_frame`.
-/// Pass back the `next` cursor of a page to read the one after it.
 #[tauri::command(async)]
-pub(crate) fn pds_read_root_page(
+pub(crate) fn pds_read_root(
     state: State<'_, PersistentStoreState>,
-    lease: String,
-    cursor: Option<String>,
-) -> Result<tauri::ipc::Response, StoreError> {
-    logged(
-        "pds_read_root_page",
-        with_store(state, |store| store.read_root_page(&lease, cursor.as_deref(), super::root_store::ROOT_PAGE_BYTES)),
-    )
-    .map(tauri::ipc::Response::new)
-}
-
-/// Named root fields, member orders and members from one revision, without the rest of the root.
-#[tauri::command(async)]
-pub(crate) fn pds_read_root_selection(
-    state: State<'_, PersistentStoreState>,
-    selection: RootSelection,
     lease: Option<String>,
-) -> Result<RootSelectionResult, StoreError> {
-    logged("pds_read_root_selection", with_store(state, |store| store.read_root_selection(&selection, lease.as_deref())))
+) -> Result<Versioned<Value>, StoreError> {
+    logged("pds_read_root", with_store(state, |store| store.read_root(lease.as_deref())))
 }
 
 /// The current revision, for callers that would otherwise read the whole root for it.
@@ -1485,18 +1428,6 @@ pub(crate) fn pds_working_set_change_page(
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_working_set_root_changes(
-    state: State<'_, PersistentStoreState>,
-    lease: String,
-    after_revision: i64,
-    limit: usize,
-) -> Result<Option<Vec<Vec<String>>>, StoreError> {
-    logged("pds_working_set_root_changes", with_store(state, |store| {
-        store.working_set_root_changes(&lease, after_revision, limit)
-    }))
-}
-
-#[tauri::command(async)]
 pub(crate) fn pds_commit_working_set_change_cursor(
     state: State<'_, PersistentStoreState>,
     revision: i64,
@@ -1540,20 +1471,6 @@ pub(crate) fn pds_read_conversation(
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_read_conversation_selection(
-    state: State<'_, PersistentStoreState>,
-    character_id: String,
-    conversation_id: String,
-    fields: Vec<String>,
-    scriptstate_keys: Vec<String>,
-    lease: Option<String>,
-) -> Result<Option<super::ConversationSelection>, StoreError> {
-    logged("pds_read_conversation_selection", with_store(state, |store| {
-        store.read_conversation_selection(&character_id, &conversation_id, &fields, &scriptstate_keys, lease.as_deref())
-    }))
-}
-
-#[tauri::command(async)]
 pub(crate) fn pds_read_conversation_metadata(
     state: State<'_, PersistentStoreState>,
     character_id: String,
@@ -1563,6 +1480,14 @@ pub(crate) fn pds_read_conversation_metadata(
     logged("pds_read_conversation_metadata", with_store(state, |store| {
         store.read_conversation_metadata(&character_id, &conversation_id, lease.as_deref())
     }))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_rebase_conversation_history(
+    state: State<'_, PersistentStoreState>,
+    request: super::conversation_rebase::Request,
+) -> Result<super::conversation_rebase::Mapping, StoreError> {
+    logged("pds_rebase_conversation_history", with_store(state, |store| store.rebase_conversation_history(&request)))
 }
 
 #[tauri::command(async)]
@@ -1712,6 +1637,24 @@ pub(crate) fn pds_commit(
 }
 
 #[tauri::command(async)]
+pub(crate) async fn pds_duplicate_chat(
+    app: AppHandle, character_id: String, conversation_id: String, expected_revision: i64,
+    expected_library_identity: String, request_id: String,
+) -> StoreResult<super::duplicate_chat::DuplicateChatResult> {
+    let permit = app.state::<PersistentStoreState>().admit_renderer_operation()?;
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let mut store = state.open_admitted_native_job_store(&permit)?;
+        store.waiting_for_admission(|store| store.duplicate_chat(
+            &character_id, &conversation_id, expected_revision, &expected_library_identity, &request_id,
+        ))
+    }).await;
+    logged("pds_duplicate_chat", joined.unwrap_or_else(|_| Err(StoreError::Store {
+        message: "chat duplication worker stopped".to_owned(),
+    })))
+}
+
+#[tauri::command(async)]
 pub(crate) fn pds_archive_preview(
     state: State<'_, PersistentStoreState>,
     character_id: String,
@@ -1795,6 +1738,344 @@ pub(super) async fn restore_character<R: tauri::Runtime>(
         })
     })
     .await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_read_native_receive_evidence(
+    state: State<'_, PersistentStoreState>, lease: String,
+) -> Result<super::receive_evidence::NativeReceiveEvidence, StoreError> {
+    logged("pds_read_native_receive_evidence", with_store(state, |store| store.read_native_receive_evidence(&lease)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_recover(
+    state: State<'_, PersistentStoreState>,
+) -> Result<Vec<receive::Recovery>, StoreError> {
+    logged("pds_native_receive_recover", with_store(state, PersistentStore::recover_native_receive))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_prepare(
+    state: State<'_, PersistentStoreState>, request: receive::Source,
+) -> Result<receive::Capability, StoreError> {
+    logged("pds_native_receive_prepare", with_store(state, |store| store.prepare_native_receive(&request)))
+}
+
+// Preserve the store's validation messages and the transport's retry policy.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum ReceiveError {
+    Store(StoreError),
+    Transport(crate::server_sync::SyncError),
+}
+
+impl crate::native_log::CommandFailure for ReceiveError {
+    fn code(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Store(error) => error.code(),
+            Self::Transport(error) => error.code.as_str().into(),
+        }
+    }
+    fn expected(&self) -> bool {
+        match self {
+            Self::Store(error) => error.expected(),
+            Self::Transport(error) => error.retryable || error.code == "cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReceiveRenderer<'a> {
+    pub state: &'a PersistentStoreState,
+    pub permit: &'a RendererOperationGuard,
+}
+
+impl ReceiveRenderer<'_> {
+    /// Device plugin sequences are TEMP rows. The data and its sequence must
+    /// commit together on the connection that accepts renderer plugin writes.
+    pub(crate) fn with_receive_step<T, E: From<StoreError>>(
+        &self, store: &PersistentStore, request: &receive::AdvanceRequest,
+        apply: impl FnOnce(&PersistentStore) -> Result<T, E>,
+    ) -> Result<T, E> {
+        if store.native_receive_device_step(request)? {
+            // The probe released both SQLite guards. Advance checks the same
+            // progress token again before touching the selected partition.
+            with_store_mutex_admitted(self.state, self.permit, |current| Ok(apply(current)))?
+        } else {
+            apply(store)
+        }
+    }
+}
+
+/// Archive and transport work may block. Keep the renderer permit but release its
+/// store mutex before starting either, including when resuming a retained producer.
+async fn receive_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str,
+    operation: impl FnOnce(&AppHandle<R>, &mut PersistentStore, u64, ReceiveRenderer<'_>) -> Result<T, ReceiveError> + Send + 'static,
+) -> Result<T, ReceiveError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch().map_err(ReceiveError::Store)?;
+    let transport_epoch = app.try_state::<crate::server_sync::commands::ServerSyncCommandState>()
+        .map_or(0, |state| state.receive_epoch());
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PersistentStoreState>();
+        let permit = state.admit_renderer_operation_dispatched_at(epoch).map_err(ReceiveError::Store)?;
+        let mut store = state.open_admitted_native_job_store(&permit).map_err(ReceiveError::Store)?;
+        operation(&app, &mut store, transport_epoch, ReceiveRenderer { state: &state, permit: &permit })
+    }).await;
+    logged(command, joined.unwrap_or_else(|_| Err(ReceiveError::Store(StoreError::Store {
+        message: "native-receive-worker-unavailable".into(),
+    }))))
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_begin(
+    app: AppHandle, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    native_receive_begin(app, request).await
+}
+
+pub(super) async fn native_receive_begin<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::BeginRequest,
+) -> Result<receive::BeginResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_begin", move |app, store, epoch, _| {
+        if request.candidate.mode == receive::Mode::Stored {
+            crate::server_sync::commands::begin_stored_receive(app, store, &request, epoch).map_err(ReceiveError::Transport)
+        } else {
+            store.begin_local_native_receive(&request).map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_native_receive_advance(
+    app: AppHandle, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    native_receive_advance(app, request).await
+}
+
+pub(super) async fn native_receive_advance<R: tauri::Runtime>(
+    app: AppHandle<R>, request: receive::AdvanceRequest,
+) -> Result<receive::AdvanceResult, ReceiveError> {
+    receive_operation(app, "pds_native_receive_advance", move |app, store, epoch, renderer| {
+        if request.capability.mode == receive::Mode::Stored {
+            crate::server_sync::commands::advance_stored_receive(app, store, &request, epoch, renderer).map_err(ReceiveError::Transport)
+        } else {
+            renderer.with_receive_step(store, &request, |current| current.advance_local_native_receive(&request))
+                .map_err(ReceiveError::Store)
+        }
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_read_page(
+    state: State<'_, PersistentStoreState>, request: receive::ReadPage,
+) -> Result<receive::HistoryPage, StoreError> {
+    logged("pds_native_receive_read_page", with_store(state, |store| store.read_native_receive_page(&request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_acknowledge_delivery(
+    state: State<'_, PersistentStoreState>, request: receive::DeliveryRequest,
+) -> Result<receive::OperationState, StoreError> {
+    logged("pds_native_receive_acknowledge_delivery", with_store(state, |store| store.acknowledge_native_receive_delivery(&request)))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_retire(
+    state: State<'_, PersistentStoreState>, request: receive::RetireRequest,
+) -> Result<receive::RetireResult, StoreError> {
+    logged("pds_native_receive_retire", with_store(state, |store| {
+        let log = if request.capability.mode == receive::Mode::Stored {
+            Some(crate::server_sync::lww_client::OperationLog::open(store.repository_root())
+                .map_err(|error| StoreError::Store { message: error.code })?)
+        } else { None };
+        store.retire_native_receive(log.as_ref().map(|log| &log.0), &request)
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_native_receive_cleanup(
+    state: State<'_, PersistentStoreState>, request: receive::Capability,
+) -> Result<bool, StoreError> {
+    logged("pds_native_receive_cleanup", with_store(state, |store| store.cleanup_native_receive(&request)))
+}
+
+pub(crate) fn copy_document(state: &PersistentStoreState) -> StoreResult<Option<String>> {
+    let documents = state.renderer_documents.lock().map_err(|error| StoreError::Store {
+        message: format!("renderer document mutex poisoned: {error}"),
+    })?;
+    Ok(documents.current.clone())
+}
+
+fn owns_copy_lease(store: &PersistentStore, document: Option<&str>, lease: &str) -> bool {
+    document.is_some() && store.revision_leases.get(lease).and_then(|reader| reader.owner.as_deref()) == document
+}
+
+fn require_copy_leases(store: &PersistentStore, document: Option<&str>, request: &ConflictCopyRequest) -> StoreResult<()> {
+    if !owns_copy_lease(store, document, &request.source.lease) {
+        return Err(conflict_copy::conflict(CopyConflict::SourceHistory));
+    }
+    let witnesses = request.introduced_asset_bindings.iter().map(|proof| &proof.witness_lease)
+        .chain(request.introduced_owner_head.iter().map(|head| &head.witness_lease));
+    for lease in witnesses {
+        if !owns_copy_lease(store, document, lease) {
+            return Err(conflict_copy::conflict(CopyConflict::AssetBinding));
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn pds_read_conflict_copy_source(
+    app: AppHandle, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    read_conflict_copy_source(app, lease, character_id, conversation_id).await
+}
+
+pub(super) async fn read_conflict_copy_source<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, character_id: String, conversation_id: String,
+) -> Result<CopySource, StoreError> {
+    conflict_copy_read(app, "pds_read_conflict_copy_source", lease, move |store, _, lease| {
+        store.read_conflict_copy_source(lease, &character_id, &conversation_id)
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_verify_conflict_copy_target(
+    app: AppHandle, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    verify_conflict_copy_target(app, lease, request).await
+}
+
+pub(super) async fn verify_conflict_copy_target<R: tauri::Runtime>(
+    app: AppHandle<R>, lease: String, request: ConflictCopyRequest,
+) -> Result<(), StoreError> {
+    conflict_copy_read(app, "pds_verify_conflict_copy_target", lease, move |store, document, lease| {
+        require_copy_leases(store, document, &request)?;
+        store.verify_conflict_copy_target(lease, &request)
+    }).await
+}
+
+async fn conflict_copy_read<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, lease: String,
+    read: impl FnOnce(&PersistentStore, Option<&str>, &str) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let epoch = app.state::<PersistentStoreState>().renderer_dispatch_epoch()?;
+    archive_operation(app, command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        with_store_mutex_admitted(state, &permit, |store| {
+            let document = copy_document(state)?;
+            if !owns_copy_lease(store, document.as_deref(), &lease) {
+                return Err(StoreError::SnapshotReleased);
+            }
+            read(store, document.as_deref(), &lease)
+        })
+    }).await
+}
+
+async fn conflict_copy_operation<R: tauri::Runtime, T: Send + 'static>(
+    app: AppHandle<R>, command: &'static str, operation_id: String,
+    run: impl FnOnce(&mut PersistentStore, Option<&str>, &dyn Fn() -> bool, &Arc<AtomicBool>) -> StoreResult<T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let state = app.state::<PersistentStoreState>();
+    let epoch = state.renderer_dispatch_epoch()?;
+    // Register before queuing the worker so cancellation also covers the wait.
+    let operation = state.begin_archive_operation(operation_id)?;
+    let cancelled = Arc::clone(&operation.cancelled);
+    archive_operation(app.clone(), command, move |state| {
+        let permit = state.admit_renderer_operation_dispatched_at(epoch)?;
+        state.cancel_on_renderer_maintenance(&cancelled)?;
+        // Keep the renderer's readers. Only the copy itself may recover intents, after receipt lookup.
+        with_store_admission(state, &permit, |_| Ok(true), |store| {
+            let document = copy_document(state)?;
+            let check = || cancelled.load(Ordering::Acquire)
+                || document.as_deref().is_some_and(|owner| state.is_replaced_document(owner));
+            run(store, document.as_deref(), &check, &cancelled)
+        })
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_hydrate_conflict_copy(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    hydrate_conflict_copy(app, request, operation_id).await
+}
+
+pub(super) async fn hydrate_conflict_copy<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<(), StoreError> {
+    conflict_copy_operation(app, "pds_hydrate_conflict_copy", operation_id, move |store, document, check, cancelled| {
+        require_copy_leases(store, document, &request)?;
+        store.validate_conflict_copy_hydration(&request, check)?;
+        store.hydrate_conflict_copy(&request, check, Some(Arc::clone(cancelled)))
+    }).await
+}
+
+#[tauri::command]
+pub(crate) async fn pds_copy_conflicted_conversation(
+    app: AppHandle, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    copy_conflicted_conversation(app, request, operation_id).await
+}
+
+pub(super) async fn copy_conflicted_conversation<R: tauri::Runtime>(
+    app: AppHandle<R>, request: ConflictCopyRequest, operation_id: String,
+) -> Result<ConflictCopyResult, StoreError> {
+    conflict_copy_operation(app, "pds_copy_conflicted_conversation", operation_id, move |store, document, check, _| {
+        store.copy_conflicted_conversation_checked(&request, check, |store| require_copy_leases(store, document, &request))
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) fn pds_archive_reconcile_histories(
+    state: State<'_, PersistentStoreState>, lease: String, character_id: String, conversation_ids: Vec<String>,
+) -> Result<Vec<super::archive_reconcile::HistoryWitness>, StoreError> {
+    logged("pds_archive_reconcile_histories", with_store(state, |store| {
+        store.archive_reconcile_histories(&lease, &character_id, &conversation_ids)
+    }))
+}
+
+#[tauri::command(async)]
+pub(crate) async fn pds_hydrate_archive_reconcile(
+    app: AppHandle, character_id: String, operation_id: String,
+) -> Result<(), StoreError> {
+    hydrate_archive_reconcile(app, character_id, operation_id).await
+}
+
+pub(super) async fn hydrate_archive_reconcile<R: tauri::Runtime>(
+    app: AppHandle<R>, character_id: String, operation_id: String,
+) -> Result<(), StoreError> {
+    archive_operation(app, "pds_hydrate_archive_reconcile", move |state| {
+        let operation = state.begin_archive_operation(operation_id)?;
+        with_store_mutex(state, |store| store.hydrate_archive_reconcile(
+            &character_id, &|| operation.is_cancelled(), Some(operation.cancelled.clone()),
+        ))
+    }).await
+}
+
+#[tauri::command(async)]
+pub(crate) async fn pds_reconcile_archived_character(
+    app: AppHandle, request: super::archive_reconcile::ArchiveReconcileRequest, operation_id: String,
+) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> {
+    reconcile_archived_character(app, request, operation_id).await
+}
+
+pub(super) async fn reconcile_archived_character<R: tauri::Runtime>(
+    app: AppHandle<R>, request: super::archive_reconcile::ArchiveReconcileRequest, operation_id: String,
+) -> Result<super::archive_reconcile::ArchiveReconcileResult, StoreError> {
+    archive_operation(app, "pds_reconcile_archived_character", move |state| {
+        let operation = state.begin_archive_operation(operation_id)?;
+        let _admission = state.admit_renderer_operation()?;
+        let mut active = lock_store(&state.store).map_err(|error| StoreError::Store {
+            message: format!("persistent store mutex poisoned: {error}"),
+        })?;
+        let store = active.as_mut().ok_or_else(|| StoreError::Validation {
+            message: "persistent store has not been opened".to_owned(),
+        })?;
+        // Receipt lookup inside the operation must precede intent recovery.
+        store.reconcile_archived_character(&request, &|| operation.is_cancelled())
+    }).await
 }
 
 #[tauri::command(async)]
@@ -2116,7 +2397,7 @@ pub(crate) fn pds_acquire_revision(
     revision: i64,
     document: Option<String>,
 ) -> Result<LeaseResult, StoreError> {
-    logged("pds_acquire_revision", with_store_mutex_mut(&state, |store| {
+    logged("pds_acquire_revision", with_store_for_read(&state, |store| {
         // Under the store lock, which the release of a replaced page's leases also takes.
         state.refuse_replaced_document(document.as_deref())?;
         let acquired = store.acquire_revision(revision)?;
@@ -2130,7 +2411,7 @@ pub(crate) fn pds_release_revision(
     state: State<'_, PersistentStoreState>,
     lease: String,
 ) -> Result<(), StoreError> {
-    logged("pds_release_revision", with_store_mut(state, |store| store.release_revision(&lease)))
+    logged("pds_release_revision", with_store_for_read(&state, |store| store.release_revision(&lease)))
 }
 
 #[tauri::command(async)]
@@ -2316,16 +2597,14 @@ pub(crate) fn pds_snapshot_create(
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_snapshot_list<R: tauri::Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn pds_snapshot_list(
     state: State<'_, PersistentStoreState>,
 ) -> Result<Vec<SnapshotInfo>, StoreError> {
-    logged("pds_snapshot_list", with_snapshot_directory(&state, || app_data_root(&app), super::snapshot::list))
+    logged("pds_snapshot_list", with_snapshot_directory(&state, super::snapshot::list))
 }
 
 #[tauri::command(async)]
-pub(crate) fn pds_snapshot_delete<R: tauri::Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn pds_snapshot_delete(
     state: State<'_, PersistentStoreState>,
     id: String,
 ) -> Result<(), StoreError> {
@@ -2333,7 +2612,7 @@ pub(crate) fn pds_snapshot_delete<R: tauri::Runtime>(
     logged(
         "pds_snapshot_delete",
         crate::async_worker::blocking(|| {
-            with_snapshot_directory(&state, || app_data_root(&app), |directory| {
+            with_snapshot_directory(&state, |directory| {
                 super::snapshot_archive::Archive::open(directory)?.delete(&id)
             })
         }),
@@ -2355,46 +2634,6 @@ pub(crate) fn pds_storage_stats(
             Ok(stats)
         }),
     )
-}
-
-#[tauri::command(async)]
-pub(crate) fn pds_preserved_sources_usage(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<u64> {
-    logged(
-        "pds_preserved_sources_usage",
-        crate::async_worker::blocking(|| preserved_sources_usage(&state, || app_data_root(&app))),
-    )
-}
-
-// The walk runs outside the store lock, so a large area does not hold up saves.
-fn preserved_sources_usage(state: &PersistentStoreState, data_root: impl FnOnce() -> StoreResult<PathBuf>) -> StoreResult<u64> {
-    let repository = with_library_root(state, data_root, |root| Ok(root.to_path_buf()))?;
-    Ok(crate::portable_backup::preserved_source_bytes(&repository)?)
-}
-
-#[tauri::command(async)]
-pub(crate) fn pds_preserved_sources_delete(app: AppHandle, state: State<'_, PersistentStoreState>) -> StoreResult<()> {
-    logged(
-        "pds_preserved_sources_delete",
-        crate::async_worker::blocking(|| {
-            delete_preserved_sources(file_admission(&app).as_ref(), &state, || app_data_root(&app))
-        }),
-    )
-}
-
-fn delete_preserved_sources(
-    admission: Option<&Arc<crate::native_file_jobs::admission::Admission>>,
-    state: &PersistentStoreState,
-    data_root: impl Fn() -> StoreResult<PathBuf>,
-) -> StoreResult<()> {
-    // Backups read the preserved sources and restores write them while they hold the library.
-    let _permit = admission
-        .map(|admission| admission.file(true).map_err(|_| StoreError::AssetInventoryBusy))
-        .transpose()?;
-    let repository = with_library_root(state, &data_root, |root| Ok(root.to_path_buf()))?;
-    crate::portable_backup::remove_set_aside_preserved_sources(&repository)?;
-    // The file cleanup reads them under the store lock.
-    with_library_root(state, &data_root, |root| Ok(crate::portable_backup::set_aside_preserved_sources(root)?))?;
-    Ok(crate::portable_backup::remove_set_aside_preserved_sources(&repository)?)
 }
 
 #[derive(serde::Serialize)]
@@ -2437,18 +2676,16 @@ fn asset_gc_result(
 
 #[tauri::command(async)]
 pub(crate) fn pds_asset_gc_preview(
-    jobs: State<'_, crate::native_file_jobs::NativeFileJobState>,
     state: State<'_, PersistentStoreState>,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
     let operation_guard = state.admit_renderer_operation()?;
     logged(
         "pds_asset_gc_preview",
-        pds_asset_gc_preview_all(&jobs.admission, &state, &operation_guard),
+        pds_asset_gc_preview_all(&state, &operation_guard),
     )
 }
 
 fn pds_asset_gc_preview_all(
-    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
@@ -2475,7 +2712,7 @@ fn pds_asset_gc_preview_all(
                 128,
                 cursor.as_deref(),
                 now,
-                store.asset_file_grace(now, admission.external_active())?,
+                7 * 24 * 60 * 60 * 1_000,
             )
         })?;
         let page_result = asset_gc_result(page.report);
@@ -2503,19 +2740,18 @@ pub(crate) fn pds_asset_gc_execute(
     state: State<'_, PersistentStoreState>,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
     let operation_guard = state.admit_renderer_operation()?;
-    let admission = file_admission(&app).ok_or(StoreError::CommitBusy)?;
     logged(
         "pds_asset_gc_execute",
-        pds_asset_gc_execute_all(&admission, &state, &operation_guard).and_then(|result| {
+        pds_asset_gc_execute_all(&state, &operation_guard).and_then(|result| {
             sweep_message_pages(
-                Some(&admission), &state, &operation_guard, current_time_ms()?, SweepBudget::UntilWrapped,
+                file_admission(&app).as_ref(), &state, &operation_guard, current_time_ms()?, SweepBudget::UntilWrapped,
             )?;
             Ok(result)
         }),
     )
 }
 
-/// How long a periodic sweep keeps taking batches across both stores. A batch takes
+/// How long a periodic sweep keeps taking batches in each store. A batch takes
 /// the store between saves, so one call stops early instead of finishing a
 /// pass over a large store.
 const PERIODIC_MESSAGE_SWEEP_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
@@ -2539,47 +2775,39 @@ fn sweep_message_pages(
     operation_guard: &RendererOperationGuard,
     now: i64,
     budget: SweepBudget,
-) -> StoreResult<Option<bool>> {
+) -> StoreResult<()> {
     let Some(admission) = admission else {
-        return Ok(None);
+        return Ok(());
     };
-    let started = std::time::Instant::now();
-    let mut more_due = false;
     for target in [super::MessageObjectStore::Library, super::MessageObjectStore::Device] {
-        let mut expired_marks = true;
+        let started = std::time::Instant::now();
+        let mut first = true;
         loop {
             let Ok(permit) = admission.file(false) else {
-                return Ok(None);
+                return Ok(());
             };
-            // External commands take the counter before opening their worker
-            // connection under this mutex. Check here on every batch.
-            let Some(sweep) = with_store_mutex_mut_admitted(state, operation_guard, |store| {
-                if admission.external_active() { return Ok(None); }
-                if expired_marks {
-                    store.sweep_message_page_objects(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-                } else {
-                    store.continue_message_page_sweep(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
-                }.map(Some)
-            })? else { return Ok(None); };
+            let sweep = with_store_mutex_mut_admitted(state, operation_guard, |store| if first {
+                store.sweep_message_page_objects(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
+            } else {
+                store.continue_message_page_sweep(target, now, super::MESSAGE_PAGE_SWEEP_LIMIT)
+            })?;
             drop(permit);
-            expired_marks = sweep.more_due;
+            first = false;
             if sweep.wrapped {
                 break;
             }
             if let SweepBudget::For(limit) = budget {
                 if started.elapsed() >= limit {
-                    more_due |= sweep.more_due;
                     break;
                 }
                 std::thread::sleep(PERIODIC_MESSAGE_SWEEP_PAUSE);
             }
         }
     }
-    Ok(Some(more_due))
+    Ok(())
 }
 
 fn pds_asset_gc_execute_all(
-    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
 ) -> Result<AssetGcMaintenanceResult, StoreError> {
@@ -2600,7 +2828,7 @@ fn pds_asset_gc_execute_all(
         omitted: 0,
     };
     loop {
-        let page = pds_asset_gc_execute_page(admission, state, operation_guard, &marks, &mut library, cursor.as_deref(), now)?;
+        let page = pds_asset_gc_execute_page(state, operation_guard, &marks, &mut library, cursor.as_deref(), now)?;
         let page_result = asset_gc_result(page.report);
         result.candidate_count += page_result.candidate_count;
         result.candidate_bytes += page_result.candidate_bytes;
@@ -2755,7 +2983,6 @@ fn asset_gc_execute_page() -> i64 {
 }
 
 fn pds_asset_gc_execute_page(
-    admission: &Admission,
     state: &PersistentStoreState,
     operation_guard: &RendererOperationGuard,
     marks: &crate::asset_repository::migration_gc::AssetGcMarks,
@@ -2764,8 +2991,7 @@ fn pds_asset_gc_execute_page(
     now: i64,
 ) -> StoreResult<crate::asset_repository::migration_gc::AssetGcDryRunPage> {
     with_store_mutex_mut_admitted(state, operation_guard, |store| {
-        let grace = store.asset_file_grace(now, admission.external_active())?;
-        store.asset_gc_delete_marked_page_reusing_library(marks, library, asset_gc_execute_page(), cursor, now, grace, |_| Ok(()))
+        store.asset_gc_delete_marked_page_reusing_library(marks, library, asset_gc_execute_page(), cursor, now, 7 * 24 * 60 * 60 * 1_000, |_| Ok(()))
     })
 }
 
@@ -3368,6 +3594,76 @@ mod tests {
         committed.unwrap();
     }
 
+    /// While another connection's commit holds device admission, a renderer command waits for it
+    /// up to its bound without holding the store, and a refusal no wait can clear returns at once.
+    #[test]
+    fn renderer_commands_wait_within_their_bound_for_another_connections_commit() {
+        use std::time::{Duration, Instant};
+        type Handle = AppHandle<tauri::test::MockRuntime>;
+        fn while_held<T: Send + 'static>(
+            holder: &PersistentStore, app: &Handle, during: impl FnOnce(),
+            command: impl FnOnce(Handle) -> T + Send + 'static,
+        ) -> (T, Duration) {
+            let admission = holder.acquire_intent_admission().unwrap();
+            let (calling, called) = std::sync::mpsc::channel();
+            let handle = app.clone();
+            let worker = std::thread::spawn(move || {
+                calling.send(()).unwrap();
+                let started = Instant::now();
+                let result = command(handle);
+                (result, started.elapsed())
+            });
+            called.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            during();
+            drop(admission);
+            worker.join().unwrap()
+        }
+        let wait = |deadline| AdmissionWait { deadline, first_pause: Duration::from_millis(5), max_pause: Duration::from_millis(20) };
+        let directory = tempdir().unwrap();
+        let app = crate::test_app::mock_app();
+        app.manage(PersistentStoreState {
+            admission_wait: wait(Duration::from_secs(10)),
+            ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
+        });
+        let holder = PersistentStore::open(directory.path()).unwrap();
+
+        let (leased, waited) = while_held(&holder, app.handle(), || {}, |app| pds_acquire_revision(app.state(), 0, None));
+        assert!(waited >= Duration::from_millis(50));
+        pds_release_revision(app.state(), leased.unwrap().lease).unwrap();
+        let (committed, waited) = while_held(&holder, app.handle(), || {
+            // On its own thread, so a waiting command that kept the store fails this read instead of hanging the test.
+            let (read, revision) = std::sync::mpsc::channel();
+            let reader = app.handle().clone();
+            std::thread::spawn(move || { let _ = read.send(pds_read_revision(reader.state())); });
+            let revision = revision.recv_timeout(Duration::from_secs(1)).expect("a waiting command leaves the store to other commands");
+            assert_eq!(revision.unwrap(), 0);
+        }, |app| pds_commit(app.state(), WorkingSetCommit {
+            expected_revision: 0, root: Some(json!({"username": "synthetic"})), ..Default::default()
+        }, Vec::new()));
+        assert!(waited >= Duration::from_millis(50));
+        assert_eq!(committed.unwrap().revision, 1);
+
+        let bounded = PersistentStoreState {
+            admission_wait: wait(Duration::from_millis(150)),
+            ..PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap())
+        };
+        let admission = holder.acquire_intent_admission().unwrap();
+        let started = Instant::now();
+        assert!(matches!(with_store_mutex_mut(&bounded, |store| store.revision()), Err(StoreError::CommitBusy)));
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        drop(admission);
+        assert_eq!(with_store_mutex_mut(&bounded, |store| store.revision()).unwrap(), 1);
+
+        let state = app.state::<PersistentStoreState>();
+        state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("BEGIN").unwrap();
+        let started = Instant::now();
+        assert!(matches!(pds_acquire_revision(app.state(), 1, None), Err(StoreError::CommitBusy)));
+        assert!(started.elapsed() < Duration::from_secs(1), "an open transaction on this connection is not waited for");
+        state.store.lock().unwrap().as_ref().unwrap().connection.execute_batch("ROLLBACK").unwrap();
+        pds_acquire_revision(app.state(), 1, None).unwrap();
+    }
+
     #[test]
     fn cleanup_maintenance_timeout_preserves_admission_for_retry() {
         let state = PersistentStoreState::default();
@@ -3441,12 +3737,6 @@ mod tests {
         sweep_message_pages(Some(&admission), &state, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
         assert_eq!(marks(), (0, 0));
         drop(server);
-        let first = admission.external().unwrap();
-        let second = admission.external().unwrap();
-        drop(first);
-        assert_eq!(sweep_message_pages(Some(&admission), &state, &operation, 20 * 60_000, SweepBudget::UntilWrapped).unwrap(), None);
-        assert_eq!(marks(), (0, 0));
-        drop(second);
         sweep_message_pages(Some(&admission), &state, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
         assert_eq!(marks(), (1, 1));
         drop(operation);
@@ -3462,8 +3752,7 @@ mod tests {
         let limit = super::super::MESSAGE_PAGE_SWEEP_LIMIT;
         let open = || {
             let directory = tempdir().unwrap();
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            store.opened_at_ms = 1_000;
+            let store = PersistentStore::open(directory.path()).unwrap();
             for db in [&store.connection, store.device_store().unwrap().connection()] {
                 let tx = db.unchecked_transaction().unwrap();
                 for index in 0..=limit {
@@ -3508,15 +3797,15 @@ mod tests {
 
         // Marks past their grace go first, though the cursor has passed them,
         // and count toward the same batch.
-        let grace = super::super::SUPERSEDED_OBJECT_GRACE_MS;
+        let grace = super::super::ASSET_GC_PRODUCT_MINIMUM_GRACE_MS;
         let (_expired_directory, expired) = open();
         let operation = expired.admit_renderer_operation().unwrap();
-        sweep_message_pages(Some(&admission), &expired, &operation, 1_000, SweepBudget::UntilWrapped).unwrap();
-        assert_eq!(sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap(), Some(true));
+        sweep_message_pages(Some(&admission), &expired, &operation, 1_000, spent).unwrap();
+        sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap();
         assert_eq!(count(&expired, "message_page_objects"), (1, 1), "expired marks waited for the cursor");
-        assert_eq!(count(&expired, "message_page_object_marks"), (1, 1), "the batch went past its limit");
-        assert_eq!(sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap(), Some(false));
-        assert_eq!(count(&expired, "message_page_objects"), (0, 0));
+        assert_eq!(count(&expired, "message_page_object_marks"), (0, 0), "the batch went past its limit");
+        sweep_message_pages(Some(&admission), &expired, &operation, 1_000 + grace, spent).unwrap();
+        assert_eq!(count(&expired, "message_page_object_marks"), (1, 1));
         assert_eq!(count(&expired, "message_page_sweep_cursor"), (0, 0));
     }
 
@@ -3530,8 +3819,7 @@ mod tests {
         // second, so reading the marks finds nothing to delete there.
         let steps = |batches: usize| {
             let directory = tempdir().unwrap();
-            let mut store = PersistentStore::open(directory.path()).unwrap();
-            store.opened_at_ms = 1_000;
+            let store = PersistentStore::open(directory.path()).unwrap();
             let tx = store.connection.unchecked_transaction().unwrap();
             for index in 0..batches * limit {
                 let body = format!("synthetic-orphan-object-{index}").into_bytes();
@@ -3646,145 +3934,10 @@ mod tests {
     }
 
     #[test]
-    fn a_start_upgrades_a_released_library_once_and_reports_to_the_latest_renderer() {
-        use super::super::upgrade_v2::{UpgradePhase, UpgradeProgress};
-        use crate::native_file_jobs::admission::Admission;
-        let directory = tempdir().unwrap();
-        let persistent = directory.path().join("persistent");
-        std::fs::create_dir_all(&persistent).unwrap();
-        let database = persistent.join(super::super::DATABASE_FILE);
-        let mut released = rusqlite::Connection::open(&database).unwrap();
-        released.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
-        super::super::schema::create_schema(&mut released).unwrap();
-        released.execute_batch(&format!(
-            "INSERT INTO meta VALUES ('currentRevision', '0'), ('activeGeneration', '\"revision-0\"');
-             INSERT INTO generations VALUES ('revision-0', 'active');
-             INSERT INTO root VALUES ('revision-0', '{{\"notes\":\"{}\"}}');",
-            "synthetic ".repeat(64 * 1024)
-        )).unwrap();
-        drop(released);
-        let version = || rusqlite::Connection::open(&database).unwrap()
-            .query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap();
-        let admission = Arc::new(Admission::default());
-        // Other tests mutate independent repositories in the same process.
-        static REPOSITORY: Mutex<()> = Mutex::new(());
-        let upgrade = |state: &PersistentStoreState, available_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Sync),
-                       progress_interval: std::time::Duration, sink: &Arc<Mutex<Vec<UpgradeProgress>>>| {
-            // Device maintenance refuses the permit and keeps renderer operations out itself.
-            let operation = state.admit_renderer_operation().ok();
-            let sink = Arc::clone(sink);
-            upgrade_store_at_start(state, operation.as_ref(), directory.path(), StoreUpgrade {
-                admission: &admission,
-                repository_lock: || Ok(REPOSITORY.try_lock().ok()),
-                available_space,
-                progress_interval,
-            }, move |value| sink.lock().unwrap().push(value)).unwrap()
-        };
-        let hour = std::time::Duration::from_secs(3600);
-        let room = |_: &Path| -> std::io::Result<u64> { Ok(u64::MAX) };
-        let state = PersistentStoreState::default();
-        let ignored = Arc::new(Mutex::new(Vec::new()));
-
-        assert!(matches!(upgrade_store_at_start(&state, None, directory.path(), StoreUpgrade {
-            admission: &admission, repository_lock: || Ok(None), available_space: room, progress_interval: hour,
-        }, |_| {}), Err(StoreError::AssetInventoryBusy)));
-
-        // The recovery screen's data check opens the store before the start runs. It neither
-        // converts nor opens a released library.
-        let bytes = std::fs::read(&database).unwrap();
-        let refused = open_renderer_persistent_store(&state, directory.path()).map(drop);
-        assert_eq!(refused, Err(StoreError::UpgradePending));
-        assert!(state.store.lock().unwrap().is_none());
-        assert_eq!((version(), std::fs::read(&database).unwrap()), (super::super::schema::SCHEMA_VERSION, bytes));
-
-        // A reload within the process finds the store open and leaves the file alone.
-        let other = tempdir().unwrap();
-        let open = PersistentStoreState::with_test_store(PersistentStore::open(other.path()).unwrap());
-        assert_eq!(upgrade(&open, &room, hour, &ignored), None);
-        assert_eq!(Arc::strong_count(&ignored), 1, "a no-op open retained the renderer");
-        assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
-        // Device recovery runs it while its maintenance holds the renderer gate.
-        let maintenance = state.acquire_device_maintenance().unwrap();
-        let startup = admission.file(true).unwrap();
-        assert!(matches!(upgrade(&state, &|_| Ok(0), hour, &ignored), Some(StartUpgrade::NoSpace { shortfall_bytes: Some(bytes) }) if bytes > 0));
-        drop(startup);
-        drop(maintenance);
-        assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
-
-        // Another connection holding the library, or a conversion that fails, is the start's
-        // outcome, and the library stays in the released layout.
-        let other = rusqlite::Connection::open(&database).unwrap();
-        let _: i64 = other.query_row("SELECT COUNT(*) FROM characters", [], |row| row.get(0)).unwrap();
-        assert_eq!(upgrade(&state, &room, hour, &ignored), Some(StartUpgrade::Busy));
-        other.execute("INSERT INTO content_change_context VALUES (1, 'revision-0', 7, 'local')", []).unwrap();
-        drop(other);
-        assert!(matches!(
-            upgrade(&state, &room, hour, &ignored),
-            Some(StartUpgrade::Failed { message }) if message.contains("unfinished change")
-        ));
-        assert_eq!(version(), super::super::schema::SCHEMA_VERSION);
-        rusqlite::Connection::open(&database).unwrap().execute("DELETE FROM content_change_context", []).unwrap();
-
-        // A second renderer asks while the first one's upgrade runs: it shows the rest of that
-        // upgrade's progress, one report per phase at this interval, and then finds nothing to do.
-        let (first, second) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
-        let (reached, at_preflight) = std::sync::mpsc::channel::<()>();
-        let (resume, resumed) = std::sync::mpsc::channel::<()>();
-        let (reached, resumed) = (Mutex::new(reached), Mutex::new(resumed));
-        let first_look = std::sync::atomic::AtomicBool::new(true);
-        // The upgrade waits at its first look at the free space, after the preflight report.
-        let paused = move |_: &Path| -> std::io::Result<u64> {
-            if first_look.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                reached.lock().unwrap().send(()).unwrap();
-                resumed.lock().unwrap().recv().unwrap();
-            }
-            Ok(u64::MAX)
-        };
-        let marker = UpgradeProgress { phase: UpgradePhase::Cleanup, done: u64::MAX, total: 0 };
-        let (upgraded, replaced) = std::thread::scope(|scope| {
-            let running = scope.spawn({
-                let (state, first) = (&state, &first);
-                move || upgrade(state, &paused, hour, first)
-            });
-            at_preflight.recv().unwrap();
-            let admitted = admission.file(false).is_ok();
-            let replacing = scope.spawn(|| upgrade(&state, &room, hour, &second));
-            // The paused upgrade holds the upgrade lock, so it resumes before anything is asserted.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-            let mut took_over = true;
-            while !second.lock().unwrap().contains(&marker) {
-                if std::time::Instant::now() >= deadline {
-                    took_over = false;
-                    break;
-                }
-                if let Some(listener) = state.upgrade_listener.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade) {
-                    listener(marker);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            resume.send(()).unwrap();
-            assert!(!admitted, "native file jobs ran during the upgrade");
-            assert!(took_over, "the second renderer never took over the progress");
-            (running.join().unwrap(), replacing.join().unwrap())
-        });
-        assert_eq!((upgraded, replaced), (Some(StartUpgrade::Upgraded), None));
-        assert_eq!(version(), super::super::schema::V2_SCHEMA_VERSION);
-        let phases = |sink: &Arc<Mutex<Vec<UpgradeProgress>>>| -> Vec<UpgradePhase> {
-            sink.lock().unwrap().iter().filter(|value| **value != marker).map(|value| value.phase).collect()
-        };
-        use UpgradePhase::*;
-        assert_eq!(phases(&first), [Cleanup, Preflight]);
-        assert_eq!(phases(&second), [Prepare, Converting, Verifying, Committing, Committed]);
-        assert_eq!(upgrade(&state, &room, hour, &ignored), None, "the next start upgraded again");
-        open_renderer_persistent_store(&state, directory.path()).unwrap();
-    }
-
-    #[test]
     fn a_sweep_pass_reads_message_object_roots_once_until_a_reference_changes() {
         use super::super::MessageObjectStore::{Device, Library};
         let directory = tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
-        store.opened_at_ms = 1_000;
         let mut hashes = Vec::new();
         for db in [&store.connection, store.device_store().unwrap().connection()] {
             let tx = db.unchecked_transaction().unwrap();
@@ -3931,15 +4084,11 @@ mod tests {
 
     #[test]
     fn snapshot_directory_operation_releases_live_store_but_retains_renderer_admission() {
-        use super::super::snapshot::list;
         let directory = tempdir().unwrap();
         let state = PersistentStoreState::default();
-        let data_root = || -> StoreResult<PathBuf> { Ok(directory.path().to_path_buf()) };
-        // Before the store opens, listing finds nothing and creates nothing.
-        assert!(with_snapshot_directory(&state, data_root, list).unwrap().is_empty());
-        assert!(!directory.path().join("persistent").exists());
+        assert!(with_snapshot_directory(&state, super::super::snapshot::list).is_err());
         open_renderer_persistent_store(&state, directory.path()).unwrap();
-        with_snapshot_directory(&state, data_root, |path| {
+        with_snapshot_directory(&state, |path| {
             assert_eq!(path, directory.path().join("persistent/snapshots"));
             assert!(state.store.try_lock().is_ok());
             assert_eq!(state.renderer_gate.state.lock().unwrap().operations, 1);
@@ -3952,20 +4101,8 @@ mod tests {
         .unwrap();
         assert_eq!(state.renderer_gate.state.lock().unwrap().operations, 0);
         let maintenance = state.acquire_device_maintenance().unwrap();
-        assert!(with_snapshot_directory(&state, data_root, list).is_err());
+        assert!(with_snapshot_directory(&state, super::super::snapshot::list).is_err());
         drop(maintenance);
-
-        // A start that failed before opening the store lists and deletes what the archive holds.
-        open_renderer_persistent_store(&state, directory.path()).unwrap();
-        let created = with_store_mutex_mut(&state, |store| store.snapshot_create("manual")).unwrap();
-        state.store.lock().unwrap().take();
-        let listed = with_snapshot_directory(&state, data_root, list).unwrap();
-        assert_eq!(listed.iter().map(|snapshot| snapshot.id.as_str()).collect::<Vec<_>>(), [created.id.as_str()]);
-        with_snapshot_directory(&state, data_root, |path| {
-            super::super::snapshot_archive::Archive::open(path)?.delete(&created.id)
-        })
-        .unwrap();
-        assert!(with_snapshot_directory(&state, data_root, list).unwrap().is_empty());
     }
 
     /// The storage breakdown reads on a connection of its own. Maintenance ends it
@@ -4263,6 +4400,59 @@ mod tests {
         state.cancel_on_renderer_maintenance(&late).unwrap();
         assert!(late.load(Ordering::Acquire));
         drop(maintenance);
+    }
+
+    #[test]
+    fn native_owner_cancellation_distinguishes_device_maintenance_from_renderer_reset() {
+        let state = PersistentStoreState::default();
+        let renderer = Arc::new(AtomicBool::new(false));
+        let native = Arc::new(AtomicBool::new(false));
+        state.cancel_on_renderer_maintenance(&renderer).unwrap();
+        state.cancel_on_device_maintenance(&native).unwrap();
+        // Hold the reset gate explicitly: duration cannot change its cancellation scope.
+        let reset = reset_started(state.begin_renderer_reset());
+        assert!(renderer.load(Ordering::Acquire));
+        assert!(!native.load(Ordering::Acquire));
+        let during_reset = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&during_reset).unwrap();
+        assert!(!during_reset.load(Ordering::Acquire));
+        drop(reset);
+        let maintenance = state.acquire_raw_capture().unwrap();
+        assert!(state.admit_native_job_operation().is_err());
+        assert!(native.load(Ordering::Acquire));
+        assert!(during_reset.load(Ordering::Acquire));
+        let late = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&late).unwrap();
+        assert!(late.load(Ordering::Acquire));
+        drop(maintenance);
+        drop(state.admit_native_job_operation().unwrap());
+        let next = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&next).unwrap();
+        assert!(!next.load(Ordering::Acquire));
+        drop(state.acquire_cleanup_maintenance(std::time::Duration::from_secs(1)).unwrap());
+        assert!(next.load(Ordering::Acquire));
+
+        // A page that starts during device maintenance resets once it ends, and
+        // native jobs wait that reset out like any other.
+        let state = Arc::new(PersistentStoreState::default());
+        let capture = state.acquire_raw_capture().unwrap();
+        let reset = reset_after_maintenance(state.begin_renderer_reset());
+        drop(capture);
+        let handed = Arc::new(AtomicBool::new(false));
+        state.cancel_on_device_maintenance(&handed).unwrap();
+        let (admitted, admission) = std::sync::mpsc::channel();
+        let native = Arc::clone(&state);
+        std::thread::spawn(move || admitted.send(native.admit_native_job_operation().map(drop)).unwrap());
+        while !state.native_job_waiting_for_reset() {
+            assert!(admission.try_recv().is_err(), "a native job did not wait for the reset that followed the capture");
+            std::thread::yield_now();
+        }
+        state.finish_renderer_reset(reset.wait_for_gate(), || {}).unwrap();
+        admission
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the end of the reset wakes a waiting native job")
+            .unwrap();
+        assert!(!handed.load(Ordering::Acquire));
     }
 
     #[test]
@@ -4734,37 +4924,17 @@ mod tests {
     #[test]
     fn reads_the_root_revision_without_the_root() {
         let directory = tempdir().expect("create temporary directory");
-        let store = PersistentStore::open(directory.path()).expect("open persistent store");
+        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
+        let staging = store.replace_begin().expect("begin staging");
+        store
+            .replace_put_root(&staging.staging_id, &json!({ "username": "synthetic" }))
+            .expect("stage root");
+        store.replace_commit(&staging.staging_id, Some(0)).expect("commit root");
         let app = crate::test_app::mock_app();
         app.manage(PersistentStoreState::with_test_store(store));
-        // The root comes in pages under a lease, as a length-prefixed header and the value bytes.
-        let read_page = |revision| {
-            let lease = pds_acquire_revision(app.state(), revision, None).unwrap().lease;
-            let page = pds_read_root_page(app.state(), lease.clone(), None).unwrap();
-            let tauri::ipc::InvokeResponseBody::Raw(frame) = tauri::ipc::IpcResponse::body(page).unwrap() else {
-                panic!("a root page is binary");
-            };
-            let header_end = 4 + u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
-            let header: Value = serde_json::from_slice(&frame[4..header_end]).unwrap();
-            (lease, header, frame[header_end..].to_vec())
-        };
-        // A new library starts from an empty root.
-        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 0);
-        let (lease, header, body) = read_page(0);
-        assert_eq!(header, json!({ "revision": 0, "next": null, "parts": [] }));
-        assert!(body.is_empty());
-        pds_release_revision(app.state(), lease).unwrap();
-        with_store_mut(app.state(), |store| {
-            let stage = store.replace_begin()?;
-            store.replace_put_root(&stage.staging_id, &json!({ "username": "synthetic", "account": { "token": "synthetic" } }))?;
-            store.replace_commit(&stage.staging_id, Some(0))
-        }).unwrap();
-        assert_eq!(pds_read_revision(app.state()).expect("read revision"), 1);
-        let (lease, header, body) = read_page(1);
-        assert_eq!(header, json!({ "revision": 1, "next": null, "parts": [[0, "username", 11, true]] }));
-        assert_eq!(body, br#""synthetic""#);
-        pds_release_revision(app.state(), lease.clone()).unwrap();
-        assert!(matches!(pds_read_root_page(app.state(), lease, None), Err(StoreError::SnapshotReleased)));
+        let root = pds_read_root(app.state(), None).expect("read root");
+        assert_eq!(root.revision, 1);
+        assert_eq!(pds_read_revision(app.state()).expect("read revision"), root.revision);
         let library = pds_read_library_identity(app.state()).unwrap();
         let alias: AssetAlias = serde_json::from_value(json!({ "kind": "asset", "key": "assets/synthetic", "objectHash": null,
             "size": 0, "mime": "", "name": "synthetic", "ext": "bin" })).unwrap();
@@ -4780,201 +4950,19 @@ mod tests {
         assert_eq!(pds_read_revision(app.state()).unwrap(), 3);
     }
 
-    fn root_selection(value: serde_json::Value) -> RootSelection {
-        serde_json::from_value(value).expect("parse root selection")
-    }
-
-    #[test]
-    fn root_selections_read_only_the_named_rows() {
-        let directory = tempdir().expect("create temporary directory");
-        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
-        let staging = store.replace_begin().expect("begin staging");
-        let root = json!({
-            "username": "synthetic",
-            "account": { "id": "account-1" },
-            "unrelated": "unrelated value",
-            "modules": [{ "id": "m1", "name": "first" }, { "id": "m2", "name": "second" }],
-            "explicitGlobalChatVariables": { "a": "1", "b": "2" },
-        });
-        store.replace_put_root(&staging.staging_id, &root).expect("stage root");
-        store.replace_commit(&staging.staging_id, Some(0)).expect("commit root");
-        // Two members share a name, so the field is kept as one value.
-        crate::persistent_store::tests::put_root_field(&mut store, "loadouts", &json!([{ "id": "l1", "n": 1 }, { "id": "l1", "n": 2 }]));
-        let app = crate::test_app::mock_app();
-        app.manage(PersistentStoreState::with_test_store(store));
-        let fields = json!(["modules", "explicitGlobalChatVariables", "loadouts"]);
-        let sized = pds_read_root_selection(app.state(), root_selection(json!({ "orders": fields, "sizes": fields })), None)
-            .expect("read member sizes");
-        let length = |value: serde_json::Value| serde_json::to_vec(&value).unwrap().len();
-        // Sizes follow the order; a field kept as one value has none.
-        assert_eq!(
-            serde_json::to_value(sized).unwrap()["sizes"],
-            json!({
-                "modules": [length(json!({ "id": "m1", "name": "first" })), length(json!({ "id": "m2", "name": "second" }))],
-                "explicitGlobalChatVariables": [length(json!("1")), length(json!("2"))],
-            }),
-        );
-        // Damage rows no selection below names, so a read that touches them fails.
-        with_store_mut(app.state(), |store| {
-            store.connection.execute("DELETE FROM root_members WHERE field = 'modules' AND member = 'm2'", [])?;
-            store.connection.execute(
-                "UPDATE root_fields SET value = CAST('{' AS BLOB), byte_size = 1 WHERE field = 'unrelated'",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-        assert!(with_store(app.state(), |store| store.read_root(None)).is_err());
-
-        let selection = root_selection(json!({
-            "fields": ["username", "account", "missing"],
-            "orders": ["modules", "loadouts", "personas"],
-            "members": {
-                "modules": ["m1", "absent"],
-                "explicitGlobalChatVariables": ["b"],
-                "loadouts": ["l1"],
-                "personas": ["p1"],
-            },
-        }));
-        let result = pds_read_root_selection(app.state(), selection, None).expect("read root selection");
-        assert_eq!(
-            serde_json::to_value(result).unwrap(),
-            json!({
-                "revision": 1,
-                "fields": { "username": "synthetic" },
-                "orders": { "modules": ["m1", "m2"], "loadouts": ["l1", "l1"] },
-                "wholeFields": ["loadouts"],
-                "members": {
-                    "modules": { "m1": { "id": "m1", "name": "first" } },
-                    "explicitGlobalChatVariables": { "b": "2" },
-                    "loadouts": { "l1": { "id": "l1", "n": 1 } },
-                    "personas": {},
-                },
-            }),
-        );
-
-        for invalid in [
-            json!({ "fields": ["username", "username"] }),
-            json!({ "orders": ["username"] }),
-            json!({ "members": { "modules": ["m1", "m1"] } }),
-            json!({ "members": { "username": ["x"] } }),
-            json!({ "sizes": ["modules"] }),
-            json!({ "orders": ["modules"], "sizes": ["modules", "modules"] }),
-        ] {
-            let result = pds_read_root_selection(app.state(), root_selection(invalid.clone()), None);
-            assert!(matches!(result, Err(StoreError::Validation { .. })), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn root_selections_read_their_lease_and_a_root_kept_whole() {
-        fn replace_root(store: &mut PersistentStore, username: &str, expected: i64) {
-            let staging = store.replace_begin().expect("begin staging");
-            store.replace_put_root(&staging.staging_id, &json!({ "username": username })).expect("stage root");
-            store.replace_commit(&staging.staging_id, Some(expected)).expect("commit root");
-        }
-        let directory = tempdir().expect("create temporary directory");
-        let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
-        replace_root(&mut store, "first", 0);
-        let lease = store.acquire_revision(1).expect("acquire revision").lease;
-        replace_root(&mut store, "second", 1);
-        // A text the split form does not reproduce is kept whole.
-        let text = br#"{ "username":"old","username":"spaced","account":{"id":"a"},"modules":[{"id":"gone"}],
-            "modules":[{"id":"old","id":"m1","n":1},{"id":"m1","n":2},{"id":"extra","id":false}],
-            "explicitGlobalChatVariables":{"k":"old","other":null,"\u006b":"v"},
-            "plugins":[{"name":{"$serde_json::private::RawValue":"\"plugin\""}}],"personas":"text"}"#;
-        crate::persistent_store::tests::edit_root(&mut store, |transaction, generation| {
-            super::super::root_store::write_root(transaction, generation, text)
-                .expect("write a root kept whole");
-        });
-        let app = crate::test_app::mock_app();
-        app.manage(PersistentStoreState::with_test_store(store));
-
-        let pinned = root_selection(json!({ "fields": ["username"] }));
-        assert_eq!(
-            serde_json::to_value(pds_read_root_selection(app.state(), pinned, Some(lease)).unwrap()).unwrap(),
-            json!({ "revision": 1, "fields": { "username": "first" }, "orders": {}, "members": {} }),
-        );
-        let selection = root_selection(json!({
-            "fields": ["username", "account"],
-            "orders": ["modules", "explicitGlobalChatVariables", "plugins"],
-            "sizes": ["modules", "explicitGlobalChatVariables"],
-            "members": { "modules": ["m1"], "explicitGlobalChatVariables": ["k", "absent"], "plugins": ["plugin"] },
-        }));
-        assert_eq!(
-            serde_json::to_value(pds_read_root_selection(app.state(), selection, None).unwrap()).unwrap(),
-            json!({
-                "revision": 2,
-                "fields": { "username": "spaced" },
-                "orders": { "modules": ["m1", "m1", null], "explicitGlobalChatVariables": ["k", "other"], "plugins": ["plugin"] },
-                "wholeFields": ["modules", "explicitGlobalChatVariables", "plugins"],
-                "members": {
-                    "modules": { "m1": { "id": "m1", "n": 1 } },
-                    "explicitGlobalChatVariables": { "k": "v" },
-                    "plugins": { "plugin": { "name": "plugin" } },
-                },
-            }),
-        );
-        let personas = root_selection(json!({ "orders": ["personas"] }));
-        assert!(matches!(pds_read_root_selection(app.state(), personas, None), Err(StoreError::Validation { .. })));
-    }
-
-    #[test]
-    fn preserved_sources_delete_waits_for_the_library_and_empties_the_area() {
-        let directory = tempdir().unwrap();
-        // The open store names its own root; this one is never read while it is open.
-        let unused = || -> StoreResult<PathBuf> { Err(StoreError::Store { message: "unused".to_owned() }) };
-        let state = PersistentStoreState {
-            store: Mutex::new(Some(PersistentStore::open(directory.path()).unwrap())),
-            ..PersistentStoreState::default()
-        };
-        let admission = Arc::new(crate::native_file_jobs::admission::Admission::default());
-        let preserve = |bytes: usize| {
-            let entry = directory.path().join("source-preservation").join("synthetic");
-            fs::create_dir_all(entry.join("objects")).unwrap();
-            fs::write(entry.join("index.sqlite"), vec![0_u8; bytes]).unwrap();
-            fs::write(entry.join("objects").join("synthetic"), [0_u8; 1024]).unwrap();
-        };
-        preserve(512);
-        // What an interrupted delete left is counted and removed with the rest.
-        let leftover = directory.path().join(".tmp-source-preservation-deleting");
-        fs::create_dir_all(&leftover).unwrap();
-        fs::write(leftover.join("index.sqlite"), [0_u8; 256]).unwrap();
-        assert_eq!(preserved_sources_usage(&state, unused).unwrap(), 1792);
-
-        // A backup or restore holds the library.
-        let job = admission.file(false).unwrap();
-        assert_eq!(delete_preserved_sources(Some(&admission), &state, unused), Err(StoreError::AssetInventoryBusy));
-        assert_eq!(preserved_sources_usage(&state, unused).unwrap(), 1792);
-        drop(job);
-        delete_preserved_sources(Some(&admission), &state, unused).unwrap();
-        assert_eq!(preserved_sources_usage(&state, unused).unwrap(), 0);
-        assert!(!directory.path().join("source-preservation").exists());
-        assert!(!leftover.exists());
-
-        // Before the store opens, as after a start that failed, the area is found under the data root.
-        state.store.lock().unwrap().take();
-        preserve(2048);
-        let data_root = || -> StoreResult<PathBuf> { Ok(directory.path().to_path_buf()) };
-        assert_eq!(preserved_sources_usage(&state, data_root).unwrap(), 3072);
-        delete_preserved_sources(Some(&admission), &state, data_root).unwrap();
-        assert_eq!(preserved_sources_usage(&state, data_root).unwrap(), 0);
-        assert!(!directory.path().join("source-preservation").exists());
-    }
-
     #[test]
     fn storage_commands_log_their_own_failures() {
         let app = tauri::test::mock_builder()
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         app.manage(PersistentStoreState::default());
-        assert!(pds_read_root_page(app.state(), "synthetic".into(), None).is_err());
+        assert!(pds_read_root(app.state(), None).is_err());
         assert!(tauri::async_runtime::block_on(archive_character(app.handle().clone(), "synthetic".into(), 0, String::new())).is_err());
         assert!(data_health::pds_data_health_repair_plan(app.state()).is_err());
         assert!(hypa::pds_hypa_embedding_usage(app.state()).is_err());
         assert!(super::super::sync_selection::pds_lww_binding_content(app.state()).is_err());
         for (command, file) in [
-            ("pds_read_root_page", "commands.rs:"),
+            ("pds_read_root", "commands.rs:"),
             ("pds_archive_character", "commands.rs:"),
             ("pds_data_health_repair_plan", "data_health.rs:"),
             ("pds_hypa_embedding_usage", "hypa.rs:"),
@@ -5045,7 +5033,7 @@ mod tests {
         );
         assert_eq!(revision_before_sweep, 1);
         assert_eq!(root_before_sweep.value["username"], "active");
-        for (table, _) in super::super::GENERATION_STORAGE {
+        for (table, _) in super::super::GENERATION_TABLES {
             let remaining: i64 = reopened
                 .connection
                 .query_row(
@@ -5062,19 +5050,12 @@ mod tests {
     fn retired_purge_steps_skip_maintenance_and_a_held_store() {
         let directory = tempdir().unwrap();
         let mut store = PersistentStore::open(directory.path()).unwrap();
-        store.connection.pragma_update(None, "user_version", super::super::schema::SCHEMA_VERSION).unwrap();
         for username in ["first", "second"] {
             let stage = store.replace_begin().unwrap();
             store.replace_put_root(&stage.staging_id, &json!({ "username": username })).unwrap();
             let revision = store.revision().unwrap();
             store.replace_commit(&stage.staging_id, Some(revision)).unwrap();
         }
-        store.connection.pragma_update(None, "user_version", super::super::schema::V2_SCHEMA_VERSION).unwrap();
-        let count = |store: &PersistentStore, kind: &str| store.device_store().unwrap().connection().query_row(
-            "SELECT COUNT(*) FROM lww_intents WHERE complete=1 AND json_extract(body,'$.kind')=?1",
-            [kind], |row| row.get::<_, i64>(0),
-        ).unwrap();
-        assert_eq!(count(&store, "replacement"), 2);
         let state = PersistentStoreState::with_test_store(store);
         let maintenance = state.acquire_raw_capture().unwrap();
         assert_eq!(state.purge_retired_step(1).unwrap(), None);
@@ -5083,17 +5064,13 @@ mod tests {
             let _held = state.store.lock().unwrap();
             assert_eq!(state.purge_retired_step(1).unwrap(), None);
         }
-        let mut steps = 0;
-        loop {
-            let (pending, finished) = state.purge_retired_step(1).unwrap().unwrap();
+        assert_eq!(state.purge_retired_step(1).unwrap(), Some(true));
+        let mut steps = 1;
+        while state.purge_retired_step(1).unwrap() == Some(true) {
             steps += 1;
-            assert_eq!(finished, !pending);
-            if !pending { break; }
         }
         assert!(steps > 1);
-        assert_eq!(state.purge_retired_step(1).unwrap(), Some((false, false)));
         let store = state.store.lock().unwrap();
-        assert_eq!(count(store.as_ref().unwrap(), "replacementReceipt"), 2);
         let retired: i64 = store
             .as_ref()
             .unwrap()
@@ -5128,7 +5105,7 @@ mod tests {
         let mut slot = None;
         for _ in 0..2 {
             assert_eq!(
-                open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot)
+                open_persistent_store(directory.path(), &mut slot)
                     .unwrap()
                     .revision,
                 0
@@ -5175,7 +5152,7 @@ mod tests {
         let mut slot = None;
         for _ in 0..2 {
             assert_eq!(
-                open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot)
+                open_persistent_store(directory.path(), &mut slot)
                     .unwrap()
                     .revision,
                 0
@@ -5185,7 +5162,7 @@ mod tests {
                 ..PersistentStoreState::default()
             };
             let operation_guard = state.admit_renderer_operation().unwrap();
-            assert!(pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).is_err());
+            assert!(pds_asset_gc_preview_all(&state, &operation_guard).is_err());
             drop(operation_guard);
             slot = state.store.into_inner().unwrap();
         }
@@ -5195,7 +5172,7 @@ mod tests {
     fn open_result_returns_current_revision_without_gc_report() {
         let directory = tempdir().unwrap();
         let mut slot = None;
-        let first = open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot).unwrap();
+        let first = open_persistent_store(directory.path(), &mut slot).unwrap();
         assert_eq!(serde_json::to_value(first).unwrap(), json!({"revision": 0}));
         let store = slot.as_mut().unwrap();
         let staging = store.replace_begin().unwrap();
@@ -5203,7 +5180,7 @@ mod tests {
             .replace_put_root(&staging.staging_id, &json!({"username": "synthetic"}))
             .unwrap();
         store.replace_commit(&staging.staging_id, Some(0)).unwrap();
-        let repeated = open_persistent_store(&PersistentStoreState::default(), directory.path(), &mut slot).unwrap();
+        let repeated = open_persistent_store(directory.path(), &mut slot).unwrap();
         assert_eq!(
             serde_json::to_value(repeated).unwrap(),
             json!({"revision": 1})
@@ -5228,10 +5205,10 @@ mod tests {
             snapshot_operations: Mutex::new(()),
             renderer_gate: Arc::new(RendererGate::default()),
             archive_operations: Mutex::new(HashMap::new()),
-            opened_once: AtomicBool::new(false),
-            upgrade_listener: Mutex::new(None),
             retired_purge_started: AtomicBool::new(false),
+            admission_wait: AdmissionWait::DEFAULT,
             renderer_documents: Mutex::new(RendererDocuments::default()),
+            opened_in_process: &STORE_OPENED_IN_PROCESS,
         });
         let barrier = Arc::new(Barrier::new(3));
         let active = Arc::new(AtomicUsize::new(0));
@@ -5332,7 +5309,7 @@ mod tests {
         };
         let operation_guard = state.admit_renderer_operation().unwrap();
         let result =
-            pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).expect("preview every command page");
+            pds_asset_gc_preview_all(&state, &operation_guard).expect("preview every command page");
         drop(operation_guard);
         let store = state.store.into_inner().unwrap().unwrap();
 
@@ -5369,53 +5346,6 @@ mod tests {
     }
 
     #[test]
-    fn unused_files_wait_for_the_next_start_and_for_external_receives() {
-        use super::super::lww::{Header, Progress, StageReceive};
-        use crate::asset_repository::job_pins::{CasJobKind, CasJobOwner, CasReleaseOutcome, CasObjectRole, DurableCasJob};
-        let directory = tempdir().unwrap();
-        let mut store = PersistentStore::open(directory.path()).unwrap();
-        let opened = store.opened_at_ms;
-        let cas = crate::asset_repository::PayloadCas::new(directory.path()).unwrap();
-        let earlier = cas.prepare_bytes(b"previous run").unwrap();
-        register_command_gc_candidate(&mut store, &earlier);
-        store.connection.execute("UPDATE asset_objects SET created_at_ms=?1", [opened - 1]).unwrap();
-        let mut job = DurableCasJob::begin(directory.path(), "cancelled-import", CasJobKind::LocalBackupRestore,
-            CasJobOwner::for_test(), opened).unwrap();
-        let aborted = job.prepare_bytes(&cas, b"cancelled import", CasObjectRole::DirectObject).unwrap();
-        job.release(CasReleaseOutcome::Aborted).unwrap();
-        let page = StageReceive {
-            header: Header { binding_authority: store.lww_binding_authority().unwrap(), request_id: "pending".into() },
-            changes: vec![],
-            progress: Progress { kind: "external".into(), cursor: 1.into(), writer_id: None },
-            admitted_time_upper_ms: 1.into(),
-        };
-        let worker = store.open_native_job_store().unwrap();
-        let state = PersistentStoreState::with_test_store(store);
-        let operation = state.admit_renderer_operation().unwrap();
-        let admission = Arc::new(Admission::default());
-        let check = |expected: &str| {
-            let preview = pds_asset_gc_preview_all(&admission, &state, &operation).unwrap();
-            let status = |hash: &str| preview.candidates.iter().find(|row| row.object_hash == hash).unwrap().state;
-            assert_eq!(status(&earlier.content_hash), expected);
-            assert_eq!(status(&aborted.content_hash), "recent");
-            assert_eq!(pds_asset_gc_execute_all(&admission, &state, &operation).unwrap().deleted_count,
-                u64::from(expected == "deletable"));
-        };
-        let transfer = admission.external().unwrap();
-        check("recent");
-        worker.external_lww_stable_receive("synthetic", &page).unwrap();
-        drop(transfer);
-        check("recent");
-        worker.device_store().unwrap().connection().execute("DELETE FROM external_lww_receives", []).unwrap();
-        check("deletable");
-        assert!(cas.stat_object(&earlier.content_hash).unwrap().is_none());
-        assert!(cas.stat_object(&aborted.content_hash).unwrap().is_some());
-        state.store.lock().unwrap().as_mut().unwrap().opened_at_ms = opened + 1;
-        assert_eq!(pds_asset_gc_execute_all(&admission, &state, &operation).unwrap().deleted_count, 1);
-        assert!(cas.stat_object(&aborted.content_hash).unwrap().is_none());
-    }
-
-    #[test]
     fn asset_gc_execute_command_totals_and_deletes_multiple_pages() {
         let directory = tempdir().expect("create execute command directory");
         let mut store = PersistentStore::open(directory.path()).expect("open persistent store");
@@ -5443,7 +5373,7 @@ mod tests {
         let operation_guard = state.admit_renderer_operation().unwrap();
         super::super::ASSET_GC_ROOT_COLLECTIONS.with(|count| count.set((0, 0)));
         super::super::ASSET_GC_LIBRARY_ROOT_COLLECTIONS.with(|count| count.set(0));
-        let result = pds_asset_gc_execute_all(&Admission::default(), &state, &operation_guard).expect("execute complete cleanup");
+        let result = pds_asset_gc_execute_all(&state, &operation_guard).expect("execute complete cleanup");
         super::super::ASSET_GC_ROOT_COLLECTIONS.with(|count| {
             assert_eq!(count.get(), (1, 3), "one preliminary scan and one final check per deleting page");
         });
@@ -5488,11 +5418,11 @@ mod tests {
             delete_character_ids: Some(vec!["purged".into()]),
             ..Default::default()
         }).unwrap();
-        backdate_alias(&store, "assets/purged.png", (store.opened_at_ms - 1) as u64);
+        backdate_alias(&store, "assets/purged.png", 1_000);
         let state = PersistentStoreState { store: Mutex::new(Some(store)), ..PersistentStoreState::default() };
         let operation_guard = state.admit_renderer_operation().unwrap();
 
-        let preview = pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).unwrap();
+        let preview = pds_asset_gc_preview_all(&state, &operation_guard).unwrap();
         let states = preview.candidates.iter()
             .map(|candidate| (candidate.object_hash.as_str(), candidate.state))
             .collect::<std::collections::BTreeMap<_, _>>();
@@ -5500,23 +5430,15 @@ mod tests {
         let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let revision = state.store.lock().unwrap().as_ref().unwrap().revision().unwrap();
         assert!(delete_orphaned_aliases(app.handle(), &state, revision, None).unwrap().revision > revision);
-        let executed = pds_asset_gc_execute_all(&Admission::default(), &state, &operation_guard).unwrap();
+        let executed = pds_asset_gc_execute_all(&state, &operation_guard).unwrap();
         assert_eq!(executed.deleted_count, 1);
 
         drop(operation_guard);
-        let mut store = state.store.into_inner().unwrap().unwrap();
+        let store = state.store.into_inner().unwrap().unwrap();
         assert_eq!(alias_object(&store, "assets/purged.png"), None);
         assert!(cas.stat_object(&purged).unwrap().is_none());
         assert_eq!(alias_object(&store, "assets/recent.png"), Some(recent.clone()));
         assert!(cas.stat_object(&recent).unwrap().is_some());
-        // Disconnect keeps the library id. The previous run's unit may still be
-        // followed by its owner arriving from a different device.
-        store.connection.execute("UPDATE lww_binding_identity SET library_id='previous-library'", []).unwrap();
-        let written = store.opened_at_ms - 1;
-        backdate_alias(&store, "assets/recent.png", written as u64);
-        let cleanup = |days: i64| OrphanAliasScope::Cleanup { now_ms: written + days * 86_400_000_i64 };
-        assert!(store.delete_orphaned_asset_aliases(&cleanup(6)).unwrap().is_empty());
-        assert_eq!(store.delete_orphaned_asset_aliases(&cleanup(7)).unwrap().len(), 1);
     }
 
     /// What an archive from an earlier release names is recorded without holding the store: after
@@ -5574,7 +5496,7 @@ mod tests {
 
         let state = app.state::<PersistentStoreState>();
         let operation_guard = state.admit_renderer_operation().unwrap();
-        let preview = pds_asset_gc_preview_all(&Admission::default(), &state, &operation_guard).unwrap();
+        let preview = pds_asset_gc_preview_all(&state, &operation_guard).unwrap();
         assert_eq!(test_remote::fetched(root), 1);
         assert!(recorded(root, &remote));
         let deletable = preview.candidates.iter()

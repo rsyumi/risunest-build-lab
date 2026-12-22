@@ -1,7 +1,50 @@
 import { test, expect } from './fixture'
 import { languageKorean as language } from '../../src/lang/ko'
 
-declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { receive(): void; finishReload(): void; load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
+declare global { interface Window { appLockNative: { holdReady(): void; pendingReady(): boolean; finishReady(focusFirst: boolean): void; available(): void; presentations(): boolean[]; authScreens(): boolean[] }; lazyApp: { showConflict(id: string): void; requests: import('../../src/ts/storage/persistentDataRuntime').PersistentReceiveConflictRequest[]; open(route: string): void; layout(mobile: boolean): void; read(): { sidebarClosing: boolean; entries: number }; lock: { initialize(nativeUnlock?: boolean): Promise<void>; bootFailure(loaded: boolean): void; requestExit(): void; changePin(): void; loading(value: boolean): void; loadingAlert(): void }; plugin: { load(script: string): Promise<void>; writes: { key: string; value: unknown }[] } }; lazyImportBoundary: { arm(route: string): void; hold(route: string): void; rejectHeld(): void; attempts(): number } } }
+
+test('App requires fresh confirmation before discarding a replacement conflict', async ({ page }) => {
+    const copy = language.risuNest.receiveConflict
+    await page.goto('/lazyApp.html')
+    await page.evaluate(() => window.lazyApp.open('settings'))
+    const display = page.getByRole('button', { name: language.display, exact: true })
+    await expect(display).toBeVisible()
+    await page.evaluate(() => window.lazyApp.showConflict('first'))
+    const dialog = page.getByRole('dialog', { name: copy.title, exact: true })
+    const discard = dialog.getByRole('button', { name: copy.discard, exact: true })
+    await expect(dialog).toBeFocused()
+    await expect(dialog.getByRole('button')).toHaveText([language.retry, copy.discard])
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm, { exact: true })).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(dialog.getByRole('button', { name: language.cancel, exact: true })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog.getByText(copy.discardConfirm)).toHaveCount(0)
+    await expect(dialog).toBeFocused()
+    await page.evaluate(() => new Promise<void>(resolve => {
+        window.addEventListener('popstate', () => resolve(), { once: true })
+        history.back()
+    }))
+    await expect(dialog).toBeFocused()
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm)).toBeVisible()
+    await page.evaluate(() => window.lazyApp.showConflict('second'))
+    await expect(dialog.getByText(copy.discardConfirm)).toHaveCount(0)
+    await discard.click()
+    await expect(dialog.getByText(copy.discardConfirm)).toBeVisible()
+    expect(await page.evaluate(() => window.lazyApp.requests)).toEqual([])
+    await discard.press('Enter')
+    await expect(dialog.getByRole('alert')).toHaveText(copy.failed)
+    await expect(dialog).not.toContainText('Synthetic private failure')
+    await expect(discard).toBeEnabled()
+    expect(await page.evaluate(() => window.lazyApp.requests)).toEqual([{ id: 'second', action: 'discard-covered-edits' }])
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: language.retry, exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(display).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(display).toHaveCount(0)
+})
 
 const hosts = ['settings', 'custom', 'grid', 'presets', 'personas', 'mobile'] as const
 for (const back of ['header', 'Escape', 'history'] as const) {
@@ -170,86 +213,6 @@ test.describe('actual App lock integration', () => {
             })
         })
         await page.goto('/lazyApp.html')
-    })
-
-    for (const wake of ['click', 'Enter'] as const) {
-        test(`the idle screen consumes ${wake} over the menu and waits for plugin startup`, async ({ page }) => {
-            await page.evaluate(() => window.lazyApp.open('mobile-chat'))
-            const menu = page.getByRole('button', { name: language.menu, exact: true })
-            await menu.focus()
-            const box = (await menu.boundingBox())!
-            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-            await page.evaluate(() => window.lazyApp.plugin.receive())
-            const screen = page.locator('[data-plugin-idle-screen]')
-            const copy = language.risuNest.pluginStartup
-            await expect(screen).toContainText(copy.idleTitle)
-            await expect(screen).toContainText(copy.idleBody)
-            await expect(page.locator('main')).toHaveJSProperty('inert', true)
-            if (wake === 'click') {
-                await page.mouse.down()
-                await page.mouse.up()
-            } else await page.keyboard.press(wake)
-            await expect(screen).toHaveText(copy.reloading)
-            await page.evaluate(() => window.lazyApp.plugin.finishReload())
-            await expect(screen).toHaveCount(0)
-            const settings = page.getByRole('button', { name: language.settings, exact: true })
-            await expect(settings).not.toBeVisible()
-            await menu.click()
-            await expect(settings).toBeVisible()
-        })
-    }
-
-    for (const wake of ['Escape', 'root back', 'history'] as const) {
-        test(`the idle screen consumes ${wake} without dismissing an already open menu`, async ({ page }) => {
-            await page.evaluate(() => window.lazyApp.open('mobile-chat'))
-            await page.getByRole('button', { name: language.menu, exact: true }).click()
-            const settings = page.getByRole('button', { name: language.settings, exact: true })
-            await expect(settings).toBeVisible()
-            await page.evaluate(() => window.lazyApp.plugin.receive())
-            const screen = page.locator('[data-plugin-idle-screen]')
-            await expect(screen).toContainText(language.risuNest.pluginStartup.idleTitle)
-            if (wake === 'Escape') await page.keyboard.press('Escape')
-            else if (wake === 'history') await page.evaluate(() => history.back())
-            else expect(await page.evaluate(() => window.dispatchEvent(new Event('risunest-root-back', { cancelable: true })))).toBe(false)
-            await expect(screen).toHaveText(language.risuNest.pluginStartup.reloading)
-            await page.keyboard.press('Escape')
-            await page.evaluate(() => window.lazyApp.plugin.finishReload())
-            await expect(screen).toHaveCount(0)
-            await expect(settings).toBeVisible()
-            await page.evaluate(() => history.back())
-            await expect(settings).toHaveCount(0)
-        })
-    }
-
-    test('the exit dialog takes clicks and Escape before the idle screen and the menu below it', async ({ page }) => {
-        await page.evaluate(() => window.lazyApp.open('mobile-chat'))
-        await page.getByRole('button', { name: language.menu, exact: true }).click()
-        await page.evaluate(() => window.lazyApp.plugin.receive())
-        const screen = page.locator('[data-plugin-idle-screen]')
-        const dialog = page.getByTestId('sync-exit-dialog')
-        for (const cancel of ['click', 'Escape']) {
-            await expect(screen).toContainText(language.risuNest.pluginStartup.idleTitle)
-            await page.evaluate(() => window.lazyApp.lock.requestExit())
-            await expect(dialog).toBeFocused()
-            const button = dialog.getByRole('button', { name: language.risuNest.exitDrain.cancelExit })
-            if (cancel === 'click') await button.click()
-            else {
-                await page.keyboard.press('Tab')
-                await page.keyboard.press('Tab')
-                await expect(button).toBeFocused()
-                await page.keyboard.press('Escape')
-            }
-            await expect(dialog).toHaveCount(0)
-            await expect(screen).toContainText(language.risuNest.pluginStartup.idleTitle)
-        }
-        await page.keyboard.press('Enter')
-        await expect(screen).toHaveText(language.risuNest.pluginStartup.reloading)
-        await page.evaluate(() => window.lazyApp.lock.requestExit())
-        await expect(dialog).toBeFocused()
-        await page.keyboard.press('Escape')
-        await expect(dialog).toHaveCount(0)
-        await page.evaluate(() => window.lazyApp.plugin.finishReload())
-        await expect(page.getByRole('button', { name: language.settings, exact: true })).toBeVisible()
     })
 
     const painted = (page: import('@playwright/test').Page) => page.evaluate(() => new Promise<void>(resolve => {
