@@ -189,12 +189,13 @@ const caseIds = ['text-trim', 'text-empty', 'text-pair', 'text-high-unit', 'text
     'output-current-chat-write', 'output-late-unsupported', 'output-late-fragment-assembly', 'output-braces-code', 'output-history-index', 'output-midflight-variable', 'output-selected-module-fresh-defaults',
     'script-emo', 'output-escaped-reply', 'output-incomplete-trim',
     'output-trigger-conditional-replacement',
-    'output-trigger-parsed-reply', 'output-trigger-select-image', 'output-trigger-unavailable-effect', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
+    'output-trigger-parsed-reply', 'output-trigger-select-image', 'output-trigger-refresh', 'output-trigger-failure-prefix', 'output-trigger-windowed-failure-prefix',
     'output-trigger-v2-regex-tokens', 'output-trigger-v2-regex-errors',
     'output-lua-listener-order', 'output-lua-listener-error-prefix',
     'output-lua-trigger-order', 'output-lua-trigger-windowed-error-prefix',
     'output-lua-module-listener-selected', 'output-lua-module-trigger-selected', 'output-lua-module-deselected',
-    'output-records-failure-prefix', 'output-records-order',
+    'output-records-failure-prefix', 'output-records-order', 'output-trigger-cbs-forms',
+    'output-trigger-any-mode', 'output-trigger-pure-operations', 'output-trigger-nested-calls',
     'output-windowed-history', 'output-windowed-presend-history']
 
 // Traverse synthetic data without invoking Array/Object string coercion or JSON hooks.
@@ -830,7 +831,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         { call: { kind: 'image', prompt, negative, v2: true, character: { chaId, image } }, value: saved.scriptstate?.$picture, scriptstate },
                     ]
                 }
-                if (entry.id === 'output-trigger-unavailable-effect') {
+                if (entry.id === 'output-trigger-refresh') {
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $uiSaw: 'Synthetic trigger reply.' })
                 }
                 if (entry.id === 'output-trigger-v2-regex-tokens') {
@@ -843,6 +844,10 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                 }
                 if (entry.id === 'output-trigger-conditional-replacement' || entry.id === 'output-trigger-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $triggerSaw: entry.output })
+                }
+                if (entry.id === 'output-trigger-cbs-forms') {
+                    expect(flushed.value.scriptstate).toEqual({ ...original.scriptstate, $picked: 'seed for Synthetic user',
+                        $rows: `${original.message.length} seed ${original.message[0].data}` })
                 }
                 if (entry.id === 'output-trigger-windowed-failure-prefix' || entry.id === 'output-records-failure-prefix') {
                     expect(flushed.value.scriptstate).toEqual(original.scriptstate)

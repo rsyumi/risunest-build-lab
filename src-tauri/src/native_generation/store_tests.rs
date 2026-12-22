@@ -418,21 +418,21 @@ fn protected_target_enforces_exact_byte_and_record_budgets_without_pruning() {
 }
 
 #[test]
-fn protected_target_enforces_frozen_assignment_budget() {
+fn protected_target_holds_no_more_assignments_than_recorded_rows() {
     let (_directory, mut store, intent) = effects_fixture(json!({}));
     let owner = effects_owner(&mut store, &intent);
     interrupt_ids_after_intent(&mut store, &owner);
     let mut journal = read_journal(store.device_store().unwrap().connection()).unwrap().unwrap();
     let record = journal.records.get_mut(&owner.ticket.sequence.0).unwrap();
-    record.initial_count = MAX_HISTORY_MESSAGES + 1;
-    let assignments: Vec<_> = (0..MAX_HISTORY_MESSAGES as usize).map(|index| IdAssignment {
+    record.initial_count = 5000;
+    let assignments: Vec<_> = (0..5000).map(|index| IdAssignment {
         index, original_hash: "0".repeat(64), id: uuid::Uuid::from_u128(index as u128 + 1).to_string(),
     }).collect();
     record.preparation.as_mut().unwrap().normalization = Normalization::Pending { assignments: Some(assignments) };
     write_journal(store.device_store().unwrap().connection(), &journal).unwrap();
     assert!(protected(&store, NativeGenerationTarget::Character { character_id: "character" }).unwrap());
     let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&owner.ticket.sequence.0).unwrap().preparation.as_mut().unwrap().normalization else { unreachable!() };
-    assignments.push(IdAssignment { index: MAX_HISTORY_MESSAGES as usize, original_hash: "0".repeat(64), id: uuid::Uuid::new_v4().to_string() });
+    assignments.push(IdAssignment { index: 5000, original_hash: "0".repeat(64), id: uuid::Uuid::new_v4().to_string() });
     let before = journal_body(&store).unwrap();
     assert_error(write_journal(store.device_store().unwrap().connection(), &journal), "protection-attempt");
     assert_eq!(journal_body(&store).unwrap(), before);
@@ -544,9 +544,9 @@ fn projection_lease(store: &mut PersistentStore) -> GenerationLease {
     GenerationLease { token: store.acquire_revision(revision).unwrap().lease, revision }
 }
 
-fn over_cap_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaIntent, StoredWindow) {
+fn long_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaIntent, StoredWindow) {
     use crate::native_generation::inputs::HistoryWindowRequest;
-    let prefix = MAX_HISTORY_MESSAGES as usize + 2;
+    let prefix = 200;
     let mut messages: Vec<_> = (0..prefix).map(|index| json!({
         "role":"user", "data":format!("prefix {index}"), "futureMessage":{"keep":true}
     })).collect();
@@ -563,6 +563,8 @@ fn over_cap_window_fixture() -> (tempfile::TempDir, PersistentStore, OllamaInten
     (directory, store, intent, StoredWindow { start: prefix, ended_at_all_before: true })
 }
 
+fn stored_bytes(rows: &[Value]) -> usize { rows.iter().map(|row| serde_json::to_vec(row).unwrap().len()).sum() }
+
 fn raw_window_prefix(store: &PersistentStore, target: &Target, end: usize) -> Vec<Vec<u8>> {
     let mut statement = store.connection.prepare("SELECT CAST(value AS BLOB) FROM messages
         WHERE generation=?1 AND character_id=?2 AND conversation_id=?3 AND message_index<?4 ORDER BY message_index").unwrap();
@@ -572,15 +574,11 @@ fn raw_window_prefix(store: &PersistentStore, target: &Target, end: usize) -> Ve
 
 #[test]
 fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows() {
-    let (directory, mut store, intent, expected) = over_cap_window_fixture();
+    let (directory, mut store, intent, expected) = long_window_fixture();
     let before = effects_conversation(&store);
     let rows = before["message"].as_array().unwrap();
     let raw_prefix = raw_window_prefix(&store, &intent.target, expected.start);
     assert_eq!(raw_prefix.len(), expected.start);
-    let whole = OllamaIntent { history_window: None, ..intent.clone() };
-    assert!(matches!(store.generation_reserve_ollama(&whole, None),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
-    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 
     let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     drop(store);
@@ -616,7 +614,7 @@ fn windowed_reservation_pins_the_suffix_and_normalizes_only_absolute_suffix_rows
 
 #[test]
 fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
-    let (_directory, mut store, intent, expected) = over_cap_window_fixture();
+    let (_directory, mut store, intent, expected) = long_window_fixture();
     let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     let Start::Started { owner, .. } = store.generation_start_preparation(&ticket).unwrap() else {
         panic!("reservation refused to start");
@@ -632,7 +630,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(),
+            records_written: Vec::new(), reply_place: None,
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -644,12 +642,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
 
 #[test]
 fn windowed_reservation_becomes_stale_after_a_prefix_insert() {
-    let (_directory, mut store, mut intent, expected) = over_cap_window_fixture();
-    // Place the reset exactly one native window ago. A prefix insert makes the old
-    // start point to a cap-plus-one suffix, so the fence has to win over the cap.
-    edit_effect_history(&mut store, expected.start as i64 + 1, 0,
-        vec![json!({"role":"user","data":"","disabled":true}); MAX_WINDOW_MESSAGES - 3]);
-    intent.target.expected_revision = store.revision().unwrap();
+    let (_directory, mut store, intent, _) = long_window_fixture();
     let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
     let mut writer = store.open_native_job_store().unwrap();
     edit_effect_history(&mut writer, 0, 0, vec![json!({"role":"user","data":"concurrent prefix insert"})]);
@@ -663,7 +656,7 @@ fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
     use risunest_records::history_window::Selector;
     use risunest_tokenizer::tiktoken::Encoding;
 
-    let (_directory, mut store, intent, expected) = over_cap_window_fixture();
+    let (_directory, mut store, intent, expected) = long_window_fixture();
     // Valid JSON for SQLite, outside serde_json's finite number range. The walk never needs this body.
     assert_eq!(store.connection.execute("UPDATE messages SET value=?1 WHERE generation=?2 AND character_id=?3
         AND conversation_id=?4 AND message_index=?5",
@@ -672,13 +665,25 @@ fn bounded_history_walk_stops_at_token_budget_or_extension_reset() {
     let lease = projection_lease(&mut store);
     let total = expected.start + 3;
     let mut selector = Selector::new(total, 1.0, 1.0);
-    let (window, rows) = store.generation_walk_history(&intent.target, &lease.token, selector.clone(), crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase)).unwrap();
+    let walk = |selector: &Selector, max_bytes| store.generation_walk_history(&intent.target.character_id, &intent.target.conversation_id, &lease.token, selector.clone(),
+        crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase), max_bytes);
+    let (window, rows) = walk(&selector, usize::MAX).unwrap();
     assert_eq!(window, StoredWindow { start: total - 1, ended_at_all_before: false });
     assert_eq!(rows[0]["data"], "recent question");
+    // The tokens would take three rows, the bytes two.
+    let two = stored_bytes(&[json!({"role":"char","data":"recent response","chatId":"recent"}),
+        json!({"role":"user","data":"recent question","chatId":uuid::Uuid::nil().to_string()})]);
+    let long = Selector::new(total, 1000.0, 1.0);
+    assert_eq!(walk(&long, usize::MAX).unwrap().0, expected);
+    let (window, rows) = walk(&long, two).unwrap();
+    assert_eq!((window, rows.len()), (StoredWindow { start: total - 2, ended_at_all_before: false }, 2));
+    assert_eq!(walk(&long, two - 1).unwrap().1.len(), 1);
     selector.extend_to(expected.start - 1);
-    let (window, rows) = store.generation_walk_history(&intent.target, &lease.token, selector, crate::native_tokenizer::GenerationCounter::Tiktoken(Encoding::Cl100kBase)).unwrap();
+    let (window, rows) = walk(&selector, usize::MAX).unwrap();
     assert_eq!(window, expected);
     assert_eq!(rows[0]["disabled"], "allBefore");
+    // Rows without a summary are never left out to fit.
+    assert!(matches!(walk(&selector, two), Err(GenerationError::Store(error)) if error == invalid("history-limit")));
 }
 
 #[test]
@@ -712,7 +717,7 @@ fn hypa_v3_window_reopens_with_real_memos_and_fences_the_summary_and_selection_s
         })));
         intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
         let prefix = raw_window_prefix(&store, &intent.target, 3);
-        let (reservation, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        let (reservation, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
         assert_eq!(reservation.history.offset(), 3);
         assert_eq!(reservation.hypa_v3_window.unwrap().effective_memos, ["prefix-id", "boundary-id", "recent-id"]);
         let (ticket, ..) = store.generation_reserve_ollama(&intent, None).unwrap();
@@ -824,10 +829,10 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
+        let preview = store.generation_preview_snapshot(&intent).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
-        let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, (rows.len() - start) as i64, MAX_HISTORY_BYTES).unwrap();
+        let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, stored_bytes(&rows[start..])).unwrap();
         drop(store);
         let mut store = PersistentStore::open(directory.path()).unwrap();
         let owner = Owner { ticket, session: runtime_session_id().into(), token: uuid::Uuid::new_v4().to_string() };
@@ -944,7 +949,7 @@ fn hypa_v3_summary_keeps_covered_rows_for_active_schema_history_reads() {
         if id == "summary" { case["preset"]["subModel"] = json!("gpt4o"); }
         if id == "fallback" { case["preset"]["fallbackModels"] = json!({"model":["","gemini-2.5-flash"]}); }
         let (_directory, mut store, intent) = hypa_v3_summary_store(&case);
-        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
         assert_eq!(snapshot.history.messages, case["messages"].as_array().unwrap()[start..], "{id}");
         assert_eq!(snapshot.hypa_v3_window.is_some(), start != 0, "{id}");
     }
@@ -956,12 +961,13 @@ fn hypa_v3_summary_ignores_unused_local_stop_strings() {
     case["preset"]["aiModel"] = json!("gpt4o");
     case["preset"]["localStopStrings"] = json!(["{{history}}"]);
     let (_directory, mut store, intent) = hypa_v3_summary_store(&case);
-    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, 2, MAX_HISTORY_BYTES).unwrap();
-    assert_eq!(snapshot.history.messages, case["messages"].as_array().unwrap()[4..]);
+    let tail = &case["messages"].as_array().unwrap()[4..];
+    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, stored_bytes(tail)).unwrap();
+    assert_eq!(snapshot.history.messages, tail);
 }
 
 #[test]
-fn hypa_v3_unproven_summary_requires_complete_history_or_declines_before_reservation() {
+fn hypa_v3_unproven_summary_reads_the_complete_history() {
     for reason in ["no-selection", "wrong-count", "no-summary", "trailing-null", "orphan", "duplicate", "missing",
         "ooba", "split-mancer", "fallback-ooba",
         "reserved-id", "parser", "user-shorthand", "reset", "short-tail", "all-queries"] {
@@ -997,15 +1003,83 @@ fn hypa_v3_unproven_summary_requires_complete_history_or_declines_before_reserva
         let (_directory, mut store, mut intent) = hypa_v3_summary_store(&case);
         if reason == "no-selection" { intent.host = None; }
         if reason == "wrong-count" { intent.host.as_mut().unwrap().summary_aware_total = Some(5); }
-        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
         assert!(snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(), "{reason}");
         assert_eq!(snapshot.history.messages, *case["messages"].as_array().unwrap(), "{reason}");
-        let result = store.generation_reserve_ollama_limited(&intent, None, 2, MAX_HISTORY_BYTES);
-        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
-            if name == "historyReadLimit"), "{reason}: {result:?}");
-        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        assert_eq!(effects_conversation(&store)["message"], case["messages"], "{reason}");
+    }
+}
+
+// Past the byte limit a send reads its newest rows, but never leaves out a row its memory has not summarized.
+#[test]
+fn a_history_past_the_byte_limit_keeps_every_row_its_memory_needs() {
+    for (memory, max_context, start) in [("none", 4000.0, Some(3)), ("none", 0.5, Some(5)), ("none", 0.0, None), ("summarized", 0.5, Some(4)),
+        ("unsummarized", 0.5, None), ("hypaV2", 0.5, None), ("hanurai", 0.5, None), ("supa", 0.5, None)] {
+        let mut case = hypa_v3_summary_case();
+        case["preset"]["maxContext"] = json!(max_context);
+        case["character"]["supaMemory"] = json!(memory != "none");
+        case["root"]["hypaV3"] = json!(memory.ends_with("summarized"));
+        case["root"]["hypaV3Settings"]["queryChatCount"] = json!(1);
+        match memory {
+            "unsummarized" => case["conversation"]["hypaV3Data"]["summaries"] = json!([{"text":"First summary.","chatMemos":["first"],"isImportant":false}]),
+            "hypaV2" => case["root"]["hypav2"] = json!(true),
+            "hanurai" => case["root"]["hanuraiEnable"] = json!(true),
+            _ => {}
+        }
+        let (_directory, mut store, mut intent) = hypa_v3_summary_store(&case);
+        intent.host = None;
+        let rows = case["messages"].as_array().unwrap();
+        let bound = stored_bytes(&rows[3..]);
+        let result = store.generation_reservation_snapshot(&intent, bound);
+        if let Some(start) = start {
+            let (snapshot, _, record) = result.unwrap_or_else(|error| panic!("{memory}: {error:?}"));
+            assert_eq!(snapshot.history.window, Some(StoredWindow { start, ended_at_all_before: false }), "{memory}");
+            assert_eq!(snapshot.history.messages, rows[start..], "{memory}");
+            assert_eq!((snapshot.hypa_v3_window.is_some(), record.is_some()), (memory != "none", memory != "none"), "{memory}");
+        } else {
+            assert!(matches!(&result, Err(GenerationError::Store(error)) if *error == invalid("history-limit")), "{memory}");
+            let result = store.generation_reserve_ollama_limited(&intent, None, bound);
+            assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name)))
+                if name == "limit:history"), "{memory}: {result:?}");
+            assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
+            assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+        }
+        assert_eq!(effects_conversation(&store)["message"], case["messages"], "{memory}");
+    }
+}
+
+// Three old messages of 6 MiB pass the size up to which every send holds the whole conversation, two do not.
+#[test]
+fn a_large_history_is_read_whole_only_when_it_is_small_enough_or_a_record_needs_older_messages() {
+    let lore = |content: &str| json!({"globalLore":[{"key":"amber","secondkey":"","insertorder":100,"comment":"amber","content":content,
+        "mode":"normal","alwaysActive":false,"selective":false}],"loreSettings":{"tokenBudget":100,"scanDepth":1,"recursiveScanning":false}});
+    let trigger = |effect: Value| json!({"triggerscript":[{"comment":"rows","type":"start","conditions":[],"effect":[effect]}]});
+    for (name, large, character, window) in [
+        ("small", 2, json!({}), false),
+        ("window", 3, json!({}), true),
+        ("memory", 3, json!({"supaMemory":true}), false),
+        ("near lore", 3, lore("Amber lore."), true),
+        ("deep lore", 3, lore("@@scan_depth 4\nAmber lore."), false),
+        ("macro", 3, json!({"desc":"It began with {{ previous_chat_log::0 }}"}), false),
+        ("message", 3, json!({}), false),
+        ("trigger", 3, trigger(json!({"type":"v2GetMessageAtIndex","index":"0","indexType":"value","outputVar":"first","indent":0})), false),
+        ("lua", 3, trigger(json!({"type":"triggerlua","code":"function onStart(id) getChat(id, 0) end"})), false),
+    ] {
+        let mut messages: Vec<_> = (0..large).map(|index| json!({"role":"user","data":"a".repeat(6 * 1024 * 1024),"chatId":format!("large-{index}")}))
+            .chain((0..3).map(|index| json!({"role":"user","data":"A short question.","chatId":format!("small-{index}")}))).collect();
+        if name == "message" { messages.last_mut().unwrap()["data"] = json!("{{user_history}}"); }
+        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
+            "messages":messages, "preset":{"maxContext":1}, "character":character, "root":{"supaModelType":"subModel"},
+        })));
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
+        assert_eq!(snapshot.history.window.is_some(), window, "{name}");
+        assert_eq!(snapshot.history.total(), messages.len());
+        assert!(snapshot.history.messages == messages[snapshot.history.offset()..], "{name}");
+        assert_eq!(snapshot.history.offset() >= large, window, "{name}");
+        if name != "lua" { continue; }
+        // A script gets every message or runs on the page.
+        let result = store.generation_reserve_ollama_limited(&intent, None, COMPLETE_HISTORY_BYTES);
+        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "lua-host:history-limit"),
+            "{result:?}");
     }
 }
 
@@ -1033,7 +1107,7 @@ fn reserve_window_uses_the_global_o200k_override_on_each_native_profile() {
             "messages":[{"role":"user","data":"earlier","chatId":"earlier"},{"role":"user","data":text,"chatId":"newest"}],
         })));
         intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
-        let snapshot = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES);
+        let snapshot = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES);
         assert_eq!(snapshot.unwrap().0.history.offset(), expected_start, "{model} {configured}, override={overridden}");
     }
 }
@@ -1066,24 +1140,10 @@ fn reserve_window_counts_the_anthropic_capture_with_claude_unless_the_global_ove
         })));
         intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
         with_generation_assets(public_asset, || {
-            let (snapshot, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES).unwrap();
+            let (snapshot, _, _) = store.generation_reservation_snapshot(&intent, MAX_HISTORY_BYTES).unwrap();
             assert_eq!(snapshot.history.offset(), usize::from(!use_override));
         });
     }
-}
-
-#[test]
-fn selected_history_row_cap_declines_before_creating_a_ticket() {
-    use crate::native_generation::inputs::HistoryWindowRequest;
-    let messages: Vec<_> = (0..=MAX_WINDOW_MESSAGES).map(|_| json!({"role":"user","data":"skipped","disabled":true})).collect();
-    let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
-        "messages":messages,
-    })));
-    intent.history_window = Some(HistoryWindowRequest { multiplier: 1.0 });
-    assert!(matches!(store.generation_reserve_ollama(&intent, None),
-        Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyWindowLimit"));
-    assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
-    assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
 }
 
 fn projection_reserved(patch: Value) -> (tempfile::TempDir, PersistentStore, Ticket, GenerationLease, NormalizationWitness) {
@@ -1284,9 +1344,9 @@ fn normalization_projection_enforces_exact_small_history_and_resident_bounds() {
     service::prepare_reserved_ollama(&mut store, &ticket).unwrap();
     let current = projection_lease(&mut store);
     let bytes: usize = effects_conversation(&store)["message"].as_array().unwrap().iter().map(|row| serde_json::to_vec(row).unwrap().len()).sum();
-    let exact = ProjectionLimits { history_rows: 8, history_bytes: bytes, resident_rows: 8 };
+    let exact = ProjectionLimits { history_bytes: bytes, resident_rows: 8 };
     assert_eq!(mapped(store.generation_project_normalization_limited(&ticket, &witness, &original, &current, exact).unwrap()).rows.len(), 4);
-    for limits in [ProjectionLimits { history_rows: 7, ..exact }, ProjectionLimits { history_bytes: bytes - 1, ..exact }, ProjectionLimits { resident_rows: 7, ..exact }] {
+    for limits in [ProjectionLimits { history_bytes: bytes - 1, ..exact }, ProjectionLimits { resident_rows: 7, ..exact }] {
         assert_eq!(store.generation_project_normalization_limited(&ticket, &witness, &original, &current, limits).unwrap().mapping, unavailable(ProjectionUnavailable::Limit));
     }
     let before = journal_body(&store);
@@ -1708,7 +1768,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1717,7 +1777,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
 }
 
 #[test]
@@ -1726,21 +1786,21 @@ fn projected_uuid_bytes_admit_exact_bound_and_reject_one_over_before_reserving()
         let mut row = json!({"role":"user","data":"é🦊"});
         if let Some(id) = id { row["chatId"] = id; }
         let mut case = json!({"messages":[row]});
-        if refuse { case["character"] = json!({"triggerscript":super::preparation_tests::unsupported_start_command()}); }
+        if refuse { case["character"] = super::preparation_tests::unsupported_start_card(); }
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&case));
         let before = effects_conversation(&store);
         let mut expected = before["message"][0].clone();
         expected["chatId"] = json!("00000000-0000-4000-8000-000000000000");
         let bound = serde_json::to_vec(&expected).unwrap().len();
         assert!(serde_json::to_vec(&before["message"][0]).unwrap().len() < bound - 1);
-        assert!(matches!(store.generation_reserve_ollama_limited(&intent, None, 1, bound - 1),
-            Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "historyReadLimit"));
+        assert!(matches!(store.generation_reserve_ollama_limited(&intent, None, bound - 1),
+            Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"));
         assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
         assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
         assert_eq!(effects_conversation(&store), before);
-        let reservation = store.generation_reserve_ollama_limited(&intent, None, 1, bound);
+        let reservation = store.generation_reserve_ollama_limited(&intent, None, bound);
         if refuse {
-            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "triggers"));
+            assert!(matches!(reservation, Err(GenerationError::Preparation(PreparationError::Unsupported(name))) if name == "memory-local-embedding"));
             assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
             continue;
         }
@@ -2216,7 +2276,7 @@ fn paused_callback_cannot_overwrite_edit_or_aba_edit() {
 }
 
 #[test]
-fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_over() {
+fn history_bytes_include_the_exact_limit_and_one_over_reads_the_newest_rows() {
     let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&json!({
         "messages": [
             {"role":"user","chatId":"row-a","data":"é🦊\n\""},
@@ -2225,46 +2285,38 @@ fn history_count_and_serialized_utf8_bytes_include_exact_limits_and_reject_one_o
     })));
     let before = effects_conversation(&store);
     let messages = before["message"].as_array().unwrap();
-    let count = messages.len() as i64;
-    let bytes = messages.iter().map(|message| serde_json::to_vec(message).unwrap().len()).sum::<usize>();
+    let bytes = stored_bytes(messages);
     let target = &intent.target;
     let readers = store.revision_leases.len();
-    for (max_messages, max_bytes) in [(count - 1, bytes), (count, bytes - 1)] {
-        let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision,
-            max_messages as usize, max_bytes);
-        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
-            if name == "historyReadLimit"), "{result:?}");
-        assert_eq!(store.revision_leases.len(), readers);
-        assert_error(store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes), "history-limit");
-        let result = store.generation_reserve_ollama_limited(&intent, None, max_messages, max_bytes);
-        assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Unsupported(name)))
-            if name == "historyReadLimit"), "{result:?}");
-        assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
-        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
-        assert_eq!(effects_conversation(&store), before);
-    }
-    for (max_messages, max_bytes) in [(count, bytes), (count + 1, bytes), (count, bytes + 1)] {
-        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision,
-            max_messages as usize, max_bytes).unwrap();
+    let result = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, bytes - 1);
+    assert!(matches!(&result, Err(GenerationError::Preparation(PreparationError::Invalid(name))) if name == "limit:history"), "{result:?}");
+    assert_eq!(store.revision_leases.len(), readers);
+    assert_error(store.generation_snapshot_limited(&intent.target, true, bytes - 1), "history-limit");
+    let (snapshot, ..) = store.generation_reservation_snapshot(&intent, bytes - 1).unwrap();
+    assert_eq!((snapshot.history.offset(), &snapshot.history.messages[..]), (1, &messages[1..]));
+    for max_bytes in [bytes, bytes + 1] {
+        let rows = store.generation_aux_messages_limited(&target.character_id, &target.conversation_id, target.expected_revision, max_bytes).unwrap();
         assert_eq!(&rows, messages);
         assert_eq!(store.revision_leases.len(), readers);
-        let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_messages, max_bytes).unwrap();
+        let (history, _) = store.generation_snapshot_limited(&intent.target, true, max_bytes).unwrap();
         assert_eq!(&history.messages, messages);
+        let (snapshot, ..) = store.generation_reservation_snapshot(&intent, max_bytes).unwrap();
+        assert_eq!((snapshot.history.window, &snapshot.history.messages), (None, messages));
     }
 
     let missing = OllamaIntent { effective_preset_id: "missing-preset".into(), ..intent.clone() };
-    let result = store.generation_reserve_ollama_limited(&missing, None, count, bytes);
+    let result = store.generation_reserve_ollama_limited(&missing, None, bytes);
     assert!(matches!(result, Err(GenerationError::Store(StoreError::Validation { message })) if message == "native-generation:missing-preset"));
     assert!(read_journal(store.device_store().unwrap().connection()).unwrap().is_none());
 
     let (owner, _) = issued(&mut store, &intent);
     store.generation_checkpoint(&owner, &Checkpoint { sequence: 1, text: "A new reply.".into() }).unwrap();
     let record = store.generation_record(&owner.ticket).unwrap();
-    let (snapshot, _) = store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), count, bytes).unwrap();
+    let (snapshot, _) = store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), bytes).unwrap();
     assert_eq!(&snapshot.messages[..messages.len()], messages);
     assert_eq!(snapshot.messages.last().unwrap()["data"], "A new reply.");
-    assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), count, bytes - 1), "history-limit");
-    assert_error(store.generation_snapshot_limited(&intent.target, true, count, bytes), "history-limit");
+    assert_error(store.generation_read_history(&intent.target, HistoryRead::AfterReply(&record), bytes - 1), "history-limit");
+    assert_error(store.generation_snapshot_limited(&intent.target, true, bytes), "history-limit");
     assert!(matches!(store.generation_aux_messages(&target.character_id, &target.conversation_id, target.expected_revision),
         Err(GenerationError::Store(StoreError::RevisionConflict { .. }))));
     let rows = store.generation_aux_messages(&target.character_id, &target.conversation_id, store.revision().unwrap()).unwrap();
@@ -2681,30 +2733,36 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original.","chatId":"original"}], "responseCount": 1, "outputs": {} });
     let mut generating = recovery.clone();
     generating["phase"] = json!("generating");
-    // A Send leaves a prepared record alone and pins a generating one, streamed or buffered.
-    for (patch, attempt, streaming) in [
-        (json!({ "conversation": { "rerollRecovery": recovery } }), None, false),
-        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": recovery } }), None, true),
-        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
+    let mut malformed = generating.clone();
+    malformed["responseCount"] = json!(0);
+    let continuing = SendMode::Continue { used_continue_tokens: 0 };
+    // A Send or Continue leaves a prepared or malformed record alone. A Send pins a generating one, streamed or buffered.
+    for (patch, mode, attempt, streaming) in [
+        (json!({ "conversation": { "rerollRecovery": recovery } }), SendMode::Ordinary, None, false),
+        (json!({ "conversation": { "rerollRecovery": malformed } }), SendMode::Ordinary, None, false),
+        (json!({ "conversation": { "rerollRecovery": recovery } }), continuing, None, false),
+        (json!({ "conversation": { "rerollRecovery": malformed } }), continuing, None, false),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": recovery } }), SendMode::Ordinary, None, true),
+        (json!({ "root": { "useStreaming": true }, "conversation": { "rerollRecovery": generating } }),
+            SendMode::Ordinary, Some("synthetic-reroll"), true),
         (json!({ "root": { "useStreaming": true }, "preset": { "aiModel": "gpt-5-mini" },
-            "conversation": { "rerollRecovery": generating } }), Some("synthetic-reroll"), true),
+            "conversation": { "rerollRecovery": generating } }), SendMode::Ordinary, Some("synthetic-reroll"), true),
     ] {
-        let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(&super::preparation_tests::database(&patch));
+        intent.mode = mode;
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         let preparation = store.generation_record(&ticket).unwrap().preparation.unwrap();
         assert_eq!((preparation.reroll_attempt.as_deref(), preparation.streaming), (attempt, streaming), "{patch}");
+        assert_eq!(preparation.untracked_reroll.is_some(), attempt.is_none(), "{patch}");
     }
-    let mut malformed = generating.clone();
-    malformed["responseCount"] = json!(0);
-    let mut unknown = recovery.clone();
-    unknown["phase"] = json!("synthetic-unknown");
+    // Continue would replace the first output, which recovery needs to put the original back.
+    let mut edited = generating.clone();
+    edited["firstOutput"] = json!({ "id": "synthetic-partial", "offset": 0 });
+    edited["outputs"] = json!({ "synthetic-partial": {"role":"char","data":"Partial.","chatId":"synthetic-partial"} });
     for (patch, mode, refusal) in [
-        (json!({ "conversation": { "rerollRecovery": malformed } }),
-            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
-        (json!({ "conversation": { "rerollRecovery": unknown } }),
-            SendMode::Ordinary, PreparationError::Unsupported("sendMode.reroll".into())),
-        (json!({ "conversation": { "rerollRecovery": recovery } }),
-            SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Unsupported("sendMode.reroll".into())),
+        (json!({ "conversation": { "rerollRecovery": edited }, "messages": [
+            {"role":"user","data":"Question.","chatId":"synthetic-user"}, {"role":"char","data":"Edited.","chatId":"synthetic-partial"}
+        ] }), continuing, PreparationError::Invalid("continue-reroll".into())),
         (json!({ "messages": [], "preset": { "mainPrompt": "{{screenheight}}" } }),
             SendMode::Continue { used_continue_tokens: 0 }, PreparationError::Invalid("continue-empty-conversation".into())),
     ] {
@@ -2738,11 +2796,53 @@ fn reservation_uses_stored_reroll_and_declines_empty_continuation_without_mutati
         DispatchClaim::Refused(Status { phase: Phase::Stale, .. })));
 }
 
+#[test]
+fn an_untracked_reroll_record_must_stay_as_admitted_until_dispatch() {
+    let record = |phase: &str| json!({ "attemptId": "synthetic-reroll", "phase": phase, "startIndex": 1, "anchorId": "synthetic-user",
+        "original": [{"role":"char","data":"Original.","chatId":"original"}], "responseCount": 1, "outputs": {} });
+    // An older build ignores the pin and drops it when it writes the journal again.
+    let forget = |store: &PersistentStore| {
+        let mut body: Value = serde_json::from_str(&journal_body(store).unwrap()).unwrap();
+        let records = body["journal"]["records"].as_object_mut().unwrap();
+        for record in records.values_mut() {
+            let preparation = record["preparation"].as_object_mut().unwrap();
+            assert!(preparation.remove("untracked_reroll").is_some());
+            preparation.insert("synthetic_newer_field".into(), json!(true));
+        }
+        write_body(store, &body.to_string());
+    };
+    for (phase, change, issued) in [
+        ("prepared", None, true), ("synthetic-unknown", None, true),
+        ("prepared", Some(record("generating")), false), ("synthetic-unknown", Some(record("synthetic-other")), false),
+        ("prepared", Some(Value::Null), false),
+    ] {
+        let (_directory, mut store, mut intent) = super::preparation_tests::stored(
+            &super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": record(phase) } })));
+        intent.mode = SendMode::Continue { used_continue_tokens: 0 };
+        let (owner, lifecycle) = ready_owned(&mut store, &intent);
+        let older = change.as_ref().is_some_and(Value::is_null);
+        if older { forget(&store); } else if let Some(value) = change {
+            store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(), unit_mutations: Some(vec![lww::UnitMutation::Set {
+                key: UnitKey::new(&["conversation", "character", "conversation", "rerollRecovery"]).unwrap(), value,
+            }]), ..Default::default() }).unwrap();
+        }
+        let before = effects_conversation(&store);
+        let claim = store.generation_claim_dispatch(&owner, &lifecycle).unwrap();
+        assert_eq!(matches!(claim, DispatchClaim::Issued { .. }), issued, "{phase}: {claim:?}");
+        if !issued { assert!(matches!(claim, DispatchClaim::Refused(Status { phase: Phase::Stale, .. })), "{phase}: {claim:?}"); }
+        assert_eq!(effects_conversation(&store), before, "{phase}");
+    }
+}
+
 // TypeScript tracks a reroll output only while its record is generating.
 #[test]
-fn a_send_over_a_prepared_reroll_record_commits_without_tracking_the_reply() {
+fn a_send_over_a_prepared_or_malformed_reroll_record_commits_without_tracking_the_reply() {
     let recovery = json!({ "attemptId": "synthetic-reroll", "phase": "prepared", "startIndex": 1,
         "anchorId": "synthetic-user", "original": [{"role":"char","data":"Original."}], "responseCount": 1, "outputs": {} });
+    for recovery in [recovery, json!({ "phase": "generating" }), json!([]), json!("synthetic")] { untracked_send_commits(recovery); }
+}
+
+fn untracked_send_commits(recovery: Value) {
     let database = super::preparation_tests::database(&json!({ "conversation": { "rerollRecovery": recovery } }));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
     let (owner, _) = issued(&mut store, &intent);
@@ -3053,8 +3153,9 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
         intent.target.expected_revision = store.revision().unwrap();
         let prior_journal = journal_body(&store);
         intent.mode = SendMode::Continue { used_continue_tokens };
+        // The attempt waits for its automatic Continue, so a Continue without that parent cannot take it.
         assert!(matches!(store.generation_reserve_ollama(&intent, None),
-            Err(GenerationError::Preparation(PreparationError::Unsupported(ref name))) if name == "sendMode.reroll"));
+            Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:target-active"));
         intent.mode = SendMode::Continue { used_continue_tokens: used_continue_tokens + 1 };
         assert!(matches!(store.generation_reserve_ollama(&intent, Some(&parent)),
             Err(GenerationError::Store(StoreError::Validation { ref message })) if message == "native-generation:auto-continue-parent"));
@@ -4980,7 +5081,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),

@@ -530,15 +530,6 @@ mod binding_tests {
 
     #[test]
     fn explicit_unbind_replays_over_an_interrupted_stored_receive() {
-        unbind_over_an_interrupted_stored_receive(false);
-    }
-
-    #[test]
-    fn explicit_unbind_replays_after_a_damaged_stored_receive_is_given_up() {
-        unbind_over_an_interrupted_stored_receive(true);
-    }
-
-    fn unbind_over_an_interrupted_stored_receive(damaged: bool) {
         use super::super::{receive_batches::*, PersistentStore};
         use crate::server_sync::lww_tests::{header, local, publish_cycle, save, LocalServerFixture};
         let server = LocalServerFixture::new();
@@ -602,24 +593,9 @@ mod binding_tests {
         store.connection.execute("INSERT INTO lww_binding_switch_retained VALUES(?1)", [&request.header.request_id]).unwrap();
         let new_authority = (bound.target_authority.0 + 1).into();
         crate::server_sync::carry_operation_log(dir.path(), bound.target_authority, new_authority, true).unwrap();
-        if damaged {
-            assert!(store.connection.execute("DELETE FROM app_kv WHERE key LIKE '%:manifest'", []).unwrap() > 0);
-        }
         drop(store);
 
         let mut store = PersistentStore::open(dir.path()).unwrap();
-        if damaged {
-            let kept = store.recover_native_receive().unwrap();
-            assert!(kept[0].damaged);
-            let release = ReleaseRequest { capability: candidate.clone(), expected_progress_token: kept[0].state.progress_token.clone() };
-            assert!(matches!(store.release_native_receive(Some(&receiver.log.0), &release).unwrap(), ReleaseResult::Abandoned));
-            store.lww_recover_intents().unwrap();
-            let state = store.lww_binding_state().unwrap();
-            assert_eq!((state.target, state.target_authority), (SyncTarget::None, new_authority));
-            assert_eq!(outbox_keys(&store, new_authority), pending);
-            assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
-            return;
-        }
         let state = store.lww_binding_state().unwrap();
         assert_eq!(state.target, SyncTarget::None);
         assert_eq!(state.target_authority.0, bound.target_authority.0 + 1);

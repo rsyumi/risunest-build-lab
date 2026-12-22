@@ -777,17 +777,13 @@ async function applyScriptRegex(
         const shown = { characterId: selectedCharacterId, conversationId: chat.id!, index: chatID, message: { chatId: row.chatId, data: text } }
         if (!admitDisplayEdit(owner, shown, row.data)) row.data = text
     }
-    /** Whether what the pass writes did not reach the conversation. */
-    let unwritten = false
-    /** A result whose writes failed is not cached under `cacheKey`, so that the next pass writes them. */
-    const finish = <T extends { data: string }>(result: T, cacheKey?: string): T | null => {
+    const finish = <T>(result: T): T | null => {
         options.signal?.throwIfAborted()
         invocation?.parser?.historyAccess?.assertComplete()
         preparedHistory?.assertComplete()
         if (windowCopy) {
-            if (!windowCopy.commit()) {
-                if (options.outputPosition?.index() == null) throw new ConversationSessionInactiveError()
-                unwritten = true
+            if (!windowCopy.commit() && options.outputPosition?.index() == null) {
+                throw new ConversationSessionInactiveError()
             }
             windowCopy = null
         }
@@ -806,7 +802,6 @@ async function applyScriptRegex(
                     console.error(error)
                 }
                 else if (!isConversationStop(error) || options.outputPosition?.index() == null) throw error
-                unwritten = true
             }
         }
         else if (conversationAccess === 'read-only' && conversationOwner) {
@@ -818,7 +813,6 @@ async function applyScriptRegex(
             }
         }
         if (pendingEmotions) for (const emotion of pendingEmotions) recordScriptEmotion(char.chaId, emotion)
-        if (cacheKey !== undefined && !unwritten) cacheScript(cacheKey, result.data, parsedReads)
         return result
     }
 
@@ -850,7 +844,12 @@ async function applyScriptRegex(
         }
     }
     
-    if(scripts.length === 0) return finish({data, emoChanged}, hash)
+    if(scripts.length === 0){
+        if(hash !== undefined){
+            cacheScript(hash, data, parsedReads)
+        }
+        return finish({data, emoChanged})
+    }
 
     const parse = parseCbs
     const parseReplacement = (value: string) => {
@@ -911,8 +910,6 @@ async function applyScriptRegex(
                         // A display hides the match even when the write fails. The other modes store or send
                         // their result, so a text that reaches no message stays in it.
                         if (mode === 'editdisplay') data = replaced
-                        unwritten = true
-                        let written = true
                         if (invocation) {
                             invocation.inject(chatID, text)
                         } else if (captureContext?.transientReply) {
@@ -932,7 +929,7 @@ async function applyScriptRegex(
                                 chat.message[toWindowIndex(chat, chatID)].data = text
                             }
                             else if (mode === 'editdisplay' && !conversationOperation) {
-                                written = await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
+                                await editDisplayRow(() => captureDisplayOwner(char, selchar.chaId, chat.id),
                                     { characterId: selchar.chaId, conversationId: chat.id!, index: chatID }, text)
                             }
                             else if (!historyWindow) {
@@ -946,7 +943,6 @@ async function applyScriptRegex(
                                 throw new ConversationSessionInactiveError()
                             }
                         }
-                        unwritten = !written
                         data = replaced
                     }
                     else if(
@@ -1078,13 +1074,20 @@ async function applyScriptRegex(
     if(dynamicAssets && (char.type === 'simple' || char.type === 'character') && char.additionalAssets && char.additionalAssets.length > 0){
         if((!dynamicAssetsEditDisplay && mode === 'editdisplay')
             || mode === 'editinput' || mode === 'editprocess'){
-            return finish({data, emoChanged}, hash)
+            if(hash !== undefined){
+                cacheScript(hash, data, parsedReads)
+            }
+            return finish({data, emoChanged})
         }
         data = await matchDynamicAssets(char, data, captureContext?.moduleAssets ?? getModuleAssets(),
             options.cache === 'bypass' ? new Map() : bestMatchCache, options.signal)
     }
 
-    return finish({data, emoChanged}, hash)
+    if(hash !== undefined){
+        cacheScript(hash, data, parsedReads)
+    }
+
+    return finish({data, emoChanged})
     } catch (error) {
         try {
             if (!options.signal?.aborted && windowCopy) {

@@ -2640,8 +2640,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card, so the reply is stored as received.
-            "host" => (Phase::Failed, "Firstseed{setvar::parsed::yes}} reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card, so the handler ends at its call.
+            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2652,13 +2652,15 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "stop" | "checkpoint-failure" => assert!(execution.stream_emotions.is_none(), "{case}"),
             _ => {}
         }
-        let finalized = matches!(case, "complete" | "init");
+        let finalized = matches!(case, "complete" | "init" | "host");
         assert_output_row_at(&harness, &ticket, &execution, text, if finalized { 2 } else { 1 });
         let after = harness.conversation();
         let mut history = before["message"].as_array().unwrap().clone();
         if case == "complete" {
             history.last_mut().unwrap()["data"] = json!("Edited question.");
             assert_eq!(after["scriptstate"]["$seen"], "yes:First reply.");
+        } else if case == "host" {
+            assert_eq!(after["scriptstate"]["$seen"], "late");
         } else {
             assert!(after["scriptstate"].get("$seen").is_none(), "{case}");
         }
@@ -2803,7 +2805,7 @@ async fn streamed_send_checkpoints_its_latest_processed_preview_while_the_provid
         "character":{"customscript":[output_rule("^Raw", "{{screenwidth}}x{{screenheight}} {{metadata::language}} {{triggerid}}")]}}));
     harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
         screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-        trigger_id: Some("reply-click".into()),
+        trigger_id: Some("reply-click".into()), locale_formats: None,
     });
     let ready = harness.ready().await;
     let ticket = ready.ticket().clone();
@@ -3875,7 +3877,7 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
-        ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
+        ("custom streaming", custom(json!([["stream","true"]]), &fixture), failure("type", Some("anthropic-request"), Some("request"))),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();
@@ -4341,7 +4343,7 @@ async fn request_trigger_reads_the_captured_click_but_output_trigger_has_no_id()
         ]}}));
         harness.intent.host.as_mut().unwrap().cbs = Some(crate::cbs_records::CbsHost {
             screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "ko".into(), browser_language: "en-US".into(),
-            trigger_id: click.map(String::from),
+            trigger_id: click.map(String::from), locale_formats: None,
         });
         let ready = harness.ready().await;
         let execution = finish(harness.execute(ready)).await;
@@ -5366,34 +5368,33 @@ async fn editprocess_inject_persists_before_strip_and_reads_edited_history() {
 
 #[tokio::test]
 async fn editprocess_inject_keeps_the_reached_writes_when_a_later_rule_fails() {
-    for (reason, pattern, replacement) in [("regex.limit", "(a+)+b", "x"), ("cbs.screenwidth", "^a+$", "{{screenwidth}}")] {
-        let server = serve(Vec::new()).await;
-        let text = "a".repeat(40);
-        let mut harness = output_harness(&server.origin, &json!({
-            "character":{"customscript":[
-                {"type":"editprocess","in":"WRITE:","out":"STORED:"},
-                {"type":"editprocess","in":"STORED:","out":"@@inject"},
-                {"type":"editprocess","in":pattern,"out":replacement}],
-                "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
-                    {"type":"impersonate","role":"user","value":"WRITE:tail"}]}]},
-            "messages":[{"role":"user","chatId":"first","data":"WRITE:first"},
-                {"role":"char","chatId":"failed","data":format!("WRITE:{text}")}]
-        }));
-        let mut expected = harness.messages();
-        let ticket = harness.reserve();
-        let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected {reason}") };
-        assert_eq!(error, PreparationError::Unsupported(reason.into()));
-        assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
-        expected[0]["data"] = json!("STORED:first");
-        expected[1]["data"] = json!(format!("STORED:{text}"));
-        let saved = harness.messages();
-        assert_eq!(saved.len(), expected.len() + 1);
-        assert_eq!(&saved[..expected.len()], expected.as_slice(), "injection before {reason} in the same row");
-        assert_eq!(saved.last().unwrap()["data"], "WRITE:tail");
-        assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == Phase::Failed));
-        assert_eq!(harness.messages(), saved);
-        assert!(server.requests().is_empty());
-    }
+    let reason = "cbs.screenwidth";
+    let server = serve(Vec::new()).await;
+    let text = "a".repeat(40);
+    let mut harness = output_harness(&server.origin, &json!({
+        "character":{"customscript":[
+            {"type":"editprocess","in":"WRITE:","out":"STORED:"},
+            {"type":"editprocess","in":"STORED:","out":"@@inject"},
+            {"type":"editprocess","in":"^a+$","out":"{{screenwidth}}"}],
+            "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
+                {"type":"impersonate","role":"user","value":"WRITE:tail"}]}]},
+        "messages":[{"role":"user","chatId":"first","data":"WRITE:first"},
+            {"role":"char","chatId":"failed","data":format!("WRITE:{text}")}]
+    }));
+    let mut expected = harness.messages();
+    let ticket = harness.reserve();
+    let ReadyPreparation::Failed { error, status } = harness.prepare(&ticket).await.unwrap() else { panic!("expected {reason}") };
+    assert_eq!(error, PreparationError::Unsupported(reason.into()));
+    assert_eq!((status.phase, status.preparation_error), (Phase::Failed, Some(error)));
+    expected[0]["data"] = json!("STORED:first");
+    expected[1]["data"] = json!(format!("STORED:{text}"));
+    let saved = harness.messages();
+    assert_eq!(saved.len(), expected.len() + 1);
+    assert_eq!(&saved[..expected.len()], expected.as_slice(), "injection before {reason} in the same row");
+    assert_eq!(saved.last().unwrap()["data"], "WRITE:tail");
+    assert!(matches!(harness.prepare(&ticket).await.unwrap(), ReadyPreparation::Existing(status) if status.phase == Phase::Failed));
+    assert_eq!(harness.messages(), saved);
+    assert!(server.requests().is_empty());
 }
 
 fn is_code<T>(result: &StoreResult<T>, code: &str) -> bool {
@@ -6130,7 +6131,8 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
         if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
-            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline") {
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline"
+                | "trigger-decline-command" | "trigger-decline-request-type") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -6138,7 +6140,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 39);
+    assert_eq!(compared, 45);
 }
 
 #[tokio::test]
@@ -6329,6 +6331,14 @@ fn output_host(excluded: bool) -> super::cbs::HostCapture {
         .with_regex_excluded(excluded)
 }
 
+// What a page captures for the CBS of a reply, model metadata included.
+fn page_cbs() -> crate::cbs_records::CbsHost {
+    crate::cbs_records::CbsHost {
+        screen_width: 390, screen_height: 844, app_version: "2.1.3".into(), language: "en".into(), browser_language: "en-US".into(),
+        trigger_id: None, locale_formats: None,
+    }
+}
+
 fn output_records(store: &PersistentStore) -> Value {
     let character = store.read_character("character", None).unwrap().unwrap().value;
     let conversation = store.read_conversation("character", "conversation", None).unwrap().unwrap().value;
@@ -6362,7 +6372,8 @@ fn response_fixture_sequence(id: &str) -> u64 {
     match id {
         "output-trigger-select-image" | "output-lua-trigger-order" | "output-lua-trigger-windowed-error-prefix"
         | "output-lua-module-listener-selected" | "output-lua-module-trigger-selected" | "output-lua-module-trigger-only"
-        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" => 2,
+        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" | "output-trigger-nested-calls"
+        | "output-trigger-any-mode" => 2,
         _ => 1,
     }
 }
@@ -6375,7 +6386,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 34);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6394,6 +6405,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
     for case in &cases {
         let server = serve(vec![reply(&case["content"].to_string(), None)]).await;
         let mut harness = output_harness(&server.origin, case);
+        harness.intent.host.as_mut().unwrap().cbs = Some(page_cbs());
         let notices = Arc::new(Mutex::new(Vec::new()));
         if case["id"] == "output-lua-listener-error-prefix" {
             let observed = Arc::clone(&notices);
@@ -6440,6 +6452,13 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         if case["id"] == "output-trigger-v2-regex-errors" {
             assert_eq!(harness.conversation()["scriptstate"], json!({
                 "preserve":"value", "$absent":"No match: ", "$invalid":"0", "$unchanged":"Keep me"
+            }), "{}", case["id"]);
+        }
+        if case["id"] == "output-trigger-cbs-forms" {
+            let messages = harness.messages();
+            let rows = format!("{} seed {}", messages.len() - 1, messages[0]["data"].as_str().unwrap());
+            assert_eq!(harness.conversation()["scriptstate"], json!({
+                "$mood":"calm", "$name":"picked", "$picked":"seed for Synthetic user", "$rows":rows
             }), "{}", case["id"]);
         }
         if case["id"] == "output-lua-listener-order" {
@@ -6580,24 +6599,21 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_structural_output_lua() {
+fn scripts_changed_after_dispatch_do_not_lose_the_reply() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
-        ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
-        ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
-        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
+    for (first, code) in [("triggercode", "synthetic"),
+        ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end"),
+        ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end"),
+        ("triggerlua", "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'user') return value end)"),
+        ("triggerlua", "listenEdit(kind, function(id, value) return value end)")] {
         let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
             {"comment":"","type":"manual","conditions":[],"effect":[{"type":first,"code":code}]}]}}));
         let snapshot = harness.store.generation_preparation_snapshot(&harness.intent).unwrap();
-        let refused = super::prepare::admit_response(&snapshot, &snapshot).map(|_| ());
-        match refusal {
-            Some(refusal) => assert!(matches!(refused, Err(risunest_ir::stage::StageError::Unsupported(ref name)) if name == refusal), "{code}: {refused:?}"),
-            None => assert!(refused.is_ok(), "{code}: {refused:?}"),
-        }
+        let admitted = super::prepare::admit_response(&snapshot, &snapshot).map(|_| ());
+        assert!(admitted.is_ok(), "{code}: {admitted:?}");
     }
-    // A writer added after dispatch cannot gain access to a unit the page is no longer guarding.
+    // A writer added after dispatch does not lose the reply's scripts. Its write of a unit that is not reserved fails.
     let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
         {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2SetCharacterDesc","valueType":"value","value":"reply","indent":0}]}
     ]}}));
@@ -6605,8 +6621,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
     snapshot.record_units = Some(vec![super::preparation_effects::RecordUnit::Character("desc")]);
     assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
     snapshot.record_units = Some(vec![]);
-    assert!(matches!(super::prepare::admit_response(&snapshot, &snapshot),
-        Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "triggers"));
+    assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
 }
 
 #[test]
@@ -6731,7 +6746,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 40);
+    assert_eq!(scoped.len(), 44);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6754,6 +6769,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         database["ollamaURL"] = json!(server.origin);
         let mut harness = setup_database(database);
         harness.intent.host = Some(output_host(case.id == "output-excluded"));
+        harness.intent.host.as_mut().unwrap().cbs = Some(page_cbs());
         let page = (case.id == "output-trigger-select-image").then(|| {
             harness.intent.host.as_mut().unwrap().page_calls = true;
             Arc::new(HostPort::for_page(Arc::default()))
@@ -6873,7 +6889,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 44);
 }
 
 #[test]
@@ -6956,10 +6972,10 @@ async fn editoutput_reads_response_time_variables() {
 }
 
 #[tokio::test]
-async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
+async fn output_scripts_count_with_the_model_and_provider_selected_during_the_request() {
     use super::cbs::{PluginCapture, PluginProvider};
     #[derive(Debug)]
-    enum Delivery { Buffered, TerminalOnly, Preview, Repeat, Deferred }
+    enum Delivery { Buffered, TerminalOnly, Preview, Repeat, Listener }
     use Delivery::*;
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     let tokenize = json!([{"type":"output","conditions":[],"effect":[
@@ -6973,21 +6989,24 @@ async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
     let listener = lua("listenEdit('editOutput', function(id, s) return s .. getTokens(id, 'Hello friend'):await() end)");
     let empty = json!([]);
     let rewrite = lua("listenEdit('editOutput', function(id, s) return (s:gsub('^Raw', 'Paid')) end)");
-    for (delivery, selected, triggers, module, expected) in [
-        (Buffered, "fixture", &tokenize, None, Some("1")),
-        (Buffered, "", &tokenize, None, Some("2")),
-        (Buffered, "other", &tokenize, None, None),
-        (TerminalOnly, "other", &tokenize, None, None),
-        (TerminalOnly, "gemini-flash-latest", &tokenize, None, None),
-        (Preview, "other", &tokenize, None, None),
-        (Preview, "other", &output, None, None),
-        (Preview, "other", &empty, Some(&output), None),
-        (Repeat, "other", &tokenize, None, None),
-        (Repeat, "other", &rewrite, Some(&output), None),
-        (Repeat, "other", &rewrite, Some(&commented), None),
-        (Repeat, "other", &rewrite, Some(&request), Some("1")),
-        (Deferred, "other", &listener, None, None),
-        (Deferred, "other", &empty, Some(&listener), None),
+    let provider = |name: &str| PluginProvider { name: name.into(), registered: true, tokenizer: Some("custom".into()), model: None };
+    // A provider the page did not capture counts as one without options.
+    for (delivery, selected, triggers, module, tokens, text, sequence) in [
+        (Buffered, "fixture", &tokenize, None, Some("1"), "Paid reply.", 1),
+        (Buffered, "", &tokenize, None, Some("2"), "Paid reply.", 1),
+        (Buffered, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
+        (Buffered, "listed", &tokenize, None, Some("1"), "Paid reply.", 1),
+        (TerminalOnly, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
+        (TerminalOnly, "gemini-flash-latest", &tokenize, None, Some("7"), "Paid reply.", 2),
+        (Preview, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
+        (Preview, "other", &output, None, Some("2"), "Paid reply.", 2),
+        (Preview, "other", &empty, Some(&output), Some("2"), "Paid reply.", 2),
+        (Repeat, "other", &tokenize, None, Some("2"), "Paid reply.", 1),
+        (Repeat, "other", &rewrite, Some(&output), Some("2"), "Paid reply.", 2),
+        (Repeat, "other", &rewrite, Some(&commented), Some("2"), "Paid reply.", 2),
+        (Repeat, "other", &rewrite, Some(&request), Some("1"), "Paid reply.", 2),
+        (Listener, "other", &listener, None, None, "Paid reply.2", 1),
+        (Listener, "other", &empty, Some(&listener), None, "Paid reply.2", 2),
     ] {
         let streaming = !matches!(delivery, Buffered);
         let google = selected == "gemini-flash-latest";
@@ -7002,9 +7021,11 @@ async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
             TerminalOnly => Reply::Stream(vec![(stream_line(&json!({"message":{"content":"Paid reply."},"done":true})), None)]),
             Preview => split("Paid", " reply."),
             Repeat => split("Raw reply.", ""),
-            Deferred => split("Paid reply.", ""),
+            Listener => split("Paid reply.", ""),
         };
-        let server = serve(vec![gated(&release, response)]).await;
+        let mut replies = vec![gated(&release, response)];
+        if google { replies.extend((0..2).map(|_| Reply::Respond { status: "200 OK", body: br#"{"totalTokens":7}"#.to_vec() })); }
+        let server = serve(replies).await;
         let mut root = json!({"useStreaming":streaming,"googleClaudeTokenizing":google,"google":{"accessToken":"synthetic"}});
         let mut character = json!({"triggerscript":triggers});
         if let Some(script) = module {
@@ -7020,8 +7041,7 @@ async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
             "character":character
         }));
         harness.intent.host.as_mut().unwrap().plugins = Some(PluginCapture {
-            settled: true, provider: Some(PluginProvider { name: "fixture".into(), registered: true,
-                tokenizer: Some("custom".into()), tokenizer_function: false, model: None }), ..Default::default()
+            settled: true, provider: Some(provider("fixture")), tokenizers: vec![provider("listed")], ..Default::default()
         });
         let mut ready = harness.ready().await;
         if google { ready.set_google_count_test_origin(&server.origin); }
@@ -7033,37 +7053,24 @@ async fn output_tokenize_rechecks_the_legacy_provider_after_http() {
             preset[if google { "aiModel" } else { "currentPluginProvider" }] = json!(selected);
             harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
         }
-        if matches!(delivery, Preview | Repeat | Deferred) {
+        if matches!(delivery, Preview | Repeat | Listener) {
             let live = owner::stream_output(&owner::scope(&harness.store).unwrap(), &ticket).unwrap();
-            if matches!(delivery, Deferred) {
-                // The edit listener cannot publish a preview. Release EOF after its response snapshot is read.
-                let eof = terminal.clone();
-                harness.faults(vec![Some(Fault::After(Box::new(move |_| eof.notify_one())))]);
-            }
             release.notify_one();
             live.read(Some(0), std::time::Duration::from_secs(20), None).await;
-            let shown = match delivery { Preview => Some("Paid"), Repeat => Some("Paid reply."), _ => None };
-            assert_eq!(live.newest().as_deref(), shown, "{delivery:?} {triggers} {module:?}");
-            if shown.is_some() { terminal.notify_one(); }
+            let shown = match delivery { Preview => "Paid", Listener => "Paid reply.2", _ => "Paid reply." };
+            assert_eq!(live.newest().as_deref(), Some(shown), "{delivery:?} {triggers} {module:?}");
+            terminal.notify_one();
         } else {
             release.notify_one();
         }
         let execution = finish(task).await;
-        if let Some(count) = expected {
-            assert_eq!(phase(&execution), Phase::Completed, "{selected:?}: {:?}", execution.diagnostic);
-            assert_eq!(harness.conversation()["scriptstate"]["$tokens"], count, "{selected:?}");
-        } else {
-            let expected = failure("unsupported-output", Some("tokenizer"), Some("output"));
-            assert_eq!(phase(&execution), Phase::Failed, "{delivery:?} {triggers} {module:?}");
-            assert_eq!(execution.diagnostic.as_ref().map(|diagnostic| &diagnostic.failure), expected.as_ref(), "{delivery:?} {triggers} {module:?}");
-            assert_eq!(harness.evidence(&ticket).failure, expected, "{delivery:?} {triggers} {module:?}");
-            assert!(harness.conversation()["scriptstate"].get("$tokens").is_none(), "{delivery:?} {triggers} {module:?}");
-        }
-        // The reply is stored before the module's Lua joins the output triggers, then again with their result.
-        let sequence = if module.is_some() && expected.is_some() { 2 } else { 1 };
-        assert_output_row_at(&harness, &ticket, &execution, "Paid reply.", sequence);
+        assert_eq!(phase(&execution), Phase::Completed, "{delivery:?} {selected:?} {triggers} {module:?}: {:?}", execution.diagnostic);
+        assert_eq!(harness.conversation()["scriptstate"].get("$tokens").and_then(Value::as_str), tokens, "{delivery:?} {selected:?} {triggers} {module:?}");
+        // The reply is stored before an output trigger waits, then again with its result.
+        assert_output_row_at(&harness, &ticket, &execution, text, sequence);
         let requests = server.requests();
-        assert_eq!(requests.len(), 1, "{delivery:?} {selected:?} {triggers} {module:?}");
+        let counts = requests.iter().filter(|request| request.path.starts_with("/v1beta/models/gemini-flash-latest:countTokens?key=")).count();
+        assert_eq!((requests.len() - counts, counts != 0), (1, google), "{delivery:?} {selected:?} {triggers} {module:?}");
         assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap()["stream"], streaming, "{delivery:?}");
     }
 }
@@ -7199,13 +7206,14 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", "lua-host:alertNormal"),
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", "lua-host:alertError"),
-        (search, "MiniLM", "memory-local-embedding"),
-        (search, "custom", "lua-host:similarity"),
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
+        (search, "MiniLM", Some("memory-local-embedding")),
+        // The custom model has no URL, which raises inside the handler.
+        (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
         let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
-        (&["character", "character", "triggerscript"][..], triggers, Some(refusal), Some(model))
+        (&["character", "character", "triggerscript"][..], triggers, refusal, Some(model))
     });
     for (path, value, refusal, model) in settings.into_iter().map(|(path, value, refusal)| (path, value, refusal, None)).chain(scripts) {
         let release = Arc::new(Notify::new());
@@ -7405,8 +7413,8 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
         end)"#}
     ]}]});
     let trigger = "function onOutput(id) setChatVar(id, 'seen', 'yes') end";
-    let structural = "listenEdit('editOutput', function(id, value) setChatRole(id, 0, 'char') return value end)";
-    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (structural, false)] {
+    let built = "listenEdit('edit' .. 'Output', function(id, value) return value .. ' Built.' end)";
+    for (code, empty) in [(listener, false), (listener, true), (trigger, false), (built, false)] {
         let release = Arc::new(Notify::new());
         let choices = if empty { json!([]) } else { json!([
             {"index":0,"message":{"role":"assistant","content":"  Paid first.  "}},
@@ -7452,13 +7460,11 @@ async fn multiline_rechecks_lua_edits_after_dispatch() {
             assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Card.");
             assert_eq!(harness.conversation()["scriptstate"]["$beforeError"], "Second. Card.");
             assert_eq!(*notices.lock().unwrap(), [crate::native_script::lua_thread::RequestListenerNotice::Error]);
-        } else if code == structural {
-            assert_eq!(rows.get(harness.message_count).map(|row| &row["data"]), Some(&json!("Paid first.")));
-            assert_eq!(rows.len(), harness.message_count + 1);
-            assert_eq!(rows[harness.message_count]["role"], "char");
-            assert!(rows[harness.message_count].get("responseVariants").is_none());
-            assert_eq!(phase(&execution), Phase::Failed);
-            assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("lua-output"), Some("output")));
+        } else if code == built {
+            assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
+            let row = &rows[harness.message_count];
+            assert_eq!(row["data"], "Paid first. Built.");
+            assert_eq!(row["responseVariants"]["candidates"][1]["messages"][0]["data"], "Second. Built.");
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{execution:?}");
             assert_eq!(harness.conversation()["scriptstate"]["$seen"], "yes");
@@ -7493,32 +7499,6 @@ async fn plugin_records_changed_after_reservation_do_not_reject_the_captured_sen
     let execution = finish(task).await;
     assert_eq!(phase(&execution), Phase::Completed, "{:?}", execution.diagnostic);
     assert_output_row(&harness, &ticket, &execution, "Synthetic response.");
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn editoutput_keeps_the_reply_when_dynamic_assets_lost_their_search() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""seed""#, None))]).await;
-    // The first script is enabled during dispatch, so the send retained no search adapter.
-    let mut harness = output_harness(&server.origin, &json!({"conversation":{"scriptstate":{"$mood":"old"}},
-        "root":{"dynamicAssets":true,"hypaModel":"custom","hypaCustomSettings":{"url":server.origin,"model":"synthetic-embedding","key":""}},
-        "character":{"additionalAssets":[["Night","assets/night.png","png"]]}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute(ready);
-    server.seen().await;
-    let mut preset = harness.store.read_preset("preset-a", None).unwrap().unwrap().value;
-    preset["regex"] = json!([output_rule("absent", "safe")]);
-    harness.commit(WorkingSetCommit { replace_presets: Some(vec![preset]), ..Default::default() });
-    release.notify_one();
-    let execution = finish(task).await;
-    assert_eq!(phase(&execution), Phase::Failed);
-    let rows = harness.messages();
-    assert_eq!(rows.len(), harness.message_count + 1, "missing paid reply for regex.dynamicAssets");
-    assert_eq!(rows[harness.message_count]["data"], "seed");
-    assert_eq!(harness.evidence(&ticket).failure, failure("unsupported-output", Some("regex.dynamicAssets"), Some("output")));
-    assert_eq!(harness.conversation()["scriptstate"]["$mood"], "old");
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -8021,7 +8001,7 @@ async fn send_inlay_preview_close_interrupts_the_pending_hydration() {
     use std::{sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
     let messages = json!([{"role":"user","chatId":"ask","data":"Look {{inlay::photo}}"}]);
     let mut harness = setup("http://127.0.0.1:9", json!({}), Some(messages));
-    let snapshot = harness.store.generation_preview_snapshot(&harness.intent, false).unwrap();
+    let snapshot = harness.store.generation_preview_snapshot(&harness.intent).unwrap();
     let port = Arc::new(HostPort::default());
     let started = Arc::new(Notify::new());
     let cancelled = Arc::new(AtomicBool::new(false));

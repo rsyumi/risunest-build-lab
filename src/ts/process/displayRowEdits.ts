@@ -28,7 +28,7 @@ const REMEMBERED_ROWS = 256
 /** The rows whose text a pass wrote, with the number of passes that led to it. */
 const rewritten = new Map<string, { text: string, passes: number }>()
 /** Per conversation, the last write of each row that waits for the end of a native send. */
-const waiting = new Map<string, Map<string, () => Promise<unknown>>>()
+const waiting = new Map<string, Map<string, () => Promise<void>>>()
 
 const inNativeSend = ({ characterId, conversationId }: DisplayedRow) => isNativeSendReserved(characterId, conversationId)
     || getPersistentDataRuntime().getNativeGenerationGuards().some(entry =>
@@ -86,19 +86,16 @@ interface DisplayEditOptions { signal?: AbortSignal, onConversationCommit?: Conv
 
 /**
  * Writes the text over the row, unless the row has changed since the pass began. The pass shows what its rules leave
- * even when the write fails, which returns false. Only a chat that was left ends it, which makes `owner` throw.
+ * even when the write fails. Only a chat that was left ends it, which makes `owner` throw.
  */
 export async function editDisplayRow(
     owner: () => DisplayOwner, target: DisplayedRow, data: string, options: DisplayEditOptions = {},
-): Promise<boolean> {
+): Promise<void> {
     const opened = owner()
-    try {
-        await writeDisplayRow(owner, opened, target, data, options)
-        return true
-    } catch (error) {
+    try { await writeDisplayRow(owner, opened, target, data, options) }
+    catch (error) {
         owner()
         console.error(error)
-        return false
     }
 }
 

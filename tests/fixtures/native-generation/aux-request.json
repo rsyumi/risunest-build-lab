@@ -521,6 +521,87 @@
       ]
     },
     {
+      "id": "request-listener",
+      "mode": "submodel",
+      "settings": {},
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Accepted"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "context": {
+        "chat": {
+          "scriptstate": {
+            "$prefix": "high"
+          },
+          "message": [
+            {
+              "role": "user",
+              "data": "Tide",
+              "chatId": "last"
+            }
+          ]
+        },
+        "triggerscript": [
+          {
+            "type": "start",
+            "comment": "",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "triggerlua",
+                "code": "listenEdit('editRequest', function(id, value) value[1].content = 'Changed.' return value end)"
+              }
+            ]
+          }
+        ]
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4.1-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Accepted"
+      }
+    },
+    {
       "id": "image-translation-auto",
       "mode": "translate",
       "settings": {
@@ -11018,6 +11099,1600 @@
           "mode": "translate",
           "input": "Synthetic summary A.",
           "output": "Synthetic summary A.!"
+        }
+      ]
+    },
+    {
+      "id": "gemini-image-output",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash",
+        "outputImageModal": true
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide."
+      }
+    },
+    {
+      "id": "gemini-image-output-stream",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash",
+        "outputImageModal": true
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "frames": [
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "Low "
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "role": "model",
+                    "parts": [
+                      {
+                        "text": "tide."
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash:streamGenerateContent?key=synthetic-google&alt=sse",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "thinkingConfig": {
+                "thinkingBudget": 1024,
+                "includeThoughts": true
+              }
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Low tide."
+      }
+    },
+    {
+      "id": "choices-chat",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "gpt4om",
+        "genTime": 2
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "First tide."
+                }
+              },
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second tide."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "n": 2
+          }
+        }
+      ],
+      "result": {
+        "type": "multiline",
+        "result": [
+          [
+            "char",
+            "First tide."
+          ],
+          [
+            "char",
+            "Second tide."
+          ]
+        ]
+      }
+    },
+    {
+      "id": "choices-unchanged",
+      "mode": "emotion",
+      "settings": {
+        "genTime": 2,
+        "banCharacterset": [
+          "Latin"
+        ],
+        "fallbackWhenBlankResponse": true,
+        "fallbackModels": {
+          "model": [],
+          "memory": [],
+          "emotion": [
+            "gpt4o",
+            "gpt4om"
+          ],
+          "translate": [],
+          "otherAx": []
+        }
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "First tide."
+                }
+              },
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "Second tide."
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "plugin": "hooks",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose.!"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "n": 2,
+            "synthetic": true
+          }
+        }
+      ],
+      "result": {
+        "type": "multiline",
+        "result": [
+          [
+            "char",
+            "First tide."
+          ],
+          [
+            "char",
+            "Second tide."
+          ]
+        ],
+        "model": "gpt4o"
+      },
+      "pluginTape": [
+        {
+          "kind": "before",
+          "mode": "emotion",
+          "input": [
+            {
+              "role": "user",
+              "content": "The tide rose."
+            }
+          ],
+          "output": [
+            {
+              "role": "user",
+              "content": "The tide rose.!"
+            }
+          ]
+        },
+        {
+          "kind": "body",
+          "mode": "openai_basic",
+          "input": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose.!"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "n": 2
+          },
+          "output": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose.!"
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3,
+            "n": 2,
+            "synthetic": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "choices-responses",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "gpt4o-response-api",
+        "genTime": 2
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "output_text": "Low tide."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/responses",
+          "body": {
+            "model": "gpt-4o",
+            "input": [
+              {
+                "content": [
+                  {
+                    "type": "input_text",
+                    "text": "The tide rose."
+                  }
+                ],
+                "role": "user"
+              }
+            ],
+            "max_output_tokens": 321,
+            "store": false,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "stream": false
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide."
+      }
+    },
+    {
+      "id": "choices-novellist",
+      "mode": "submodel",
+      "settings": {
+        "subModel": "novellist_damsel",
+        "novellistAPI": "synthetic-novellist"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "data": [
+              "Welcome.」Synthetic User 「Thanks.」"
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "//api",
+          "body": {
+            "text": "The tide rose.NaN",
+            "length": 321,
+            "temperature": 0.8,
+            "top_p": 0.7,
+            "top_k": 140,
+            "rep_pen": 1.0625,
+            "top_a": 0.08,
+            "rep_pen_slope": 1.7,
+            "rep_pen_range": 1024,
+            "typical_p": 1,
+            "badwords": "",
+            "model": "damsel",
+            "stoptokens": "「"
+          },
+          "url": "https://api.tringpt.com//api",
+          "headers": {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer synthetic-novellist"
+          }
+        }
+      ],
+      "result": {
+        "type": "multiline",
+        "result": [
+          [
+            "char",
+            "「Welcome.」"
+          ],
+          [
+            "user",
+            "「Thanks.」"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "claude-batch-text",
+      "mode": "submodel",
+      "settings": {
+        "claudeBatching": true,
+        "useStreaming": false,
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "in_progress"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "in_progress"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "ended"
+          }
+        },
+        {
+          "status": 200,
+          "text": "{\"custom_id\":\"synthetic\",\"result\":{\"type\":\"succeeded\",\"message\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Recovered\"}],\"stop_reason\":\"end_turn\"}}}\n"
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic",
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic",
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic/results",
+          "body": null
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "claude-batch-errored",
+      "mode": "submodel",
+      "settings": {
+        "claudeBatching": true,
+        "useStreaming": false,
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "in_progress"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "ended"
+          }
+        },
+        {
+          "status": 200,
+          "text": "{\"custom_id\":\"synthetic\",\"result\":{\"type\":\"errored\",\"error\":{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Bad batch.\"}}}}\n"
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic",
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic/results",
+          "body": null
+        }
+      ],
+      "thrown": "invalid_request_error: Bad batch."
+    },
+    {
+      "id": "claude-batch-canceled",
+      "mode": "submodel",
+      "settings": {
+        "claudeBatching": true,
+        "useStreaming": false,
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "in_progress"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "ended"
+          }
+        },
+        {
+          "status": 200,
+          "text": "{\"custom_id\":\"synthetic\",\"result\":{\"type\":\"canceled\"}}\n"
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic",
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic/results",
+          "body": null
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": ""
+      }
+    },
+    {
+      "id": "claude-batch-create-retry",
+      "mode": "submodel",
+      "settings": {
+        "claudeBatching": true,
+        "useStreaming": false,
+        "subModel": "claude-sonnet-4-6",
+        "requestRetrys": 1
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "in_progress"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "id": "msgbatch_synthetic",
+            "processing_status": "ended"
+          }
+        },
+        {
+          "status": 200,
+          "text": "{\"custom_id\":\"synthetic\",\"result\":{\"type\":\"succeeded\",\"message\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Recovered\"}],\"stop_reason\":\"end_turn\"}}}\n"
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic",
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/v1/messages/batches/msgbatch_synthetic/results",
+          "body": null
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Recovered"
+      }
+    },
+    {
+      "id": "claude-batch-create-fail",
+      "mode": "submodel",
+      "settings": {
+        "claudeBatching": true,
+        "useStreaming": false,
+        "subModel": "claude-sonnet-4-6"
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/messages/batches",
+          "body": {
+            "requests": [
+              {
+                "custom_id": "synthetic",
+                "params": {
+                  "model": "claude-sonnet-4-6",
+                  "messages": [
+                    {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The tide rose."
+                        }
+                      ]
+                    }
+                  ],
+                  "max_tokens": 321,
+                  "temperature": 0.8,
+                  "top_k": 30,
+                  "top_p": 0.9
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "fail",
+        "result": "{\"error\":{\"message\":\"First model failed\"}}"
+      }
+    },
+    {
+      "id": "image-translation-kobold",
+      "mode": "translate",
+      "settings": {
+        "koboldURL": "https://synthetic-kobold.invalid",
+        "maxContext": 4096,
+        "instructChatTemplate": "jinja",
+        "JinjaTemplate": "{% for message in messages %}[{{ message.role }}|{{ risu_user }}|{{ risu_char }}] {{ message.content }}\n{% endfor %}",
+        "subModel": "kobold"
+      },
+      "options": {
+        "bias": {},
+        "schema": "{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"additionalProperties\":false,\"type\":\"ARRAY\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"y_min\":{\"type\":\"number\"},\"x_min\":{\"type\":\"number\"},\"y_max\":{\"type\":\"number\"},\"x_max\":{\"type\":\"number\"},\"bg_hex_color\":{\"type\":\"string\"},\"text_hex_color\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"},\"translation\":{\"type\":\"string\"}},\"required\":[\"y_min\",\"x_min\",\"y_max\",\"x_max\",\"content\",\"translation\",\"bg_hex_color\",\"text_hex_color\"]}}"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "Translate into French.",
+          "multimodals": [
+            {
+              "type": "image",
+              "base64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            }
+          ]
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "results": [
+              {
+                "text": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+              }
+            ]
+          }
+        }
+      ],
+      "extractJson": "",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v1/generate",
+          "body": {
+            "prompt": "[user|Synthetic User|Synthetic Character] Translate into French.\n",
+            "max_length": 321,
+            "max_context_length": 4096,
+            "n": 1,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "rep_pen": 1,
+            "top_k": 30,
+            "top_a": 0
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "[{\"content\":\"Tide\",\"translation\":\"Marée\",\"x_min\":0,\"y_min\":0,\"x_max\":1,\"y_max\":1,\"bg_hex_color\":\"#ffffff\",\"text_hex_color\":\"#000000\"}]"
+      }
+    },
+    {
+      "id": "stream-fallback",
+      "mode": "otherAx",
+      "settings": {
+        "useStreaming": true,
+        "fallbackModels": {
+          "model": [],
+          "memory": [],
+          "emotion": [],
+          "translate": [],
+          "otherAx": [
+            "gpt4o",
+            "gpt4om"
+          ]
+        }
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": true,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 400,
+          "body": {
+            "error": {
+              "message": "First model failed"
+            }
+          }
+        },
+        {
+          "status": 200,
+          "frames": [
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "Low "
+                  }
+                }
+              ]
+            },
+            {
+              "choices": [
+                {
+                  "index": 0,
+                  "delta": {
+                    "content": "tide."
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acceptStream": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": true,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": true,
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "streaming",
+        "result": "Low tide.",
+        "model": "gpt4om"
+      }
+    },
+    {
+      "id": "schema-without-character",
+      "mode": "translate",
+      "settings": {
+        "jsonSchemaEnabled": true,
+        "strictJsonSchema": true,
+        "extractJson": "{{getglobalvar::toggle_tide}}Tide",
+        "jsonSchema": "interface Reply {\n    {{getglobalvar::toggle_tide}}Tide: string;\n}",
+        "subModel": "gpt4om",
+        "seperateModelsForAxModels": false,
+        "globalChatVariables": {
+          "toggle_tide": "high"
+        }
+      },
+      "options": {
+        "bias": {},
+        "useStreaming": false,
+        "noMultiGen": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "choices": [
+              {
+                "message": {
+                  "role": "assistant",
+                  "content": "{\"highTide\":\"Full tide.\"}"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "withoutCharacter": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "body": {
+            "model": "gpt-4o-mini",
+            "messages": [
+              {
+                "role": "user",
+                "content": "The tide rose."
+              }
+            ],
+            "max_tokens": 321,
+            "stream": false,
+            "response_format": {
+              "type": "json_schema",
+              "json_schema": {
+                "name": "format",
+                "strict": true,
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "highTide": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "highTide"
+                  ]
+                }
+              }
+            },
+            "temperature": 0.8,
+            "top_p": 0.9,
+            "frequency_penalty": 0.2,
+            "presence_penalty": 0.3
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Full tide."
+      }
+    },
+    {
+      "id": "image-reply",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash-image"
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    },
+                    {
+                      "inlineData": {
+                        "mimeType": "image/png",
+                        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                      }
+                    },
+                    {
+                      "text": "Rising."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash-image:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "responseModalities": [
+                "TEXT",
+                "IMAGE"
+              ]
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide.\n\n{{inlayeddata::image-0}}\n\nRising."
+      },
+      "images": [
+        {
+          "key": "image-0",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        }
+      ]
+    },
+    {
+      "id": "image-reply-direct",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash-image"
+      },
+      "options": {
+        "bias": {},
+        "blockPlugins": true
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    },
+                    {
+                      "inlineData": {
+                        "mimeType": "image/png",
+                        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                      }
+                    },
+                    {
+                      "text": "Rising."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "direct": true,
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash-image:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "responseModalities": [
+                "TEXT",
+                "IMAGE"
+              ]
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "result": {
+        "type": "success",
+        "result": "Low tide.\n\n{{inlayeddata::image-0}}\n\nRising."
+      },
+      "images": [
+        {
+          "key": "image-0",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        }
+      ]
+    },
+    {
+      "id": "image-reply-not-stored",
+      "mode": "submodel",
+      "settings": {
+        "google": {
+          "accessToken": "synthetic-google",
+          "projectId": ""
+        },
+        "subModel": "gemini-2.5-flash-image"
+      },
+      "options": {
+        "bias": {}
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "The tide rose."
+        }
+      ],
+      "replies": [
+        {
+          "status": 200,
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Low tide."
+                    },
+                    {
+                      "inlineData": {
+                        "mimeType": "image/png",
+                        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                      }
+                    },
+                    {
+                      "text": "Rising."
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "storeFailure": "The storage is full.",
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-2.5-flash-image:generateContent?key=synthetic-google",
+          "body": {
+            "contents": [
+              {
+                "role": "user",
+                "parts": [
+                  {
+                    "text": "The tide rose."
+                  }
+                ]
+              }
+            ],
+            "generation_config": {
+              "maxOutputTokens": 321,
+              "temperature": 0.8,
+              "topP": 0.9,
+              "topK": 30,
+              "presencePenalty": 0.3,
+              "frequencyPenalty": 0.2,
+              "responseModalities": [
+                "TEXT",
+                "IMAGE"
+              ]
+            },
+            "safetySettings": [
+              {
+                "category": "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HATE_SPEECH",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_HARASSMENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
+                "threshold": "BLOCK_NONE"
+              },
+              {
+                "category": "HARM_CATEGORY_CIVIC_INTEGRITY",
+                "threshold": "BLOCK_NONE"
+              }
+            ]
+          }
+        }
+      ],
+      "thrown": "The storage is full.",
+      "images": [
+        {
+          "key": "image-0",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         }
       ]
     }
