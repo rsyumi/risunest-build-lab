@@ -2,7 +2,7 @@
 //! (`src/ts/process/scriptConversationAccess.ts:93-113`, `:418-434`) and each invocation's local scopes
 //! (`src/ts/process/triggers.ts:1262-1338`).
 
-use crate::js::{copy_value, literal, strict, units};
+use crate::js::{copy_value, literal, object_prototype_key, strict, unsupported, units};
 use risunest_ir::budget::{Budget, Error};
 use risunest_ir::stage::StageError;
 use risunest_ir::text::Text;
@@ -264,9 +264,15 @@ pub(crate) struct Locals {
 }
 
 impl Locals {
-    /// `getLocalVar(key)` from `indent` down to 0. An `Object.prototype` member's name, which TS finds on every scope, is
-    /// an ordinary name.
+    // `scope[key] !== undefined` also finds an inherited `Object.prototype` member on every scope object.
+    fn inherited(&self, key: &[u16], indent: u32) -> Result<(), StageError> {
+        if object_prototype_key(key) && self.scopes.range(..=indent).next().is_some() { return Err(unsupported("trigger-local-key")); }
+        Ok(())
+    }
+
+    /// `getLocalVar(key)` from `indent` down to 0.
     pub fn get(&self, key: &[u16], indent: u32, budget: &Budget) -> Result<Option<&Var>, StageError> {
+        self.inherited(key, indent)?;
         for (_, scope) in self.scopes.range(..=indent).rev() {
             budget.work(1)?;
             if let Some(value) = scope.get(key) { return Ok(Some(value)); }
@@ -289,6 +295,7 @@ impl Locals {
 
     /// `setLocalVar(key, value, indent)`: the nearest scope at or below `indent` that holds `key`, else `indent`.
     pub fn set(&mut self, key: &[u16], value: Var, indent: u32, budget: &Budget) -> Result<bool, StageError> {
+        if object_prototype_key(key) { return Err(unsupported("trigger-local-key")); }
         let value = match value.value { Value::Undefined | Value::Null => Var::text(literal("null", budget)?), _ => value };
         let mut target = indent;
         for (at, scope) in self.scopes.range(..=indent).rev() {

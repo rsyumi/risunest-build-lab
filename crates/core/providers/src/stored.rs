@@ -10,8 +10,6 @@
 
 use crate::catalog::Source;
 use crate::common::settings::{ParameterValues, SamplingSettings};
-use crate::common::BuildError;
-use risunest_ir::provider::{LlmFormat, ModelDescriptor};
 use risunest_ir::{num, Budget, Error, OwnedVec, Text, Value};
 
 pub(crate) fn text(value: Option<&Value>, budget: &Budget) -> Result<Option<Text>, Error> {
@@ -94,9 +92,6 @@ pub(crate) fn copy(value: &Value, depth: usize, budget: &Budget) -> Result<Value
     })
 }
 
-/// `targ.key` and `targ.customURL` of a custom model.
-pub(crate) struct CustomTarget { pub(crate) key: Text, pub(crate) url: Option<Text> }
-
 pub(crate) struct Reader<'a> {
     pub(crate) source: &'a dyn Source,
     pub(crate) budget: &'a Budget,
@@ -109,28 +104,13 @@ impl Reader<'_> {
             return Ok(Target { key: Some(self.text("proxyKey")?), custom_url: Some(self.text("forceReplaceUrl")?),
                 internal_id: Some(self.text("customProxyRequestModel")?) });
         }
-        if crate::common::js::starts_with(id, "xcustom:::") {
-            // A configured custom endpoint receives only its own credential, including an empty one. A deleted model has none.
-            let record = crate::catalog::custom_model(id, self.source);
-            let custom_url = text(named(record, "url"), self.budget)?;
-            let key = Some(text(named(record, "key"), self.budget)?.unwrap_or(Text::from_str("", self.budget)?));
+        if let Some(record) = crate::catalog::custom_model(id, self.source) {
+            // A configured custom endpoint receives only its own credential, including an empty one.
+            let custom_url = text(named(Some(record), "url"), self.budget)?;
+            let key = Some(text(named(Some(record), "key"), self.budget)?.unwrap_or(Text::from_str("", self.budget)?));
             return Ok(Target { key, custom_url, internal_id: None });
         }
         Ok(Target::default())
-    }
-
-    /// The format of the Custom API setting.
-    pub(crate) fn custom_api_format(&self) -> Result<LlmFormat, BuildError> {
-        crate::catalog::format_of(self.number("customAPIFormat", f64::NAN)?).ok_or(BuildError::Unsupported("format"))
-    }
-
-    /// The descriptor of a stock or custom model of one of `formats`, with what `requestChatDataMain` hands the request of a
-    /// custom one. A custom model brings its own key and never reads a provider's.
-    pub(crate) fn text_model(&self, id: &Text, formats: &[LlmFormat]) -> Result<(ModelDescriptor, Option<CustomTarget>), BuildError> {
-        let descriptor = crate::catalog::describe(id, self.source, self.budget)?;
-        crate::catalog::require(descriptor.format, formats)?;
-        let target = self.target(id)?;
-        Ok((descriptor, target.key.map(|key| CustomTarget { key, url: target.custom_url })))
     }
 
     pub(crate) fn additional_parameters(&self, id: &Text) -> Result<Vec<(Text, Text)>, Error> {

@@ -253,6 +253,25 @@ pub(super) fn read_fields(
     Ok(values)
 }
 
+/// The stored size of each named field, 0 for one the record lacks. `None` when the record is not stored.
+pub(super) fn field_sizes(
+    db: &Connection,
+    generation: &str,
+    owner: RecordOwner<'_>,
+    names: &[&str],
+) -> StoreResult<Option<Vec<u64>>> {
+    let Some((compact, listing)) = read_parent(db, generation, owner)? else {
+        return Ok(None);
+    };
+    let sources = field_sources(db, generation, owner, &compact, &parse_listing(&listing)?, names)?;
+    let size = |source| match source {
+        Source::Row(row) => row.byte_size,
+        Source::Body(value) => value.len() as u64,
+        Source::Absent => 0,
+    };
+    Ok(Some(sources.into_iter().map(size).collect()))
+}
+
 /// Streams one field's logical value; a map is rebuilt in entry position order. Writes nothing
 /// and returns `None` when the field is absent.
 pub(super) fn stream_field(

@@ -362,13 +362,6 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             Some(c) => nextinsn_or_fail!(Input::CharProps::bracket(&re.brackets[idx], c)),
             _ => StateMatch::Fail,
         },
-        &Insn::PeekBracket(idx) => {
-            let mut pos = s.pos;
-            match cursor::next(input, dir, &mut pos) {
-                Some(c) => nextinsn_or_fail!(Input::CharProps::bracket(&re.brackets[idx], c)),
-                _ => StateMatch::Fail,
-            }
-        }
 
         Insn::AsciiBracket(bytes) => {
             nextinsn_or_fail!(scm::MatchByteSet { bytes }.matches(input, dir, &mut s.pos))

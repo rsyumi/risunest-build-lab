@@ -1,9 +1,10 @@
-//! Stored database values for a request of the stock `ooba` (`LLMFormat.Ooba`) or `mancer` (`LLMFormat.OobaLegacy`) model
-//! or of a custom model in one of those formats.
+//! Stored database values for a request of the stock `ooba` (`LLMFormat.Ooba`) or `mancer` (`LLMFormat.OobaLegacy`)
+//! model.
 
-use super::{LegacyServer, OobaInputs, OobaSettings};
-use crate::catalog::Source;
+use super::{OobaInputs, OobaSettings};
+use crate::catalog::{self, Source};
 use crate::common::js;
+use crate::common::params;
 use crate::common::reformat::SystemReplacement;
 use crate::common::BuildError;
 use crate::stored::{self, Reader};
@@ -62,12 +63,7 @@ impl Projected {
 
     /// The stored credential the `X-API-KEY` header carries, if any.
     pub fn credential(&self) -> Option<&Text> {
-        if !self.legacy() { return None; }
-        match &self.settings.legacy_server {
-            LegacyServer::Stock => Some(&self.settings.mancer_header),
-            LegacyServer::WithoutKey => None,
-            LegacyServer::Custom { key, .. } => Some(key),
-        }
+        (self.legacy() && !self.ai_model.equals_ascii(b"textgen_webui")).then_some(&self.settings.mancer_header)
     }
 }
 
@@ -90,21 +86,14 @@ fn template_text(value: Option<&Value>, budget: &Budget) -> Result<Text, Error> 
     }
 }
 
-/// Projects the stored settings onto a main-model request of `ooba`, `mancer` or a custom model in their formats. A model
-/// of another format declines as `format`. `getStopStrings` destructures `db.ooba.formating`, which throws when it is nullish.
+/// Projects the stored settings onto a main-model request of `ooba` or `mancer`. Any other model declines as `model`.
+/// `getStopStrings` destructures `db.ooba.formating`, which throws when it is nullish.
 pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
-    let (descriptor, custom) = reader.text_model(&ai_model, &[LlmFormat::Ooba, LlmFormat::OobaLegacy])?;
-    let is_custom = custom.is_some();
-    // The address of a custom model is used only together with its key.
-    let legacy_server = match custom {
-        None => LegacyServer::Stock,
-        Some(target) => match target.url.filter(|url| url.len_units() != 0 && target.key.len_units() != 0) {
-            Some(url) => LegacyServer::Custom { url, key: target.key },
-            None => LegacyServer::WithoutKey,
-        },
-    };
+    if !ai_model.equals_ascii(b"ooba") && !ai_model.equals_ascii(b"mancer") { return Err(BuildError::Unsupported("model")); }
+    let descriptor = catalog::describe(&ai_model, source, budget)?;
+    if !matches!(descriptor.format, LlmFormat::Ooba | LlmFormat::OobaLegacy) { return Err(BuildError::Unsupported("format")); }
 
     let stored_ooba = reader.get("ooba");
     let formating = stored::named(stored_ooba, "formating");
@@ -127,9 +116,9 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         max_response: reader.number("maxResponse", 500.0)?,
         temperature: reader.number("temperature", f64::NAN)?,
         ooba_args,
-        mancer_header: if is_custom { js::text("", budget)? } else { reader.text("mancerHeader")? },
-        legacy_server,
-        additional_params: reader.additional_parameters(&ai_model)?,
+        mancer_header: reader.text("mancerHeader")?,
+        additional_params: params::additional_parameters(&ai_model, &reader.pair_list("additionalParams")?,
+            reader.flag("applyAdditionalParamsToAll"), None, budget)?,
     };
     Ok(Projected {
         descriptor,

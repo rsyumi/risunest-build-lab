@@ -353,8 +353,8 @@ fn an_absent_mistral_key_is_spelled_in_the_header_and_never_a_credential() {
     assert_eq!(s(&projected.label), "custom-synthetic-proxy-model");
     let debug = format!("{projected:?}");
     assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url"), "{debug}");
-    for (model, format) in [("reverse_proxy", 0.0), ("reverse_proxy", 2.0), ("gpt4o", 4.0), ("mistral-tiny", 4.0)] {
+    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 2.0, "format"), ("gpt4o", 4.0, "model"), ("mistral-tiny", 4.0, "model")] {
         let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
-        assert!(matches!(project(&stored, &b), Err(BuildError::Unsupported("format"))), "{model} {format}");
+        assert!(matches!(project(&stored, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
     }
 }

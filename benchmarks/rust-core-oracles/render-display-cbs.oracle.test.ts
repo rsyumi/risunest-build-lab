@@ -29,7 +29,7 @@ import { createLiveChatParserIndirections, createLiveChatParserSource } from '..
 import { collectLiveChatParserUnsafeDependencies } from '../../src/ts/selectedConversationLiveParserProjection'
 import { processScriptFull, type ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
 import { trimMarkdown, type CbsConditions } from '../../src/ts/parser/parser.svelte'
-import { sampleZone } from '../../src/ts/process/localTimeZone'
+import { localTimeZone } from '../../src/ts/process/nativeHostCapture'
 import { isTauri } from '../../src/ts/platform'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 
@@ -46,9 +46,6 @@ type DisplayCase = OracleCase & {
 }
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Defaults = { now: number; timeZone: string; viewport: [number, number] }
-
-// The recorded hosts hold recent offsets only, so cases can read times outside them.
-const recentZone = (now: number) => sampleZone(Date.UTC(new Date(now).getUTCFullYear() - 2, 11, 1), now + 30 * 86_400_000, 3_600_000)
 
 const set = readOracleCases<DisplayCase>('render', 'display-cbs')
 const file = JSON.parse(readFileSync(set.casesPath, 'utf8')) as { base: Base; defaults: Defaults }
@@ -237,7 +234,7 @@ async function display(entry: DisplayCase) {
     const currentTime = parser.currentTime!
     const host = {
         viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, browserLanguage: navigator.language, appVersion: appVer,
-        tauri: isTauri, currentTime, timeZone: recentZone(currentTime),
+        tauri: isTauri, currentTime, timeZone: localTimeZone(currentTime),
     }
     const result = {
         kind: 'bounded',
