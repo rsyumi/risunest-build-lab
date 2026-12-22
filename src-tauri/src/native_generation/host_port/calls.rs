@@ -100,6 +100,7 @@ pub(super) fn dialog_type(call: &PageCall) -> Option<&'static str> {
         PageCall::Input(_) => Some("input"),
         PageCall::Select { .. } => Some("select"),
         PageCall::Confirm(_) => Some("confirm"),
+        PageCall::Speak(_) => Some("speak"),
         _ => None,
     }
 }
