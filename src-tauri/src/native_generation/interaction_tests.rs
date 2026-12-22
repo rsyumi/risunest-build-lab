@@ -258,7 +258,7 @@ fn send_input(store: &mut PersistentStore, text: &str) -> InputReply {
         expected_revision: store.revision().unwrap(), library_identity: target.library_identity, binding_authority: target.binding_authority,
         effective_preset_id: "preset-a".into(), text: text.into(), history_window: None, phase: InputPhase::Chained,
         host: InputHost { time_zone: Zone { transitions: vec![(0, 0)], end: 8_640_000_000_000_000 }, cbs: None, regex_excluded: false,
-            plugins: InputPlugins { settled: true, edit_input: 0 } } };
+            plugins: InputPlugins { settled: true, edit_input: 0, provider: None } } };
     input_in(store, &request, OsEntropy, Arc::new(risunest_ir::clock::Fixed(1_765_000_000_123.0)), &mut || uuid::Uuid::new_v4().to_string(),
         Arc::new(AtomicBool::new(false))).unwrap()
 }
@@ -464,26 +464,32 @@ async fn a_new_document_ends_a_run_with_only_what_it_stored_before_the_dialog() 
     assert_eq!(page.call(InteractionStep::Commit { segment: 2 }).unwrap(), stale("operation"));
 }
 
-/// Nothing renders such a schema for a press, which is refused before its first request.
+/// The schema reads the variable the trigger or the script has just written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_press_whose_request_needs_a_schema_from_the_conversation_does_not_start() {
+async fn a_press_renders_the_stored_schema_with_what_it_has_written() {
     let _documents = DOCUMENTS.read().await;
     let oracle = Oracle::read();
-    let (case, result) = oracle.find("trigger-model");
-    let server = model_server(case).await.unwrap();
-    let mut root = oracle.database(result);
-    let settings = json!({ "ollamaURL": server.origin, "requestRetrys": 0, "subModel": "gpt4o", "openAIKey": "synthetic",
-        "jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    {{getvar::topic}}: string;\n}" });
-    for (key, value) in settings.as_object().unwrap() {
-        root[key] = value.clone();
-        root["botPresets"][0][key] = value.clone();
+    for id in ["trigger-model", "button-model"] {
+        let (case, result) = oracle.find(id);
+        let server = model_server(case).await.unwrap();
+        let mut root = oracle.database(result);
+        let settings = json!({ "requestRetrys": 0, "aiModel": "reverse_proxy", "subModel": "reverse_proxy", "customAPIFormat": 0,
+            "customProxyRequestModel": "synthetic", "forceReplaceUrl": format!("{}/v1/chat/completions", server.origin),
+            "autofillRequestUrl": false, "jsonSchemaEnabled": true, "jsonSchema": "interface Reply {\n    {{getvar::topic}}: string;\n}" });
+        for (key, value) in settings.as_object().unwrap() {
+            root[key] = value.clone();
+            root["botPresets"][0][key] = value.clone();
+        }
+        let (_directory, store) = stored_database(root);
+        let (page, action, capture) = page(&store, case);
+        let reply = page.press(&action, capture).await;
+        let schemas: Vec<Value> = server.requests().iter().map(|request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            body["response_format"]["json_schema"]["schema"]["properties"].clone()
+        }).collect();
+        assert_eq!(schemas, vec![json!({ "tea": { "type": "string" } }); 2], "{id}: {reply:?}");
+        assert_eq!(conversation(&lock(&store))["scriptstate"]["$topic"], "tea", "{id}");
     }
-    let (_directory, store) = stored_database(root);
-    let before = conversation(&lock(&store));
-    let (page, action, capture) = page(&store, case);
-    assert_eq!(page.press(&action, capture).await, declined("jsonSchema"));
-    assert_eq!(conversation(&lock(&store)), before);
-    assert!(server.requests().is_empty());
 }
 
 /// A listener that fails or runs too long leaves the text to the next one, and the page learns of it.

@@ -21,7 +21,7 @@ import {
 } from '../storage/nativeGeneration'
 import { releaseUnselectedFileMCP } from './mcp/mcp'
 import { pageStdio, releasePageStdio, serveNativeMcpPage } from './mcp/nativeMcp'
-import { captureNativeHost, capturePreparingProviders, pinNativeProviders, templateMonthNames } from './nativeHostCapture'
+import { captureNativeHost, capturePreparingProviders, pinNativeProviders, selectsImageModel, templateMonthNames } from './nativeHostCapture'
 import type { startNativeInferenceHost, startNativePluginHost } from './nativePluginHost'
 import { applyScriptRedraws } from './scriptDisplayRefresh'
 import { noticeRegexTimeout, noticeScriptTimeout } from './scriptTimeoutNotice'
@@ -99,6 +99,7 @@ function reportsFailure(failure: NativeGenerationFailure, streaming: boolean, op
 // A reservation that cannot prepare this send answers with a validation code instead of a ticket.
 function reservationFailureMessage(code: string): string | null {
     if (code === 'receive-pending') return language.risuNest.nativeGeneration.receiveInterrupted
+    if (code === 'invalid:continue-reroll') return language.risuNest.nativeGeneration.continueReroll
     const [category, field] = code.split(/:(.*)/s)
     if (category !== 'invalid' && category !== 'tokenizer' && category !== 'context-limit') return null
     return unsupportedMessage(category, field ?? null, 'preparation')
@@ -640,8 +641,8 @@ export async function runNativeOllamaRoute(options: NativeOllamaRouteOptions): P
             serveAfterRequest = (host.plugins?.replacerAfterRequest ?? 0) > 0
             serveEditProcess = (host.plugins?.editProcess ?? 0) > 0
             serveBodyIntercepters = (host.plugins?.bodyIntercepters ?? 0) > 0
-            // Native has no port for a view that reaches no plugin, which ends its host at once.
-            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length
+            // Native has no port for a view that asks the page for nothing, which ends its host at once.
+            viewPlugins = serveBeforeRequest || serveAfterRequest || serveBodyIntercepters || host.plugins?.viewProviders?.length || selectsImageModel()
                 ? preparingProviders : undefined
             chatOutputSampled = (host.plugins?.chatOutput ?? 0) > 0
             serveEditOutput = (host.plugins?.editOutput ?? 0) > 0

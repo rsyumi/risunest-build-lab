@@ -9,6 +9,7 @@ use super::{
     lua_admission::{self, LuaRecords},
     lua_models::ModelHost,
     prepare::{self, CoreYield, MachineCore, Names, PreparationAttempt, RawMachineCompletion, RequestSchema},
+    request_triggers::RequestView,
     scripts::ProcessEmotions,
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
@@ -298,7 +299,14 @@ impl Resources {
         if let Some(executor) = self.executor.take() { return Ok(executor); }
         Executor::new(self.operation.clone(), http_limits(self.transport))
     }
-    fn capture_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>) -> Result<(), OwnerError> {
+    fn capture_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, view: RequestView) -> Result<(), OwnerError> {
+        self.plan_summary(snapshot, names, renamed)?;
+        if let Some(config) = &mut self.memory {
+            config.plan.capture_rules(snapshot, view, self.operation.budget()).map_err(|_| StageError::Invalid("memory-config".into()))?;
+        }
+        Ok(())
+    }
+    fn plan_summary(&mut self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>) -> Result<(), OwnerError> {
         if self.memory.is_some() { return Ok(()); }
         let host = self.host.as_ref().ok_or_else(|| StageError::Invalid("memory-config".into()))?;
         // Reservation admitted this plan from the same records.
@@ -315,7 +323,7 @@ impl Resources {
         Ok(())
     }
     // Each effect has its own mode and streaming setting. Keep this plan out of the memory summary slot.
-    fn trigger_config(&self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, request: &risunest_ir::stage::SubRequest)
+    fn trigger_config(&self, snapshot: &PreparationSnapshot, names: &Names, renamed: Option<&str>, request: &risunest_ir::stage::SubRequest, view: RequestView)
         -> Result<AuxConfig, StageError> {
         let invalid = || StageError::Invalid("trigger-llm-config".into());
         let budget = self.operation.budget();
@@ -324,6 +332,7 @@ impl Resources {
         let db = effective_settings(snapshot).map_err(|_| invalid())?;
         let mut plan = super::triggers::llm_plan(snapshot, &db, &request.mode, *streaming, host.user_agent()).map_err(|_| invalid())?;
         if let Some(character) = renamed { plan.set_template_names(character, &names.user_name); }
+        plan.capture_rules(snapshot, view, budget).map_err(|_| invalid())?;
         AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)
     }
     fn reserve(operation: &Operation) -> Result<Charge, Failure> {
@@ -633,7 +642,7 @@ pub(super) async fn trigger_wait(milliseconds: u32, cancel: &Cancellation, budge
 pub(super) async fn prepare(snapshot: PreparationSnapshot, mut resources: Resources) -> Completion {
     // A host failure or Stop can end preparation between messages, before finalization.
     let sink = resources.host.as_mut().and_then(OwnerHost::take_process_emotions_sink);
-    let emotions = ProcessEmotions::default();
+    let emotions = ProcessEmotions::new(resources.host.as_ref().and_then(OwnerHost::regex_notice));
     // Boxed, because each caller up to the send's task would hold this state inline and copy it on its stack.
     let completion = Box::pin(drive(Work::Build(snapshot, resources.cache.clone(), emotions.clone()), resources)).await;
     if let Some(sink) = sink {
@@ -778,7 +787,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
                         || resources.host.is_some() && core.waiting_on_summary() && context.is_some() => {
                         let summary_port = if let Some((snapshot, names)) = context.as_ref() {
-                            if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref()) {
+                            if let Err(error) = resources.capture_summary(snapshot, names, renamed.as_deref(), core.request_view()) {
                                 return Completion::failed(error, FailureState::Core(core), resources);
                             }
                             // A summary enabled after reservation must not wait on a main-only pump.
@@ -801,7 +810,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     HostRequest::Llm(request) if resources.host.is_some() && context.is_some() && !core.waiting_on_summary() => {
                         let (snapshot, names) = context.as_ref().unwrap();
                         // Start triggers pass no abort signal. A user Stop keeps their writes, a hard stop cancels the call.
-                        let result = match resources.trigger_config(snapshot, names, renamed.as_deref(), &request) {
+                        let result = match resources.trigger_config(snapshot, names, renamed.as_deref(), &request, core.request_view()) {
                             Ok(mut config) => {
                                 let port = resources.plugin_port.as_deref().filter(|_| config.plan.needs_plugin_port());
                                 aux_call(&request, &mut config, core.auxiliary_schema(), resources.transport, &resources.operation,

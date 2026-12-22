@@ -14,6 +14,7 @@ pub(crate) struct Evaluation {
     /// Whether the reply can reach triggers of the card and the modules outside its own mode.
     pub(super) output_calls: bool,
     pub(super) output_tokens: Option<super::prepare::Tokens>,
+    pub(super) output_trigger_calls: super::triggers::OutputCalls,
     pub(super) module_manual_targets: OwnedVec<Text>,
     pub(super) dynamic_assets: bool,
 }
@@ -28,7 +29,8 @@ impl Evaluation {
         let output_calls = triggers.output_calls || calls_trigger(card, "output", budget)?;
         Ok(Self { input, modules, module_lua: triggers.lua, embedded_module_lua: triggers.embedded_lua, module_start: triggers.declarative_start,
             module_request: triggers.declarative_request, module_output: triggers.declarative_output, output_calls,
-            module_manual_targets: triggers.manual_targets, dynamic_assets: false, output_tokens: None })
+            module_manual_targets: triggers.manual_targets, dynamic_assets: false, output_tokens: None,
+            output_trigger_calls: Default::default() })
     }
 
     pub(super) fn lua(&self) -> ModuleLua<'_> {

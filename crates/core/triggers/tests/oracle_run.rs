@@ -447,7 +447,7 @@ fn replays_the_typescript_trigger_oracle() {
     let mut declined = std::collections::BTreeMap::<String, usize>::new();
     let (mut in_admission, mut while_running) = (0, std::collections::BTreeMap::<String, usize>::new());
     for (case, recorded) in cases.iter().zip(&expected.cases) {
-        let budget = case_budget();
+        let budget = budget();
         let id = text_field(case, "id", &budget).unwrap();
         assert_eq!(id, recorded.id);
         let result = &recorded.result;
