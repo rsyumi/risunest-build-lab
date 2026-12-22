@@ -9,6 +9,7 @@ export const languageGerman = {
         dataHealth: {
             upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
         },
+        pluginStartup: { notReady: 'Einige Plugins sind noch nicht bereit und wurden ausgelassen.' },
         serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',

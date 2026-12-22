@@ -9,6 +9,7 @@ export const languageChinese = {
         dataHealth: {
             upgradePending: '转换数据库格式后即可检查数据。启动后会转换格式。',
         },
+        pluginStartup: { notReady: '部分插件尚未准备就绪，本次将不使用这些插件。' },
         serverSync: { localStorageFull: '设备存储空间不足。请释放空间后重试。' },
         boot: {
             title: 'RisuNest 无法启动',

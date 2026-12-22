@@ -139,6 +139,21 @@ impl<C: ImmediateCache, E: EmbeddingService> HypaV1Retrieval<C, E> {
                 Step::Done(output) => state.accept(output, budget)?,
             }
         }
+        if self.target.experimental.is_some() {
+            if state.vectors.as_slice().iter().any(Option::is_none) { return Err(missing()); }
+            self.write_cache(state.writes.as_slice(), budget)?;
+            // HypaProcessorV2 inserts complete cached groups into its Map before the groups it embeds.
+            let mut order = OwnedVec::new(budget)?;
+            let mut embedded = OwnedVec::new(budget)?;
+            for _ in state.groups.as_slice() { budget.work(1)?; embedded.push(false)?; }
+            for &index in state.pending.as_slice() { budget.work(1)?; embedded.as_mut_slice()[index] = true; }
+            let cached = embedded.as_slice().iter().enumerate().filter(|(_, embedded)| !**embedded).map(|(index, _)| index);
+            for index in cached.chain(state.pending.as_slice().iter().copied()) {
+                for position in state.groups.as_slice()[index].chunks.clone() { budget.work(1)?; order.push(position)?; }
+            }
+            self.state = State::Experimental(experimental::Prepared::documents(state.vectors, order));
+            return Ok(Step::Done(RetrievalOutput::Prepared));
+        }
         let mut entries = OwnedVec::new(budget)?;
         for (document, slot) in state.documents.into_iter().zip(state.vectors.as_mut_slice()) {
             budget.work(1)?;
