@@ -210,7 +210,8 @@ fn only_a_changed_variable_travels_and_the_plugin_request_takes_it() {
         let plugin = page.resume(session, page.run_scripts());
         assert_eq!(plugin["step"]["value"], json!({"kind":"plugin", "text":"Hi.", "variables":[{"name":"mood", "value":"last"}]}));
         let done = page.resume(session, json!({"kind":"scriptReply", "value":{"kind":"plugin", "text":"Hi."}}));
-        assert_eq!(done["step"]["value"], json!({"kind":"done", "text":"Hi.", "edits":[], "emotions":[], "reads":[], "untracked":false}));
+        assert_eq!(done["step"]["value"], json!({"kind":"done", "text":"Hi.", "edits":[], "emotions":[], "reads":[], "untracked":false,
+            "history":{"all":true}}));
         // The next display finds the value stored.
         page.state.insert("$mood".into(), json!("last"));
         assert_eq!(page.show(1, &json!("Hi.")).variables, Vec::<Value>::new());
@@ -227,6 +228,75 @@ fn a_listener_subscribes_the_row_to_the_variables_it_reads() {
         assert_eq!((&shown.value["reads"], &shown.value["untracked"]), (&json!(["color", "mood"]), &json!(false)));
         let mut page = Page::open(&json!({"index":1, "text":"Hi.", "lua":[listen("return value .. getGlobalVar(id, 'shared')")]}));
         assert_eq!(page.show(1, &json!("Hi.")).value["untracked"], true, "a global variable has no reader list");
+    });
+}
+
+fn rule(pattern: &str, out: &str) -> Value { json!({"comment":"", "in":pattern, "out":out, "type":"editdisplay", "ableFlag":false}) }
+
+/// A row names the messages it read, so that only their changes display it again.
+#[test]
+fn a_row_reports_the_messages_it_read() {
+    on_stack(|| {
+        let read = |lua: Value, character: Value| {
+            let case = json!({"index":2, "text":"Hi.", "character":character, "lua":lua});
+            Page::open(&case).show(2, &case["text"]).value["history"].clone()
+        };
+        assert_eq!(read(json!([]), json!({"customscript":[rule("$", "|{{char}}")]})), Value::Null);
+        let rows = "|{{previouschatlog::1}}|{{previouschatlog::0}}|{{lastmessage}}";
+        assert_eq!(read(json!([]), json!({"customscript":[rule("$", rows)]})), json!({"count":true, "rows":[[0, 2], [4, 5]]}));
+        assert_eq!(read(json!([]), json!({"customscript":[rule("Hi", "@@repeat_back end")]})), json!({"rows":[[0, 3]]}));
+        let trigger = json!({"comment":"", "type":"display", "conditions":[{"type":"exists", "value":"harbor", "type2":"loose", "depth":2}],
+            "effect":[{"type":"v2SetDisplayState", "value":"seen", "valueType":"value", "indent":0}]});
+        assert_eq!(read(json!([]), json!({"triggerscript":[trigger]})), json!({"count":true, "rows":[[3, 5]]}));
+        assert_eq!(read(json!([listen("return value")]), json!({"customscript":[rule("$", rows)]})), json!({"all":true}));
+    });
+}
+
+#[test]
+fn a_rule_this_engine_declines_leaves_the_others_running() {
+    on_stack(|| {
+        let long = "a".repeat((1 << 18) + 1);
+        let case = json!({"index":1, "text":"Hi.", "character":{"customscript":[rule(&long, "X"), rule("Hi", "Hey")]}, "lua":[]});
+        let shown = Page::open(&case).show(1, &case["text"]).value;
+        assert_eq!((&shown["text"], &shown["skipped"]), (&json!("Hey."), &json!(["regex"])));
+    });
+}
+
+/// The page looks the closest asset names up, after the scripts and only where they would run.
+#[test]
+fn the_page_gets_the_text_that_may_name_missing_assets() {
+    on_stack(|| {
+        let shown = |on_display: bool, recovery: bool, scripts: Value| {
+            let case = json!({"index":1, "text":"Hi.", "recovery":recovery, "root":{"dynamicAssets":true, "dynamicAssetsEditDisplay":on_display},
+                "character":{"additionalAssets":[["sky", "sky-path", "png"]], "customscript":scripts}, "lua":[]});
+            let shown = Page::open(&case).show(1, &case["text"]).value;
+            (shown["text"].clone(), shown["dynamicAssets"] == true)
+        };
+        assert_eq!(shown(true, false, json!([rule("Hi", "Hey")])), (json!("Hey."), true));
+        assert_eq!(shown(false, false, json!([rule("Hi", "Hey")])), (json!("Hey."), false));
+        assert_eq!(shown(true, true, json!([rule("Hi", "Hey")])), (json!("Hi."), false));
+        assert_eq!(shown(true, false, json!([])), (json!("Hi."), false));
+    });
+}
+
+/// The text of a row and the custom HTML around it are parsed over the messages they name, before the scripts.
+#[test]
+fn a_row_text_is_prepared_over_the_stored_history() {
+    on_stack(|| {
+        let page = Page::open(&json!({"index":1, "text":"Hi.", "lua":[]}));
+        let prepare = |index: i64, text: &str, markup: bool| {
+            let mut context = json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a", "revision":page.revision,
+                "totalMessages":page.messages.len(), "index":index, "nativeHistory":{"edits":page.edits()}});
+            if let Ok(index) = usize::try_from(index) { context["chatId"] = page.messages[index]["chatId"].clone(); }
+            let request = serde_json::from_value(json!({"epoch":page.sessions.epoch(), "context":context, "host":display_host(&expected()),
+                "text":text, "markup":markup})).unwrap();
+            wire(&page.sessions.prepare_with(request, |context, budget| page.sessions.load(context, &page.access, budget)))
+        };
+        let text = "{{setvar::mood::new}}{{previouscharchat}}|{{lastmessage}}";
+        assert_eq!(prepare(3, text, false), json!({"text":"Hi.|Good to hear.", "reads":[], "untracked":false,
+            "history":{"count":true, "rows":[[0, 3], [4, 5]]}}));
+        assert_eq!(prepare(3, text, true)["text"], "{{setvar::mood::new}}Hi.|Good to hear.");
+        assert_eq!(prepare(-1, "{{lastmessage}}", false)["text"], "Good to hear.");
     });
 }
 
@@ -531,7 +601,7 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         let trigger = json!({"comment":"", "type":"display", "conditions":[{"type":"exists", "value":"streaming", "type2":"loose", "depth":1}],
             "effect":[{"type":"v2SetDisplayState", "value":"seen", "valueType":"value", "indent":0}]});
         let page = Page::open(&json!({"index":4, "text":"Good to hear.", "character":{"triggerscript":[trigger],
-            "customscript":[{"comment":"", "in":"$", "out":"|{{lastmessage}}|{{previouscharchat}}", "type":"editdisplay", "ableFlag":false}]}}));
+            "customscript":[rule(&"a".repeat((1 << 18) + 1), "X"), rule("$", "|{{lastmessage}}|{{previouscharchat}}")]}}));
         let mut request = page.request(4, &json!("streaming reply"));
         request.context = Some(serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
             "revision":page.revision, "totalMessages":5, "index":5, "chatId":"live", "nativeHistory":{"edits":[]},
@@ -542,5 +612,6 @@ fn a_transient_row_reads_the_stored_messages_on_demand() {
         run.as_object_mut().unwrap().remove("history");
         let done = page.resume(start["session"].as_u64().unwrap() as u32, run);
         assert_eq!(done["step"]["value"]["text"], "seen|streaming reply|Quiet today. Code 9.", "{done}");
+        assert_eq!(done["step"]["value"]["skipped"], json!(["regex"]), "the rule no engine here runs");
     });
 }
