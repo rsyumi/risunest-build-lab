@@ -2242,6 +2242,20 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn inputs_the_machine_does_not_prepare_are_declined_before_any_host_request() {
+        // CBS that changes nothing, so only the admission checks decline.
+        let declined = |edit: &dyn Fn(&mut Replay, &Budget)| {
+            let (mut replay, budget) = base_replay(|_, _, _| {});
+            replay.stages.text = Box::new(Passthrough);
+            replay.stages.lore = Box::new(UnreachedLore);
+            edit(&mut replay, &budget);
+            declined_at_start(replay, &budget)
+        };
+        let character = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.character, key, json, budget);
+        assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
+    }
+
     fn history_processor(rows: &Value, window_start: Option<usize>, budget: &Budget) -> Box<dyn TextProcessor + Send> {
         use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
         let character = Character { first_message: Some(js::s("Synthetic greeting.")), chat: Chat { window_start, first_message_index: -1.0,

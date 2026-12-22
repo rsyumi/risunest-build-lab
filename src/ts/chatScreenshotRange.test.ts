@@ -383,24 +383,22 @@ describe('chat screenshot ranges', () => {
         app.runtime = 'tauri'
         expect(updateNativeDisplayRender(enabled)).toBe(true)
         const { reader, reads } = rangeReader(Array.from({ length: 100 }, (_, index) => ({
-            role: index % 2 === 0 ? 'char' as const : 'user' as const, data: ['{{history}}', 'I am {{char}}'][index - 97] ?? `turn ${index + 1}`,
+            role: index % 2 === 0 ? 'char' as const : 'user' as const, data: index === 98 ? '{{history}}' : `turn ${index + 1}`,
         })))
         const context = renderContext()
-        Object.assign(context.settings, { theme: 'customHTML', guiHTML: '<b>{{char}}</b>' })
+        Object.assign(context.settings, { theme: 'customHTML', guiHTML: '<b>{{history}}</b>' })
         const dialogSnapshot = createChatScreenshotDialogSnapshot({
             characterId: reader.characterId, chatId: reader.chatId, revision: reader.revision, sessionVersion: 1,
             totalTurns: reader.totalTurns, renderContext: context,
         })
-        const job = await createChatScreenshotJobFromDialogSnapshot(dialogSnapshot, { ...reader, nativeLease: 'pinned' }, 98, 100)
+        const job = await createChatScreenshotJobFromDialogSnapshot(dialogSnapshot, { ...reader, nativeLease: 'pinned' }, 99, 100)
         const { parserContext, preparedDisplayText, preparedLayout } = job.renderContext
-        expect(parserContext.character.chats[0].message).toHaveLength(enabled ? 3 : 100)
+        expect(parserContext.character.chats[0].message).toHaveLength(enabled ? 2 : 100)
         expect(parserContext.displayHistory?.capture()?.history).toEqual(enabled ? { revision: 7, totalMessages: 100, edits: [], lease: 'pinned' } : undefined)
         if (!enabled) return
-        expect(reads).toEqual([{ startIndex: 97, limit: 3 }])
-        expect(Object.entries(preparedDisplayText!).map(([index, { source, text }]) => [index, source, text])).toEqual([
-            ['97', '{{history}}', 'text of 97'], ['98', 'I am {{char}}', 'text of 98'],
-        ])
-        expect(Object.values(preparedLayout!).map(({ text }) => text)).toEqual(['markup of 97', 'markup of 98', 'markup of 99'])
+        expect(reads).toEqual([{ startIndex: 98, limit: 2 }])
+        expect(Object.entries(preparedDisplayText!).map(([index, { source, text }]) => [index, source, text])).toEqual([['98', '{{history}}', 'text of 98']])
+        expect(Object.values(preparedLayout!).map(({ text }) => text)).toEqual(['markup of 98', 'markup of 99'])
     })
 
     it('extends the pinned projection for previouschatlog without rereading the selection', async () => {

@@ -1,6 +1,6 @@
 use super::{
     aux_request::SchemaDeferral,
-    inputs::{array, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
+    inputs::{array, budget_error, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     cbs::{HostCapture, PluginProvider},
     plugin_transport::{self, PluginConfig},
     anthropic_transport::AnthropicConfig,
@@ -226,7 +226,7 @@ impl SendTarget<'_> {
     pub(super) fn admit(self, snapshot: &PreparationSnapshot, db: &Value) -> Result<(), PreparationError> {
         // Only the preset's tokenizer can put the Google count key in a URL, independent of the request target.
         if truth(&db["googleClaudeTokenizing"]) && google_access_token(db).is_some_and(|token| !token.is_string()) {
-            let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(|_| unsupported("requestBudget"))?;
+            let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
             google_count(snapshot, db, &budget)?;
         }
         if self.id != "reverse_proxy" && self.uses_chat(snapshot) && truth(&db["cipherChat"]) { return Err(unsupported("cipherChat")); }
@@ -271,12 +271,11 @@ impl SendTarget<'_> {
         if instruct { selected.extend_from_slice(&chat_template::FIELDS); }
         if uses_responses(id, &snapshot.preset, &snapshot.root) { selected.extend_from_slice(openai::RESPONSES_FIELDS); }
         let fields = selected.as_slice();
-        let capture_error = |_| unsupported("requestBudget");
-        let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(capture_error)?;
+        let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
         let records = ProviderRecords::capture(snapshot, fields, &budget)?;
         let settings = records.settings(&budget)?;
-        let source = ProviderSource::new(&settings, fields, &budget).map_err(|_| unsupported("requestBudget"))?
-            .with_main_plugin(snapshot).with_defaults(&budget).map_err(capture_error)?;
+        let source = ProviderSource::new(&settings, fields, &budget).map_err(budget_error)?
+            .with_main_plugin(snapshot).with_defaults(&budget).map_err(budget_error)?;
         // A named fallback overrides the response model. Cloud's compatible transports normally
         // return no model, so their default label describes local Ollama instead.
         let base_label = if self.explicit && self.profile == Profile::OllamaCloud {
@@ -286,7 +285,7 @@ impl SendTarget<'_> {
         } else if !self.explicit && self.profile != Profile::Plugin && snapshot.preset["aiModel"] != id {
             Some(base_label(snapshot)?)
         } else { None };
-        let source = source.for_target(self.profile.transport(&snapshot.root), id, None, &budget).map_err(capture_error)?;
+        let source = source.for_target(self.profile.transport(&snapshot.root), id, None, &budget).map_err(budget_error)?;
         let streaming = self.streaming;
         let mut records = || shared.get_or_insert_with(|| ToolRecords::capture(&snapshot.history.conversation)).clone();
         let provider = match self.profile {
@@ -353,13 +352,12 @@ impl SendTarget<'_> {
 /// Initial generation metadata, also used when a final blank or exhausted failure names no model.
 pub(super) fn base_label(snapshot: &PreparationSnapshot) -> Result<String, PreparationError> {
     let base = snapshot.preset["aiModel"].as_str().ok_or_else(|| unsupported("model"))?;
-    let limit = |_| unsupported("requestBudget");
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(limit)?;
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_error)?;
     let records = ProviderRecords::capture(snapshot, openai::LABEL_FIELDS, &budget)?;
     let settings = records.settings(&budget)?;
-    let source = ProviderSource::new(&settings, openai::LABEL_FIELDS, &budget).map_err(|_| unsupported("requestBudget"))?;
-    let model = Text::from_str(base, &budget).map_err(limit)?;
-    Ok(super::preparation_effects::saved_text(&openai::generation_label(&model, &source, &budget).map_err(limit)?))
+    let source = ProviderSource::new(&settings, openai::LABEL_FIELDS, &budget).map_err(budget_error)?;
+    let model = Text::from_str(base, &budget).map_err(budget_error)?;
+    Ok(super::preparation_effects::saved_text(&openai::generation_label(&model, &source, &budget).map_err(budget_error)?))
 }
 
 pub(super) fn text_fields(profile: Profile) -> Vec<&'static str> {
@@ -413,7 +411,7 @@ pub(super) fn text_config_in_mode(profile: Profile, source: &dyn Source, snapsho
     max_tokens: Option<f64>, temperature: Option<f64>, budget: &Budget) -> Result<CompatibleProvider, BuildError> {
     // Unlike a main send, an auxiliary call has no later preparation step to supply the template's names.
     let names = if matches!(profile, Profile::NovelAi | Profile::TextTemplate(_)) {
-        Some(text_names(snapshot, budget).map_err(|_| BuildError::Unsupported("requestBudget"))?)
+        Some(text_names(snapshot, budget).map_err(|_| BuildError::Budget(Error::Limit("template-names")))?)
     } else { None };
     text_config(profile, source, snapshot, TextOptions { mode, max_tokens, temperature, continuing: false, streaming: false }, names, budget)
 }
@@ -468,19 +466,18 @@ fn select_tokenizer(model: &Value, root: &Value, provider: Option<&PluginProvide
 {
     let model = model.as_str().ok_or_else(|| unsupported("model"))?;
     let descriptor = custom_model(model, root).or_else(|| provider.and_then(|provider| provider.model_for(model)));
-    let invalid = |_| unsupported("requestBudget");
-    let model = Text::from_str(model, budget).map_err(invalid)?;
+    let model = Text::from_str(model, budget).map_err(budget_error)?;
     let model_tokenizer = match descriptor {
         Some(meta) => meta["tokenizer"].as_f64().unwrap_or_default(),
         None => f64::from(catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?),
     };
     let option = provider.and_then(|provider| provider.tokenizer.as_deref())
-        .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
+        .map(|name| Text::from_str(name, budget)).transpose().map_err(budget_error)?;
     let plugin = provider.map(|provider| id::PluginOptions {
         tokenizer: option.as_ref(), tokenizer_function: provider.tokenizer_function,
     });
     let custom_tokenizer = root["customTokenizer"].as_str().filter(|_| model.equals_ascii(b"openrouter") || model.equals_ascii(b"reverse_proxy"))
-        .map(|name| Text::from_str(name, budget)).transpose().map_err(invalid)?;
+        .map(|name| Text::from_str(name, budget)).transpose().map_err(budget_error)?;
     let settings = TokenizerSettings { ai_model: &model, custom_tokenizer: custom_tokenizer.as_ref(),
         google_claude_tokenizing: false, model_tokenizer: ModelTokenizer::from_number(model_tokenizer), plugin };
     match id::select(&settings) {
@@ -548,22 +545,21 @@ fn google_count_for(model: &Value, db: &Value, provider: Option<&PluginProvider>
     static MEMO: OnceLock<GoogleCloudMemo> = OnceLock::new();
     if !truth(&db["googleClaudeTokenizing"]) { return Ok(None); }
     let Some(name) = model.as_str() else { return Ok(None) };
-    let invalid = |_| unsupported("requestBudget");
     let internal_id = if let Some(record) = custom_model(name, db) {
         if ModelTokenizer::from_number(record["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
-        Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(invalid)?
+        Text::from_str(record["internalId"].as_str().unwrap_or(""), budget).map_err(budget_error)?
     } else if let Some(meta) = provider.and_then(|p| p.model_for(name)) {
         if ModelTokenizer::from_number(meta["tokenizer"].as_f64().unwrap_or_default()) != ModelTokenizer::GoogleCloud { return Ok(None); }
-        Text::from_str(meta["internalID"].as_str().unwrap_or(name), budget).map_err(invalid)?
+        Text::from_str(meta["internalID"].as_str().unwrap_or(name), budget).map_err(budget_error)?
     } else if catalog::is_direct_gemini(name) {
-        let model = Text::from_str(name, budget).map_err(invalid)?;
+        let model = Text::from_str(name, budget).map_err(budget_error)?;
         let tokenizer = catalog::model_tokenizer(&model).ok_or_else(|| unsupported("model"))?;
         if ModelTokenizer::from_number(f64::from(tokenizer)) != ModelTokenizer::GoogleCloud { return Ok(None); }
         catalog::describe(&model, &NoFields, budget).map_err(build_error)?.internal_id.ok_or_else(|| unsupported("model"))?
     } else { return Ok(None) };
     let access_token = match google_access_token(db) {
         None => None,
-        Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(invalid)?),
+        Some(Value::String(token)) => Some(Text::from_str(token, budget).map_err(budget_error)?),
         Some(_) => return Err(unsupported("tokenizer")),
     };
     Ok(Some(GoogleCloud { internal_id, access_token, memo: MEMO.get_or_init(GoogleCloudMemo::new).clone() }))
@@ -1039,17 +1035,16 @@ pub(super) struct ProviderRecords { root: Ir, preset: Ir }
 
 impl ProviderRecords {
     pub(super) fn capture(snapshot: &PreparationSnapshot, fields: &[&str], budget: &Budget) -> Result<Self, PreparationError> {
-        let limit = |_| unsupported("requestBudget");
         Ok(Self {
-            root: provider_record(&snapshot.root, false, fields, budget).map_err(limit)?,
-            preset: provider_record(&snapshot.preset, true, fields, budget).map_err(limit)?,
+            root: provider_record(&snapshot.root, false, fields, budget).map_err(budget_error)?,
+            preset: provider_record(&snapshot.preset, true, fields, budget).map_err(budget_error)?,
         })
     }
 
     pub(super) fn settings(&self, budget: &Budget) -> Result<Settings<'_>, PreparationError> {
-        let root = Root::new(&self.root).map_err(|_| unsupported("requestBudget"))?;
-        let preset = Preset::new(&self.preset).map_err(|_| unsupported("requestBudget"))?;
-        Settings::derive(root, Some(preset), budget).map_err(|_| unsupported("requestBudget"))
+        let root = Root::new(&self.root).map_err(budget_error)?;
+        let preset = Preset::new(&self.preset).map_err(budget_error)?;
+        Settings::derive(root, Some(preset), budget).map_err(budget_error)
     }
 }
 
@@ -1123,14 +1118,14 @@ pub(super) fn build_error(error: BuildError) -> PreparationError {
     match error {
         BuildError::Unsupported(name) => unsupported(name),
         BuildError::Fail(_) | BuildError::Thrown(_) => unsupported("requestBuild"),
-        BuildError::Budget(_) => unsupported("requestBudget"),
+        BuildError::Budget(error) => budget_error(error),
     }
 }
 
 pub(super) fn first_system_only(id: &str, source: &dyn Source, plugin: Option<&PluginConfig>, budget: &Budget)
     -> Result<bool, PreparationError> {
     if let Some(plugin) = plugin { return Ok(plugin.first_system_only()); }
-    let id = Text::from_str(id, budget).map_err(|_| unsupported("requestBudget"))?;
+    let id = Text::from_str(id, budget).map_err(budget_error)?;
     let model = catalog::describe(&id, source, budget).map_err(build_error)?;
     Ok(risunest_providers::common::reformat::first_system_only(&model.flags))
 }
@@ -1269,12 +1264,12 @@ pub(super) fn local_stop_strings(snapshot: &PreparationSnapshot, budget: &Budget
     let records = ProviderRecords::capture(snapshot, &fields, budget)?;
     let settings = records.settings(budget)?;
     let invalid = || PreparationError::Invalid("localStopStrings".into());
-    let list = match settings.get("localStopStrings", budget).map_err(|_| unsupported("requestBudget"))? {
+    let list = match settings.get("localStopStrings", budget).map_err(budget_error)? {
         Some(value) if value.truthy() => value.array().ok_or_else(invalid)?,
         _ => return Ok(None),
     };
     list.iter().map(|entry| match entry {
-        Ir::Text(text) => risunest_providers::ooba::unescape_stop_string(text, budget).map_err(|_| unsupported("requestBudget")),
+        Ir::Text(text) => risunest_providers::ooba::unescape_stop_string(text, budget).map_err(budget_error),
         _ => Err(invalid()),
     }).collect::<Result<_, _>>().map(Some)
 }

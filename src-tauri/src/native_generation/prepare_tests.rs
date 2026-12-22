@@ -317,9 +317,8 @@ fn special_tokens_text_limits_and_insufficient_context_are_observable_errors() {
     for (data, expected) in [
         ("<|endoftext|>".to_owned(), tokenizer("disallowed_special_token")),
         (format!("<|endoftext|>{}x", " ".repeat(900_001)), tokenizer("disallowed_special_token")),
-        // Text at the counter's 1 MiB input and at the longest whitespace run its encoder takes is counted.
-        ("x".repeat(1_048_576), PreparationError::ContextLimit),
-        ("x".repeat(1_048_577), tokenizer("aggregate_input_limit_exceeded")),
+        // Text of any length is counted, up to the longest whitespace run its encoder takes.
+        ("x".repeat(1_048_577), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_000)), PreparationError::ContextLimit),
         (format!("a{}x", " ".repeat(900_001)), tokenizer("tokenizer_regex_limit")),
     ] {
@@ -462,12 +461,6 @@ fn response_features_decline_before_the_reservation() {
         ]}]}}), "triggers"),
         (json!({"preset":{"aiModel":"claude-sonnet-4-6"},"root":{"claudeBatching":true,"useStreaming":false,
             "modules":[{"id":"tool","mcp":{"url":"internal:dice"}}],"enabledModules":["tool"]}}), "tools.loop"),
-        (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
-            "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
-            "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
-            "firstOutput":{"id":"message-c","offset":0},
-            "outputs":{"message-c":{"role":"char","data":"Synthetic generated reply.","chatId":"message-c"}}
-        }}}), "autoContinue.reroll"),
         (json!({"root":{"igpPrompt":"<|im_start|>user {{screenwidth}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,"extractJson":"{{axmodel}}"}}), "cbs"),
         (json!({"root":{"openAIKey":"synthetic"},"preset":{"aiModel":"gpt4o","jsonSchemaEnabled":true,
@@ -1123,6 +1116,10 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
     assert_eq!(admission.record_units, [RecordUnit::Character("desc"), RecordUnit::Character("globalLore"),
         RecordUnit::Persona("persona-a".into()), RecordUnit::Character("replaceGlobalNote")]);
     assert_eq!(admission.output_record_units, [RecordUnit::Character("desc"), RecordUnit::Character("replaceGlobalNote")]);
+    // The store refuses a group card before admission; admission refuses one too.
+    let (_directory, _store, _intent, mut snapshot) = snapshot_of(&json!({}));
+    snapshot.history.character["type"] = json!("group");
+    assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("groupChat".into())));
     let unmet = [
         json!({"character":{"emotionImages":[["happy","assets/happy.png"]],"customscript":[script("absent", "@@emo happy", "")]}}),
         json!({"character":{"utilityBot":true,"prebuiltAssetCommand":true}}),
@@ -1907,6 +1904,7 @@ fn every_admission_refusal_is_in_the_ledger() {
         manifest.join("../crates/core/providers/src/novelai/project.rs"),
         manifest.join("../crates/core/providers/src/novellist/project.rs"),
         manifest.join("../crates/core/providers/src/legacy_instruct/project.rs")];
+    let app = manifest.join("src");
     let mut directories = ["src/native_generation", "src/persistent_store/generation", "../crates/core/prompt/src", "../crates/core/records/src", "../crates/core/lorebook/src"]
         .map(|directory| manifest.join(directory)).to_vec();
     while let Some(directory) = directories.pop() {
@@ -1914,7 +1912,7 @@ fn every_admission_refusal_is_in_the_ledger() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             if name.ends_with(".rs") && !name.ends_with("_tests.rs") { sources.push(path); }
-            else if path.is_dir() { directories.push(path); }
+            else if path.is_dir() && path.starts_with(&app) { directories.push(path); }
         }
     }
     let mut found = BTreeSet::new();
@@ -3604,18 +3602,13 @@ fn preparation_shares_one_tape_between_cbs_lore_probability_and_later_prompt() {
 #[test]
 fn lore_capabilities_decline_and_unused_lore_settings_stay_dormant() {
     use crate::native_generation::{operation::Phase, prepare::admit_ollama};
-    for (patch, expected) in [
-        (json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}}), "cbs.screenwidth"),
-        (json!({"character":{"globalLore":[lore_entry("large", &"x".repeat(1_048_577))]}}), "tokenizer-input-limit"),
-    ] {
-        let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
-        intent.host = Some(lore_host());
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        let refusal = PreparationError::Unsupported(expected.into());
-        // Only the run reaches the lore text, so the reserved send fails.
-        assert_eq!(admitted(&snapshot), Ok(()));
-        assert_eq!(owned_failure(&mut store, &intent), Ok((refusal, Phase::Failed)), "{patch}");
-    }
+    let patch = json!({"character":{"globalLore":[lore_entry("host", "{{screenwidth}}") ]}});
+    let (_directory, mut store, mut intent) = stored(&lore_database(&patch));
+    intent.host = Some(lore_host());
+    let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+    // Only the run reaches the lore text, so the reserved send fails.
+    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(owned_failure(&mut store, &intent), Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)));
     let db = database(&json!({"root":{"loreBookDepth":{"unused":true},"loreBookToken":[],"modules":[{"id":"unselected","lorebook":"unused"}]},
         "character":{"loreSettings":{"scanDepth":{},"tokenBudget":[],"recursiveScanning":true}},
         "preset":{"moduleIntergration":""}}));

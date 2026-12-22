@@ -13,7 +13,7 @@ use risunest_ir::stage::{
 use risunest_ir::{Budget, Value};
 use risunest_prompt::response::{
     apply_conversation_effect, stream_snapshot, Emotion, OutputScripts, OutputTriggers, PassPolicy, Reply, ResponseEffect,
-    ResponseInput, ResponseOutcome, ResponseStage,
+    ResponseInput, ResponseOutcome, ResponseSettings, ResponseStage,
 };
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -478,21 +478,33 @@ fn streamed_images_use_the_output_trigger_edit_only_at_finish() {
 #[test]
 fn declines_come_before_any_host_request_or_effect() {
     let budget = budget();
+    let with = |settings: ResponseSettings| move |input: &mut ResponseInput| input.settings = settings;
     let imggen = image_character(CHARACTER);
-    // A `triggerlua` first effect runs in every mode, output included.
     let lua = CHARACTER.replace(r#""triggerscript":[]"#, r#""triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[{"type":"triggerlua","code":""}]}]"#);
-    for character in [OUTPUT_TRIGGER, &lua] {
-        let triggers = Triggers { decline: Some("triggerEffect"), ..Triggers::default() };
-        let mut stage = stage(&entry(character, ONE, PLAIN, 1, &budget), |_| {}, Some(Box::new(triggers)), &budget);
+    let cases: Vec<(&str, ResponseStage)> = vec![
+        ("groupChat", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { group_chat: true, ..Default::default() }), None, &budget)),
+        ("chatOutput", stage(&entry(CHARACTER, ONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget)),
+        ("outputTrigger", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
+        // A `triggerlua` first effect runs in every mode, output included.
+        ("outputTrigger", stage(&entry(&lua, ONE, PLAIN, 1, &budget), |_| {}, None, &budget)),
+        ("triggerEffect", stage(&entry(OUTPUT_TRIGGER, ONE, PLAIN, 1, &budget), |_| {},
+            Some(Box::new(Triggers { decline: Some("triggerEffect"), ..Triggers::default() })), &budget)),
+    ];
+    for (name, mut stage) in cases {
         let result = stage.start(&budget);
-        assert!(declined(&result, "triggerEffect"), "{result:?}");
-        assert!(stage.take_effects().is_empty(), "effects before the decline");
+        assert!(declined(&result, name), "{name}: {result:?}");
+        assert!(stage.take_effects().is_empty(), "{name}: effects before the decline");
         assert!(matches!(stage.resume(HostReply::Value(Value::Null), &budget), Err(StageError::Invalid(name)) if name == "response-resume"));
     }
-    // A multiline reply with no results does not run the inlay.
+    // A multiline reply with no results runs neither the listeners nor the inlay.
     const NONE: &str = r#"{"type":"multiline","result":[]}"#;
-    let result = stage(&entry(&imggen, NONE, PLAIN, 1, &budget), |_| {}, None, &budget).start(&budget);
-    assert!(matches!(result, Ok(Step::Done(ResponseOutcome::Applied(_)))), "{result:?}");
+    for mut stage in [
+        stage(&entry(CHARACTER, NONE, PLAIN, 1, &budget), with(ResponseSettings { output_listeners: 1, ..Default::default() }), None, &budget),
+        stage(&entry(&imggen, NONE, PLAIN, 1, &budget), |_| {}, None, &budget),
+    ] {
+        let result = stage.start(&budget);
+        assert!(matches!(result, Ok(Step::Done(ResponseOutcome::Applied(_)))), "{result:?}");
+    }
 
     // A decline of the script runner's own admission is forwarded before its hooks run.
     let entry = entry(CHARACTER, ONE, PLAIN, 1, &budget);

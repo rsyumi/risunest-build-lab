@@ -1,7 +1,7 @@
 //! The conversation the response changes: how its effects apply, the messages it commits, and the reads it answers.
 
 use super::ResponseEffect;
-use crate::machine::invalid;
+use crate::machine::{invalid, unsupported};
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, HostReply, MessageEdit, StageError};
 use risunest_ir::{Budget, OwnedVec, Text, Value};
@@ -181,7 +181,7 @@ pub(super) fn tracked_reroll(recovery: &Value, message: &Value, index: usize, bu
     let generating = matches!(property(recovery, "phase", budget)?, Some(Value::Text(phase)) if phase.equals_ascii(b"generating"));
     let Some(id) = property(message, "chatId", budget)?.filter(|id| id.truthy()) else { return Ok(None) };
     if !generating { return Ok(None); }
-    let key = id.to_text(budget)?;
+    let key = id.to_text(budget).map_err(|_| unsupported("rerollRecovery.outputs"))?;
     let outputs = property(recovery, "outputs", budget)?.and_then(Value::object);
     let first = property(recovery, "firstOutput", budget)?;
     let mut updated = copy(recovery, budget)?;
