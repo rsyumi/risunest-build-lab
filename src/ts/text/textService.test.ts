@@ -7,7 +7,7 @@ type Request = Record<string, any>
 const app = vi.hoisted(() => {
     const app = {
         answer: (_command: string, _args: Record<string, any>): unknown => { throw new Error('no answer') },
-        session: null as unknown, authority: null as unknown, revision: null as number | null, flush: async () => {},
+        session: null as unknown, authority: null as unknown, revision: null as number | null,
     }
     const invoke = async (command: string, args: Record<string, any>) => /^text_/.test(command) ? app.answer(command, structuredClone(args)) : new Promise(() => {})
     Object.assign(window, { __TAURI_INTERNALS__: { invoke, transformCallback: () => 0,
@@ -20,7 +20,6 @@ vi.mock('../storage/persistentDataRuntime.svelte', async (original) => ({
     peekActiveConversationSession: () => app.session,
     captureSelectedConversationAuthority: () => app.authority,
     peekDisplayRecordRevision: () => app.revision,
-    flushPendingDataLocally: () => app.flush(),
 }))
 // The effects of the app's modules start while their import cycle is still loading.
 vi.mock('svelte/internal/client', async (original) => ({
@@ -38,8 +37,8 @@ import { DBState, selectedCharID } from '../stores.svelte'
 import type { NativeDisplayContext } from '../parser/nativeDisplayRender'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import {
-    activateLore, displayScriptRunner, evaluateText, evaluateTexts, renderMarkdownTexts, renderPostTranslation, renderReleaseNotes,
-    renderSafeMarkdown, runEditDisplay, runEditProcess, selectedTextTarget, TextServiceError, type MessageEdit,
+    activateLore, displayScriptRunner, evaluateText, evaluateTexts, latestEvaluation, renderMarkdownTexts, renderPostTranslation, renderSafeMarkdown,
+    runEditDisplay, runEditProcess, selectedTextTarget, TextServiceError, type MessageEdit,
 } from './textService'
 
 const row = (data: string): Message => ({ role: 'user', data, chatId: data })
@@ -98,25 +97,6 @@ describe('the records of a request', () => {
         expect(unsaved(request)).toMatchObject({ settings: { ...settings, mainPrompt: 'Edited' }, character: { name: 'Aria' } })
     })
 
-    it('sends the unsaved modules of the conversation for its lore only', async () => {
-        const module = (id: string, fields = {}) => ({ id, name: id, description: '', lorebook: [], ...fields })
-        DBState.db.modules = [module('off'), module('everywhere'), module('named', { namespace: 'space' }), module('of-chat')]
-        DBState.db.enabledModules = ['everywhere']
-        DBState.db.characters[0].modules = ['space']
-        chat().modules = ['of-chat']
-        let request: Request = {}
-        const lore = () => {
-            app.answer = (_command, args) => { request = args.request; return { revision: 1, actives: [], matchLog: [], writes: [] } }
-            return activateLore()
-        }
-        await lore()
-        expect(unsaved(request).settings).not.toHaveProperty('modules')
-        app.revision = null
-        await lore()
-        expect(unsaved(request).settings.modules.map(({ id }: { id: string }) => id)).toEqual(['everywhere', 'named', 'of-chat'])
-        expect(unsaved(await sent()).settings).not.toHaveProperty('modules')
-    })
-
     it('sends no character when none is selected', async () => {
         selectedCharID.set(-1)
         const request = await sent()
@@ -135,11 +115,6 @@ describe('the records of a request', () => {
         const request = await sent()
         expect(request.target.revision).toBe(9)
         expect(applied(stored, unsaved(request).messages)).toEqual(['A', 'c', 'd'])
-        // An edit of the caller counts from the messages the page shows.
-        const messages: MessageEdit[] = [{ start: 1, deleteCount: 1, messages: [row('C')] }]
-        const edited = await sent(() => evaluateText('x', { target: { ...selectedTextTarget(), overrides: { messages } } }))
-        expect(edited.target.revision).toBe(9)
-        expect(applied(stored, unsaved(edited).messages)).toEqual(['A', 'C', 'd'])
     })
 
     it('turns the stored messages into those of a windowed conversation', async () => {
@@ -170,17 +145,6 @@ describe('the records of a request', () => {
         overlay.revision = 9
         await expect(evaluateText('x', { target: { ...selectedTextTarget(), revision: 9 } })).rejects.toMatchObject({ code: 'stale' })
         expect(revisions).toEqual([9, 10, 9])
-    })
-
-    it('saves a record that is not stored yet, once', async () => {
-        let stored = false
-        app.flush = vi.fn(async () => { stored = true })
-        app.answer = () => { if (stored) return texts('done'); throw { code: 'missing', name: null } }
-        await expect(evaluateText('x')).resolves.toBe('done')
-        app.flush = vi.fn(async () => {})
-        app.answer = () => { throw { code: 'missing', name: null } }
-        await expect(evaluateText('x')).rejects.toMatchObject({ code: 'missing' })
-        expect(app.flush).toHaveBeenCalledOnce()
     })
 })
 
@@ -279,13 +243,11 @@ it('counts the lore the core asks for and sets the variables of the activated en
         expect(request.counted).toEqual({ tokens: [4, 7], draws: [0.5] })
         expect(request.target.revision).toBe(6)
         return { revision: 6, matchLog: [{ prompt: 'p', source: 's', activated: 'a' }], writes: [['__internal_ka_x', 'true']], actives: [{
-            role: 'system', tokens: 4, depth: null, pos: '', prompt: 'p', order: 100, priority: 1, source: 's', inject: null,
+            depth: null, pos: '', prompt: 'p', role: 'system', order: 100, tokens: 4, priority: 1, source: 's', inject: null,
         }] }
     }
     const { actives, matchLog } = await activateLore()
     expect(actives).toEqual([{ depth: NaN, pos: '', prompt: 'p', role: 'system', order: 100, tokens: 4, priority: 1, source: 's', inject: null }])
-    // `/test_lorebook` prints the entries as JSON.
-    expect(Object.keys(actives[0])).toEqual(['depth', 'pos', 'prompt', 'role', 'order', 'tokens', 'priority', 'source', 'inject'])
     expect(matchLog).toEqual([{ prompt: 'p', source: 's', activated: 'a' }])
     expect(chat().scriptstate).toEqual({ $mood: 'calm', $__internal_ka_x: 'true' })
 })
@@ -302,15 +264,6 @@ it('renders the formulas and code blocks the core asks for', async () => {
     await expect(renderMarkdownTexts(['plain', 'code'])).resolves.toEqual(['<p>plain</p>', '<p>done</p>'])
     expect(answers).toEqual([{ text: 'code', math: [expect.stringContaining('<math'), null], highlights: [expect.stringContaining('hljs-keyword'), null] }])
     await expect(renderPostTranslation('code')).resolves.toBe('<p>done</p>')
-    // A captured row keeps the quote settings of its capture.
-    const quotes: Request[] = []
-    app.answer = (_command, { request }) => { quotes.push(request.quotes); return [{ kind: 'html', html: '' }] }
-    const captured = { customQuotes: true, customQuotesData: ['a', 'b', 'c', 'd'] as [string, string, string, string], unformatQuotes: true, blockquoteStyling: true }
-    await renderPostTranslation('x', captured)
-    await renderPostTranslation('x')
-    expect(quotes).toEqual([captured, { customQuotes: false, customQuotesData: null, unformatQuotes: false, blockquoteStyling: false }])
-    app.answer = (_command, { request }) => [{ kind: 'html', html: request.releaseNotes ? 'notes' : 'message' }]
-    await expect(renderReleaseNotes('# 1')).resolves.toBe('notes')
 })
 
 it('sanitizes the Markdown that is shown', async () => {
@@ -318,6 +271,26 @@ it('sanitizes the Markdown that is shown', async () => {
     app.answer = (_command, { request }) => request.texts.map(({ text }: Request) => ({ kind: 'html', html: text }))
     await expect(renderSafeMarkdown(['<b onclick="x()">a</b><script>x()</script><a href="x">link</a>', '<mark>m</mark>'], { forbidTags: ['mark'] })).resolves
         .toEqual(['<b>a</b>link', 'm'])
+})
+
+it('keeps only the newest of the evaluations asked for while one runs', async () => {
+    const run = latestEvaluation()
+    const started: string[] = []
+    const gates: Record<string, { resolve(text: string): void, reject(error: Error): void }> = {}
+    const evaluate = (name: string) => run(() => {
+        started.push(name)
+        return new Promise<string>((resolve, reject) => { gates[name] = { resolve, reject } })
+    })
+    const [first, second, third] = [evaluate('first'), evaluate('second'), evaluate('third')]
+    gates.first.reject(new Error('replaced'))
+    await expect(first).resolves.toBeUndefined()
+    await expect(second).resolves.toBeUndefined()
+    await vi.waitFor(() => expect(started).toEqual(['first', 'third']))
+    gates.third.resolve('newest')
+    await expect(third).resolves.toBe('newest')
+    const failing = evaluate('last')
+    gates.last.reject(new Error('shown'))
+    await expect(failing).rejects.toThrow('shown')
 })
 
 describe('the display scripts of a text', () => {

@@ -78,10 +78,6 @@ pub(super) fn admit_response_prompts(snapshot: &PreparationSnapshot, issued: Opt
                 }
             }
         }
-        // Check the resend before dispatch. Response snapshots can omit history or already contain a checkpoint.
-        if issued.is_none() && snapshot.mode.is_ordinary() && !super::send_mode::can_start_reroll_round(snapshot) {
-            return Err(unsupported("autoContinue.reroll"));
-        }
     }
     Ok(())
 }

@@ -4,7 +4,6 @@
   "refusals": {
     "additional-parameter-prototype-key": { "lane": "L06", "reason": "An additional request parameter traverses an inherited object property or assigns __proto__." },
     "additional-parameter-receiver": { "lane": "L06", "reason": "An additional request parameter traverses a truthy primitive, uses a non-index array key or skips array positions. Existing array indices and an append at the current length are supported." },
-    "autoContinue.reroll": { "lane": "L29", "reason": "Automatic Continue is enabled but the tracked reroll outputs do not match the stored conversation." },
     "banCharacterset": { "lane": "L08", "reason": "A banned Unicode script is unknown, a preview has banned character sets, or an auxiliary request has a ban list that differs from the stored list." },
     "cbs": { "lane": "L03/L07", "reason": "A CBS function or form the native CBS engine does not evaluate yet, an auxiliary Ooba or Mancer stop string that requires CBS evaluation, or a host-state registration no Send oracle case covers." },
     "cbs.local-time": { "lane": "L03/L07", "reason": "Local time and date forms without a valid capture of the time zone at reservation, or at an instant outside the captured span (from December two years back to 30 days after the send)." },
@@ -61,7 +60,6 @@
     "requestBuild": { "lane": "route", "reason": "The provider request fails to build before dispatch, including an auxiliary request with stale records or missing character or conversation data needed for a selected rule or schema." },
     "sendMode": { "lane": "route", "reason": "The reservation did not specify a recognized send intent." },
     "continue.base": { "lane": "L03/L04", "reason": "The original Continue message or its start-trigger edit uses unsupported output CBS." },
-    "sendMode.reroll": { "lane": "L29", "reason": "A manual Continue during a reroll or a malformed reroll record." },
     "tokenizer": { "lane": "L08", "reason": "The selected tokenizer needs a plugin tokenizer function or a local Hugging Face model without a native send counter, or Gemini counts tokens through Google with a stored API key that is not text. Automatic Continue requires the base plugin model to match the captured provider. Output counts for Lua or v2Tokenize require captured tokenizer settings for the newly selected plugin provider. Output v2Tokenize cannot switch to remote Google counting while a request is in flight." },
     "tokenizerModel": { "lane": "L08", "reason": "The installed model artifact for the selected tokenizer is missing or unusable." },
     "tokenizer-input-limit": { "lane": "route", "reason": "A message or name longer than 1 MiB of UTF-8, the native text counter's limit for one text." },

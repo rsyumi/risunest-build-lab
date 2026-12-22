@@ -8,14 +8,13 @@ import {
     type NativeDisplayRunner, type NativeScriptStep, type WireText,
 } from '../parser/nativeDisplayRender'
 import type { LLMModel } from '../model/types'
-import type { CbsConditions, MarkdownRenderSettings, risuChatParser } from '../parser/parser.svelte'
+import type { CbsConditions, risuChatParser } from '../parser/parser.svelte'
 import { isTauri } from '../platform'
-import { selectConversationModules } from '../process/moduleSelection'
 import type { ChatVariableReadRecorder } from '../process/scriptVariableReads'
 import { getEffectivePresetId, type character, type Chat, type Database, type Message } from '../storage/database.svelte'
 import { getStartupExclusions } from '../storage/deviceSettings'
 import {
-    captureSelectedConversationAuthority, flushPendingDataLocally, peekActiveConversationSession, peekDisplayRecordRevision,
+    captureSelectedConversationAuthority, peekActiveConversationSession, peekDisplayRecordRevision,
 } from '../storage/persistentDataRuntime.svelte'
 import { isStartupExcluded } from '../storage/recoveryMode.svelte'
 import { CurrentTriggerIdStore, DBState, selectedCharID } from '../stores.svelte'
@@ -30,7 +29,7 @@ export interface TextOverrides {
     userName?: string
     personaPrompt?: string
     scriptstate?: Chat['scriptstate']
-    /** Replacements applied in order, after the edits the page has not saved yet. A null `deleteCount` is every message from `start` on. */
+    /** Replacements applied in order. A null `deleteCount` is every message from `start` on. */
     messages?: MessageEdit[]
 }
 
@@ -88,12 +87,12 @@ export interface ActivatedLore {
     depth: number
     pos: string
     prompt: string
-    role: 'system' | 'user' | 'assistant'
+    role: string
     order: number
     tokens: number
     priority: number
     source: string
-    inject: { operation: 'append' | 'prepend' | 'replace', location: string, param: string, lore: boolean } | null
+    inject: { operation: string, location: string, param: string, lore: boolean } | null
 }
 
 export interface LoreActivation {
@@ -273,18 +272,17 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         })
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
-    }, true)
+    })
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
         for (const [name, value] of writes) setSelectedChatVariable(name, value ?? '')
     }
     return {
-        // In the order of the TypeScript function, which `/test_lorebook` prints.
-        actives: lore.actives.map(({ depth, pos, prompt, role, order, tokens, priority, source, inject }) => ({
-            depth: depth ?? NaN, pos: read(pos), prompt: read(prompt), role, order: order ?? NaN, tokens, priority: priority ?? NaN,
-            source: read(source),
-            inject: inject && { operation: inject.operation, location: read(inject.location), param: read(inject.param), lore: inject.lore },
+        actives: lore.actives.map(({ pos, prompt, source, inject, depth, order, priority, ...active }) => ({
+            ...active, depth: depth ?? NaN, order: order ?? NaN, priority: priority ?? NaN,
+            pos: read(pos), prompt: read(prompt), source: read(source),
+            inject: inject && { ...inject, location: read(inject.location), param: read(inject.param) },
         })),
         matchLog: lore.matchLog.map(({ prompt, source, activated }) => ({ prompt: read(prompt), source: read(source), activated: read(activated) })),
     }
@@ -303,15 +301,36 @@ export async function renderSafeMarkdown(texts: string[], options: { forbidTags?
 }
 
 /** `postTranslationParse`: the Markdown of a translated message. The HTML is not sanitized. */
-export async function renderPostTranslation(text: string, settings?: MarkdownRenderSettings): Promise<string> {
-    if (!isTauri) return (await webEngine()).renderPostTranslation(text, settings)
-    return (await renderMarkdownNatively([text], { highlight: true, postTranslation: true }, settings))[0]
+export async function renderPostTranslation(text: string): Promise<string> {
+    if (!isTauri) return (await webEngine()).renderPostTranslation(text)
+    return (await renderMarkdownNatively([text], { highlight: true, postTranslation: true }))[0]
 }
 
-/** The Markdown of release notes. HTML, tables and what else they do not use stays literal text. */
-export async function renderReleaseNotes(markdown: string): Promise<string> {
-    if (!isTauri) return (await webEngine()).renderReleaseNotes(markdown)
-    return (await renderMarkdownNatively([markdown], { releaseNotes: true }))[0]
+/**
+ * Runs one evaluation at a time, and after it only the newest one asked for meanwhile. An evaluation that a newer one
+ * replaced resolves to undefined, whatever its outcome.
+ */
+export function latestEvaluation() {
+    let running: Promise<unknown> | null = null
+    let latest = 0
+    return async function run<T>(evaluate: () => Promise<T>): Promise<T | undefined> {
+        const own = ++latest
+        while (running) {
+            await running.catch(() => {})
+            if (own !== latest) return undefined
+        }
+        const task = evaluate()
+        running = task
+        try {
+            const result = await task
+            return own === latest ? result : undefined
+        } catch (error) {
+            if (own !== latest) return undefined
+            throw error
+        } finally {
+            if (running === task) running = null
+        }
+    }
 }
 
 type WireWrites = [WireText, WireText | null][]
@@ -323,7 +342,7 @@ type ScriptsReply = {
 type DisplayReply = { session: number | null, step: NativeScriptStep }
 type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'depth' | 'order' | 'priority'> & {
     pos: WireText, prompt: WireText, source: WireText, depth: number | null, order: number | null, priority: number | null
-    inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
+    inject: { operation: string, location: WireText, param: WireText, lore: boolean } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
     revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
@@ -385,29 +404,22 @@ function unsavedMessages(characterId: string, chat: Chat): { revision: number, m
     return messages.length ? { revision: authority.overlay.revision, messages } : null
 }
 
-/**
- * The records of a request, and whether they fix a revision the caller did not ask for. `withModules` also sends the unsaved
- * modules of the conversation, which hold its lore and can be large.
- */
-function captureRecords(target: TextTarget, withModules: boolean) {
+/** The records of a request, and whether they fix a revision the caller did not ask for. */
+function captureRecords(target: TextTarget) {
     const { database, characterId, conversationId, presetId, overrides } = target
     const character = characterId ? database.characters.find((candidate) => candidate.chaId === characterId) : undefined
     const chat = character?.chats?.find((candidate) => candidate.id === conversationId)
     const saved = database === DBState.db && !!characterId && !!conversationId
         && peekDisplayRecordRevision(characterId, conversationId) !== null
-    const messages = !characterId || !chat ? null : unsavedMessages(characterId, chat)
+    const messages = overrides?.messages || !characterId || !chat ? null : unsavedMessages(characterId, chat)
     const unsaved = JSON.stringify({
-        settings: saved ? pick(database, ['globalChatVariables']) : {
-            ...pick(database, UNSAVED_SETTINGS),
-            // The core selects them again, with the module a bound persona embeds.
-            ...(withModules && { modules: selectConversationModules(database, chat?.modules, character?.modules, null) }),
-        },
+        settings: saved ? pick(database, ['globalChatVariables']) : pick(database, UNSAVED_SETTINGS),
         character: saved || !character ? undefined : pick(character, UNSAVED_CHARACTER),
         conversation: chat && {
             ...pick(chat, saved ? ['GLGlobalVariables'] : ['GLGlobalVariables', 'fmIndex', 'note', 'localLore', 'modules', 'bindedPersona', 'authorNotePreset']),
             scriptstate: overrides?.scriptstate ?? chat.scriptstate ?? null,
         },
-        messages: messages || overrides?.messages ? [...messages?.messages ?? [], ...overrides?.messages ?? []] : undefined,
+        messages: overrides?.messages ?? messages?.messages,
         userName: overrides?.userName,
         personaPrompt: overrides?.personaPrompt,
     })
@@ -417,27 +429,16 @@ function captureRecords(target: TextTarget, withModules: boolean) {
     }
 }
 
-/**
- * Captures the page's records without tracking them, and again when a save overtakes unsaved messages. A record that is
- * not stored yet, such as a chat that was just made, is saved first.
- */
+/** Captures the page's records without tracking them, and again when a save overtakes unsaved messages. */
 async function withRecords<T>(
     target: TextTarget, run: (records: ReturnType<typeof captureRecords>['records'], host: ReturnType<typeof textHost>) => Promise<T>,
-    withModules = false,
 ): Promise<T> {
-    let saved = target.revision !== undefined
     for (let left = 3; ; left--) {
-        const [{ records, retry }, host] = untrack(() => [captureRecords(target, withModules), textHost(target)] as const)
+        const [{ records, retry }, host] = untrack(() => [captureRecords(target), textHost(target)] as const)
         try {
             return await run(records, host)
         } catch (error) {
-            if (!(error instanceof TextServiceError)) throw error
-            if (error.code === 'missing' && !saved) {
-                saved = true
-                await flushPendingDataLocally('text-service').catch(() => { throw error })
-                continue
-            }
-            if (!retry || left <= 0 || error.code !== 'stale') throw error
+            if (!retry || left <= 0 || !(error instanceof TextServiceError) || error.code !== 'stale') throw error
             // The save that moved the store publishes its revision to the page next.
             await new Promise((resolve) => setTimeout(resolve))
         }
@@ -455,11 +456,9 @@ type MarkdownReply = { kind: 'html', html: WireText } | { kind: 'math', tex: Wir
     | { kind: 'highlights', blocks: { language: string, code: WireText }[] }
 
 /** The core renders the Markdown and asks for the KaTeX and highlight.js parts of the texts that have any. */
-async function renderMarkdownNatively(
-    texts: string[], options: { highlight?: boolean, postTranslation?: boolean, releaseNotes?: boolean }, settings?: MarkdownRenderSettings,
-): Promise<string[]> {
+async function renderMarkdownNatively(texts: string[], options: { highlight?: boolean, postTranslation?: boolean }): Promise<string[]> {
     const quotes = untrack(() => {
-        const { customQuotes, customQuotesData, unformatQuotes, blockquoteStyling } = settings ?? DBState.db
+        const { customQuotes, customQuotesData, unformatQuotes, blockquoteStyling } = DBState.db
         return {
             customQuotes: customQuotes ?? false, customQuotesData: customQuotesData?.map(wire) ?? null,
             unformatQuotes: unformatQuotes ?? false, blockquoteStyling: blockquoteStyling ?? false,
