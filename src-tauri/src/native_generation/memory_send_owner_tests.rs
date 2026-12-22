@@ -1875,8 +1875,11 @@ async fn memory_send_renders_the_stored_schema_for_the_summary_and_saves_only_th
         preset["proxyKey"] = json!("synthetic-summary-key");
         preset["jsonSchemaEnabled"] = json!(true);
         preset["strictJsonSchema"] = json!(true);
-        preset["jsonSchema"] = json!("interface Summary {\n    {{getvar::field}}: string;\n}");
-        preset["extractJson"] = json!("{{getvar::field}}");
+        // Buffered Claude takes the extraction key from jsonSchema, with extractJson as its switch.
+        let (schema, key) = if format == 2 { ("{{getvar::field}}", "enabled") }
+            else { ("interface Summary {\n    {{getvar::field}}: string;\n}", "{{getvar::field}}") };
+        preset["jsonSchema"] = json!(schema);
+        preset["extractJson"] = json!(key);
         let mut harness = setup_database(settings);
         verify_admission(&mut harness, Ok(()), id);
         let ready = harness.ready().await;

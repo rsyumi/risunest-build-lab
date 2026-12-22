@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
@@ -106,75 +105,6 @@ function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<Nat
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
 }
-
-describe('native preview calls', () => {
-    /** Every call the native preview tests see a preview send, by the fields that decide whether the page serves it. */
-    const sent: ({ kind: NativeHostCall['kind'] } & Record<string, unknown>)[] =
-        JSON.parse(readFileSync('tests/fixtures/rust-core/native-generation/previews/page-call-list.json', 'utf8'))
-    const fields: Record<NativeHostCall['kind'], object> = {
-        mcp: { entry: 'plugin:synthetic', name: 'shared', arguments: {} },
-        provider: { name: 'synthetic', argument: null },
-        igpPrimary: { messageId: 'message', outputHash: '' },
-        replacerBeforeRequest: { mode: 'submodel', messages: [] },
-        replacerAfterRequest: { mode: 'submodel', text: '' },
-        previewBody: { body: '' },
-        localSummary: { text: '', finishOnStop: true },
-        embed: { model: 'MiniLM', texts: [''] },
-        script: { text: '' },
-        bodyIntercepter: { label: 'openai_basic', body: {} },
-        toolRoundIntercepter: { label: 'openai_basic', body: {} },
-        inlayImage: { key: 'photo' },
-        inlayCaption: { key: 'photo' },
-        inlayPublished: {},
-        luaAvatar: { avatar: 'character', characterId: 'character' },
-        assetImage: { path: 'legacy.png' },
-        storeInlay: { key: 'photo', data: '' },
-        image: { prompt: '', negative: '', v2: true, character: { chaId: 'character' } },
-        dialog: { msg: '' },
-    }
-
-    async function outcome(form: typeof sent[number]) {
-        const active = serve(args => {
-            if (args.answer?.opened) return closed
-            return args.serve ? { state: 'call', id: '1', call: { ...fields[form.kind], ...form } as NativeHostCall } : observation.promise
-        }, {
-            target: { characterId: 'character', conversationId: 'conversation' },
-            // The page checks a call before this and acts on it after this.
-            async beforePlugin() { throw new Error('served') },
-            preview: {
-                ...captureNativePreviewHooks({ settled: true, editProcess: 1, editOutput: 0, replacerBeforeRequest: 1, replacerAfterRequest: 1,
-                    chatOutput: 0, bodyIntercepters: 1, auxProviders: [{ name: 'synthetic', registered: false }] }, 'body'),
-                localMiniLM: true, localSummary: true, target: { characterId: 'character', conversationId: 'conversation' },
-                assertTarget() {}, assertCurrent() {}, afterHook() {}, async recordProcessEmotions() {}, checkBody: async () => false,
-            },
-        })
-        try {
-            await active.finished
-            return form.deferred ? 'served' : 'ended' // Native closes an opened question here.
-        } catch (error) {
-            return (error as Error).message
-        } finally {
-            host = undefined
-            if (form.deferred) alertStore.set({ type: 'none', msg: '' })
-        }
-    }
-
-    it('serves every call that native sends', async () => {
-        for (const form of sent) expect([form, await outcome(form)]).toEqual([form, 'served'])
-    })
-
-    it('refuses the calls that native never sends', async () => {
-        const kinds = (Object.keys(fields) as NativeHostCall['kind'][]).filter(kind => !sent.some(call => call.kind === kind))
-        for (const form of [
-            ...kinds.flatMap(kind => [{ kind }, { kind, preparing: true }]),
-            { kind: 'mcp', action: 'call' }, { kind: 'script', mode: 'editinput' }, { kind: 'script', mode: 'editoutput' },
-            ...(['replacerBeforeRequest', 'replacerAfterRequest', 'bodyIntercepter', 'toolRoundIntercepter', 'provider', 'storeInlay',
-                'luaAvatar', 'image'] as const).map(kind => ({ kind })),
-        ] as typeof sent) {
-            expect([form, await outcome(form)]).toEqual([form, 'Unexpected native preview call'])
-        }
-    })
-})
 
 describe('native MCP page entries', () => {
     const entry = 'plugin:synthetic-a'

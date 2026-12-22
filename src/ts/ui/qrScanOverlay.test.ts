@@ -55,9 +55,9 @@ describe('QR scan overlay', () => {
     it.each([
         ['settings', 'instruction'],
         ['onboarding', 'instructionOnboarding'],
-    ] as const)('words the instruction for the %s screen', async (tone, key) => {
+    ] as const)('words the instruction for the %s screen', (tone, key) => {
         // Korean words the two screens differently, so a swapped instruction shows.
-        await changeLanguage('ko')
+        changeLanguage('ko')
         const copy = language.risuNest.qrScan
         hide = showQrScanOverlay(vi.fn(), tone)
         flushSync()

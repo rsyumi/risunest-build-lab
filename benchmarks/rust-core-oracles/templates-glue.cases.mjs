@@ -5,8 +5,7 @@
 // `builtins` records `chatTemplates` and `templateEffect`. `chat` runs `applyChatTemplate(messages, arg)` with `arg`
 // holding only the `type` and `custom` keys a case sets; `db` holds `instructChatTemplate` and `JinjaTemplate` when set,
 // the current character has `name` only when `charName` is set, and `getUserName()` answers `userName`. `check` runs
-// `templateCheck({ promptTemplate }, language)`, with the key left out when the case has none and `texts` as the texts of
-// the language. `decline` names the `Unsupported` the
+// `templateCheck({ promptTemplate })`, with the key left out when the case has none. `decline` names the `Unsupported` the
 // Rust port must answer instead of a result.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -23,11 +22,7 @@ function add(entry) {
     cases.push(entry)
 }
 const chat = (id, messages, settings, extra = {}) => add({ id, kind: 'chat', messages, settings: { userName: 'Synthetic User', charName: 'Synthetic Character', ...settings }, ...extra })
-const texts = {
-    mainPrompt: 'Main Prompt', globalNote: 'Global Note', description: 'Description', lorebook: 'Lorebook', untilChatEnd: 'Until Chat End',
-    missingEntry: 'Missing: {0}', multipleEntries: 'Several: {0}', missingChatEnd: 'No chat with {0}', unmatchedRanges: 'Unmatched: {0}',
-}
-const check = (id, promptTemplate, extra = {}) => add({ id, kind: 'check', texts, ...(promptTemplate === undefined ? {} : { promptTemplate }), ...extra })
+const check = (id, promptTemplate, extra = {}) => add({ id, kind: 'check', ...(promptTemplate === undefined ? {} : { promptTemplate }), ...extra })
 
 add({ id: 'builtins', kind: 'builtins' })
 

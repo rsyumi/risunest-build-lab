@@ -412,8 +412,6 @@ impl Completion {
 async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, schema: Option<&mut RequestSchema>, transport: TransportLimits,
     operation: &Operation, stop: Option<&Cancellation>, v3_queued: Option<(usize, &mut HypaQueue)>, plugin_port: Option<&HostPort>, host: Option<&OwnerHost>,
     page_lost: Option<&(dyn Fn() + Send + Sync)>) -> Result<HostReply, OwnerError> {
-    #[cfg(test)]
-    if let Some(url) = host.and_then(|host| host.openai_test_url.as_deref()) { config.plan.set_openai_test_url(url); }
     let port_bytes = if plugin_port.is_some() { http::arc_bytes::<HostPort>()? } else { 0 };
     let controls = http::arc_bytes::<AtomicBool>()?.checked_add(http::arc_bytes::<AtomicU8>()?)
         .and_then(|bytes| bytes.checked_add(http::arc_bytes::<tokio::sync::Notify>().ok()?))
@@ -852,13 +850,13 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                                 Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                             }
                         }
-                        let named = core.waiting_on_memory_http() || core.waiting_on_count();
+                        let memory = core.waiting_on_memory_http() && !core.waiting_on_trigger_search();
                         match executor.execute(request, stop).await.map_err(OwnerError::from) {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
                             Err(error) => {
                                 // The executor ended with its failed exchange, so the next request opens another.
                                 drop(executor);
-                                match if named { failed_memory_call(error, &resources.operation) } else { Err(error) } {
+                                match if memory { failed_memory_call(error, &resources.operation) } else { Err(error) } {
                                     Ok(reply) => work = Work::Resume { core, reply },
                                     Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                                 }
@@ -995,8 +993,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    // The machine ends with the name and keeps what it changed before.
-                    request => work = Work::Resume { core, reply: HostReply::Unsupported(prepare::unanswered_name(&request)) },
+                    request => return Completion::failed(prepare::unanswered(&request).into(), FailureState::Core(core), resources),
                 }
             }
         }

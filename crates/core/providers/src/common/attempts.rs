@@ -15,12 +15,6 @@ pub enum Next {
 }
 
 impl AttemptRule {
-    /// Whether an open stream that reports an overload is requested again, after `retries` such requests.
-    pub fn retries_overloaded_stream(self, retries: u32) -> bool {
-        let limit = if self.request_retrys == f64::INFINITY { DEFAULT_REQUEST_RETRYS } else { self.request_retrys };
-        self.half_on_overload && f64::from(retries) < limit * 2.0
-    }
-
     /// The owner's next action after a retryable failure, while no output or effect has been offered.
     /// Waits apply between attempts. An exhausted overload completes without a further sleep.
     pub fn after_failure(self, tries: &mut f64, server_error: bool) -> Next {

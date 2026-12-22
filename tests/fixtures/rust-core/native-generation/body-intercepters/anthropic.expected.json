@@ -3,11 +3,9 @@
   "generator": "benchmarks/generation-send/anthropic-oracle.test.ts",
   "fixtureSha256": "c8430219cafc5f2cedf7678d59d3177c3ea403567b2d2349ae1775c27d0536f3",
   "tsSourceSha256": {
-    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
-    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
-    "src/ts/process/nativePluginHost.ts": "ed55db64fbcd7404c2276e206bdf6209dcc37210dad2733e4c38272d658b46ef",
-    "src/ts/process/nativePluginHostCalls.ts": "0c0174fe3d8f44e3358588e6f3d0b6132b1d3437ea1e0e398f08a0e42b363e25",
-    "src/ts/process/nativePluginHostWire.ts": "fac7e59753a6e13d8425183d56771b77dafd4741e2870d8b788e4a6ca17b356a"
+    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1",
+    "src/ts/globalApi.svelte.ts": "035a378fac987ad12c9907b57b2f97a11551e0d14b604c42943212813a23437d",
+    "src/ts/process/nativePluginHost.ts": "60b0e342c29bbe3cf7a2d6b5a63520d3912b1bd267be12044d16aefe857318e1"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

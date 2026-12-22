@@ -156,7 +156,7 @@ impl Profile {
     }
 
     fn select_target(id: &str, preset: &Value, root: &Value, host: Option<&HostCapture>) -> Self {
-        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset).is_some()) { return Self::Plugin; }
+        if is_plugin_model(id) && host.is_some_and(|host| host.provider_for(id, preset, root).is_some()) { return Self::Plugin; }
         Self::select_model(id, preset, root, host)
     }
 
@@ -368,7 +368,7 @@ impl SendTarget<'_> {
             }
             Profile::NovelList => novellist_config_for(&source, snapshot, snapshot.mode.is_continue(), &budget)?,
             Profile::Plugin => {
-                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset));
+                let provider = snapshot.host.as_ref().and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root));
                 CompatibleProvider::Plugin(Box::new(PluginConfig::capture(&source, &budget, id, "model", provider)?))
             }
         };
@@ -535,7 +535,7 @@ fn select_tokenizer(id: &str, root: &Value, provider: Option<&PluginProvider>, h
 }
 
 pub(super) fn snapshot_tokenizer(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<SelectedTokenizer, PreparationError> {
-    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset));
+    let provider = snapshot.host.as_ref().and_then(|host| host.tokenizer_provider(&snapshot.preset, &snapshot.root));
     select_tokenizer(super::inputs::base_model(&snapshot.preset), &snapshot.root, provider, snapshot.host.as_ref(), budget)
 }
 
@@ -1274,17 +1274,17 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer: &mut SchemaDeferral)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
-    let extract = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy) {
-        source.get("extractJson").unwrap_or(&Ir::Undefined).stored_text(budget)?.filter(|key| key.len_units() != 0)
-    } else { None };
-    let extract = match extract {
-        Some(key) if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&key.units().collect::<Vec<_>>()) => {
+    let format = if source.get("jsonSchemaEnabled").is_some_and(Ir::truthy)
+        && source.get("extractJson").is_some_and(Ir::truthy) {
+        let format = source.get("jsonSchema").unwrap_or(&Ir::Undefined).stored_text(budget)
+            .and_then(|format| format.map_or_else(|| Text::from_str("", budget), Ok))?;
+        let units: Vec<_> = format.units().collect();
+        if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
             defer.defer();
             None
-        }
-        extract => extract,
-    };
-    Ok(AnthropicConfig::new(projected, extract).with_mode(mode))
+        } else { Some(format) }
+    } else { None };
+    Ok(AnthropicConfig::new(projected, format).with_mode(mode))
 }
 
 /// `db.localStopStrings` as a send reads it, each entry with its `\n` unescaped; `None` when the list is falsy. A truthy

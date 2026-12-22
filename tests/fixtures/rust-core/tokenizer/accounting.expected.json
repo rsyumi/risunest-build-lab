@@ -3,9 +3,9 @@
   "generator": "benchmarks/rust-core-oracles/tokenizer.oracle.test.ts",
   "fixtureSha256": "4f2c71e04963c2a2fe9f205efdebcc7ebcb48119207b1a08e6c59c1aba4a02a7",
   "tsSourceSha256": {
-    "src/ts/tokenizer.ts": "0e7d7a80831d360c4aaadc79058666cc9a6c1131a30226ec401e26742f121286",
-    "src/ts/process/files/inlays.ts": "c441110a7ef639d9db569256e1937bd0b02ddcbc203239907ffc8d3071939aca",
-    "src/ts/parser/parser.svelte.ts": "d3b5055970827e065309b8aca6b2b52b6f064967abdbb77ace135a44ea607ed2",
+    "src/ts/tokenizer.ts": "9e4abd538edf4fca9e94e70870325d89d1092300cb0b39e354c17829e662f550",
+    "src/ts/process/files/inlays.ts": "9fe767585a480425afff3d5309afdcf99d0b81ab51b3d6775c7a721b5fa6f134",
+    "src/ts/parser/parser.svelte.ts": "88405723c7b35e175e70771b7a7b7db82420c53f1f6ce5dc3d264107118e85f2",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
     "src/ts/model/providers/anthropic.ts": "b70819d40d0e1398d044e51502c1e5f034df0a00ed0a7d70e7a24685b3b267b4"
   },

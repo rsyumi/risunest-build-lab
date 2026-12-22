@@ -29,7 +29,7 @@ async function exportEditorJson(format: 'regex' | 'lorebook' | 'trigger', data: 
             if (!await exportNativeEditorJson(format, name, dataJson)) return
         } else {
             const file = format === 'trigger' ? data : format === 'regex' ? { type: 'regex', data } : { type: 'risu', ver: 1, data }
-            if (!await downloadFile(name, Buffer.from(JSON.stringify(file, null, indent), 'utf-8'))) return
+            await downloadFile(name, Buffer.from(JSON.stringify(file, null, indent), 'utf-8'))
         }
         if (format !== 'trigger') alertNormal(language.successExport)
     } catch (error) {
