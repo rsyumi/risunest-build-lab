@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
+import { installPageTools } from './page.mjs'
+
+const normal = path => resolve(path).toLowerCase()
+const pageUrl = /^https?:\/\/tauri\.localhost(?:\/|$)/
+const ipcUrl = /^https?:\/\/ipc\.localhost\/(.+)$/
+// The answers that say which route ran and why another one did not.
+const readAnswers = /^(?:native_generation_(?!stream|host_exchange|status)|render_display_|pds_commit$)/
+
+export async function until(read, label, timeoutMs = 30_000) {
+    const end = Date.now() + timeoutMs
+    let last
+    for (;;) {
+        try {
+            const value = await read()
+            if (value) return value
+            last = undefined
+        } catch (error) { last = error }
+        if (Date.now() >= end) throw new Error(`timeout: ${label}${last ? ` (${last.message})` : ''}`)
+        await delay(50)
+    }
+}
+
+async function freePort() {
+    const server = createServer()
+    await new Promise((accept, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', accept) })
+    const { port } = server.address()
+    await new Promise(accept => server.close(accept))
+    return port
+}
+
+/** The agent app on its own synthetic profile, driven over the WebView2 debugging port. */
+export class App {
+    constructor({ binary, profile, output }) {
+        assert.match(profile, /^agent-[a-z0-9-]{1,24}$/)
+        this.binary = binary
+        this.profile = profile
+        this.output = output
+        this.data = resolve(process.env.LOCALAPPDATA, 'RisuNestProfiles-agent', profile, 'data')
+        this.ipc = []
+        this.console = []
+        this.dialogs = []
+        this.failures = []
+        this.exits = []
+        this.launches = 0
+    }
+
+    async launch() {
+        assert.ok(!this.child, 'The app runs once')
+        this.launches += 1
+        mkdirSync(this.output, { recursive: true })
+        const port = await freePort()
+        const child = spawn(this.binary, [`--profile=${this.profile}`], {
+            cwd: dirname(this.binary), stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, RUST_BACKTRACE: '1', WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+        })
+        this.child = child
+        for (const name of ['stdout', 'stderr']) child[name].pipe(createWriteStream(join(this.output, `${name}-${this.launches}.log`)))
+        this.exited = new Promise(accept => {
+            child.once('error', error => accept({ error: String(error) }))
+            child.once('exit', (code, signal) => accept({ code, signal }))
+        }).then(result => {
+            this.exits.push(result)
+            this.child = undefined
+            return result
+        })
+        await this.attach(port)
+    }
+
+    async attach(port) {
+        const target = await until(async () => {
+            if (!this.child) throw new Error('the app ended while it started')
+            const targets = await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1_000) })).json()
+            return targets.find(value => value.type === 'page' && pageUrl.test(value.url))
+        }, 'the page of the app', 60_000)
+        const socket = new WebSocket(target.webSocketDebuggerUrl)
+        await new Promise((accept, reject) => { socket.onopen = accept; socket.onerror = () => reject(new Error('CDP refused')) })
+        this.socket = socket
+        this.sequence = 0
+        this.pending = new Map()
+        this.running = new Map()
+        socket.onmessage = event => this.received(JSON.parse(String(event.data)))
+        socket.onclose = () => {
+            for (const { reject, method } of this.pending.values()) reject(new Error(`CDP closed during ${method}`))
+            this.pending.clear()
+        }
+        await this.send('Network.enable', { maxPostDataSize: 256 * 1024, maxTotalBufferSize: 64 * 1024 * 1024, maxResourceBufferSize: 16 * 1024 * 1024 })
+        await this.send('Network.setBlockedURLs', { urls: REALM_BLOCKED_URL_PATTERNS })
+        await until(() => this.evaluate('!!globalThis.__TAURI_INTERNALS__?.invoke && !!document.body'), 'the bridge of the app')
+        const roots = await this.evaluate("globalThis.__TAURI_INTERNALS__.invoke('app_paths_roots')")
+        assert.equal(normal(roots.data), normal(this.data), 'The app opened its own synthetic profile')
+        await this.send('Page.enable')
+        await this.send('Runtime.enable')
+        const source = `(${installPageTools})()`
+        await this.send('Page.addScriptToEvaluateOnNewDocument', { source })
+        await this.evaluate(source)
+    }
+
+    send(method, params = {}, timeoutMs = 60_000) {
+        return new Promise((accept, reject) => {
+            const id = ++this.sequence
+            const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout: ${method}`)) }, timeoutMs)
+            this.pending.set(id, { method, accept: value => { clearTimeout(timer); accept(value) }, reject: error => { clearTimeout(timer); reject(error) } })
+            this.socket.send(JSON.stringify({ id, method, params }))
+        })
+    }
+
+    received(message) {
+        if (message.id) {
+            const waiter = this.pending.get(message.id)
+            this.pending.delete(message.id)
+            if (message.error) waiter?.reject(new Error(`CDP ${waiter.method}: ${message.error.message}`))
+            else waiter?.accept(message.result)
+            return
+        }
+        const { method, params } = message
+        if (method === 'Network.requestWillBeSent') {
+            const command = ipcUrl.exec(params.request.url)?.[1]
+            if (!command || params.request.method === 'OPTIONS') return
+            const call = { at: Date.now(), command: decodeURIComponent(command), bytes: 0 }
+            const data = params.request.postData
+            if (data) {
+                try { call.args = JSON.parse(data) } catch { call.raw = data.length }
+                if (call.args?.probe === 'app-run') return
+            }
+            this.ipc.push(call)
+            this.running.set(params.requestId, call)
+        } else if (method === 'Network.responseReceived') {
+            const call = this.running.get(params.requestId)
+            if (call) call.answer = params.response.headers['tauri-response'] ?? params.response.headers['Tauri-Response']
+        } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+            const call = this.running.get(params.requestId)
+            if (!call) return
+            this.running.delete(params.requestId)
+            call.ms = Date.now() - call.at
+            call.bytes = params.encodedDataLength ?? 0
+            if (params.errorText) call.failed = params.errorText
+            if (call.answer === 'error' || readAnswers.test(call.command)) {
+                this.send('Network.getResponseBody', { requestId: params.requestId }).then(({ body }) => {
+                    try { call.result = JSON.parse(body) } catch { call.result = body.slice(0, 500) }
+                }).catch(() => {})
+            }
+        } else if (method === 'Runtime.consoleAPICalled') {
+            const fields = ({ preview }) => preview?.properties?.map(({ name, value }) => `${name}: ${value}`).join(', ')
+            const text = params.args.map(value => value.value ?? (value.description === 'Object' && fields(value) ? `{ ${fields(value)} }` : value.description) ?? value.type).join(' ')
+            this.console.push({ at: Date.now(), type: params.type, text: String(text).slice(0, 2_000) })
+        } else if (method === 'Runtime.exceptionThrown') {
+            const { text, exception } = params.exceptionDetails
+            this.console.push({ at: Date.now(), type: 'exception', text: `${text} ${exception?.description ?? exception?.value ?? ''}`.slice(0, 2_000) })
+        }
+    }
+
+    /** Evaluates an expression, or a function with JSON arguments, in the page. */
+    async evaluate(source, ...values) {
+        const expression = typeof source === 'function' ? `(${source})(...${JSON.stringify(values)})` : source
+        const { result, exceptionDetails } = await this.send('Runtime.evaluate',
+            { expression, awaitPromise: true, returnByValue: true, userGesture: true }, 120_000)
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description?.split('\n')[0] ?? exceptionDetails.text)
+        return result.value
+    }
+
+    /** Calls a command as the page would, left out of the recorded calls. */
+    invoke(command, args = {}) {
+        return this.evaluate(async (name, input) => {
+            try { return await globalThis.__TAURI_INTERNALS__.invoke(name, input) }
+            catch (error) { throw new Error(`${name}: ${typeof error === 'string' ? error : JSON.stringify(error)}`) }
+        }, command, { ...args, probe: 'app-run' })
+    }
+
+    /** Moves what the page tools noted into the run's own record. Called before the document goes away. */
+    async collect() {
+        const noted = await this.evaluate(() => ({
+            dialogs: globalThis.__appRun?.dialogs.splice(0) ?? [], failures: globalThis.__appRun?.failures.splice(0) ?? [],
+        }))
+        this.dialogs.push(...noted.dialogs)
+        this.failures.push(...noted.failures)
+        return noted
+    }
+
+    async reload() {
+        await this.collect()
+        const marker = await this.evaluate('globalThis.__appRunDocument = Math.random()')
+        await this.send('Page.reload')
+        await until(() => this.evaluate(old => globalThis.__appRunDocument !== old && !!globalThis.__appRun, marker), 'the reloaded page')
+    }
+
+    async screenshot(name) {
+        const { data } = await this.send('Page.captureScreenshot', { format: 'png' })
+        const file = join(this.output, `${name}.png`)
+        writeFileSync(file, Buffer.from(data, 'base64'))
+        return file
+    }
+
+    /** Closes the window as its close button does and waits for the process. */
+    async close(timeoutMs = 60_000) {
+        if (!this.child) return undefined
+        await this.collect().catch(() => {})
+        const { pid } = this.child
+        spawnSync('taskkill', ['/PID', String(pid)], { windowsHide: true })
+        const ended = await Promise.race([this.exited, delay(timeoutMs)])
+        if (!ended) {
+            const evidence = await this.evaluate(() => globalThis.__appRun.modals().map(globalThis.__appRun.text)).catch(String)
+            await this.screenshot(`close-${this.launches}`).catch(() => {})
+            this.kill()
+            await this.exited
+            throw new Error(`the app did not close within ${timeoutMs / 1000} s; dialogs: ${JSON.stringify(evidence)}`)
+        }
+        this.socket.close()
+        return ended
+    }
+
+    kill() { if (this.child) spawnSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true }) }
+
+    async restart() {
+        const ended = await this.close()
+        await this.launch()
+        return ended
+    }
+
+    /** The distinct texts in the page's heap that the pattern's first group names, after a collection. */
+    async heap(pattern) {
+        await this.send('HeapProfiler.enable')
+        await this.send('HeapProfiler.collectGarbage')
+        const { usedSize } = await this.send('Runtime.getHeapUsage')
+        const found = new Set()
+        let carry = ''
+        const listen = this.socket.onmessage
+        this.socket.onmessage = event => {
+            const message = JSON.parse(String(event.data))
+            if (message.method !== 'HeapProfiler.addHeapSnapshotChunk') { this.received(message); return }
+            const text = carry + message.params.chunk
+            for (const match of text.matchAll(pattern)) found.add(match[1])
+            carry = text.slice(-64)
+        }
+        try { await this.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false }, 180_000) }
+        finally { this.socket.onmessage = listen }
+        await this.send('HeapProfiler.disable')
+        return { usedSize, found }
+    }
+
+    profileExists() { return existsSync(dirname(this.data)) }
+}
