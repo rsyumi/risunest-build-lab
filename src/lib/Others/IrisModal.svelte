@@ -215,8 +215,10 @@
         const res = await requestChatData({
             formated: chat,
             bias: {},
-            noMultiGen: true,
             tools: await (new RisuAccessClient()).getToolList(),
+            risuAccess: true,
+            nativeAux: true,
+            noMultiGen: true,
         }, 'otherAx');
         if(res.type === 'success') {
             pushDialogue({speaker: 'Iris', text: res.result});

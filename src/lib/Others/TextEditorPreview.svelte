@@ -1,10 +1,14 @@
 <script lang="ts">
     import { language } from 'src/lang'
-    import { DBState } from 'src/ts/stores.svelte'
+    import { DBState, selectedCharID } from 'src/ts/stores.svelte'
     import { presetEditorDBState } from 'src/ts/storage/presetEditor.svelte'
     import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { tokenize } from 'src/ts/tokenizer'
+    import { getPersonaPrompt } from 'src/ts/util'
+    import { windowedEditorHistory } from '../SideBars/characterEditor'
+    import { createEditorHistory } from '../SideBars/editorHistory.svelte'
     import Toggles from '../SideBars/Toggles.svelte'
+    import LoadingIndicator from '../UI/GUI/LoadingIndicator.svelte'
 
     interface Props {
         value: string
@@ -16,23 +20,39 @@
     const database = $derived(presetEditor ? presetEditorDBState.db : DBState.db)
     let tokens = $state(0)
     let showToggles = $state(false)
+    const history = createEditorHistory(() => presetEditor ? null
+        : windowedEditorHistory(database, $selectedCharID, value, getPersonaPrompt, 'editor-preview'))
 
     const parsed = $derived.by(() => {
+        if (history.pending) return null
         // Toggles change global chat variables, so the preview follows them.
         try {
             $state.snapshot(DBState.db.globalChatVariables)
         } catch {}
-        return risuChatParser(value, { db: database })
+        return risuChatParser(value, { db: database, historyAccess: history.access })
     })
 
     $effect(() => {
         const text = parsed
+        if (text === null) return
         tokenize(text, database)
             .then((count) => { if (text === parsed) tokens = count })
             .catch(() => { if (text === parsed) tokens = 0 })
     })
 </script>
 
+{#if parsed === null}
+    <div class="p-4">
+        {#if history.failed}
+            <div class="flex flex-col items-start gap-3" role="alert">
+                <span>{language.error}</span>
+                <button class="rounded-lg border border-borderc px-3 py-1.5 hover:bg-darkbg" onclick={history.retry}>{language.hypaV3Modal.retry}</button>
+            </div>
+        {:else}
+            <LoadingIndicator label={language.loadingChatData} compact />
+        {/if}
+    </div>
+{:else}
 <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
         <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-base leading-relaxed whitespace-pre-wrap wrap-break-word sm:px-5 sm:py-4" data-text-editor-preview>{parsed}</div>
@@ -54,3 +74,4 @@
         </div>
     {/if}
 </div>
+{/if}

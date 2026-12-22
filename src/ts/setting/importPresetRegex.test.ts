@@ -4,7 +4,7 @@ import type { Database, customscript } from '../storage/database.svelte'
 it.each(['finish', 'cancel', 'switch'] as const)('preserves current regex ownership on %s', async mode => {
     const old = [{ comment: 'old' }] as customscript[]
     const fresh = [{ comment: 'fresh' }] as customscript[]
-    const incoming = [{ comment: 'imported' }] as customscript[]
+    const incoming = [{ comment: 'imported first' }, { comment: 'imported second', flag: 'gi', ableFlag: true, extra: { kept: true } }] as customscript[]
     const database = { botPresetsId: 0, botPresets: [{ name: 'A' }, { name: 'B' }], presetRegex: old } as Database
     let finish!: (value: customscript[]) => void
     const failure = vi.fn()

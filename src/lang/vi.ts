@@ -1541,6 +1541,7 @@ export const languageVietnamese = {
         downloadThenConnect: "Tải xuống rồi kết nối",
         downloadFailedNotConnected: "Không thể tải xuống các tệp nên chưa kết nối. Hãy thử lại hoặc kết nối mà không tải xuống.",
         previousStorageUnavailable: "Không thể lấy các tệp chỉ được lưu trên máy chủ hoặc bộ nhớ ngoài đã dùng trước đó nên đồng bộ đã dừng. Hãy thử lại khi có thể truy cập.",
+        disconnectServerFirst: "Trong phần cài đặt, hãy ngắt kết nối với máy chủ đồng bộ cá nhân rồi thử kết nối lại.",
         registrationRevoked: "Đăng ký của thiết bị này đã bị xóa trên máy chủ nên không thể đồng bộ. Hãy đăng ký lại thiết bị này trên máy chủ, sau đó nhập mã đăng ký mới.",
         registrationUsed: "Mã đăng ký này đã được sử dụng nên thiết bị này không thể kết nối bằng mã đó. Hãy đăng ký thiết bị mới trên máy chủ, sau đó nhập mã đăng ký mới.",
         registrationUsedOnboarding: "Mã đăng ký này đã được sử dụng nên thiết bị này không thể kết nối bằng mã đó. Hãy đăng ký thiết bị mới trên máy chủ, sau đó nhập mã đăng ký mới.",
