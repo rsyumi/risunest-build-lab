@@ -1,6 +1,10 @@
 import { trackRerollOutput } from '../responseVariants'
 import { safeStructuredClone } from '../safeStructuredClone'
-import type { ConversationOperationCommit } from './conversationOperationContext'
+import {
+    reportConversationWrite,
+    type ConversationCommitObserver,
+    type ConversationOperationCommit,
+} from './conversationOperationContext'
 import type { Chat, Message } from '../storage/database.svelte'
 import {
     captureConversationMetadata,
@@ -21,6 +25,8 @@ interface GenerationConversationOperationOptions {
     continueLast?: boolean
     messageId?: string
     onFallbackMutation?(): void
+    /** Receives what the operation itself writes to the session. */
+    onCommitted?: ConversationCommitObserver
     windowedController?: WindowedConversationMutationController | null
 }
 
@@ -78,29 +84,6 @@ function commitSessionMetadata(
         throw error
     }
     return true
-}
-
-function replaceTrackedOutput(
-    chat: Chat,
-    message: Message,
-    operation: GenerationConversationOperation,
-    replace: () => boolean,
-): boolean {
-    const replacedId = operation.messageId
-    const recovery = chat.rerollRecovery
-    if (recovery?.phase === 'generating' && replacedId && recovery.firstOutput?.id === replacedId && replacedId !== message.chatId) {
-        const owned = recovery.outputs[replacedId]
-        if (!message.chatId || !owned || JSON.stringify(operation.snapshot()) !== JSON.stringify(owned)) return false
-    }
-    // The row mutation records the recovery metadata too, so stage the new anchor before writing it.
-    const restore = trackRerollOutput(chat, message, operation.absoluteIndex, replacedId)
-    let replaced = false
-    try {
-        replaced = replace()
-        return replaced
-    } finally {
-        if (!replaced) restore?.()
-    }
 }
 
 const windowedControllers = new WeakMap<Chat, WindowedConversationMutationController>()
@@ -185,11 +168,24 @@ function captureWindowedOperation(
     let currentMessageId = chat.message[localIndex]?.chatId
     let target = chat.message[localIndex]
     let stable = controller.bindTarget?.(localIndex) ?? null
+    /** A complete load ends the handle of the windowed row; the reply is then the row with its ID in the loaded chat. */
+    const followLoad = () => {
+        if (released || !stable || stable.absoluteIndex !== null || !controller.isCurrent()) return
+        const index = uniqueMessageIndex(chat.message, currentMessageId)
+        if (index < 0) return
+        stable = controller.bindTarget?.(index) ?? null
+        localIndex = index
+        target = chat.message[index]
+    }
     const operation: GenerationConversationOperation = {
-        get absoluteIndex() { return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex },
+        get absoluteIndex() {
+            followLoad()
+            return stable ? stable.absoluteIndex ?? -1 : controller.absoluteStartIndex + localIndex
+        },
         get messageId() { return currentMessageId },
         usesFullArrayFallback: false,
         isOwned() {
+            followLoad()
             if (stable) {
                 const index = stable.absoluteIndex
                 if (released || options.isOwnerCurrent?.() === false || index === null) return false
@@ -213,18 +209,18 @@ function captureWindowedOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            return replaceTrackedOutput(chat, message, operation, () => {
-                if (stable) {
-                    if (!stable.replace(message)) return false
-                    currentMessageId = message.chatId
-                    localIndex = stable.absoluteIndex! - controller.absoluteStartIndex
-                } else {
-                    if (!controller.applyRange(localIndex, 1, [message], 'edit')) return false
-                    currentMessageId = chat.message[localIndex]?.chatId
-                }
+            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            if (stable) {
+                if (!stable.replace(message)) return false
+                currentMessageId = message.chatId
+                localIndex = stable.absoluteIndex! - controller.absoluteStartIndex
                 target = chat.message[localIndex]
                 return true
-            })
+            }
+            if (!controller.applyRange(localIndex, 1, [message], 'edit')) return false
+            currentMessageId = chat.message[localIndex]?.chatId
+            target = chat.message[localIndex]
+            return true
         },
         refresh() {
             if (stable) return operation.isOwned()
@@ -308,7 +304,7 @@ function captureSessionOperation(
     try {
         if (options.append !== undefined) {
             trackRerollOutput(options.chat, options.append, session.totalMessages)
-            locator = session.append(options.append)
+            locator = reportConversationWrite(session, options.onCommitted, () => session.append(options.append!))
         } else if (options.continueLast) {
             if (session.totalMessages === 0) {
                 throw new RangeError('Cannot continue an empty conversation')
@@ -364,11 +360,10 @@ function captureSessionOperation(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            return replaceTrackedOutput(options.chat, message, operation, () => {
-                locator = session.edit(locator, message)
-                currentMessageId = message.chatId
-                return true
-            })
+            trackRerollOutput(options.chat, message, operation.absoluteIndex, currentMessageId)
+            locator = reportConversationWrite(session, options.onCommitted, () => session.edit(locator, message))
+            currentMessageId = message.chatId
+            return true
         },
         refresh() {
             if (!ownerIsCurrent() || currentMessageId === undefined) return false
@@ -393,7 +388,7 @@ function captureSessionOperation(
         commitMetadata(values) {
             const owned = operation.isOwned()
             // This commit moves no message, so the owned target keeps its position.
-            if (commitSessionMetadata(options, values) && owned) {
+            if (reportConversationWrite(session, options.onCommitted, () => commitSessionMetadata(options, values)) && owned) {
                 locator = session.locate(locator.absoluteIndex)
             }
         },
@@ -454,14 +449,12 @@ function captureFullArrayFallback(
         },
         commitMessage(message) {
             if (!operation.isOwned()) return false
-            const replaced = replaceTrackedOutput(chat, message, operation, () => {
-                chat.message[absoluteIndex] = safeStructuredClone(message)
-                target = chat.message[absoluteIndex]
-                currentMessageId = target.chatId
-                return true
-            })
-            if (replaced) options.onFallbackMutation?.()
-            return replaced
+            trackRerollOutput(chat, message, operation.absoluteIndex, currentMessageId)
+            chat.message[absoluteIndex] = safeStructuredClone(message)
+            target = chat.message[absoluteIndex]
+            currentMessageId = target.chatId
+            options.onFallbackMutation?.()
+            return true
         },
         refresh() {
             if (!ownerIsCurrent() || currentMessageId === undefined) return false

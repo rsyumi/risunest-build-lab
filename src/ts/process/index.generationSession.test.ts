@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { get } from 'svelte/store'
 import { createConversationOperationContext, type ConversationCommitObserver } from './conversationOperationContext'
-import type { requestDataResponse } from './request/request'
 
 const mocks = vi.hoisted(() => ({
     iosDependencies: undefined as any,
@@ -16,7 +15,7 @@ const mocks = vi.hoisted(() => ({
     realTriggers: false,
     authorityEpoch: 0,
     diagnosticAuthorityError: null as Error | null,
-    completionRequest: null as null | (() => Promise<requestDataResponse>),
+    completionRequest: null as null | (() => Promise<{ type: 'success' | 'fail', result: string }>),
     modelRequests: [] as any[],
     presetActivationCount: 0,
     presetActivation: null as null | (() => Promise<void> | void),
@@ -101,7 +100,9 @@ vi.mock('../util', async () => (await import('./tests/sendChatTestHarness')).uti
 vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarness')).requestModule(vi.fn(async (request: unknown, purpose: string) => {
     if (purpose === 'emotion') {
         mocks.events.push('igp-request')
-        return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' } satisfies requestDataResponse
+        // The provider answers with a list of choices unless the caller asks for one reply.
+        if (!(request as { noMultiGen?: boolean }).noMultiGen) return { type: 'multiline', result: [['char', '|igp'], ['char', '|other']] }
+        return mocks.completionRequest ? await mocks.completionRequest() : { type: 'success', result: '|igp' }
     }
     mocks.modelRequestCount += 1
     mocks.modelRequests.push(request)
@@ -109,7 +110,6 @@ vi.mock('./request/request', async () => (await import('./tests/sendChatTestHarn
         ? mocks.modelResponse()
         : mocks.modelResponse
 })))
-vi.mock('./nativeImage', async () => (await import('./tests/sendChatTestHarness')).nativeImageModule())
 vi.mock('./stableDiff', async () => (await import('./tests/sendChatTestHarness')).stableDiffModule())
 vi.mock('./scripts', async () => (await import('./tests/sendChatTestHarness')).scriptsModule({
     processScriptFull: mocks.processScriptFull,
@@ -545,7 +545,7 @@ describe('sendChat generation session integration', () => {
         expect(get(doingChat)).toBe(false)
     })
 
-    it.each(['success', 'reported failure', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
+    it.each(['success', 'refusal', 'failure'] as const)('records auxiliary completion work and preserves output and cleanup on %s', async (outcome) => {
         const { session } = installDatabase()
         mocks.selectedTarget = { characterId: 'character-a', conversationId: 'chat-a' }
         mocks.outputTriggerReturnsNull = true
@@ -557,8 +557,7 @@ describe('sendChat generation session integration', () => {
             entered.resolve()
             await finish.promise
             if (outcome === 'failure') throw failure
-            if (outcome === 'reported failure') return { type: 'fail', result: 'Synthetic auxiliary failure' }
-            return { type: 'success', result: '|auxiliary' }
+            return { type: outcome === 'refusal' ? 'fail' : 'success', result: '|auxiliary' }
         }
         const sending = sendChat()
         await entered.promise
