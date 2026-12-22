@@ -121,6 +121,8 @@ const productionCharacterStore: RisunestCharacterStore = {
             if (outcome === 'blocked') return { status: 'rejected', reason: 'busy' }
         } else {
             await runtime.mutatePersistentCharacterDetail(id, 'character-removal', ({ root, character }) => {
+                // A retried write runs this again.
+                from = undefined
                 if (character.trashTime !== undefined) return
                 from = trashCharacterFromOrder(root, id, database().characters)
                 if (from) character.trashTime = Date.now()
@@ -138,6 +140,7 @@ const productionCharacterStore: RisunestCharacterStore = {
             at = characterSlot(repairCharacterOrder(database().characterOrder, activeCharacterIds(database().characters)), id)
         } else {
             await runtime.mutatePersistentCharacterDetail(id, 'character-restore', ({ root, character }) => {
+                at = undefined
                 if (character.trashTime === undefined) return
                 const active = activeCharacterIds(database().characters).filter(activeId => activeId !== id)
                 root.characterOrder = repairCharacterOrder(root.characterOrder ?? [], active)
