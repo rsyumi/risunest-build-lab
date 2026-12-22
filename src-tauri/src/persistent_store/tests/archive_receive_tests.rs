@@ -1274,3 +1274,36 @@ fn give_up_damaged_after(steps: usize, (table, record, change): (&str, &str, &st
     assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()));
     Some(true)
 }
+
+/// The list of what a complete receive changed is damaged. The receive is finished without it and does not stay in the way.
+#[test]
+fn a_complete_receive_with_a_damaged_list_of_changes_is_finished() {
+    use crate::persistent_store::receive_batches::*;
+    use crate::server_sync::lww_tests::save;
+    for damage in ["UPDATE app_kv SET value=substr(value,1,length(value)-40) WHERE key LIKE ?1", "DELETE FROM app_kv WHERE key LIKE ?1"] {
+        let mut f = Server::new();
+        save(&mut f.a, &["root", "language"], json!("ko"));
+        f.publish_a();
+        let (header, mut state) = stop_after(&mut f, usize::MAX);
+        while state.phase != Phase::Sealed {
+            let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
+            let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
+            state = next;
+        }
+        assert!(f.b.connection.execute(damage, [format!("%{}%:effect:%", state.capability.sequence.0)]).unwrap() > 0);
+
+        let retire = deliver(&mut f.b, state);
+        f.b.lww_finish_native_receive(&header, &retire.capability).unwrap();
+        f.cb.finish_stored_receive(&f.b, &header, Some(&retire.capability)).unwrap();
+        assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
+        while !f.b.cleanup_native_receive(&retire.capability).unwrap() {}
+        assert!(f.b.recover_native_receive().unwrap().is_empty());
+
+        save(&mut f.b, &["root", "askRemoval"], json!(false));
+        save(&mut f.a, &["root", "additionalPrompt"], json!("From A"));
+        f.publish_a();
+        f.receive_b().expect("receive the next page");
+        let root = f.b.read_root(None).unwrap().value;
+        assert_eq!((&root["language"], &root["askRemoval"], &root["additionalPrompt"]), (&json!("ko"), &json!(false), &json!("From A")));
+    }
+}

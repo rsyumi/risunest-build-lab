@@ -3536,12 +3536,24 @@ impl PersistentStore {
                     return Err(invalid("native-receive-settlement-required"));
                 }
                 // Deletion is authorized only after both partitions revalidate their complete history.
-                if validate_history_step(&library, Partition::Library, &mut lm, ValidationPurpose::Cleanup)? &&
-                    validate_history_step(&device, Partition::Device, &mut dm, ValidationPurpose::Cleanup)? {
-                    begin_cleanup(&device, &library, &mut coordinator, cap, &roots)?;
-                }
+                let validated = validate_history_step(&library, Partition::Library, &mut lm, ValidationPurpose::Cleanup)
+                    .and_then(|library_done| Ok(library_done && validate_history_step(&device, Partition::Device, &mut dm, ValidationPurpose::Cleanup)?));
+                let left = match validated {
+                    Ok(complete) => {
+                        if complete { begin_cleanup(&device, &library, &mut coordinator, cap, &roots)?; }
+                        false
+                    }
+                    // Both halves are settled, so nothing needs its damaged records any more.
+                    Err(StoreError::Validation { message }) => {
+                        crate::nlog!("warn", "a finished receive history cannot be cleaned up: {}", message);
+                        coordinator.abandon(cap)?;
+                        write_coordinator(&device, &coordinator)?;
+                        true
+                    }
+                    Err(error) => return Err(error),
+                };
                 commit_pair(&admission, library, device, false)?;
-                return Ok(false);
+                return Ok(left);
             }
         }
         cleanup_step_holding(&admission, self.device_store()?.connection(), &self.connection, cap, row_limits().0)
