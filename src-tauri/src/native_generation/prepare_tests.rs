@@ -3559,7 +3559,7 @@ fn selected_tools_reserve_sends_and_previews() {
 }
 
 #[test]
-fn graphmem_admission_by_embedding_model() {
+fn graphmem_is_admitted_with_every_embedding_model() {
     let card = database(&json!({
         "root":{"modules":[{"id":"graph","mcp":{"url":"internal:graphmem"}}],"enabledModules":["graph"],"useStreaming":false,
             "ollamaRequestFormat":0,"ollamaCloudModel":"synthetic-cloud","ollamaApiKey":"synthetic-cloud-key"},
@@ -3567,23 +3567,15 @@ fn graphmem_admission_by_embedding_model() {
     }));
     let (_directory, mut store, intent) = stored(&card);
     let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-    let refused = Err(PreparationError::Unsupported("tools.graphmem".into()));
     for page in [false, true] {
         let mut host = lore_host();
         host.page_calls = page;
         snapshot.host = Some(host);
-        for model in ["ada", "openai3small", "openai3large", "custom", "voyageContext3", "voyageContext4"] {
+        for model in [None, Some(""), Some("ada"), Some("custom"), Some("voyageContext4"), Some("MiniLM"), Some("bgeM3KoGPU"),
+            Some("synthetic-unknown")] {
             snapshot.root["hypaModel"] = json!(model);
-            assert_eq!(admitted(&snapshot), Ok(()), "{model} page={page}");
+            assert_eq!(admitted(&snapshot), Ok(()), "{model:?} page={page}");
         }
-        for model in [None, Some(""), Some("MiniLM"), Some("MiniLMGPU"), Some("nomic"), Some("nomicGPU"),
-            Some("bgeSmallEn"), Some("bgeSmallEnGPU"), Some("bgem3"), Some("bgem3GPU"), Some("multiMiniLM"),
-            Some("multiMiniLMGPU"), Some("bgeM3Ko"), Some("bgeM3KoGPU")] {
-            snapshot.root["hypaModel"] = json!(model);
-            assert_eq!(admitted(&snapshot), if page { Ok(()) } else { refused.clone() }, "{model:?} page={page}");
-        }
-        snapshot.root["hypaModel"] = json!("unsupported");
-        assert_eq!(admitted(&snapshot), refused, "unsupported model page={page}");
     }
 }
 
@@ -3602,7 +3594,7 @@ fn tool_entries_without_a_client_refuse_under_their_name_before_reservation() {
         (json!("internal:risuai"), None, None),
         (json!("internal:aiaccess"), None, None),
         (json!("internal:googlesearch"), None, None),
-        (json!("internal:graphmem"), None, Some("tools.graphmem")),
+        (json!("internal:graphmem"), None, None),
         (json!("internal:dice"), None, None),
         (json!("internal:synthetic"), None, Some("tools.internal")),
         // Entries `initializeMCPs` skips without an effect.

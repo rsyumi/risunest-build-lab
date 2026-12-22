@@ -514,10 +514,6 @@ fn stop_dependency(db: &Value) -> Dependency {
 
 fn unknown_model() -> StageError { StageError::Host("Unsupported embedding model.".encode_utf16().collect()) }
 
-pub(super) fn graphmem_supported(db: &Value, has_port: bool) -> bool {
-    remote_embedding(db).is_some() || (has_port && local_model(db).is_some())
-}
-
 pub(super) fn embedding_config(db: &Value, local: bool, budget: &Budget)
     -> Result<(EmbeddingTarget, impl Fn(&Budget) -> Result<CapturedConfig, risunest_providers::embeddings::Failure> + Send + 'static, Option<Text>), StageError> {
     let model = if local { local_model(db) } else { remote_embedding(db) }.ok_or_else(unknown_model)?;

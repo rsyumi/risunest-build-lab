@@ -781,8 +781,10 @@ pub(crate) mod tests {
         let text = Text::from_str(&"word ".repeat(words), &budget).unwrap();
         for id in [TokenizerId::Cl100kBase, TokenizerId::Mistral] {
             let counter = generation_counter_from_public_assets(id).unwrap();
-            assert!(counter.evaluate(&text, &budget).unwrap() as usize >= words, "{id:?}");
-            assert!(counter.strong_ban_ids(&text, &budget).is_ok(), "{id:?}");
+            let count = counter.evaluate(&text, &budget).unwrap() as usize;
+            assert!(count >= words, "{id:?}");
+            // `strong_ban_ids` reads its IDs here too, but for hundreds of variants of its text.
+            assert_eq!(counter.model_ids(&text, &budget).unwrap().len(), count, "{id:?}");
         }
     }
 

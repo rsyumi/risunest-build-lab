@@ -199,8 +199,6 @@ pub(super) async fn supervise<R: Runtime>(app: AppHandle<R>, ticket: Ticket, hos
         }))
     };
     let mut host = host.with_speech(speech).with_inlays(app.clone()).with_inlay_writer(app.clone()).with_lua_request(app.clone());
-    #[cfg(test)]
-    { host.openai_test_url = app.try_state::<OpenAiTestUrl>().map(|url| url.inner().0.clone()); }
     let (embedding, plugins, mut renderer) = registry().find(&scope, &ticket).filter(|operation| operation.claim_id == claim.id)
         .map(|operation| {
             host.ban_updates = operation.ban_updates.as_ref().map(|slot| (slot.receiver.clone(), slot.renderer_reset.clone()));

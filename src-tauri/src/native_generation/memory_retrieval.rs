@@ -346,10 +346,11 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
 pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose, input: EmbedInput, port: Option<&HostPort>,
     transport: TransportLimits, budget: &Budget, hard_cancel: &Cancellation) -> Result<Reply, ToolsError> {
     if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    if !memory::graphmem_supported(db, true) {
-        return Ok(Reply::EmbedFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
-    }
     let local = memory::remote_embedding(db).is_none();
+    // A stored model that the app does not have asks nothing, and reading its missing answer throws.
+    if local && memory::local_model(db).is_none() {
+        return Ok(Reply::EmbedFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
+    }
     let purpose = match purpose {
         EmbedPurpose::Document => EmbeddingPurpose::Document,
         EmbedPurpose::Query => EmbeddingPurpose::Query,
