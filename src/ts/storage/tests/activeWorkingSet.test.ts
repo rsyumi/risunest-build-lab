@@ -827,28 +827,6 @@ describe('ActiveWorkingSet', () => {
         })
     })
 
-    // The end of a native reply is in the store before the page takes it over.
-    it.each(['window', 'whole chat'])('opens a character and a chat from a store that is ahead of the page (%s)', async route => {
-        const characters = [makeCharacter('a', [makeChat('chat-a'), makeChat('chat-b')])]
-        const harness = route === 'window' ? await makeWindowedHarness({ characters }) : await makeHarness({ characters })
-        const { coordinator, workingSet, storage } = harness
-        const adoptObservedRevision = vi.fn(async (revision: number) => { coordinator.revision = revision })
-        Object.assign(coordinator, { adoptObservedRevision })
-        const writeBehindPage = async (name: string) => (await storage.store.commit({
-            expectedRevision: (await storage.store.readRoot()).revision, rootMutations: [{ type: 'set', key: 'username', value: name }],
-        })).revision
-
-        const first = await writeBehindPage('first')
-        await expect(workingSet.activateCharacter('a')).resolves.toBe(true)
-        expect(adoptObservedRevision.mock.calls).toEqual([[first]])
-        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-a', storeRevision: first })
-
-        const second = await writeBehindPage('second')
-        await expect(workingSet.activateConversation('chat-b')).resolves.toBe(true)
-        expect(adoptObservedRevision.mock.calls).toEqual([[first], [second]])
-        expect(workingSet.captureSelectedConversationTarget()).toMatchObject({ characterId: 'a', conversationId: 'chat-b', storeRevision: second })
-    })
-
     it('directly activates a large selected conversation from metadata', async () => {
         const conversation = {
             ...makeChat('chat-large'),

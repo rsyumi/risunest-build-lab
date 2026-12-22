@@ -286,7 +286,7 @@ interface WindowedCharacterHydration {
 
 type WindowedCharacterActivationResult = boolean | 'complete-fallback' | 'retry'
 type WindowedCharacterHydrationResult =
-    WindowedCharacterHydration | 'complete-fallback' | 'retry' | null
+    WindowedCharacterHydration | 'complete-fallback' | null
 
 function captureCharacterDetail(character: CompleteCharacter): CharacterDetail {
     const detail = {} as CharacterDetail
@@ -1690,17 +1690,14 @@ export class ActiveWorkingSet {
             ) return false
             mutationGeneration = this.dependencies.coordinator.mutationGeneration
         }
-        let revision = this.dependencies.coordinator.revision
-        let hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
-        for (let attempt = 0; hydrated === 'retry' && attempt < WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
-            await this.dependencies.coordinator.flushPendingData('activate-character')
-            if (generation !== this.navigationGeneration || this.dependencies.canActivateWorkingSet?.() === false) return false
-            revision = this.dependencies.coordinator.revision
-            mutationGeneration = this.dependencies.coordinator.mutationGeneration
-            hydrated = await this.hydrateCharacter(id, revision, mutationGeneration, generation)
-        }
-        if (!hydrated || hydrated === 'retry') return false
-        let characterValue = hydrated
+        const revision = this.dependencies.coordinator.revision
+        let characterValue = await this.hydrateCharacter(
+            id,
+            revision,
+            mutationGeneration,
+            generation,
+        )
+        if (!characterValue) return false
         const persistedCharacterValue = safeStructuredClone(characterValue)
 
         characterValue = this.normalizeCharacterCandidate(
@@ -1780,7 +1777,7 @@ export class ActiveWorkingSet {
             options,
         )
         if (!hydrated) return false
-        if (hydrated === 'complete-fallback' || hydrated === 'retry') return hydrated
+        if (hydrated === 'complete-fallback') return hydrated
         if (this.dependencies.getSelectedCharacterId() !== previousCharacterId)
             return false
 
@@ -1897,7 +1894,7 @@ export class ActiveWorkingSet {
         const existing = this.conversationFlights.get(key)
         if (existing?.generation === this.navigationGeneration) return existing.promise
         const generation = ++this.navigationGeneration
-        const pending = this.activateCompleteConversation(characterId, id, generation)
+        const pending = this.activateConversationOnce(characterId, id, generation)
             .then(
                 (activated) => {
                     if (!activated) {
@@ -1952,19 +1949,11 @@ export class ActiveWorkingSet {
         return this.acquireCompleteConversation(reason, target)
     }
 
-    private async activateCompleteConversation(characterId: string, id: string, generation: number): Promise<boolean> {
-        for (let attempt = 0; attempt <= WINDOWED_CHARACTER_ACTIVATION_RETRIES; attempt++) {
-            const activated = await this.activateConversationOnce(characterId, id, generation)
-            if (activated !== 'retry') return activated
-        }
-        return false
-    }
-
     private async activateConversationOnce(
         characterId: string,
         id: string,
         generation: number,
-    ): Promise<boolean | 'retry'> {
+    ): Promise<boolean> {
         await this.dependencies.coordinator.flushPendingData('activate-conversation')
         if (
             generation !== this.navigationGeneration ||
@@ -1979,7 +1968,7 @@ export class ActiveWorkingSet {
             !this.isCurrent(generation, revision, mutationGeneration)
         ) return false
         if (!conversation) throw new Error(`Conversation ${id} was not found for ${characterId}`)
-        if (conversation.revision !== revision) return this.followStore(conversation.revision, revision)
+        if (conversation.revision !== revision) return false
         if (conversation.value.id !== id) {
             throw new Error(`Conversation ${id} returned mismatched ID ${conversation.value.id ?? ''}`)
         }
@@ -2079,7 +2068,6 @@ export class ActiveWorkingSet {
             throw new Error(
                 `Conversation ${id} was not found for ${characterId}`,
             )
-        if (versioned.revision !== revision) return this.followStore(versioned.revision, revision)
         const resident = this.dependencies.getResidentCharacter?.(characterId)
         if (!resident) return false
         const conversationIndex = resident.chats.findIndex(
@@ -2203,12 +2191,6 @@ export class ActiveWorkingSet {
                 undefined &&
             this.dependencies.captureActivationRollback !== undefined
         )
-    }
-
-    /** What the core writes, such as the end of its reply, is in the store before the page takes it over. */
-    private async followStore(stored: DataRevision, revision: DataRevision): Promise<'retry'> {
-        if (stored > revision) await this.dependencies.coordinator.adoptObservedRevision?.(stored)
-        return 'retry'
     }
 
     // A sync receive or a scheduled flush can queue coordinator work while an
@@ -2367,7 +2349,7 @@ export class ActiveWorkingSet {
             return 'complete-fallback'
         if (!detail)
             throw new MissingCharacterError(`Character ${id} was not found`)
-        if (detail.revision !== revision) return this.followStore(detail.revision, revision)
+        if (detail.revision !== revision) return null
         if (detail.value.chaId !== id) {
             throw new Error(
                 `Character ${id} returned mismatched ID ${detail.value.chaId}`,
@@ -2392,7 +2374,7 @@ export class ActiveWorkingSet {
                 return null
             if (!this.canDirectlyActivateWindowed(options))
                 return 'complete-fallback'
-            if (page.revision !== revision) return this.followStore(page.revision, revision)
+            if (page.revision !== revision) return null
             for (const summary of page.items) {
                 if (
                     summary.characterId !== id ||
@@ -2429,7 +2411,6 @@ export class ActiveWorkingSet {
                 `Conversation ${selectedSummary.id} was not found for ${id}`,
             )
         }
-        if (metadataVersion.revision !== revision) return this.followStore(metadataVersion.revision, revision)
         const selectedMetadata = this.requireValidConversationMetadata(
             metadataVersion,
             id,
@@ -2936,14 +2917,14 @@ export class ActiveWorkingSet {
         revision: DataRevision,
         mutationGeneration: number,
         generation: number,
-    ): Promise<CompleteCharacter | 'retry' | null> {
+    ): Promise<CompleteCharacter | null> {
         const detail = await this.hydrateCharacterDetail(
             id,
             revision,
             mutationGeneration,
             generation,
         )
-        if (!detail || detail === 'retry') return detail
+        if (!detail) return null
 
         const summaries: ConversationSummary[] = []
         const summaryPositions = new Map<string, number>()
@@ -2958,8 +2939,10 @@ export class ActiveWorkingSet {
                 limit: this.dependencies.conversationPageSize ?? 100,
                 cursor,
             })
-            if (!this.isCurrent(generation, revision, mutationGeneration)) return null
-            if (page.revision !== revision) return this.followStore(page.revision, revision)
+            if (
+                !this.isCurrent(generation, revision, mutationGeneration) ||
+                page.revision !== revision
+            ) return null
             for (const summary of page.items) {
                 if (summary.characterId !== id) {
                     throw new Error(`Conversation ${summary.id} returned mismatched character ID`)
@@ -2996,7 +2979,7 @@ export class ActiveWorkingSet {
                     if (!conversation) {
                         throw new Error(`Conversation ${summary.id} was not found for ${id}`)
                     }
-                    if (conversation.revision !== revision) return this.followStore(conversation.revision, revision)
+                    if (conversation.revision !== revision) return null
                     if (conversation.value.id !== summary.id) {
                         throw new Error(`Conversation ${summary.id} returned mismatched ID`)
                     }
@@ -3013,7 +2996,7 @@ export class ActiveWorkingSet {
             if (!conversation) {
                 throw new Error(`Conversation ${summary.id} was not found for ${id}`)
             }
-            if (conversation.revision !== revision) return this.followStore(conversation.revision, revision)
+            if (conversation.revision !== revision) return null
             if (conversation.value.id !== summary.id) {
                 throw new Error(`Conversation ${summary.id} returned mismatched ID`)
             }
@@ -3036,11 +3019,11 @@ export class ActiveWorkingSet {
         revision: DataRevision,
         mutationGeneration: number,
         generation: number,
-    ): Promise<CharacterDetail | 'retry' | null> {
+    ): Promise<CharacterDetail | null> {
         const detail = await this.dependencies.store.readCharacter(id)
         if (!this.isCurrent(generation, revision, mutationGeneration)) return null
         if (!detail) throw new MissingCharacterError(`Character ${id} was not found`)
-        if (detail.revision !== revision) return this.followStore(detail.revision, revision)
+        if (detail.revision !== revision) return null
         if (detail.value.chaId !== id) {
             throw new Error(`Character ${id} returned mismatched ID ${detail.value.chaId}`)
         }
