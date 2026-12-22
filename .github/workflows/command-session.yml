@@ -1,0 +1,199 @@
+name: Command session
+run-name: Command session ${{ inputs.request }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full Sync snapshot commit SHA
+        type: string
+        required: true
+      expected_source_commit:
+        description: Full original RisuNest commit SHA
+        type: string
+        required: true
+      request:
+        description: Random request ID, shown in the run title
+        type: string
+        required: true
+      runner:
+        type: choice
+        options: [windows-2022, ubuntu-24.04]
+        default: windows-2022
+      setup:
+        description: Comma-separated list of node, rust, rust-core, rust-check, linux-webkit, references
+        type: string
+        default: ''
+      idle:
+        description: Minutes without a new command after which the session ends
+        type: string
+        default: '45'
+      files_run:
+        description: Earlier run of the Rust command workflow whose returned files the commands read in $EXEC_IN
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: command-session-${{ inputs.request }}
+  cancel-in-progress: true
+env:
+  SNAPSHOT_SHA: ${{ inputs.source_sha }}
+  EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+  RUST_TOOLCHAIN: '1.97.1'
+  NODE_VERSION: '24.12.0'
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  RUST_TEST_THREADS: '1'
+jobs:
+  session:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/src-tauri/target
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: ${{ github.workspace }}
+      - uses: actions/checkout@v6
+        with: { ref: '${{ github.sha }}', path: control, persist-credentials: false }
+      - uses: actions/checkout@v6
+        with: { ref: '${{ inputs.source_sha }}', path: source, persist-credentials: false }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - name: Read the setup list
+        id: plan
+        env:
+          EXEC_SETUP: ${{ inputs.setup }}
+        run: python ../control/scripts/rust-exec.py plan
+      - uses: actions/setup-node@v6
+        with: { node-version: '${{ env.NODE_VERSION }}', package-manager-cache: false }
+      - name: Verify the snapshot
+        id: verify
+        run: python ../control/scripts/rust-gate.py verify --source . --control ../control
+      - name: Install native dependencies
+        if: steps.plan.outputs.webkit == 'true'
+        timeout-minutes: 20
+        run: bash scripts/install-apt-packages.sh pkg-config libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev gnome-keyring dbus-x11
+      - uses: dtolnay/rust-toolchain@4716b85f2fac3e324e64fa2810f6b5c3905760a5
+        if: steps.plan.outputs.cache != ''
+        with: { toolchain: '${{ env.RUST_TOOLCHAIN }}' }
+      - uses: Swatinem/rust-cache@v2
+        if: steps.plan.outputs.cache != ''
+        with: { prefix-key: rust-gate-v1, shared-key: '${{ steps.plan.outputs.cache }}', workspaces: source/src-tauri -> target, cache-bin: false, save-if: false }
+      - name: Use runner temporary storage for tests
+        if: steps.plan.outputs.cache != '' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nativeTestTemp = Join-Path $env:RUNNER_TEMP 'native-tests'
+          New-Item -ItemType Directory -Force -Path $nativeTestTemp | Out-Null
+          "TEMP=$nativeTestTemp" >> $env:GITHUB_ENV
+          "TMP=$nativeTestTemp" >> $env:GITHUB_ENV
+      - uses: pnpm/action-setup@v5
+        if: steps.plan.outputs.node == 'true'
+        with: { package_json_file: source/package.json }
+      - run: pnpm install --frozen-lockfile
+        if: steps.plan.outputs.node == 'true'
+      - name: Read the pinned reference revisions
+        if: steps.plan.outputs.references == 'true'
+        id: pins
+        run: node --input-type=module -e "const { references } = await import('./scripts/compatibleExportContract.mjs'); for (const [name, reference] of Object.entries(references)) console.log(name + '=' + reference.revision)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        if: steps.plan.outputs.references == 'true'
+        with: { repository: kwaroran/Risuai, ref: '${{ steps.pins.outputs.risuai }}', path: source/.tmp/test-references/risuai, persist-credentials: false }
+      - uses: actions/checkout@v6
+        if: steps.plan.outputs.references == 'true'
+        with: { repository: PocketRisu/PocketRisu, ref: '${{ steps.pins.outputs.pocket }}', path: source/.tmp/test-references/pocket, persist-credentials: false }
+      - name: Prepare isolated reference libraries
+        if: steps.plan.outputs.references == 'true'
+        run: |
+          node scripts/compatibleExportDependencies.mjs --prepare
+          pnpm --dir .tmp/test-reference-dependencies/risuai install --no-frozen-lockfile
+          pnpm --dir .tmp/test-reference-dependencies/pocket install --no-frozen-lockfile
+      - uses: actions/download-artifact@v5
+        if: inputs.files_run != ''
+        with: { name: rust-exec, run-id: '${{ inputs.files_run }}', github-token: '${{ github.token }}', path: '${{ runner.temp }}/exec-in' }
+      - run: rm -f "$RUNNER_TEMP/session-round"
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }
+      - uses: ./control/.github/actions/session-round
+        with: { request: '${{ inputs.request }}', idle: '${{ inputs.idle }}' }

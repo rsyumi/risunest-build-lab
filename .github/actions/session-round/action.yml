@@ -1,0 +1,23 @@
+name: Session round
+description: Runs the next command of a command session and uploads what it returns
+inputs:
+  request:
+    description: Request ID of the session
+    required: true
+  idle:
+    description: Minutes without a new command after which the session ends
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Command
+      id: round
+      if: env.SESSION_OVER == ''
+      shell: bash
+      working-directory: source
+      env:
+        EXEC_IN: ${{ runner.temp }}/exec-in/files
+      run: python ../control/scripts/command-session.py --ref "session/${{ inputs.request }}" --idle "${{ inputs.idle }}"
+    - uses: actions/upload-artifact@v4
+      if: env.SESSION_OVER == ''
+      with: { name: 'round-${{ steps.round.outputs.round }}', path: 'rounds/${{ steps.round.outputs.round }}/', if-no-files-found: ignore, retention-days: 7, include-hidden-files: true }
