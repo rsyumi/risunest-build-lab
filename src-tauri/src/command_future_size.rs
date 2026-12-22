@@ -269,6 +269,8 @@ async_commands![
     native_generation::commands::native_generation_aux_host_exchange,
     native_generation::commands::native_generation_aux_cancel,
     native_generation::commands::native_generation_preview_host_exchange,
+    native_generation::embedding_search::native_embedding_search,
+    native_generation::embedding_search::native_embedding_host_exchange,
     native_media::copy_rendition::native_media_copy_rendition,
     native_media::ipc::native_media_reencode_png,
     native_media::ipc::native_media_reencode_png_finish,
