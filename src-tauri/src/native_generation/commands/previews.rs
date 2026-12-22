@@ -97,7 +97,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
     let capture = capture.map(|mut capture| {
         capture.page_calls &= session.is_some();
         capture.local_mini_lm &= session.is_some();
-        capture.local_distil_bart &= session.is_some();
+        capture.local_distil_bart = false;
         capture.emotion_mini_lm = false;
         capture.image_view = false;
         capture.finish_local_embedding_on_stop = false;
@@ -112,6 +112,7 @@ pub(in crate::native_generation) async fn preview_limited<R: Runtime>(app: AppHa
         Ok(snapshot) => snapshot,
         Err(error) => return refused(error),
     };
+    if let Err(error) = super::preview::admit(&snapshot) { return refused(error.into()); }
     let over = |bytes: usize| if bytes > max_bytes { Err(invalid("preview-limit")) } else { Ok(()) };
     let emotions = Arc::new(Mutex::new(Vec::new()));
     let host = host.with_inlays(app.clone()).with_lua_request(app.clone()).with_process_emotions({

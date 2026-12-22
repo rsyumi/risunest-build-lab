@@ -268,15 +268,16 @@ pub(crate) struct HypaV3WindowSettings {
 }
 
 impl HypaV3WindowSettings {
-    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Option<Self> {
-        let max_context = db["maxContext"].as_f64().filter(|max| *max > 0.0)?;
-        super::memory::hypa_v3_window_parameters(snapshot, db)
-            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory })
+    fn from_snapshot(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<Self>, PreparationError> {
+        let max_context = db["maxContext"].as_f64().unwrap_or_default();
+        if !(max_context > 0.0) { return Ok(None); }
+        Ok(super::memory::hypa_v3_window_parameters(snapshot, db)?
+            .map(|(query_chat_count, preserve_orphaned_memory)| Self { max_context, query_chat_count, preserve_orphaned_memory }))
     }
 }
 
 pub(crate) fn hypa_v3_window_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
-    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?))
+    HypaV3WindowSettings::from_snapshot(snapshot, &super::inputs::effective_settings(snapshot)?)
 }
 
 pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Result<Option<HypaV3WindowSettings>, PreparationError> {
@@ -304,9 +305,12 @@ pub(crate) fn hypa_v3_boundary_settings(snapshot: &PreparationSnapshot) -> Resul
             return Ok(None);
         }
     }
-    // Imported zero asks similarity search to include the entire prompt history.
-    Ok(HypaV3WindowSettings::from_snapshot(snapshot, &db)
-        .filter(|settings| settings.query_chat_count > 0.0 && settings.query_chat_count.fract() == 0.0))
+    match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
+        // Imported zero asks similarity search to include the entire prompt history.
+        Ok(Some(settings)) if settings.query_chat_count <= 0.0 || settings.query_chat_count.fract() != 0.0 => Ok(None),
+        Err(PreparationError::Unsupported(_)) => Ok(None),
+        result => result,
+    }
 }
 
 // RequestSchema reads these unprotected fields from the bound preset, including for fallback models.
@@ -446,11 +450,7 @@ pub(crate) fn history_window_selector(
         hypav2: truth(&db["hypav2"]), hypa_v3: truth(&db["hypaV3"]),
     }) {
         HistoryMode::Complete => return Ok(None),
-        HistoryMode::HypaV3 => match HypaV3WindowSettings::from_snapshot(snapshot, &db) {
-            Some(settings) => Some(settings),
-            // Without its preset the run ends with an error.
-            None => return Ok(None),
-        },
+        HistoryMode::HypaV3 => Some(HypaV3WindowSettings::from_snapshot(snapshot, &db)?.ok_or_else(|| super::inputs::unsupported("memory"))?),
         HistoryMode::Window => None,
     };
     let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::new(AtomicBool::new(false)))
@@ -818,14 +818,8 @@ fn joined_preparing_control(store: &mut PersistentStore, session: &PreparingSess
     result
 }
 
-// Summaries the run paid for are stored even where the settlement discards its other effects.
-fn keep_paid_memory(store: &mut PersistentStore, session: &PreparingSession, ending: bool) -> StoreResult<()> {
-    super::paid_memory::store_paid(store, &session.owner, session.lifecycle.id(), session.operation.paid_memory(), ending)
-}
-
 fn settle_preparing_hard(store: &mut PersistentStore, session: PreparingSession) -> StoreResult<Status> {
-    let result = keep_paid_memory(store, &session, true)
-        .and_then(|()| store.generation_settle_preparing_hard(&session.owner, session.lifecycle.id()));
+    let result = store.generation_settle_preparing_hard(&session.owner, session.lifecycle.id());
     match &result {
         Ok(status) if status.phase.terminal() && !status.pending_commit => session.lifecycle.release(),
         _ => session.lifecycle.defer_preparing_hard(),
@@ -834,7 +828,6 @@ fn settle_preparing_hard(store: &mut PersistentStore, session: PreparingSession)
 }
 
 fn settle_preparing_lost(store: &mut PersistentStore, session: PreparingSession) -> StoreResult<Status> {
-    keep_paid_memory(store, &session, true)?;
     let status = store.generation_settle_preparing_lost(&session.owner, session.lifecycle.id())?;
     if status.phase.terminal() && !status.pending_commit { session.lifecycle.release(); }
     Ok(status)
@@ -909,7 +902,6 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         None if matches!(&attempt.result, Ok(PreparedSend::Stopped)) => PreparingOutcome::Stopped,
         None => PreparingOutcome::Ready,
     };
-    keep_paid_memory(store, &session, false)?;
     let guard = session.lifecycle.preparing_guard();
     let status = match store.generation_complete_preparing_guarded(&session.owner, session.lifecycle.id(), outcome, &attempt.variables, &guard) {
         Ok(status) => status,
@@ -933,7 +925,6 @@ fn finish_completion(store: &mut PersistentStore, session: PreparingSession, pay
         return Ok(CompletedPreparation::Finished(ReadyPreparation::Existing(status)));
     }
     let Some(Ok(captured)) = captured else { unreachable!("only a real configured turn can be promoted") };
-    session.operation.paid_memory().clear();
     Ok(CompletedPreparation::Promote { session, payload, captured })
 }
 
@@ -994,7 +985,6 @@ pub(super) async fn prepare_ready_ollama_async_limited(ticket: Ticket, host: Own
         let operation = super::preparation_owner::admit(live.clone())
             .map_err(|_| StoreError::Validation { message: "native-generation:preparation-owner-admission".into() })?;
         let lifecycle = Lifecycle::register_preparing(slot, &owner, live, operation.cancel().clone())?;
-        lifecycle.retain_paid_memory(operation.paid_memory().clone());
         // Read after registration: a caller that left earlier set the flag before signalling.
         if detached.load(Ordering::SeqCst) { lifecycle.release(); return Ok(PreparingBegin::Existing(store.generation_status(&ticket)?)); }
         match store.generation_begin_preparing(&owner, lifecycle.id())? {
@@ -1053,7 +1043,7 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
         });
     let trigger_search = super::trigger_similarity::may_search(&snapshot, embedded);
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
-        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_active(&snapshot, &snapshot.root)
+        || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
         || snapshot.has_additional_text() || output_search || trigger_search {
         Some(access.memory_cache()?)
     } else { None };

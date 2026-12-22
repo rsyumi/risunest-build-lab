@@ -6138,7 +6138,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 46);
+    assert_eq!(compared, 45);
 }
 
 #[tokio::test]
@@ -6850,7 +6850,9 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             assert_eq!(after["authorNotePreset"], before["authorNotePreset"]);
         }
         // Each page call stores the variables released before it. The first choice keeps its sequence through these commits.
-        let commits = observed["outputHosts"].as_array().map_or(sequence as i64, |hosts| hosts.len() as i64 + 1);
+        // So does each of the two `sleep` calls of the nested scripts, after the row and before the final text.
+        let sleeps = if case.id == "output-trigger-nested-calls" { 2 } else { 0 };
+        let commits = observed["outputHosts"].as_array().map_or(sequence as i64 + sleeps, |hosts| hosts.len() as i64 + 1);
         let final_revision = revision + commits;
         assert_eq!(harness.store.revision().unwrap(), final_revision, "{}", case.id);
         assert_eq!(execution.output.as_ref().unwrap().receipt_revision, final_revision, "{}", case.id);
@@ -7192,7 +7194,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     let scripts = [
         ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
         ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
-        (search, "MiniLM", Some("embedding-host")),
+        (search, "MiniLM", Some("memory-local-embedding")),
         // The custom model has no URL, which raises inside the handler.
         (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
@@ -7211,6 +7213,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         if model.is_some() {
             let captured = harness.intent.host.as_mut().unwrap();
             captured.page_calls = true;
+            captured.local_mini_lm = true;
         }
         if refusal == Some("lua-host:alertNormal") {
             // Keep a page port at reservation so the late listener also exercises a lost document.
@@ -7247,7 +7250,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
         assert_eq!(evidence.dispatch, DispatchState::Issued);
         if let Some(name) = refusal {
             assert_eq!(phase(&execution), Phase::Failed, "{path:?}");
-            let category = if matches!(name, "igp.chatML" | "embedding-host") { "invalid" } else { "unsupported-output" };
+            let category = if name == "igp.chatML" { "invalid" } else { "unsupported-output" };
             assert_eq!(evidence.failure, failure(category, Some(name), Some("output")));
             assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             assert_eq!(&harness.messages()[..before.len()], &before);

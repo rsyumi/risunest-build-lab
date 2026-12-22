@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/prompt.oracle.test.ts",
-  "fixtureSha256": "243527f6a491f4a757e4ab0febe475a8ec2ff24db57723706f04c8f2818e4cea",
+  "fixtureSha256": "dd164c8945e90c5057e43e9acf0c52273537f241915696396a5863e7dbdebfd5",
   "tsSourceSha256": {
     "src/ts/process/index.svelte.ts": "ab0ce3e2ecb3fa265ee366cc15bfd54e898651c907fa71350ebf999739e385b4",
     "src/ts/process/promptHistory.ts": "c750415b271386a17aeddf25542e92d45561b184c4bc55f38ba54d48071f8548",
     "src/ts/process/currentChatParserPass.ts": "cf5581341a145538fe093a68b21fcb28545a4ae76dbc9c6b7cb29d3a6f69e148",
     "src/ts/process/exampleMessages.ts": "90692b44906dff6b24f0b1cd23cc7f50fcc405754ed394802113f9f35e5cad9b",
-    "src/ts/process/scripts.ts": "6c96afb41e0e400f2e95211b2840ce18ca5fddc06b4c157383043f646670c86b",
+    "src/ts/process/scripts.ts": "b452455803f60809f3c0090d22025a78854a4b25c5f9098376ce00cf5c4382a5",
     "src/ts/process/moduleSelection.ts": "08320960ce3c5ebc2c1d16da37d97c69553223030319dd2cccd51f27d162f622",
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/parser/chatML.ts": "8884951f29b61aff0e773804958b19f326ee9e69f39c46c195fad88fc187260d",
@@ -29,7 +29,7 @@
     "src/ts/process/historyWindowSelection.ts": "b2ff45aa7e4fd74cb2e10fee2c7e2c623a5539e8b7ad78ca2061a2be08dc279d",
     "src/ts/process/historyWindowIndex.ts": "f91868db9eeadd10a3c911fcfecfb844e03b744eccf3d15f5805bb328fcbe158",
     "src/ts/process/historyWindowHistory.ts": "c090f7b109ace5581d0100bb2f126358bf8b77e66c8deeef3f8139c0a154871e",
-    "src/ts/process/command.ts": "177569b0d82c21b2ebd87ce6639459d2a96ef0c30228e42e9964951044207a7e",
+    "src/ts/process/command.ts": "f99fbc52432617f392609feeb281cf600c9ef8df67ef5074e9c7293690488fc7",
     "src/ts/process/selectedChatVariables.ts": "1328fae6a114b12780f4042a9a12995c37e1edceb86e424c8652ac0b3addaded"
   },
   "node": "v24.12.0",

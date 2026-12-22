@@ -3,7 +3,6 @@ use super::{
     host_port::{EmbeddingPhase, HostAnswer, HostCall, HostPort},
     inputs::{effective_settings, PreparationError, PreparationSnapshot},
     memory_http::{self as http, Executor, Operation, ReplyEnvelope},
-    memory_retrieval::local_chat,
     ollama_decode::{CancelOrigin, Cancellation},
     ollama_transport::TransportLimits,
     owner::{HypaProgress, HypaProgressSink, OwnerHost},
@@ -41,9 +40,9 @@ pub(super) fn http_limits(transport: TransportLimits) -> http::Limits {
     }
 }
 
-/// One queue of an experimental HypaV3 run, for its summaries or its embeddings. Only the last
-/// minute's quota of task starts matters, even if a summary takes several provider attempts.
-struct TaskRate {
+/// One queue per experimental HypaV3 run. Only the last minute's quota of task starts
+/// matters, even if a summary takes several provider attempts.
+struct SummaryRate {
     limit: usize,
     starts: OwnedVec<Instant>,
     oldest: usize,
@@ -67,9 +66,7 @@ impl Drop for HypaQueue {
     fn drop(&mut self) { self.close(); }
 }
 
-impl TaskRate {
-    fn new(limit: usize, budget: &Budget) -> Result<Self, OwnerError> { Ok(Self { limit, starts: OwnedVec::new(budget)?, oldest: 0 }) }
-
+impl SummaryRate {
     async fn start(&mut self, operation: &Operation, stop: Option<&Cancellation>) -> Result<bool, OwnerError> {
         let window = Duration::from_secs(60);
         loop {
@@ -98,7 +95,7 @@ impl TaskRate {
 
 pub(super) struct AuxConfig {
     user_name: Text, plan: AuxPlan,
-    rate: Option<TaskRate>,
+    rate: Option<SummaryRate>,
     _charge: Charge,
 }
 
@@ -243,7 +240,7 @@ pub(super) struct Resources {
     host: Option<OwnerHost>,
     transport: TransportLimits,
     stop: Option<Cancellation>,
-    /// The preparing document serves its local models here, independently of plugin calls.
+    /// The preparing document serves both MiniLM and DistilBART here, independently of plugin calls.
     embedding_port: Option<Arc<HostPort>>,
     plugin_port: Option<Arc<HostPort>>,
     prompt_only: bool,
@@ -320,7 +317,7 @@ impl Resources {
         let budget = self.operation.budget();
         let mut config = AuxConfig::new(&Text::from_str(&names.user_name, budget)?, plan, budget)?;
         if let Some(limit) = super::memory::experimental_summary_rate(snapshot, &db) {
-            config.rate = Some(TaskRate::new(limit, budget)?);
+            config.rate = Some(SummaryRate { limit, starts: OwnedVec::new(budget)?, oldest: 0 });
         }
         self.memory = Some(config);
         Ok(())
@@ -449,8 +446,7 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
     let context = AuxContext { limits: transport, budget: operation.budget(), user_name: &config.user_name, character_name: None,
         hypa_v3, plugin_port: plugin_port.map(|port| Arc::new(port.preparing())) };
     let mut pending = Box::pin(aux_request::run_preparation(&mut config.plan, request, context, &io, updates.cloned(), schema));
-    let (mut hard, mut soft) = (false, stop.is_some_and(Cancellation::is_cancelled));
-    if soft { io.cancel_as(CancelOrigin::Caller); }
+    let (mut hard, mut soft) = (false, false);
     loop {
         tokio::select! { biased;
             _ = operation.cancel().cancelled(), if !hard => { hard = true; io.cancel_as(CancelOrigin::Owner); }
@@ -459,20 +455,16 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
                 hard = true;
                 io.cancel_as(CancelOrigin::Owner);
             }
-            // Polled before the Stop, so that an answer that is complete by then is kept.
+            _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } }, if !soft => {
+                soft = true; io.cancel_as(CancelOrigin::Caller);
+            }
             reply = &mut pending => {
                 if !hard && (reset() || updates.is_some_and(|receiver| receiver.has_changed().is_err())) {
                     if let Some(lost) = page_lost { lost(); }
                 }
                 operation.check()?;
-                // A summary that arrived with the Stop is kept. The next request then observes the Stop.
-                if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) && !matches!(reply, Ok(HostReply::Llm(Ok(_)))) {
-                    return Ok(HostReply::Cancelled);
-                }
+                if hypa_v3 && stop.is_some_and(Cancellation::is_cancelled) { return Ok(HostReply::Cancelled); }
                 return reply.map_err(Into::into);
-            }
-            _ = async { match stop { Some(stop) => stop.cancelled().await, None => std::future::pending().await } }, if !soft => {
-                soft = true; io.cancel_as(CancelOrigin::Caller);
             }
         }
     }
@@ -485,9 +477,7 @@ pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, con
     aux_call(request, config, None, transport, operation, None, None, port, Some(host), lost).await
 }
 
-/// `Memory` is the caller a user Stop interrupts, and the page finishes the others' work.
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
-pub(super) const EMBEDDING_PAGE_LOST: &str = "Local embedding host is unavailable.";
 
 pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort>, operation: &Operation, stop: Option<&Cancellation>,
     caller: EmbeddingCaller) -> Result<HostReply, OwnerError> {
@@ -497,7 +487,7 @@ pub(super) async fn embedding_call(request: EmbedRequest, port: Option<&HostPort
     // Page-dependent work must distinguish an inference error from losing its host.
     let unavailable = || match caller {
         EmbeddingCaller::Lua | EmbeddingCaller::Tool | EmbeddingCaller::Emotion => Err(StageError::Cancelled.into()),
-        _ => failed(EMBEDDING_PAGE_LOST),
+        _ => failed("Local embedding host is unavailable."),
     };
     let Some(port) = port else { return unavailable(); };
     let phase = match caller {
@@ -535,10 +525,10 @@ async fn local_summary(text: Text, port: Option<&HostPort>, operation: &Operatio
     -> Result<HostReply, OwnerError> {
     // A reached Supa or V2 batch finishes on Stop. Only hard cancellation interrupts this call.
     let budget = operation.budget();
-    let Some(port) = port else {
-        return Ok(HostReply::Failed { message: Text::from_str("Error: Local summary host is unavailable.", budget)? });
+    let answer = match port {
+        Some(port) => port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await,
+        None => HostAnswer::Lost,
     };
-    let answer = port.call(HostCall::LocalSummary(text), operation.cancel(), budget).await;
     operation.check()?;
     let message = match answer {
         HostAnswer::Value(Value::Text(text)) => return Ok(HostReply::Value(Value::Text(text))),
@@ -667,23 +657,10 @@ pub(super) async fn run_core(core: MachineCore, resources: Resources) -> Complet
     Box::pin(drive(Work::Start(core), resources)).await
 }
 
-/// A summary the run already received is paid for. A memory request that cannot run therefore fails only its own call,
-/// so that the policy returns what it has; a cancelled operation still ends the machine.
-fn failed_memory_call(error: OwnerError, operation: &Operation) -> Result<HostReply, OwnerError> {
-    operation.check()?;
-    let label = match &error {
-        OwnerError::Http(Failure::Limit(name) | Failure::Invalid(name) | Failure::Unsupported(name)) => *name,
-        OwnerError::Stage(StageError::Limit(name) | StageError::Invalid(name) | StageError::Unsupported(name)) => name.as_ref(),
-        _ => return Err(error),
-    };
-    Ok(HostReply::Failed { message: Text::from_str(label, operation.budget())? })
-}
-
 async fn drive(mut work: Work, mut resources: Resources) -> Completion {
     let page = resources.plugin_port.as_deref().map(HostPort::preparing);
     let mut context = None;
     let mut hypa_queue = HypaQueue::default();
-    let mut embedding_rate = None;
     // Subrequests render before the preparation writes have been collected into a record plan.
     let mut renamed = None;
     let mut abandonment = Abandonment { operation: resources.operation.clone(), armed: true };
@@ -775,36 +752,22 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                     }
                     HostRequest::Embed(request) if core.waiting_on_local_embedding() && context.is_some() => {
                         // Hanurai, legacy Hypa, HypaV2 and trigger searches finish inference after a user Stop, while
-                        // HypaV3 can interrupt this dependency. The call tells the page, whose own rule is the one of the
-                        // settings at reservation. Renderer loss and hard cancellation still close the port.
-                        let interrupts = core.waiting_on_hypa_v3_embedding();
-                        let stop = resources.stop.as_ref().filter(|_| interrupts);
-                        if let Some(queued) = core.queued_hypa_v3().filter(|_| interrupts
+                        // HypaV3 can interrupt this dependency. A trigger search's call asks a page that stops on Stop to
+                        // finish it. Renderer loss and hard cancellation still close the port.
+                        let stop = resources.stop.as_ref().filter(|_| core.waiting_on_hypa_v3_embedding());
+                        if let Some(queued) = core.queued_hypa_v3().filter(|_| core.waiting_on_hypa_v3_embedding()
                             && !stop.is_some_and(Cancellation::is_cancelled)) {
                             hypa_queue.show(resources.host.as_ref(), HypaProgress::Similarity(queued));
                         }
-                        let caller = if interrupts { EmbeddingCaller::Memory } else { EmbeddingCaller::Trigger };
-                        let reply = embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, caller).await;
-                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
+                        let caller = if core.waiting_on_trigger_search() { EmbeddingCaller::Trigger } else { EmbeddingCaller::Memory };
+                        match embedding_call(request, resources.embedding_port.as_deref(), &resources.operation, stop, caller).await {
                             Ok(reply) => work = Work::ResumeEmbedding { core, reply, stop: stop.cloned() },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
                     }
-                    HostRequest::LocalChat { model, messages } if core.waiting_on_hypa_v3_summary() && context.is_some() => {
-                        let stop = resources.stop.as_ref();
-                        if let Some(queued) = core.queued_hypa_v3().filter(|_| !stop.is_some_and(Cancellation::is_cancelled)) {
-                            hypa_queue.show(resources.host.as_ref(), HypaProgress::Summary(queued));
-                        }
-                        let reply = local_chat(model, messages, resources.embedding_port.as_deref(), &resources.operation, stop).await;
-                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
-                            Ok(reply) => work = Work::Resume { core, reply },
-                            Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
-                        }
-                    }
                     HostRequest::LocalSummary { text } if core.waiting_on_summary() && !core.waiting_on_hypa_v3_summary()
-                        && context.is_some() => {
-                        let reply = local_summary(text, resources.embedding_port.as_deref(), &resources.operation, resources.page_lost.as_deref()).await;
-                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
+                        && context.as_ref().and_then(|(snapshot, _)| snapshot.host.as_ref()).is_some_and(|host| host.local_distil_bart) => {
+                        match local_summary(text, resources.embedding_port.as_deref(), &resources.operation, resources.page_lost.as_deref()).await {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }
@@ -816,38 +779,10 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             Err(error) => return Completion::failed(error.into(), FailureState::Core(core), resources),
                         };
                         let stop = resources.stop.as_ref().filter(|_| resources.host.is_none() || core.waiting_on_hypa_v3_embedding());
-                        if let Some(queued) = core.queued_hypa_v3().filter(|_| core.waiting_on_hypa_v3_embedding()) {
-                            let started = async {
-                                if embedding_rate.is_none() {
-                                    let invalid = || StageError::Invalid("memory-config".into());
-                                    let (snapshot, _) = context.as_ref().ok_or_else(invalid)?;
-                                    let db = effective_settings(snapshot).map_err(|_| invalid())?;
-                                    let limit = super::memory::experimental_embedding_rate(snapshot, &db).ok_or_else(invalid)?;
-                                    embedding_rate = Some(TaskRate::new(limit, resources.operation.budget())?);
-                                }
-                                embedding_rate.as_mut().unwrap().start(&resources.operation, stop).await
-                            }.await;
-                            match started {
-                                Ok(true) => hypa_queue.show(resources.host.as_ref(), HypaProgress::Similarity(queued)),
-                                Ok(false) => {
-                                    resources.executor = Some(executor);
-                                    work = Work::Resume { core, reply: HostReply::Cancelled };
-                                    continue;
-                                }
-                                Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
-                            }
-                        }
-                        let memory = core.waiting_on_memory_http() && !core.waiting_on_trigger_search();
-                        match executor.execute(request, stop).await.map_err(OwnerError::from) {
+                        let reply = executor.execute(request, stop).await;
+                        match reply {
                             Ok(reply) => work = Work::ResumeHttp { core, executor, reply },
-                            Err(error) => {
-                                // The executor ended with its failed exchange, so the next request opens another.
-                                drop(executor);
-                                match if memory { failed_memory_call(error, &resources.operation) } else { Err(error) } {
-                                    Ok(reply) => work = Work::Resume { core, reply },
-                                    Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
-                                }
-                            }
+                            Err(error) => { drop(executor); return Completion::failed(error.into(), FailureState::Core(core), resources); }
                         }
                     }
                     HostRequest::Llm(request) if resources.host.is_none() && resources.memory.is_some()
@@ -868,7 +803,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                             &resources.operation, stop, v3_queued.map(|queued| (queued, &mut hypa_queue)),
                             summary_port, resources.host.as_ref(), resources.page_lost.as_deref()).await;
                         if v3_queued == Some(0) { config.rate = None; }
-                        match reply.or_else(|error| failed_memory_call(error, &resources.operation)) {
+                        match reply {
                             Ok(reply) => work = Work::Resume { core, reply },
                             Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                         }

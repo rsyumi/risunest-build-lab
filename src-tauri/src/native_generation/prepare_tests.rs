@@ -81,10 +81,10 @@ fn merge(base: &Value, patch: &Value) -> Value {
     result
 }
 
-/// A card whose start trigger shows an alert, which a page that takes no calls cannot.
+/// A card whose start trigger searches with an embedding model this build does not run.
 pub(super) fn unsupported_start_card() -> Value {
     json!({"lowLevelAccess":true,"triggerscript":[{"comment":"","type":"start","conditions":[],"effect":[
-        {"type":"v2ShowAlert","valueType":"value","value":"Synthetic alert.","indent":0}]}]})
+        {"type":"v2CheckSimilarity","sourceType":"value","source":"a","valueType":"value","value":"a§b","outputVar":"sim","indent":0}]}]})
 }
 
 pub(crate) fn database(case: &Value) -> Value {
@@ -129,6 +129,8 @@ fn route_refusals() -> Vec<(Value, &'static str)> {
         // The host records whether to include preset and module regex.
         (json!({"preset":{"regex":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
         (json!({"character":{"customscript":[{"type":"editprocess","in":"x","out":"y"}]}}), "regex.host"),
+        (json!({"root":{"hypaV3":true},"character":{"supaMemory":true}}), "memory-local-embedding"),
+        (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
         (json!({"root":{"cipherChat":true},"preset":{"seperateModelsForAxModels":true,"seperateModels":{"model":"gpt4o"}}}), "cipherChat"),
         (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["gpt4o"]}}}), "cipherChat"),
 
@@ -144,6 +146,7 @@ fn persona(id: &str, name: Value, prompt: Value) -> Value {
 fn machine_refusals() -> Vec<(Value, &'static str)> {
     vec![
         (json!({"root":{"cipherChat":true},"preset":{"fallbackModels":{"model":["","gpt4o"]}}}), "cipherChat"),
+        (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
     ]
 }
 
@@ -943,7 +946,8 @@ fn stored_record_declines_refuse_the_reservation_without_a_run() {
         (directory, store, intent, snapshot)
     };
     let refusals = [
-        (json!({"character":unsupported_start_card()}), "page-calls"),
+        (json!({"character":{"additionalText":"embedding text"}}), "memory-local-embedding"),
+        (json!({"character":unsupported_start_card()}), "memory-local-embedding"),
     ];
     for (patch, name) in refusals {
         let (_directory, mut store, intent, snapshot) = snapshot_of(&patch);
@@ -1670,9 +1674,10 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
     // label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 9] = [
+    const BUILT: [&str; 10] = [
         "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form"];
+        "regex-compiled-bytes", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form",
+        "memory-local-embedding"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -1929,15 +1934,18 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     snapshot.preset["aiModel"] = json!("ollama-hosted");
     snapshot.root["applyAdditionalParamsToAll"] = json!(false);
 
-    // The page's absence is only met when a summary is due.
     snapshot.root["supaModelType"] = json!("distilbart");
-    assert_eq!(admitted(&snapshot), Ok(()));
+    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
+    snapshot.preset["maxContext"] = json!(4000);
+    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     snapshot.history.character["triggerscript"] = json!([{"comment":"","type":"start","conditions":[],"effect":[
         {"type":"triggerlua","code":"function onStart(id) setChat(id, 0, string.rep('synthetic ', 9999)) end"}]}]);
+    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
 
-    // A local summary ignores remote memory model settings, and either kind of embedding model serves the ranking.
+    // A local summary ignores remote memory model settings. Saved Hypa entries still need a ranking model.
     let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000).with_regex_excluded(false);
+    host.finish_local_embedding_on_stop = true;
     host.local_distil_bart = true;
     snapshot.host = Some(host);
     snapshot.preset["maxContext"] = json!(280);
@@ -1947,13 +1955,15 @@ fn supa_admission_checks_summary_capabilities_whenever_memory_is_active() {
     assert_eq!(admitted(&snapshot), Ok(()));
     let saved = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "legacy-hypa-ranked-stored-resume").unwrap();
     snapshot.history.conversation["supaMemoryData"] = saved["conversation"]["supaMemoryData"].clone();
+    assert_eq!(admitted(&snapshot), refuse("memory-local-embedding"), "saved Hypa entries require supported retrieval");
+    snapshot.host.as_mut().unwrap().local_mini_lm = true;
     let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
     assert!(admission.local_distil_bart && admission.local_embedding.is_some());
     snapshot.root["hypaModel"] = json!("openai3small");
     let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
     assert!(admission.local_distil_bart && admission.local_embedding.is_none());
     snapshot.host.as_mut().unwrap().local_distil_bart = false;
-    assert!(!crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
+    assert_eq!(admitted(&snapshot), refuse("memory-local-summary"));
 }
 
 #[test]
@@ -1982,7 +1992,7 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             snapshot.root["supaModelType"] = json!("distilbart");
             assert!(!crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
             snapshot.root["hypaV3Presets"][0]["settings"]["summarizationModel"] = json!("Qwen3-1.7B-q4f32_1-MLC");
-            assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_distil_bart);
+            assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-local-summary".into())));
         }
         if mode == "HypaV2" {
             // The summary model and its hooks are checked whether or not the history reaches a summary.
@@ -2009,24 +2019,31 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             }
         }
         if matches!(mode, "Hanurai" | "HypaV2") {
+            snapshot.host = None;
             snapshot.root["hypaModel"] = Value::Null;
+            let refused = Err(PreparationError::Unsupported("memory-local-embedding".into()));
+            assert_eq!(admitted(&snapshot), refused);
             let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
             snapshot.root["supaModelType"] = json!("distilbart");
             host.local_distil_bart = true;
             snapshot.host = Some(host);
+            assert_eq!(admitted(&snapshot), refused, "DistilBART cannot serve {mode} retrieval");
+            snapshot.host.as_mut().unwrap().local_mini_lm = true;
             let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
-            assert_eq!((admission.local_distil_bart, admission.local_embedding.is_some()), (mode == "HypaV2", true), "{mode}");
+            assert_eq!(admission.local_distil_bart, mode == "HypaV2", "{mode}");
             snapshot.host.as_mut().unwrap().local_distil_bart = false;
+            if mode == "HypaV2" {
+                assert_eq!(admitted(&snapshot), Err(PreparationError::Unsupported("memory-local-summary".into())));
+            }
             snapshot.root["supaModelType"] = json!("subModel");
             assert_eq!(admitted(&snapshot), Ok(()), "{mode}");
             for model in ["MiniLMGPU", "nomic", "nomicGPU", "bgeSmallEn", "bgeSmallEnGPU", "bgem3", "bgem3GPU",
                 "multiMiniLM", "multiMiniLMGPU", "bgeM3Ko", "bgeM3KoGPU"] {
                 snapshot.root["hypaModel"] = json!(model);
-                assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_embedding.is_some(), "{mode}: {model}");
+                assert_eq!(admitted(&snapshot), Ok(()), "{mode}: {model}");
             }
-            // The search fails for a name of no model, so no page is asked for.
             snapshot.root["hypaModel"] = json!("unknownGPU");
-            assert!(crate::native_generation::prepare::admit_ollama(&snapshot).unwrap().local_embedding.is_none(), "{mode}");
+            assert_eq!(admitted(&snapshot), refused, "{mode}");
             snapshot.root["hypaModel"] = json!("MiniLM");
             snapshot.root["useStreaming"] = json!(true);
             assert_eq!(admitted(&snapshot), Ok(()), "{mode}: streamed");
@@ -2038,13 +2055,15 @@ fn admission_screens_memory_cards_without_serving_memory_requests() {
             snapshot.root["claudeBatching"] = json!(false);
             snapshot.preset["aiModel"] = json!("ollama-hosted");
 
-            // Each call tells the page what a Stop does, so the mode may change before preparation reopens the ticket.
+            // The pinned Stop policy must match the current memory mode when preparation reopens the ticket.
             snapshot.streaming = Some(false);
+            assert_eq!(admitted(&snapshot), refused);
+            snapshot.host.as_mut().unwrap().finish_local_embedding_on_stop = true;
             assert_eq!(admitted(&snapshot), Ok(()));
             snapshot.root["hanuraiEnable"] = json!(false);
             snapshot.root["hypav2"] = json!(false);
             snapshot.root["hypaV3"] = json!(true);
-            assert_eq!(admitted(&snapshot), Ok(()));
+            assert_eq!(admitted(&snapshot), refused);
         }
     }
 }
@@ -2734,7 +2753,7 @@ fn nested_pattern() -> String { format!("{}a{}", "(?:".repeat(300), ")".repeat(3
 
 #[test]
 fn editoutput_rules_never_refuse_the_reservation() {
-    use crate::native_generation::service;
+    use crate::native_generation::service::{self, GenerationError};
     let now = now() as i64;
     let host = HostCapture::new(vec![(now - 86_400_000, 0)], now + 86_400_000).with_regex_excluded(false);
     let rule = |pattern: &str, replacement: &str, flag: &str| json!({"type":"editoutput","in":pattern,"out":replacement,"flag":flag,"ableFlag":!flag.is_empty()});
@@ -2756,18 +2775,26 @@ fn editoutput_rules_never_refuse_the_reservation() {
         assert_eq!(admitted(&store.generation_preparation_snapshot(&intent).unwrap()), Ok(()), "{patch}");
         assert!(service::reserve_ollama(&mut store, &intent).is_ok(), "{patch}");
     }
+    for (patch, name) in [
+        (json!({"root":{"dynamicAssets":true},"character":{"customscript":[rule("absent", "safe", "")],"additionalAssets":[["asset","synthetic-path","txt"]]}}), "memory-local-embedding"),
+    ] {
+        let (_directory, mut store, mut intent) = stored(&database(&patch));
+        intent.host = Some(host.clone());
+        assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == name), "{patch}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
+    }
 }
 
 #[test]
 fn dynamic_assets_require_effective_scripts() {
-    use crate::native_generation::inputs::LocalEmbedding;
+    use crate::native_generation::service::{self, GenerationError};
     let rule = json!({"type":"editdisplay","in":"absent","out":"replacement"});
     for (source, excluded, dynamic) in [
         ("none", false, false), ("unselected", false, false),
         ("module", true, false), ("preset", true, false),
         ("module", false, true), ("preset", false, true), ("character", true, true),
     ] {
-        let mut patch = json!({"root":{"dynamicAssets":true,"hypaModel":"MiniLM"},
+        let mut patch = json!({"root":{"dynamicAssets":true,"hypaModel":"nomicGPU2"},
             "character":{"additionalAssets":[["pic","assets/pic.png","png"]]}});
         match source {
             "module" | "unselected" => {
@@ -2780,14 +2807,18 @@ fn dynamic_assets_require_effective_scripts() {
         }
         let (_directory, mut store, mut intent) = stored(&database(&patch));
         intent.host = Some(lore_host().with_regex_excluded(excluded));
-        let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        // Only assets a script can search need the page's embedding model.
-        let admission = crate::native_generation::prepare::admit_ollama(&snapshot).unwrap();
-        assert_eq!(admission.local_embedding, dynamic.then_some(LocalEmbedding::FinishOnStop), "{source}, excluded={excluded}");
-        if !dynamic {
+        if dynamic {
+            assert!(matches!(service::reserve_ollama(&mut store, &intent),
+                Err(GenerationError::Preparation(PreparationError::Unsupported(ref value))) if value == "memory-local-embedding"),
+                "{source}, excluded={excluded}");
+            assert!(service::active_generations(&store).unwrap().is_empty());
+        } else {
+            let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+            assert_eq!(admitted(&snapshot), Ok(()), "{source}, excluded={excluded}");
             let turn = prepare_ollama(&snapshot).unwrap();
             assert!(turn.messages.iter().any(|row| row.content.trim() == "Second question."), "{source}, excluded={excluded}");
         }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
 }
 

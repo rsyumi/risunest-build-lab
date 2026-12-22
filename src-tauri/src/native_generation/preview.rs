@@ -1,7 +1,7 @@
 use super::{
     cbs::HostCapture,
     host_port::{HostCall, HostPort},
-    inputs::{fallback_when_blank, truth, PreparationError, PreparationSnapshot},
+    inputs::{fallback_when_blank, truth, unsupported, PreparationError, PreparationSnapshot},
     ollama_transport::{self as transport, Failure, Stage, TransportContext},
     owner::{self, CompatibleProvider, Diagnostic, OwnerHost, OwnerLimits, ReadyConfig},
     preparation_effects::{saved_text, PreparedVariablePlan, RecordUnit},
@@ -37,6 +37,14 @@ pub(super) enum Outcome {
     Stopped,
     Preparation(PreparationError),
     Request(Diagnostic),
+}
+
+// Refuse missing capabilities before preparation can run any plugin.
+pub(super) fn admit(snapshot: &PreparationSnapshot) -> Result<(), PreparationError> {
+    if super::memory::legacy_hypa_preview_missing_embedding(snapshot) {
+        return Err(unsupported("memory-local-embedding"));
+    }
+    Ok(())
 }
 
 type VariableRead = crate::persistent_store::StoreResult<Option<(i64, Value)>>;

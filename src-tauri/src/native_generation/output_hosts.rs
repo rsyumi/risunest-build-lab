@@ -44,11 +44,11 @@ impl OutputHosts {
     /// The hosts with the search the run holds, for a run that can ask a model or search.
     pub(super) fn capture(snapshot: &PreparationSnapshot, calls: OutputCalls, cache: Option<NativeCache>, cut: &DependencyCut)
         -> Result<Option<(Self, Option<Box<dyn SimilaritySearch + Send>>)>, StageError> {
-        if !calls.models && !calls.search { return Ok(None); }
+        if !calls.models && calls.search.is_none() { return Ok(None); }
         let operation = preparation_owner::admit(Arc::new(())).map_err(terminal_failure)?;
-        let search = calls.search.then(|| -> Result<Box<dyn SimilaritySearch + Send>, StageError> {
+        let search = calls.search.map(|model| -> Result<Box<dyn SimilaritySearch + Send>, StageError> {
             let db = effective_settings(snapshot).map_err(|_| config())?;
-            let search = Search::capture(&db, cut.clone(), cache.map(|cache| (&operation, cache)), operation.budget())?;
+            let search = Search::capture(&db, model, cut.clone(), cache.map(|cache| (&operation, cache)), operation.budget())?;
             Ok(Box::new(OwnedSearch { search, operation: operation.clone() }))
         }).transpose()?;
         Ok(Some((Self { operation, executor: None, cut: cut.clone() }, search)))

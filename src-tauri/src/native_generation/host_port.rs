@@ -347,7 +347,7 @@ impl HostPort {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
             HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
-            HostCall::StoreInlay { .. } | HostCall::LocalChat { .. });
+            HostCall::StoreInlay { .. });
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -495,7 +495,6 @@ impl HostPort {
                 finish_on_stop = true;
                 ("localSummary", "text", text, "", Value::Undefined)
             }
-            HostCall::LocalChat { model, messages } => ("localSummary", "model", model, "messages", messages),
             HostCall::Provider { name, argument, collect_stream } => {
                 if collect_stream { payload.define(Text::from_str("collectStream", budget)?, Value::Bool(true), budget)?; }
                 ("provider", "name", name, "argument", argument)

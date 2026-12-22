@@ -63,10 +63,15 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     let streaming = targets.iter().any(|target| target.can_stream());
     let scripts = edit_process_scripts(snapshot, db)?;
     plugin_participation(db, snapshot.host.as_ref())?;
-    super::memory::admit_history(snapshot, db)?;
+    super::memory::eligibility(snapshot, db)?;
     if !stage.has_reply() { return Ok((scripts, streaming, BannedScripts::default())); }
     admit_view_screen(snapshot)?;
     Ok((scripts, streaming, BannedScripts::compile(db)?))
+}
+
+pub(super) fn additional_model(snapshot: &PreparationSnapshot, db: &Value) -> Result<Option<super::trigger_similarity::Model>, StageError> {
+    if !snapshot.has_additional_text() { return Ok(None); }
+    super::trigger_similarity::model(snapshot, db).map(Some)
 }
 
 // The declines the prompt machine gives from the stored records, checked without running it and in the order a run
@@ -75,9 +80,9 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
 // description or start trigger uses a similarity search, whether the trigger needs the page for dialogs or model
 // calls, and the record fields it can write.
 fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], evaluation: &Evaluation, budget: &Budget)
-    -> Result<(bool, bool, Vec<&'static str>), PreparationError> {
+    -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), PreparationError> {
     profile::snapshot_counter(snapshot, budget)?;
-    let check = || -> Result<(bool, bool, Vec<&'static str>), StageError> {
+    let check = || -> Result<(Option<super::trigger_similarity::Model>, bool, Vec<&'static str>), StageError> {
         let (input, modules) = (&evaluation.input, &evaluation.modules);
         let trigger = super::triggers::input(input, modules, budget)?;
         super::triggers::reaches_counts(&trigger, budget)?;
@@ -85,8 +90,7 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let dialogs = super::triggers::admit_start(&trigger, page_calls(snapshot), budget)?;
         let llm_page = super::triggers::admit_llm(&trigger, &super::triggers::start(), snapshot, db, budget)? == Some(true);
         let records = super::triggers::record_writes(&trigger, budget)?;
-        let search = snapshot.has_additional_text()
-            || super::trigger_similarity::reached(&trigger, &super::triggers::start(), budget)?;
+        let search = super::trigger_similarity::admit(snapshot, db, &trigger, &super::triggers::start(), budget)?.or(additional_model(snapshot, db)?);
         super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         super::memory::admit_summary(snapshot, db, budget).map(|()| (search, dialogs || llm_page, records))
     };
@@ -139,21 +143,24 @@ pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage)
         admit_output_scripts(snapshot, &db, &mut evaluation, &budget, OutputScope::Preflight)?
     } else { Default::default() };
     // Prompt and Body previews have no response to rewrite.
-    let local_model = super::trigger_similarity::local(&db);
-    let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets && local_model;
+    let local_assets = matches!(stage, AdmissionStage::Reservation) && evaluation.dynamic_assets
+        && super::trigger_similarity::model(snapshot, &db).map_err(|error| preparation_error(error, &TokenizerFailure::default()))?
+            == super::trigger_similarity::Model::Local;
     let lua = super::lua_admission::interactions(&snapshot.history.character, evaluation.lua(),
         evaluation.module_manual_targets.as_slice());
-    let local_lua = (lua.similarity || lua.dynamic_low_level) && local_model;
+    let local_lua = lua.similarity && super::trigger_similarity::model(snapshot, &db)
+            .map_err(|error| preparation_error(error, &TokenizerFailure::default()))? == super::trigger_similarity::Model::Local
+        || lua.dynamic_low_level && super::trigger_similarity::model(snapshot, &db).is_ok_and(|model| model == super::trigger_similarity::Model::Local);
     let model_page = super::lua_models::admit(&lua.models, snapshot)?;
     let igp_page = page_calls(snapshot) && super::igp::enabled(&db);
     let graphmem_page = tools.has_graphmem() && super::memory::remote_embedding(&snapshot.root).is_none();
     let host_page = page_calls(snapshot);
     let (search, page_calls, records) = admit_stored(snapshot, &db, &scripts, &evaluation, &budget)?;
-    let local_search = (search || output.calls.search) && local_model;
+    let local_search = [search, output.calls.search].contains(&Some(super::trigger_similarity::Model::Local));
     // A memory policy keeps its own Stop rule for the page's embedding calls.
     let local_embedding = super::memory::local_embedding(snapshot, &db)
         .or((local_search || local_lua || local_assets).then_some(LocalEmbedding::FinishOnStop));
-    let local_distil_bart = super::memory::local_summary(snapshot, &db);
+    let local_distil_bart = super::memory::local_distil_bart(snapshot, &db);
     let summary_calls = super::memory::summary_page_calls(snapshot);
     let image_page = inline_image(&snapshot.history.character);
     let page_calls = page_calls || output.page || lua.page.is_some() || lua.dynamic && host_page || model_page || igp_page

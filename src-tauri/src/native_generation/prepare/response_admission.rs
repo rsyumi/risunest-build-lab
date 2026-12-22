@@ -58,9 +58,14 @@ fn check_output_hosts(snapshot: &PreparationSnapshot, evaluation: &Evaluation, t
     if !page && inline_image(&snapshot.history.character) { return Err(StageError::Unsupported("inlayViewScreen".into())); }
     if trigger_page && !page { return Err(StageError::Unsupported("page-calls".into())); }
     // Scripts run without a page or a model they name. A call that cannot be made fails by the name of its host.
-    if (evaluation.output_trigger_calls.search || lua.similarity || evaluation.dynamic_assets) && !embedding
-        && super::trigger_similarity::local(&snapshot.root) {
-        return Err(invalid(super::trigger_similarity::MODEL_UNAVAILABLE));
+    let local = Some(super::trigger_similarity::Model::Local);
+    if evaluation.output_trigger_calls.search == local && !embedding { return Err(StageError::Unsupported("memory-local-embedding".into())); }
+    if lua.similarity && !embedding && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
+        return Err(StageError::Unsupported("memory-local-embedding".into()));
+    }
+    if evaluation.dynamic_assets && !embedding
+        && super::trigger_similarity::model(snapshot, &snapshot.root)? == super::trigger_similarity::Model::Local {
+        return Err(StageError::Unsupported("memory-local-embedding".into()));
     }
     Ok(())
 }

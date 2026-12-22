@@ -1240,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn avatar_reads_require_a_page_at_reservation_and_in_a_streamed_preview() {
+    fn avatar_reads_ask_for_the_page_of_a_send_and_of_a_streamed_reply() {
         use super::super::{cbs::HostCapture, prepare::{admit_ollama, admit_output_hosts, admit_response, admit_stream_preview}};
         super::super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
         let (_directory, mut store, mut intent) = stored(&database(&json!({})));
@@ -1252,18 +1252,10 @@ mod tests {
         assert!(!admit_ollama(&issued).unwrap().page_calls);
 
         current.history.character["lowLevelAccess"] = json!(false);
-        for (call, host) in [
-            ("getCharacterImage(id)", "getCharacterImageMain"),
-            ("getPersonaImage(id)", "getPersonaImageMain"),
-            ("getCharacterImageMain(id):await()", "getCharacterImageMain"),
-            ("getPersonaImageMain(id):await()", "getPersonaImageMain"),
-        ] {
+        for call in ["getCharacterImage(id)", "getPersonaImage(id)", "getCharacterImageMain(id):await()", "getPersonaImageMain(id):await()"] {
             let code = format!("listenEdit('editOutput', function(id, text) return text .. {call} end)");
             current.history.character["triggerscript"] = json!([{"type":"manual","comment":"","conditions":[],
                 "effect":[{"type":"triggerlua","code":code}]}]);
-            current.host = None;
-            let reason = format!("lua-host:{host}");
-            assert_eq!(admit_ollama(&current).map(|_| ()), declined(&reason), "{call}");
             current.host = issued.host.clone();
             assert!(admit_ollama(&current).unwrap().page_calls, "{call}");
             let (evaluation, trigger_page) = admit_response(&current).unwrap();
