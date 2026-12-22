@@ -1,7 +1,7 @@
 //! Each Lua engine stays on its own pinned worker. Other engines can run while it waits for its owner.
 use super::lua_edit::{answer_with_notice, edit_reply, Batch, Context, EditFailure, EditMode, EngineKey, Listeners, LuaHost, Records, PANICKED};
 use super::lua_view::{Conversation, Overlay, OwnedOverlay};
-pub(crate) use super::lua_edit::{Deadlines, HostAnswer, HostCall, HostCalls, MAX_PENDING, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
+pub(crate) use super::lua_edit::{CALL_QUEUE, Deadlines, HostAnswer, HostCall, HostCalls, NestedCall, RequestListenerNotice, RequestListenerNoticeSink};
 #[cfg(test)]
 use super::lua_edit::answer;
 // The served names, for a route that screens Lua sources before it sends them here.
@@ -531,7 +531,7 @@ mod tests {
     }
 
     fn waiting(thread: &LuaThread, mut job: LuaJob) -> (NestedCall, mpsc::Receiver<LuaResponse>) {
-        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         job.calls = Some(calls);
         let response = thread.submit(job).ok().unwrap();
         let call = nested.recv_timeout(Duration::from_secs(10)).expect("the engine did not reach its owner");
@@ -557,7 +557,7 @@ mod tests {
         view.effects.push(Effect::ChatVariable { name: text("seed"), value: Value::Text(text("one")) });
         job.interactions = true;
         job.output_waits = true;
-        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         job.calls = Some(calls);
         let response = thread.submit(job).ok().unwrap();
         for expected in [&["seed", "first"][..], &["answer"][..]] {
@@ -589,7 +589,7 @@ mod tests {
         let HostRequest::Lua { trigger: LuaTrigger::Effect { call, .. }, .. } = &mut job.request else { unreachable!() };
         call.low_level = true;
         job.interactions = true;
-        let (calls, nested) = mpsc::sync_channel(MAX_PENDING);
+        let (calls, nested) = mpsc::sync_channel(CALL_QUEUE);
         job.calls = Some(calls);
         let (entered, _running) = tokio::sync::oneshot::channel();
         let (release, held) = mpsc::channel();

@@ -652,8 +652,8 @@ pub struct MemoryOutput {
 /// The selected memory mode (`hypaMemoryV3`, `hypaMemoryV2`, `supaMemory` or `hanuraiMemory`) over the conversation
 /// the stage was built with.
 pub trait MemoryStage {
-    /// The stored rows start immediately after a saved summary.
-    fn uses_summary_boundary(&self) -> bool { false }
+    /// How many enabled messages the saved summary covers, when the stored rows start immediately after it.
+    fn summary_boundary(&self) -> Option<usize> { None }
     fn run(&mut self, input: MemoryInput, budget: &Budget) -> Result<Step<MemoryOutput>, StageError>;
     /// Non-text stored message IDs, ordered by position in `input.chats`.
     fn run_with_memos(&mut self, input: MemoryInput, _raw_memos: OwnedVec<(usize, Value)>, budget: &Budget)
