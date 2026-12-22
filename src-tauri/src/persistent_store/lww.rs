@@ -963,19 +963,6 @@ pub(super) fn archive_preceded_character(db: &Connection, change: &Change) -> St
     }
     Ok(true)
 }
-/// Whether this archive would be adopted although a newer row for the same character waits here.
-/// Only the sender's payload could undo it, and this device may never bring that payload, so the
-/// newer row goes first.
-pub(super) fn adoption_is_superseded(db: &Connection, change: &Change) -> StoreResult<bool> {
-    if change.key.components()[0] != "archive" || matches!(change.value, UnitValue::Deleted) { return Ok(false); }
-    let stamps = db.prepare("SELECT stamp FROM lww_receive_rows WHERE key=?1 AND status IN ('staged','held','deferred')")?
-        .query_map([change.key.as_str()], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for stamp in stamps {
-        if serde_json::from_str::<Stamp>(&stamp)? > change.stamp { return archive_preceded_character(db, change); }
-    }
-    Ok(false)
-}
 pub(super) fn receive_projection(db: &Connection, change: &Change, was_unprojected: bool) -> StoreResult<ReceiveProjection> {
     let decision = if let Some((stamp, value)) = read_unit(db, &change.key)? {
         wire({

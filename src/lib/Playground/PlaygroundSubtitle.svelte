@@ -9,7 +9,7 @@
     import { requestChatData } from "src/ts/process/request/request";
     import { asBuffer, selectFileByDom, selectSingleFile, sleep } from "src/ts/util";
     import { alertError, alertSelect } from "src/ts/alert";
-    import { risuChatParser } from "src/ts/parser/parser.svelte";
+    import { evaluateText } from "src/ts/text/textService";
     import { AppendableBuffer, downloadFile, getLanguageCodes } from "src/ts/globalApi.svelte";
     import SelectInput from "../UI/GUI/SelectInput.svelte";
     import OptionInput from "../UI/GUI/OptionInput.svelte";
@@ -81,7 +81,7 @@
         const v =await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::time}}/g, time),
                 multimodals: [media]
             }],
             bias: {},
@@ -302,7 +302,7 @@
         const v = await requestChatData({
             formated: [{
                 role: "user",
-                content: risuChatParser(prompt).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
+                content: (await evaluateText(prompt)).replace(/{{slot}}/g, selLang).replace(/{{slot::data}}/g, outputText),
             }],
             bias: {},
             useStreaming: true

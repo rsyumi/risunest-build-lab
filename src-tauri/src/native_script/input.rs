@@ -670,7 +670,7 @@ fn add_bytes(bytes: &mut usize, row: &Value) -> Result<(), ReadError> {
 /// The history the stage reads at the request's revision: the complete conversation, or the window `sendMain` opens
 /// with the option on (`prepareGenerationHistoryWindow` with memory `none`).
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, budget: &Budget) -> Result<Records, ReadError> {
-    let root = store.generation_root_at_lease(false, lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(declined("preset"))) };
     let character = store.read_character(&request.character_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;

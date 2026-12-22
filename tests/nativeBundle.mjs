@@ -15,6 +15,7 @@ const engineModules = [
   /^src\/ts\/process\/memory\/(?:hypamemory|hypamemoryv2|hypav2|hypav3|hanuraiMemory|supaMemory|contextualEmbedding)\.ts$/,
   /^src\/ts\/process\/request\/(?:request|anthropic|google|outputPluginRequest|openAI\/.*)\.ts$/,
   /^src\/ts\/process\/templates\/(?:chatTemplate|jsonSchema)\.ts$/,
+  /^src\/ts\/text\/webEngine\.ts$/,
   /^(?:wasmoon|markdown-it|@eslint-community\/regexpp|@mlc-ai\/web-tokenizers|@dqbd\/tiktoken)$/,
 ];
 
