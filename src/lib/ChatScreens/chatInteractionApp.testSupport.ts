@@ -4,11 +4,13 @@ import type { Database, Message, character } from 'src/ts/storage/database.svelt
 
 export const interactionCharacterId = 'synthetic-interaction-owner'
 export const interactionConversationId = 'synthetic-interaction-chat'
+export const interactionSiblingId = 'synthetic-sibling-chat'
 
 export async function bootChatInteractionApp(options: {
     realChat?: boolean
     messageCount?: number
     messages?: Message[]
+    sibling?: Message[]
     root?: Partial<Database>
     hypaV3?: boolean
     hypaV3Summary?: boolean
@@ -57,7 +59,8 @@ export async function bootChatInteractionApp(options: {
             ...(options.hypaV3Summary && { fmIndex: -1, hypaV3Data: { summaries: [{
                 text: 'Synthetic opening exchange', chatMemos: [null, ...messages.slice(0, 2).map(row => row.chatId)], isImportant: false,
             }] } }),
-            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages }],
+            note: '', localLore: [], bookmarks: ['interaction-123'], bookmarkNames: {}, message: messages },
+            ...(options.sibling ? [{ id: interactionSiblingId, name: 'Synthetic sibling', note: '', localLore: [], message: options.sibling }] : [])],
     } as unknown as character
     const seededCharacters = [owner, ...(options.extraCharacters ?? []).map(({ characterId, conversationId }): character => ({
         ...structuredClone(owner), chaId: characterId, name: 'Synthetic navigation target', chatFolders: [],

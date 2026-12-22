@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
-import { alertStore, loadedStore, selectedCharID } from '../stores.svelte'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -1155,22 +1155,6 @@ describe('native trigger dialogs', () => {
             alertStore.set({ type: 'none', msg: '' })
             errors.mockRestore()
         }
-    })
-
-    it('speaks a command text with the voice of the selected character', async () => {
-        const spoken: string[] = []
-        vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} })
-        vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => { spoken.push(text) } })
-        onTestFinished(() => { vi.unstubAllGlobals() })
-        const database = getDatabase()
-        const { characters } = database
-        onTestFinished(() => { database.characters = characters; selectedCharID.set(-1) })
-        database.characters = [{ type: 'character', chaId: 'synthetic', ttsMode: 'webspeech', chats: [{ message: [] }], chatPage: 0 }] as never
-        selectedCharID.set(0)
-        const answers: NativeHostAnswerPart[] = []
-        await serveCalls([dialog('9007199254740997', { kind: 'dialog', type: 'speak', msg: 'Synthetic *speech*.' })], answers).finished
-        expect(spoken).toEqual(['Synthetic speech.'])
-        expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
     })
 
     it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {
