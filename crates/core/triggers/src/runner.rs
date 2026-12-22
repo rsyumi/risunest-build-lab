@@ -44,11 +44,11 @@
 
 use crate::input::{MessageIds, TriggerInput};
 use crate::js::{
-    array, case, code_points, concat, copy_value, count_text, equals, has_own, index_of, into_elements, join, literal,
+    array, case, code_points, concat, copy_value, count_text, equals, has_own, index_of, into_elements, join, key_index, literal,
     number_index, number_of, own_entries, parse, parse_float, property, relative, same_value_zero, split, strict, stringify,
     text, text_array, to_string, units, unsupported, Property,
 };
-use crate::script::{self, bracketed, Alert, Body, Command, CommandKind, Condition, Left, Location, Op, Program, Selector, Src, VarType};
+use crate::script::{self, bracketed, Alert, Body, Command, CommandKind, Condition, Cut, Left, Location, Op, Program, Selector, Src, VarType};
 use crate::vars::{identical, Locals, Var, Variables};
 use risunest_cbs_experimental::cbs::{self, processor::Calculator};
 use risunest_ir::budget::{Budget, Error, OwnedVec};
@@ -105,6 +105,9 @@ impl Default for Dependencies {
     fn default() -> Self { Self { tokenizer: None, similarity: false, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, records: false, page: false } }
 }
 
+/// Takes the display refreshes of a run as [`TriggerRun::take_refreshes`] names them.
+pub type RefreshSink = Arc<dyn Fn(Option<&Value>) + Send + Sync>;
+
 /// One `runTrigger` call over a [`TriggerInput`]: build it per run, call [`TriggerRunner::run`] once and drive it
 /// to the end. `P` evaluates CBS against the trigger variables, `C` counts tokens, `E` compiles regular expressions,
 /// `R` is `Math.random` and `I` draws the ids of appended messages. Without [`TriggerRun::with_similarity`] a run that
@@ -121,6 +124,7 @@ pub struct TriggerRun<P, C, E, R, I> {
     effects: Vec<Effect>,
     console: Vec<Value>,
     refreshes: Vec<Option<Value>>,
+    refresh: Option<RefreshSink>,
     rejected: Option<(Text, Text)>,
     stop: Option<Arc<AtomicBool>>,
     /// A request TS could not repeat has gone out (`risunest_ir::stage::HostKind::commits`).
@@ -169,6 +173,8 @@ enum Waiting {
     /// A dialog's answer, stored as it is under `output`, which `parse` says TS parses once the answer is in; v1
     /// `showAlert` parsed it before.
     Dialog { output: Text, parse: bool },
+    /// A dialog of a command, whose answer is the next command's pipe.
+    Pipe,
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +187,7 @@ impl Waiting {
             Self::Llm { .. } => Wait::Llm,
             Self::Similarity { .. } => Wait::Similarity,
             Self::Lua => Wait::Lua,
-            Self::Page | Self::Dialog { .. } => Wait::Page,
+            Self::Page | Self::Dialog { .. } | Self::Pipe => Wait::Page,
         }
     }
 }
@@ -218,7 +224,7 @@ impl<P, C, E, R, I> TriggerRun<P, C, E, R, I>
 where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R: Rng, I: MessageIds {
     pub fn new(input: TriggerInput, processor: P, counter: C, patterns: E, rng: R, ids: I) -> Self {
         Self { input, processor, counter, patterns, rng, ids, phase: Phase::Ready, effects: Vec::new(), console: Vec::new(),
-            refreshes: Vec::new(), rejected: None, stop: None,
+            refreshes: Vec::new(), refresh: None, rejected: None, stop: None,
             committed: false, buffered_output: false, keep_failed_variables: true, similarity: None, llm: false, lua: false, stop_sending: true, send_ai_prompt: true, running: None,
             tokens: None, records: false, page: false }
     }
@@ -255,7 +261,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
     }
 
     /// The buffered Send owner has already issued its provider request. Keep completed variable writes
-    /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save.
+    /// on a failed complete-chat trigger, and limit the run to edits the reply receipt can save. Nothing is left to
+    /// stop, and nothing reads the token count of the system prompts, which this run does not make.
     /// A failed window drops its pending chat draft. Character and persona writes survive in either mode.
     pub fn for_buffered_output(mut self, keep_failed_variables: bool) -> Self {
         self.committed = true;
@@ -284,6 +291,13 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         self
     }
 
+    /// Hands over each display refresh whenever the run stops for the host or ends, for an owner that keeps the run
+    /// behind [`TriggerRunner`].
+    pub fn with_refresh_sink(mut self, sink: RefreshSink) -> Self {
+        self.refresh = Some(sink);
+        self
+    }
+
     /// The display refreshes asked for since the last call: the message index of `v2UpdateChatAt`, or none for
     /// `v2UpdateGUI`. The page makes them.
     pub fn take_refreshes(&mut self) -> Vec<Option<Value>> { std::mem::take(&mut self.refreshes) }
@@ -304,6 +318,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     fn settle(&mut self, result: Result<Step<TriggerOutput>, StageError>) -> Result<Step<TriggerOutput>, StageError> {
         if !matches!(result, Ok(Step::NeedsHost(_))) { self.running = None; }
+        if let Some(refresh) = &self.refresh {
+            for row in self.refreshes.drain(..) { refresh(row.as_ref()); }
+        }
         match result {
             Ok(Step::NeedsHost(request)) => {
                 let flush_variables = matches!(&request, HostRequest::Wait { .. }
@@ -376,7 +393,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             program, top, mode: *mode, manual_name: manual_name.as_ref(), input: &self.input, chat, vars, system,
             effects: &mut self.effects, applied, processor: &mut self.processor, counter: &mut self.counter,
             similarity: self.similarity.as_deref_mut(), patterns: &mut self.patterns, rng: &mut self.rng, ids: &mut self.ids,
-            console: &mut self.console, refreshes: &mut self.refreshes, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: false, site: None, waiting: None,
+            console: &mut self.console, refreshes: &mut self.refreshes, rejected: &mut self.rejected, stop: self.stop.as_deref(), current_id, queue, budget, called: None, site: None, waiting: None,
             buffered_output: self.buffered_output, record_writes: self.records, shown, returned: false, stored,
         };
         if let Some(answer) = answer {
@@ -385,7 +402,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             run.answer(frame, waited, answer)?;
         }
         let flow = run.invoke(&mut stack)?;
-        let Interp { chat, vars, system, current_id, queue, shown, returned, .. } = run;
+        let Interp { chat, vars, mut system, current_id, queue, shown, returned, .. } = run;
         let invoked = match flow {
             Flow::Waiting { waiting: next, request } => {
                 if self.buffered_output && self.lua && self.records {
@@ -402,11 +419,16 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Flow::Done(invoked) => invoked,
         };
         let Running { mode, temp_vars, .. } = self.running.take().ok_or_else(|| invalid("trigger-run"))?;
+        // An early return hands its caller no result, and the conversation commits without the message edits.
+        if returned && shown.is_none() {
+            self.effects.retain(|effect| !matches!(effect, Effect::Message(_)));
+            for text in &mut system { *text = literal("", budget)?; }
+        }
         let [start, history_end, end] = system;
-        let mut queue = queue;
+        let mut queue = if self.buffered_output { Vec::new() } else { queue };
         let counted_from = queue.len();
         for text in [&start, &history_end, &end] {
-            if text.len_units() != 0 { queue.push(text.copy(budget)?); }
+            if text.len_units() != 0 && !self.buffered_output { queue.push(text.copy(budget)?); }
         }
         // Only a manual run keeps the ID it set (`:1216-1220`, `:3062`).
         let current_trigger_id = if mode == "manual" { current_id } else { copy_text(self.input.previous_trigger_id.as_ref(), budget)? };
@@ -525,20 +547,10 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
             .flat_map(|body| &body.effects).find_map(|effect| effect.op.record_write());
         if let Some(name) = write { return Err(StageError::Unsupported(Cow::Borrowed(name))); }
     }
-    if buffered_output {
-        // Legacy variable conditions parse the variable's value as CBS and exists can also compile a dynamic regex.
-        let dynamic_condition = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
-            .any(|body| body.conditions.iter().any(|condition| matches!(condition,
-                Condition::Compare { left: Left::Var(_), .. } | Condition::Exists { .. })));
-        if mode != "output" || dynamic_condition || reachable(&program, |op| !(dependencies.records && records(op)) && !matches!(op,
-            Op::Noop | Op::SetVar { .. } | Op::Lua { .. } | Op::If { .. } | Op::Else { .. } |
-            Op::EndIndent { .. } | Op::StopTrigger | Op::SendAiPrompt | Op::ModifyChat { .. } | Op::LastMessage { .. } |
-            Op::MessageAt { .. } | Op::MessageCount { .. } | Op::LastByRole { .. } | Op::FirstMessage { .. } |
-            Op::GetNote { .. } | Op::Concat { .. } | Op::Calculate { .. } | Op::LegacyExtract { .. } | Op::Wait { .. } |
-            Op::ExtractRegex { .. } | Op::RegexTest { .. } | Op::ReplaceString { .. } | Op::Tokenize { .. } |
-            Op::ShowAlert { .. } | Op::Image { .. } | Op::Notice { .. } | Op::AlertInput { .. } | Op::AlertSelect { .. })) {
-            return Err(unsupported("trigger-buffered-output"));
-        }
+    // The reply's receipt has no place yet for the note or for message edits other than new text.
+    if buffered_output && (mode != "output" || reaches(|op| matches!(op, Op::SetNote { .. } | Op::CutChat { .. } | Op::Impersonate { .. })
+        || stored_commands(op).any(|command| command.kind.restructures()))) {
+        return Err(unsupported("trigger-buffered-output"));
     }
     if reaches(|op| matches!(op, Op::Lua { .. })) {
         if !dependencies.lua { return Err(unsupported("trigger-effect-triggerlua")); }
@@ -556,7 +568,7 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
         if reaches(|op| matches!(op, Op::RunLlm { legacy: false, .. })) { return Err(unsupported("trigger-effect-v2RunLLM")); }
         if reaches(|op| matches!(op, Op::RunLlm { legacy: true, .. })) { return Err(unsupported("trigger-effect-runLLM")); }
     }
-    if !dependencies.stop_sending && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
+    if !dependencies.stop_sending && !buffered_output && reaches(|op| matches!(op, Op::StopSending)) { return Err(unsupported("trigger-stop-sending")); }
     if !dependencies.send_ai_prompt && reaches(|op| matches!(op, Op::SendAiPrompt)) { return Err(unsupported("trigger-send-ai-prompt")); }
     if !dependencies.page {
         let found = program.triggers.iter().filter_map(|trigger| trigger.body.as_ref())
@@ -571,9 +583,6 @@ fn admission(input: &TriggerInput, request: &TriggerRequest, dependencies: Depen
     let chat = Chat::new(input, &mut vars, budget)?;
     Ok(Some(Admitted { mode, display, program, top, vars, chat }))
 }
-
-/// Whether a request trigger executes this kind of effect, for owners that screen its CBS before running.
-pub fn request_effect(kind: &Text) -> bool { script::display_mode_allows(kind, TriggerMode::Request) }
 
 /// The admission of `runTrigger(char, mode, arg)` over `input` without running it: the `StageError::Unsupported` that
 /// [`TriggerRunner::run`] would return before its first effect or host request with `dependencies`, or `Ok` when it
@@ -604,15 +613,55 @@ fn literal_pattern<'a>(regex: &'a Src, flags: &'a Src, budget: &Budget) -> Resul
     Ok(Some((regex, flags)))
 }
 
-/// Screen literal patterns before any effects. Request triggers handle syntax errors during execution.
+/// Compiles the literal patterns before any effect, so that one the engine does not support declines. A pattern JS
+/// rejects, and one a variable or CBS supplies, belongs to the run.
+fn screen_patterns(program: &Program, patterns: &mut impl PatternEngine, budget: &Budget) -> Result<(), StageError> {
+    for effect in program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        let literal = match &effect.op {
+            Op::LegacyExtract { regex, flags, .. } => Some((regex, flags)),
+            Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } =>
+                literal_pattern(regex, flags, budget)?,
+            Op::Split { delimiter: Src::Value(delimiter), regex: true, .. } if !cbs::parser::has_cbs_syntax(&units(delimiter)) => {
+                let (regex, flags) = split_pattern(delimiter, budget)?;
+                let _ = caught(patterns.compile(&regex, &flags, budget))?;
+                None
+            }
+            _ => None,
+        };
+        if let Some((regex, flags)) = literal { let _ = caught(patterns.compile(regex, flags, budget))?; }
+    }
+    Ok(())
+}
+
+/// Screens a request trigger before any effect.
 pub fn admit_request(input: &TriggerInput, request: &TriggerRequest, patterns: &mut impl PatternEngine, budget: &Budget)
     -> Result<(), StageError> {
     let Some(admitted) = admission(input, request, Dependencies::default(), false, budget)? else { return Ok(()) };
-    for effect in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
-        if let Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } = &effect.op {
-            if let Some((regex, flags)) = literal_pattern(regex, flags, budget)? {
-                let _ = caught(patterns.compile(regex, flags, budget))?;
-            }
+    screen_patterns(&admitted.program, patterns, budget)
+}
+
+/// Visits the stored text of every trigger a run of `request` can reach, nested calls included, without its Lua and
+/// without the effects the event skips.
+pub fn visit_texts(input: &TriggerInput, request: &TriggerRequest, budget: &Budget,
+    visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
+    fn walk(value: &Value, visit: &mut dyn FnMut(&Text) -> Result<(), StageError>) -> Result<(), StageError> {
+        match value {
+            Value::Text(text) => visit(text),
+            Value::Array(values) => values.as_slice().iter().try_for_each(|value| walk(value, visit)),
+            Value::Object(fields) => fields.as_slice().iter().try_for_each(|(_, value)| walk(value, visit)),
+            _ => Ok(()),
+        }
+    }
+    let Some(compiled) = compile(input, request, budget)? else { return Ok(()) };
+    let stored = input.lists.iter().flat_map(|list| list.triggers.stored_list());
+    for (stored, _) in stored.zip(&compiled.program.triggers).filter(|(_, trigger)| trigger.body.is_some()) {
+        if let Some(conditions) = stored.get(b"conditions", budget)? { walk(conditions, visit)?; }
+        for effect in stored.get(b"effect", budget)?.map_or(&[][..], Value::stored_list) {
+            let runs = match effect.get(b"type", budget)? {
+                Some(Value::Text(kind)) => !equals(kind, "triggerlua") && (!compiled.display || script::display_mode_allows(kind, request.mode)),
+                _ => false,
+            };
+            if runs { walk(effect, visit)?; }
         }
     }
     Ok(())
@@ -635,27 +684,8 @@ fn screen_output(input: &TriggerInput, request: &TriggerRequest, patterns: &mut 
     records: bool, budget: &Budget) -> Result<bool, StageError> {
     let dependencies = Dependencies { lua, page, records, stop_sending: false, ..Dependencies::default() };
     let Some(admitted) = admission(input, request, dependencies, true, budget)? else { return Ok(false) };
-    let mut needs_page = false;
-    for body in admitted.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()) {
-        for effect in &body.effects {
-            needs_page |= page_call(&effect.op).is_some();
-            // A variable or CBS expansion can produce a pattern the engine cannot run after the request.
-            let (regex, flags, catches_syntax) = match &effect.op {
-                Op::LegacyExtract { regex, flags, .. } => (regex, flags, false),
-                Op::ExtractRegex { regex, flags, .. } | Op::RegexTest { regex, flags, .. } | Op::ReplaceString { regex, flags, .. } => {
-                    let Some((regex, flags)) = literal_pattern(regex, flags, budget)? else {
-                        return Err(unsupported("trigger-buffered-output-pattern"));
-                    };
-                    (regex, flags, !matches!(&effect.op, Op::ExtractRegex { .. }))
-                }
-                _ => continue,
-            };
-            if caught(patterns.compile(regex, flags, budget))?.is_none() && !catches_syntax {
-                return Err(unsupported("trigger-buffered-output-pattern"));
-            }
-        }
-    }
-    Ok(needs_page)
+    screen_patterns(&admitted.program, patterns, budget)?;
+    Ok(reachable(&admitted.program, |op| page_call(op).is_some()))
 }
 
 /// Whether `runTrigger(char, mode, arg)` over `input` can count tokens: a trigger it can reach, through `v2RunTrigger`
@@ -677,13 +707,29 @@ pub enum LuaSource {
 pub fn lua_sources(input: &TriggerInput, request: &TriggerRequest, budget: &Budget) -> Result<Vec<LuaSource>, StageError> {
     let Some(compiled) = compile(input, request, budget)? else { return Ok(Vec::new()) };
     let mut sources = Vec::new();
+    let mut any = false;
+    for effect in compiled.program.triggers.iter().filter_map(|trigger| trigger.body.as_ref()).flat_map(|body| &body.effects) {
+        if let Op::RunTrigger { entry, .. } = &effect.op {
+            sources.push(LuaSource::Manual(entry.copy(budget)?));
+            continue;
+        }
+        for target in effect.op.calls(budget)? {
+            match target {
+                Selector::Name(name) => sources.push(LuaSource::Manual(name)),
+                _ => any = true,
+            }
+        }
+    }
+    if any {
+        for name in compiled.program.triggers.iter().filter_map(|trigger| trigger.comment.as_ref()) {
+            sources.push(LuaSource::Manual(name.copy(budget)?));
+        }
+    }
     for trigger in compiled.program.triggers {
         let Some(body) = trigger.body else { continue };
         for (index, effect) in body.effects.into_iter().enumerate() {
-            match effect.op {
-                Op::Lua { code } => sources.push(LuaSource::Script { code, low_level: trigger.low_level, first: index == 0 }),
-                Op::RunTrigger { entry, .. } => sources.push(LuaSource::Manual(entry)),
-                _ => {}
+            if let Op::Lua { code } = effect.op {
+                sources.push(LuaSource::Script { code, low_level: trigger.low_level, first: index == 0 });
             }
         }
     }
@@ -709,6 +755,10 @@ pub fn record_writes(input: &TriggerInput, request: &TriggerRequest, budget: &Bu
     Ok(fields)
 }
 
+fn stored_commands(op: &Op) -> impl Iterator<Item = &Command> {
+    match op { Op::Command { stored: Some(commands), .. } => commands.as_slice(), _ => &[] }.iter()
+}
+
 /// The decline of an effect that makes a [`HostRequest::Page`] when the owner does not answer one.
 fn page_call(op: &Op) -> Option<&'static str> {
     match op {
@@ -716,7 +766,8 @@ fn page_call(op: &Op) -> Option<&'static str> {
         Op::Image { v2: true, .. } => Some("trigger-effect-v2ImgGen"),
         Op::Image { v2: false, .. } => Some("trigger-effect-runImgGen"),
         Op::Notice { .. } => Some("trigger-effect-v2ShowAlert"),
-        Op::Command { commands, reason } if commands.iter().any(|cmd| matches!(cmd.kind, CommandKind::Notice)) => Some(*reason),
+        // Commands that only the run can read may show anything.
+        Op::Command { stored, reason, .. } if stored.as_ref().is_none_or(|commands| commands.iter().any(|command| command.kind.needs_page())) => Some(*reason),
         Op::AlertInput { .. } => Some("trigger-effect-v2GetAlertInput"),
         Op::AlertSelect { .. } => Some("trigger-effect-v2GetAlertSelect"),
         _ => None,
@@ -904,7 +955,7 @@ fn thrown<T>(reply: HostReply) -> Result<T, StageError> {
 // Conversation state.
 
 /// `role` read as text, empty for a nullish one, and `data` as written: a trigger can store any variable value there.
-struct Message { role: Text, data: Var, writable: bool }
+struct Message { role: Text, data: Var, id: Option<Text>, writable: bool }
 
 /// A stored message row: one that is not an object reads as one without fields, `role` reads as text and `data` keeps
 /// its stored form, undefined when it is missing.
@@ -916,7 +967,8 @@ fn message(row: &Value, vars: &mut Variables, budget: &Budget) -> Result<Message
     };
     let role = match role { Some(role) => role, None => literal("", budget)? };
     let data = match row.get(b"data", budget)? { Some(data) => copy_value(data, budget)?, None => Value::Undefined };
-    Ok(Message { role, data: vars.fresh(data), writable: row.object().is_some() })
+    let id = match row.get(b"chatId", budget)? { Some(Value::Text(id)) => Some(id.copy(budget)?), _ => None };
+    Ok(Message { role, data: vars.fresh(data), id, writable: row.object().is_some() })
 }
 
 struct Chat { messages: Vec<Message>, history_start: usize, note: Value, author_note_binding: Option<risunest_records::author_note::Binding> }
@@ -947,9 +999,12 @@ impl Chat {
 
 struct Frame {
     locals: Locals, indent: u32, recursive: u32, stop: bool, send_ai: bool, records: Records,
-    /// Next command and incoming pipe when a notice suspended this effect.
-    pipeline: Option<(usize, Text)>,
+    /// The commands left when a dialog suspended this effect.
+    pipeline: Option<Pipeline>,
 }
+
+/// A running command text: its commands, the next one and what it is piped.
+struct Pipeline { commands: Vec<Command>, next: usize, pipe: Text }
 
 /// An invocation's `char`, the structured clone `runTrigger` makes of its caller's (`cloneTriggerCharacter`,
 /// `src/ts/process/triggers.ts:1089-1098`, `:1197-1199`). Commands also need the invocation's description to restore
@@ -995,13 +1050,15 @@ struct Stored {
     published: Vec<Effect>,
     publishing: Vec<Effect>,
     invocations: u64,
+    /// The selections the `/trigger` commands made.
+    named: Vec<Selector>,
 }
 
 impl Stored {
     fn new(input: &TriggerInput, commands: bool, budget: &Budget) -> Result<Self, StageError> {
         let selected = match &input.selected_persona { Some(prompt) => Some(copy_value(prompt, budget)?), None => None };
         Ok(Self { persona: copy_value(&input.persona_prompt, budget)?, selected, bound_elsewhere: input.persona_bound_elsewhere,
-            lore_owner: None, commands, command_desc: None, published: Vec::new(), publishing: Vec::new(), invocations: 0 })
+            lore_owner: None, commands, command_desc: None, published: Vec::new(), publishing: Vec::new(), invocations: 0, named: Vec::new() })
     }
 }
 
@@ -1011,12 +1068,20 @@ struct Invoked { stop: bool, send_ai: bool }
 /// `v2LoopNTimes` counters by header index.
 struct Active { low_level: bool, index: i64, counts: HashMap<usize, f64> }
 
-/// The selection an invocation runs: the run's own, or the target of the `v2RunTrigger` at `effect` of `trigger`.
+/// The selection an invocation runs: the run's own, the target of the `v2RunTrigger` at `effect` of `trigger`, or the
+/// one of [`Stored::named`] a command chose.
 #[derive(Debug, Clone, Copy)]
-enum Target { Top, Call { trigger: usize, effect: usize } }
+enum Target { Top, Call { trigger: usize, effect: usize }, Command(usize) }
 
-fn selector<'a>(program: &'a Program, top: &'a Selector, target: Target) -> Result<&'a Selector, StageError> {
-    let Target::Call { trigger, effect } = target else { return Ok(top) };
+/// What the last effect calls.
+enum Called { Effect, Command(Selector) }
+
+fn selector<'a>(program: &'a Program, top: &'a Selector, named: &'a [Selector], target: Target) -> Result<&'a Selector, StageError> {
+    let (trigger, effect) = match target {
+        Target::Top => return Ok(top),
+        Target::Command(at) => return named.get(at).ok_or_else(|| invalid("trigger-stack")),
+        Target::Call { trigger, effect } => (trigger, effect),
+    };
     let body = program.triggers.get(trigger).and_then(|trigger| trigger.body.as_ref());
     match body.and_then(|body| body.effects.get(effect)).map(|effect| &effect.op) {
         Some(Op::RunTrigger { target, .. }) => Ok(target),
@@ -1024,13 +1089,14 @@ fn selector<'a>(program: &'a Program, top: &'a Selector, target: Target) -> Resu
     }
 }
 
-/// One `runTrigger` call: the top-level run, or a nested manual run of `v2RunTrigger`.
-struct Invocation { target: Target, frame: Frame, trigger: usize, active: Option<Active> }
+/// One `runTrigger` call: the top-level run, or a nested manual run of `v2RunTrigger` or `/trigger`. The command drops
+/// what its run returns, so `caller_system` keeps the system prompts of the run around it.
+struct Invocation { target: Target, frame: Frame, trigger: usize, active: Option<Active>, caller_system: Option<[Text; 3]> }
 
 impl Invocation {
     fn new(target: Target, recursive: u32, stop: bool, records: Records) -> Self {
         let frame = Frame { locals: Locals::default(), indent: 0, recursive, stop, send_ai: false, records, pipeline: None };
-        Self { target, frame, trigger: 0, active: None }
+        Self { target, frame, trigger: 0, active: None, caller_system: None }
     }
 }
 
@@ -1067,15 +1133,14 @@ struct Interp<'a, P, C, E, R, I> {
     budget: &'a Budget,
     buffered_output: bool,
     record_writes: bool,
-    /// The last effect is a `v2RunTrigger` that calls its target.
-    called: bool,
+    called: Option<Called>,
     /// The trigger the running effect belongs to, by its index in the program, and the invocation running it.
     site: Option<(usize, Target)>,
     /// The effect that waits for the host and its request.
     waiting: Option<(Waiting, HostRequest)>,
     /// A display run's `arg.displayData`; None outside one.
     shown: Option<Var>,
-    /// The display run returned from `runTrigger` before its end.
+    /// The invocation returned from `runTrigger` before its end.
     returned: bool,
     stored: &'a mut Stored,
 }
@@ -1110,6 +1175,11 @@ fn write_chat_var(vars: &mut Variables, effects: &mut Vec<Effect>, key: &Text, u
     Ok(())
 }
 
+/// The name a variable call without an argument uses.
+fn variable_name(key: Option<&Text>, budget: &Budget) -> Result<Text, StageError> {
+    Ok(match key { Some(key) => key.copy(budget)?, None => literal("undefined", budget)? })
+}
+
 /// The trigger variables CBS reads and writes (`operationGetChatVar`, `:1338-1341`).
 struct Scope<'s> { vars: &'s mut Variables, frame: &'s mut Frame, effects: &'s mut Vec<Effect> }
 
@@ -1117,18 +1187,14 @@ impl TextVariables for Scope<'_> {
     // The CBS processor reads through `get_value`, which keeps a value as written. A processor that reads only
     // strings cannot apply the CBS rules to anything else.
     fn get(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Text, StageError> {
-        match self.get_value(key, budget)? {
-            Value::Text(text) => Ok(text),
-            _ => Err(unsupported("trigger-text-only-read")),
-        }
+        Ok(self.get_value(key, budget)?.to_text(budget)?)
     }
     fn get_value(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Value, StageError> {
-        Ok(read_var(self.vars, self.frame, key.ok_or_else(|| unsupported("trigger-variable-key"))?, budget)?.value)
+        Ok(read_var(self.vars, self.frame, &variable_name(key, budget)?, budget)?.value)
     }
     fn set(&mut self, key: Option<&Text>, value: Option<&Text>, budget: &Budget) -> Result<(), StageError> {
-        let key = key.ok_or_else(|| unsupported("trigger-variable-key"))?;
-        let value = value.ok_or_else(|| unsupported("trigger-variable-value"))?;
-        write_var(self.vars, self.frame, self.effects, key, Var::text(value.copy(budget)?), budget)
+        let value = value.map_or(Ok(Value::Undefined), |value| value.copy(budget).map(Value::Text))?;
+        write_var(self.vars, self.frame, self.effects, &variable_name(key, budget)?, Var { value, id: 0 }, budget)
     }
 }
 
@@ -1139,14 +1205,10 @@ struct ConversationScope<'s> { vars: &'s Variables }
 
 impl TextVariables for ConversationScope<'_> {
     fn get(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Text, StageError> {
-        match self.get_value(key, budget)? {
-            Value::Text(text) => Ok(text),
-            _ => Err(unsupported("trigger-text-only-read")),
-        }
+        Ok(self.get_value(key, budget)?.to_text(budget)?)
     }
     fn get_value(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Value, StageError> {
-        let key = key.ok_or_else(|| unsupported("trigger-variable-key"))?;
-        Ok(self.vars.get_conversation(&units(key), budget)?.value)
+        Ok(self.vars.get_conversation(&units(&variable_name(key, budget)?), budget)?.value)
     }
     fn set(&mut self, _key: Option<&Text>, _value: Option<&Text>, _budget: &Budget) -> Result<(), StageError> {
         Err(invalid("trigger-display-cbs-write"))
@@ -1157,8 +1219,6 @@ impl TextVariables for ConversationScope<'_> {
 type Caught<T> = Result<Option<T>, StageError>;
 
 fn number_key(value: f64, budget: &Budget) -> Result<Vec<u16>, StageError> { Ok(units(&number_to_text(value, budget)?)) }
-
-fn variable_value() -> StageError { unsupported("trigger-variable-value") }
 
 /// The `TypeError` TS throws, such as a string method called on another value.
 fn type_error(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
@@ -1518,54 +1578,132 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
 
     /// `processMultiCommand` parses arguments after substituting the previous result. The selected chat
     /// already includes this run's writes, and a command never reads or assigns the trigger's locals.
-    fn commands(&mut self, frame: &mut Frame, commands: &[Command]) -> Result<(), StageError> {
+    fn commands(&mut self, run: &mut Pipeline, reason: &'static str) -> Result<(), StageError> {
         let budget = self.budget;
-        let (start, mut pipe) = match frame.pipeline.take() {
-            Some(saved) => saved,
-            None => {
-                self.vars.flush_variables(budget)?;
-                (0, literal("", budget)?)
-            }
-        };
-        for (index, cmd) in commands.iter().enumerate().skip(start) {
+        while let Some(cmd) = run.commands.get(run.next) {
+            run.next += 1;
             budget.work(1)?;
-            let arg = self.parse_conversation(&cmd.argument(&pipe, budget)?)?;
+            let arg = self.parse_conversation(&cmd.argument(&run.pipe, budget)?)?;
             let key = cmd.key.as_ref().map(|key| self.parse_conversation(key)).transpose()?;
-            match cmd.kind {
-                CommandKind::Pass => pipe = arg,
+            let labels = cmd.labels.as_ref().map(|labels| self.parse_conversation(labels)).transpose()?;
+            let kind = cmd.kind;
+            if script::declined_command(kind, self.mode == "manual") || self.buffered_output && kind.restructures() {
+                return Err(unsupported(reason));
+            }
+            let (waiting, call) = match kind {
+                CommandKind::Notice => (Waiting::Page, PageCall::Normal(Value::Text(arg))),
+                CommandKind::Speak => (Waiting::Page, PageCall::Speak(arg)),
+                CommandKind::Input => (Waiting::Pipe, PageCall::Input(Value::Text(arg))),
+                CommandKind::Buttons => match labels.map(|labels| parse(&labels, budget)).transpose()?.flatten() {
+                    Some(labels @ Value::Array(_)) => (Waiting::Pipe, PageCall::Select { options: into_elements(labels), display: Value::Undefined }),
+                    _ => continue,
+                },
+                CommandKind::Pass => { run.pipe = arg; continue }
                 CommandKind::Len => {
-                    if let Some(Value::Array(values)) = parse(&arg, budget)? {
-                        pipe = count_text(values.as_slice().len(), budget)?;
-                    }
-                }
-                CommandKind::Notice => {
-                    if index + 1 < commands.len() { frame.pipeline = Some((index + 1, pipe)); }
-                    self.waiting = Some((Waiting::Page, HostRequest::Page(PageCall::Normal(Value::Text(arg)))));
-                    break;
+                    if let Some(Value::Array(values)) = parse(&arg, budget)? { run.pipe = count_text(values.as_slice().len(), budget)?; }
+                    continue;
                 }
                 CommandKind::GetVar | CommandKind::SetVar | CommandKind::AddVar => {
                     let key = match key { Some(key) => key, None => literal("undefined", budget)? };
                     let name = units(&key);
-                    if matches!(cmd.kind, CommandKind::GetVar) {
-                        let value = self.vars.command_value(&name, budget)?;
-                        pipe = match value {
+                    if kind == CommandKind::GetVar {
+                        run.pipe = match self.vars.command_value(&name, budget)? {
                             Value::Undefined | Value::Null => literal("null", budget)?,
                             value => value.to_text(budget)?,
                         };
                         continue;
                     }
-                    let value = if matches!(cmd.kind, CommandKind::AddVar) {
+                    let value = if kind == CommandKind::AddVar {
                         let current = number_of(self.vars.command_value(&name, budget)?, budget)?;
                         let amount = to_number(&arg, budget)?;
                         number_to_text(current + amount, budget)?
                     } else { arg };
                     write_chat_var(&mut self.vars, self.effects, &key, &name, Var::text(value), budget)?;
                     self.sync()?;
-                    pipe = literal("", budget)?;
+                    run.pipe = literal("", budget)?;
+                    continue;
                 }
-            }
+                CommandKind::Unknown => return Ok(()),
+                // `/trigger` returns nothing, which the next command reads as the text `undefined`.
+                CommandKind::Trigger => {
+                    let target = if arg.len_units() == 0 { Selector::Mode("manual") } else { Selector::Name(arg) };
+                    if self.program.triggers.iter().any(|trigger| trigger.selected(&target) && trigger.body.is_none()) { return Err(unsupported(reason)); }
+                    run.pipe = literal("undefined", budget)?;
+                    self.called = Some(Called::Command(target));
+                    return Ok(());
+                }
+                _ => {
+                    self.edit_by_command(kind, arg)?;
+                    if kind == CommandKind::MultiSend { run.pipe = literal("", budget)?; }
+                    continue;
+                }
+            };
+            self.waiting = Some((waiting, HostRequest::Page(call)));
+            return Ok(());
         }
         Ok(())
+    }
+
+    /// The commands that edit the conversation (`src/ts/conversationMutations.ts`). The effects after one read what it
+    /// left, where TS edits the stored conversation beside the copy the trigger reads.
+    fn edit_by_command(&mut self, kind: CommandKind, arg: Text) -> Result<(), StageError> {
+        let budget = self.budget;
+        match kind {
+            CommandKind::Send => self.append(MessageRole::User, arg),
+            CommandKind::SendAs => self.append(MessageRole::Char, arg),
+            // The generation this trigger belongs to holds the reservation, so the messages are added and none is sent.
+            CommandKind::MultiSend => {
+                let mut texts = split(&units(&arg), &units(&literal("|||", budget)?), budget)?;
+                let clear = texts.first().map(|text| text.trim(budget)).transpose()?.is_some_and(|text| equals(&text, "clear"));
+                if clear { texts.remove(0); }
+                for text in texts {
+                    if clear { self.edit_message(MessageEdit::Cut { start: 0.0, end: Some(0.0) })?; }
+                    self.append(MessageRole::User, text)?;
+                }
+                Ok(())
+            }
+            CommandKind::Comment => {
+                let Some(row) = self.chat.messages.last() else { return Err(type_error("trigger-command-comment")) };
+                let mut comment = literal("<Comment>\n", budget)?;
+                comment.append(&arg)?;
+                comment.append(&literal("\n</Comment>", budget)?)?;
+                let data = add(row.data.copy(budget)?, Var::text(comment), budget)?.value;
+                self.edit_message(MessageEdit::SetData { index: (self.chat.total() - 1) as f64, data })
+            }
+            CommandKind::Cut => {
+                let argument = units(&arg);
+                match script::cut(&argument, budget)? {
+                    Cut::Slice { start, end } => self.edit_message(MessageEdit::Cut { start, end: Some(end) }),
+                    Cut::One(index) => {
+                        let at = relative(index, self.chat.total()) as f64;
+                        self.edit_message(MessageEdit::Cut { start: at, end: Some(at + 1.0) })
+                    }
+                    Cut::WithoutId => {
+                        while let Some(at) = self.chat.messages.iter().position(|row| row.id.as_ref().is_some_and(|id| units(id) == argument)) {
+                            budget.work(1)?;
+                            self.edit_message(MessageEdit::Remove { index: (self.chat.history_start + at) as f64 })?;
+                        }
+                        Ok(())
+                    }
+                }
+            }
+            CommandKind::Keep => {
+                let size = script::parse_int(&units(&arg));
+                if size.is_nan() { return Ok(()); }
+                self.edit_message(MessageEdit::Cut { start: self.chat.total() as f64 - size, end: None })
+            }
+            _ => Err(invalid("trigger-command")),
+        }
+    }
+
+    fn append(&mut self, role: MessageRole, data: Text) -> Result<(), StageError> {
+        let chat_id = self.ids.next_id(self.budget)?;
+        self.edit_message(MessageEdit::Append { role, data: Value::Text(data), chat_id })
+    }
+
+    fn edit_message(&mut self, edit: MessageEdit) -> Result<(), StageError> {
+        self.edit_chat(&edit)?;
+        self.emit(Effect::Message(edit))
     }
 
     fn get_var(&mut self, frame: &mut Frame, key: &Text) -> Result<Var, StageError> { read_var(&self.vars, frame, key, self.budget) }
@@ -1598,7 +1736,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let value = self.vars.fresh(value);
                 self.set_var(frame, &key, value)
             }
-            (Waiting::Page | Waiting::Dialog { .. }, Answer::Page(reply)) => thrown(reply),
+            (Waiting::Pipe, Answer::Page(HostReply::Value(value))) => {
+                if let Some(pipeline) = &mut frame.pipeline { pipeline.pipe = string_of(Var { value, id: 0 }, self.budget)?; }
+                Ok(())
+            }
+            (Waiting::Page | Waiting::Dialog { .. } | Waiting::Pipe, Answer::Page(reply)) => thrown(reply),
             _ => Err(invalid("trigger-waiting")),
         }
     }
@@ -1633,6 +1775,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let Some(Op::RunTrigger { entry, .. }) = op else { return Err(invalid("trigger-admission")) };
                 (TriggerMode::Manual, entry.copy(budget)?)
             }
+            Target::Command(at) => match self.stored.named.get(at) {
+                Some(Selector::Name(name)) => (TriggerMode::Manual, name.copy(budget)?),
+                _ => (TriggerMode::Manual, literal("manual", budget)?),
+            },
         };
         let deadline = if mode == TriggerMode::Manual { LuaDeadline::UserStarted } else { LuaDeadline::Listener };
         let mut effects = Vec::new();
@@ -1729,15 +1875,15 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     self.chat.messages.remove(at);
                 }
             }
-            MessageEdit::Append { role: by, data, .. } => {
+            MessageEdit::Append { role: by, data, chat_id } => {
                 let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data), writable: true };
+                let message = Message { role: role(by)?, data: self.vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
                 self.chat.messages.push(message);
             }
-            MessageEdit::Insert { index, role: by, data, .. } => {
+            MessageEdit::Insert { index, role: by, data, chat_id } => {
                 let Some(at) = window_splice_index(*index, history_start, length) else { return Ok(()) };
                 let data = copy_value(data, budget)?;
-                let message = Message { role: role(by)?, data: self.vars.fresh(data), writable: true };
+                let message = Message { role: role(by)?, data: self.vars.fresh(data), id: Some(chat_id.copy(budget)?), writable: true };
                 self.chat.messages.insert(at, message);
             }
             MessageEdit::Replace { messages: rows } => {
@@ -1811,16 +1957,15 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         }
     }
 
-    /// `value ?? 'null'` for a property a `setVar` stores. A function read through a prototype declines.
+    /// `value ?? 'null'` for a property a `setVar` stores. A function read through a prototype is no value.
     fn property_value(&mut self, property: Property<'_>) -> Result<Tried<Var>, StageError> {
         let budget = self.budget;
         Ok(Tried::Value(match property {
             Property::Throws => return Ok(Tried::After),
-            Property::Missing | Property::Value(Value::Null | Value::Undefined) => Var::text(literal("null", budget)?),
+            Property::Missing | Property::Other | Property::Value(Value::Null | Value::Undefined) => Var::text(literal("null", budget)?),
             Property::Value(value) => self.vars.fresh(copy_value(value, budget)?),
             Property::Unit(unit) => Var::text(text(&[unit], budget)?),
             Property::Length(length) => Var { value: Value::Number(length as f64), id: 0 },
-            Property::Other => return Err(variable_value()),
         }))
     }
 
@@ -1917,6 +2062,40 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         join(&parts, &empty, budget)?.ok_or_else(|| type_error("trigger-join"))
     }
 
+    /// `regexOperation('split', pattern, flags, source)`, where a group that took no part is `undefined`.
+    fn split_regex(&mut self, source: &Var, delimiter: &Text) -> Result<Vec<Value>, StageError> {
+        let budget = self.budget;
+        let (regex, flags) = split_pattern(delimiter, budget)?;
+        let pattern = self.patterns.compile(&regex, &flags, budget)?;
+        let Value::Text(input) = &source.value else { return Err(type_error("trigger-string-method")) };
+        let source = units(input);
+        let unicode = units(&flags).contains(&u16::from(b'u'));
+        let mut parts = Vec::new();
+        if source.is_empty() {
+            if pattern.exec(input, 0, budget)?.is_none() { parts.push(Value::Text(input.copy(budget)?)); }
+            return Ok(parts);
+        }
+        let (mut end, mut from) = (0, 0);
+        while from < source.len() {
+            budget.work(1)?;
+            let Some(found) = pattern.exec(input, from, budget)? else { break };
+            let range = found.groups.first().cloned().flatten().ok_or(Error::Invariant("pattern-match"))?;
+            if range.start >= source.len() { break; }
+            if range.end == end {
+                from = advance(&source, range.start, unicode);
+                continue;
+            }
+            parts.push(Value::Text(text(&source[end..range.start], budget)?));
+            for group in &found.groups[1..] {
+                parts.push(match group { Some(group) => Value::Text(text(&source[group.clone()], budget)?), None => Value::Null });
+            }
+            end = range.end;
+            from = end;
+        }
+        parts.push(Value::Text(text(&source[end..], budget)?));
+        Ok(parts)
+    }
+
     /// `chat.message.slice(start).map(v => v.data).join(' ')`, each `data` read as text: an array or object is empty.
     fn joined(&self, start: f64) -> Result<Text, StageError> {
         let start = relative(start, self.chat.messages.len());
@@ -1972,14 +2151,31 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                         active.index += 1;
                         continue;
                     }
-                    current.frame.indent = body.effects[at].indent.unwrap_or(0);
+                    current.frame.indent = body.effects[at].indent;
                     self.site = Some((current.trigger, current.target));
                     active.index = self.effect(&mut current.frame, active.low_level, body, at, &mut active.counts)? + 1;
-                    if self.returned { return Ok(Flow::Done(Invoked { stop: false, send_ai: false })); }
+                    if std::mem::take(&mut self.returned) {
+                        let done = stack.pop().ok_or_else(|| invalid("trigger-stack"))?;
+                        let Some(parent) = stack.last_mut() else {
+                            self.returned = true;
+                            return Ok(Flow::Done(Invoked { stop: false, send_ai: false }));
+                        };
+                        // A called run without a result leaves its caller's `stopSending` alone.
+                        if done.frame.records.wrote { self.read_records(&parent.frame.records)?; }
+                        if let Some(system) = done.caller_system { self.system = system; }
+                        continue;
+                    }
                     if let Some((waiting, request)) = self.waiting.take() { return Ok(Flow::Waiting { waiting, request }); }
-                    if std::mem::take(&mut self.called) {
-                        let target = Target::Call { trigger: current.trigger, effect: at };
-                        let (recursive, stop) = (current.frame.recursive, current.frame.stop);
+                    if let Some(called) = self.called.take() {
+                        let (target, recursive, stop, caller_system) = match called {
+                            Called::Effect => (Target::Call { trigger: current.trigger, effect: at }, current.frame.recursive, current.frame.stop, None),
+                            Called::Command(selector) => {
+                                self.stored.named.push(selector);
+                                let empty = || literal("", self.budget);
+                                let system = std::mem::replace(&mut self.system, [empty()?, empty()?, empty()?]);
+                                (Target::Command(self.stored.named.len() - 1), 0, false, Some(system))
+                            }
+                        };
                         if stack.len() > self.budget.limits().max_depth { return Err(StageError::Limit(Cow::Borrowed("depth"))); }
                         // A nested run sets `CurrentTriggerIdStore` to null and, being manual, leaves it there
                         // (`:1216-1220`, `:3062`).
@@ -1987,7 +2183,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                         self.stored.invocations += 1;
                         let caller = stack.last().ok_or_else(|| invalid("trigger-stack"))?;
                         let records = caller.frame.records.called(self.stored.invocations, self.budget)?;
-                        stack.push(Invocation::new(target, recursive, stop, records));
+                        stack.push(Invocation { caller_system, ..Invocation::new(target, recursive, stop, records) });
                     }
                     continue;
                 }
@@ -1996,7 +2192,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 continue;
             }
             if let Some(trigger) = program.triggers.get(current.trigger) {
-                if !trigger.selected(selector(program, self.top, current.target)?) {
+                if !trigger.selected(selector(program, self.top, &self.stored.named, current.target)?) {
                     current.trigger += 1;
                     continue;
                 }
@@ -2020,7 +2216,10 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             for text in &self.system {
                 if text.len_units() != 0 { self.queue.push(text.copy(self.budget)?); }
             }
-            parent.frame.stop = done.frame.stop;
+            match done.caller_system {
+                Some(system) => self.system = system,
+                None => parent.frame.stop = done.frame.stop,
+            }
             // The caller's CBS reads its own copy again.
             if done.frame.records.wrote { self.read_records(&parent.frame.records)?; }
         }
@@ -2149,10 +2348,21 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let here = index as i64;
         match &effects[index].op {
             Op::Noop => {}
-            Op::Command { commands, .. } => {
+            Op::Return => self.returned = true,
+            Op::Command { source, reason, .. } => {
+                let mut pipeline = match frame.pipeline.take() {
+                    Some(saved) => saved,
+                    None => {
+                        let value = receiver(self.src(frame, source)?)?;
+                        self.vars.flush_variables(budget)?;
+                        Pipeline { commands: script::pipeline(&value, budget)?, next: 0, pipe: literal("", budget)? }
+                    }
+                };
                 // command.ts parses piped arguments with currentChar, even inside a cloned trigger invocation.
                 if let Some(desc) = &self.stored.command_desc { self.processor.apply(desc, budget)?; }
-                self.commands(frame, commands)?;
+                self.commands(&mut pipeline, reason)?;
+                let suspended = self.waiting.is_some() || self.called.is_some();
+                if suspended && pipeline.next < pipeline.commands.len() { frame.pipeline = Some(pipeline); }
                 if self.stored.command_desc.is_some() {
                     let restore = Effect::CharacterValue { field: literal("desc", budget)?, value: copy_value(&frame.records.desc, budget)? };
                     self.processor.apply(&restore, budget)?;
@@ -2189,8 +2399,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     let wanted = u64::from(*indent) + 1;
                     let mut at = index;
                     while at < effects.len() {
-                        if matches!(effects[at].op, Op::EndIndent { .. }) && effects[at].indent.map(u64::from) == Some(wanted) {
-                            if effects.get(at + 1).is_some_and(|next| matches!(next.op, Op::Else { .. }) && next.indent == Some(*indent)) {
+                        if matches!(effects[at].op, Op::EndIndent { .. }) && u64::from(effects[at].indent) == wanted {
+                            if effects.get(at + 1).is_some_and(|next| matches!(next.op, Op::Else { .. }) && next.indent == *indent) {
                                 at += 1;
                             }
                             break;
@@ -2203,7 +2413,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::Else { indent } => {
                 let wanted = u64::from(*indent) + 1;
                 let at = (index..effects.len())
-                    .find(|at| matches!(effects[*at].op, Op::EndIndent { .. }) && effects[*at].indent.map(u64::from) == Some(wanted))
+                    .find(|at| matches!(effects[*at].op, Op::EndIndent { .. }) && u64::from(effects[*at].indent) == wanted)
                     .unwrap_or(effects.len());
                 return Ok(at as i64);
             }
@@ -2213,7 +2423,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     let wanted = i64::from(*indent) - 1;
                     while at >= 0 {
                         let header = &effects[at as usize];
-                        if matches!(header.op, Op::Loop | Op::LoopTimes { .. }) && header.indent.map(i64::from) == Some(wanted) {
+                        if matches!(header.op, Op::Loop | Op::LoopTimes { .. }) && i64::from(header.indent) == wanted {
                             if let Op::LoopTimes { value, .. } = &header.op {
                                 let mut times = self.number(frame, value)?;
                                 if times.is_nan() { times = 0.0; }
@@ -2239,7 +2449,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::RunTrigger { .. } => {
                 if frame.recursive < 10 || low_level {
                     frame.recursive += 1;
-                    self.called = true;
+                    self.called = Some(Called::Effect);
                 }
             }
             Op::ConsoleLog { source } => {
@@ -2250,8 +2460,9 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Op::Tokenize { value, output } => {
                 let value = self.src(frame, value)?;
                 let key = self.parse(frame, output)?;
-                // `tokenize` hands the value to the tokenizer as it is; only a string is text to every tokenizer.
-                let Value::Text(value) = value.value else { return Err(unsupported("trigger-tokenize-value")) };
+                // A number counts as its text. Counting an array or an object throws.
+                if matches!(value.value, Value::Array(_) | Value::Object(_)) { return Err(type_error("trigger-tokenize-value")); }
+                let value = string_of(value, budget)?;
                 match self.counter.count(TokenInput::Text(&value), budget)? {
                     Step::Done(count) => self.set_text(frame, &key, count_text(count as usize, budget)?)?,
                     Step::NeedsHost(request) => self.waiting = Some((Waiting::Count(key), request)),
@@ -2260,9 +2471,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             // `requestChatData` over `parseChatML(value)`, or the value as one user message, after the variables are
             // flushed (`:2090-2117`, and v1 `:1648-1674`).
             Op::RunLlm { value, model, streaming, output, legacy } => {
-                let value = self.src(frame, value)?;
-                // `parseChatML` trims the value, which only a string has.
-                let Value::Text(value) = value.value else { return Err(unsupported("trigger-llm-value")) };
+                // `parseChatML` trims the value.
+                let value = receiver(self.src(frame, value)?)?;
                 let messages = self.chat_ml(frame, &value)?;
                 let request = SubRequest { mode: model.copy(budget)?, messages, options: llm_options(*streaming, budget)?,
                     collect_plugin_stream: !*legacy };
@@ -2278,11 +2488,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     let source = self.src(frame, source)?;
                     (source, self.src(frame, value)?)
                 };
-                // The search embeds a string and `split` takes one.
-                let (Value::Text(source), Value::Text(value)) = (source.value, value.value) else {
-                    return Err(unsupported("trigger-similarity-value"));
-                };
-                let units: Vec<u16> = value.units().collect();
+                let units: Vec<u16> = receiver(value)?.units().collect();
+                let source = string_of(source, budget)?;
                 let documents = split(&units, &[0xA7], budget)?;
                 let declined = if *legacy { "trigger-effect-checkSimilarity" } else { "trigger-effect-v2CheckSimilarity" };
                 let search = self.similarity.as_deref_mut().ok_or_else(|| unsupported(declined))?;
@@ -2309,9 +2516,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let value = self.src(frame, value)?;
                 if let Some(at) = self.chat.index(position) {
                     if let Some(row) = self.chat.messages.get_mut(at).filter(|row| row.writable) {
-                        if self.buffered_output && !matches!(value.value, Value::Text(_)) {
-                            return Err(unsupported("trigger-output-message-data"));
-                        }
+                        // The rows of a reply hold text.
+                        let value = if self.buffered_output { Var::text(string_of(value, budget)?) } else { value };
                         let data = copy_value(&value.value, budget)?;
                         row.data = value;
                         self.emit(Effect::Message(MessageEdit::SetData { index: (self.chat.history_start + at) as f64, data }))?;
@@ -2336,7 +2542,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                     let chat_id = self.ids.next_id(budget)?;
                     let name = match role { MessageRole::User => "user", MessageRole::Char => "char" };
                     let data = copy_value(&value.value, budget)?;
-                    self.chat.messages.push(Message { role: literal(name, budget)?, data: value, writable: true });
+                    self.chat.messages.push(Message { role: literal(name, budget)?, data: value, id: Some(chat_id.copy(budget)?), writable: true });
                     self.emit(Effect::Message(MessageEdit::Append { role: *role, data, chat_id }))?;
                 }
             }
@@ -2386,10 +2592,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let position = self.number(frame, index)?;
                 // `source[index] ?? 'null'`.
                 let key = number_key(position, budget)?;
-                let value = match property(&source.value, &key, budget)? {
-                    Property::Throws => return Err(type_error("trigger-property-of-null")),
-                    found => match self.property_value(found)? { Tried::Value(value) => value, _ => return Err(variable_value()) },
-                };
+                let found = property(&source.value, &key, budget)?;
+                let Tried::Value(value) = self.property_value(found)? else { return Err(type_error("trigger-property-of-null")) };
                 self.output(frame, output, value)?;
             }
             Op::CharCount { source, output } => {
@@ -2399,8 +2603,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let count = match property(&source.value, &length, budget)? {
                     Property::Length(length) => count_text(length, budget)?,
                     Property::Value(value) => to_string(value, budget)?.ok_or_else(|| type_error("trigger-length"))?,
-                    Property::Missing | Property::Throws => return Err(type_error("trigger-length")),
-                    Property::Unit(_) | Property::Other => return Err(variable_value()),
+                    _ => return Err(type_error("trigger-length")),
                 };
                 self.output_text(frame, output, count)?;
             }
@@ -2432,7 +2635,16 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 let joined = join(&parts, &empty, budget)?.ok_or_else(|| type_error("trigger-join"))?;
                 self.output_text(frame, output, joined)?;
             }
-            Op::Split { source, delimiter, output } => {
+            Op::Split { source, delimiter, regex: true, output } => {
+                let source = self.src(frame, source)?;
+                let delimiter = string_of(self.src(frame, delimiter)?, budget)?;
+                let parts = match caught(self.split_regex(&source, &delimiter))? {
+                    Some(parts) => array(parts, budget)?,
+                    None => array(vec![source.value], budget)?,
+                };
+                self.output_text(frame, output, stringify(&parts, budget)?)?;
+            }
+            Op::Split { source, delimiter, regex: false, output } => {
                 let source = self.src(frame, source)?;
                 let delimiter = self.src(frame, delimiter)?;
                 let source = receiver(source)?;
@@ -2447,13 +2659,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             }
             Op::MakeArray { var } => {
                 let name = self.parse(frame, var)?;
-                if bracketed(&name, b'[', b']') {
-                    // `runTrigger` returns undefined, so a display-mode caller keeps its data.
-                    if self.shown.is_none() { return Err(unsupported("trigger-early-return")); }
-                    self.returned = true;
-                    return Ok(here);
-                }
-                self.set_literal(frame, &name, "[]")?;
+                if bracketed(&name, b'[', b']') { self.returned = true; } else { self.set_literal(frame, &name, "[]")?; }
             }
             Op::GetDisplay { output } => {
                 let key = self.parse(frame, output)?;
@@ -2741,8 +2947,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         Ok(match property(&list, &length, budget)? {
             Property::Length(length) => Tried::Value(Var::text(count_text(length, budget)?)),
             Property::Value(value) => to_string(value, budget)?.map_or(Tried::After, |text| Tried::Value(Var::text(text))),
-            Property::Missing | Property::Throws => Tried::After,
-            Property::Unit(_) | Property::Other => return Err(variable_value()),
+            _ => Tried::After,
         })
     }
 
@@ -2849,11 +3054,7 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
             Some(list @ Value::Array(_)) => {
                 let mut values = into_elements(list);
                 // Any other key is a property `JSON.stringify` leaves out.
-                if let Some(at) = number_index(position) {
-                    budget.work(at.saturating_sub(values.len()))?;
-                    while values.len() <= at { values.push(Value::Null); }
-                    values[at] = value.value;
-                }
+                if let Some(at) = number_index(position) { set_element(&mut values, at, value.value, budget)?; }
                 stringify(&array(values, budget)?, budget)?
             }
             Some(mut object @ Value::Object(_)) => {
@@ -2977,14 +3178,11 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         // `String(fmIndex)` as the property key.
         let key = number_key(index, budget)?;
         Ok(match property(greetings, &key, budget)? {
-            Property::Missing => Var { value: Value::Undefined, id: 0 },
             Property::Value(value) => {
                 let value = copy_value(value, budget)?;
                 self.vars.fresh(value)
             }
-            Property::Length(length) => Var { value: Value::Number(length as f64), id: 0 },
-            // The array methods.
-            Property::Unit(_) | Property::Other | Property::Throws => return Err(variable_value()),
+            _ => Var { value: Value::Undefined, id: 0 },
         })
     }
 
@@ -2994,9 +3192,8 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         // The `catch` reads both again, and its own key conversion is not caught.
         let value = self.src(frame, value_src)?;
         let key = self.src_string(frame, key_src)?;
-        if proto_key(&units(&key)) { return Err(unsupported("trigger-json-shape")); }
         let mut dict = Value::Object(OwnedVec::new(budget)?);
-        dict.define(key, value.value, budget)?;
+        set_member(&mut dict, key, value.value, budget)?;
         let json = stringify(&dict, budget)?;
         let name = self.parse(frame, var)?;
         self.set_text(frame, &name, json)
@@ -3010,16 +3207,30 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         if var_type == VarType::Value { return Ok(true); }
         let name = self.parse(frame, var)?;
         let mut dict = match self.parsed_var(frame, &name)? {
-            Some(dict @ Value::Object(_)) => dict,
-            Some(Value::Array(_)) => return Err(unsupported("trigger-json-shape")),
+            Some(dict @ (Value::Object(_) | Value::Array(_))) => dict,
             // A property write on null or a primitive throws in strict mode.
             Some(_) | None => return Ok(false),
         };
         // `dict[key] = value` converts the key first.
         let Some(key) = caught_string(key, budget)? else { return Ok(false) };
-        let key_units = units(&key);
-        if proto_key(&key_units) && !matches!(has_own(&dict, &key_units, budget)?, Some(true)) { return Err(unsupported("trigger-json-shape")); }
-        dict.define(key, value.value, budget)?;
+        if matches!(dict, Value::Array(_)) {
+            let key = units(&key);
+            let mut values = into_elements(dict);
+            if let Some(at) = key_index(&key) {
+                set_element(&mut values, at, value.value, budget)?;
+            } else if key.iter().copied().eq("length".encode_utf16()) {
+                // Any other length throws.
+                let length = caught(number_of(&value.value, budget).map_err(StageError::from))?.unwrap_or(f64::NAN);
+                if length.fract() != 0.0 || !(0.0..4_294_967_296.0).contains(&length) { return Ok(false); }
+                values.truncate(length as usize);
+                if let Some(last) = (length as usize).checked_sub(1).filter(|last| *last >= values.len()) {
+                    set_element(&mut values, last, Value::Null, budget)?;
+                }
+            }
+            dict = array(values, budget)?;
+        } else {
+            set_member(&mut dict, key, value.value, budget)?;
+        }
         let json = stringify(&dict, budget)?;
         let name = self.parse(frame, var)?;
         self.set_text(frame, &name, json)?;
@@ -3047,6 +3258,15 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
         let budget = self.budget;
         let name = self.parse(frame, var)?;
         match self.parsed_var(frame, &name)? {
+            Some(mut list @ Value::Array(_)) => {
+                let Some(key) = self.key(frame, key)? else { return Ok(None) };
+                // The hole an element leaves reads as null, and `length` cannot be deleted.
+                if key.iter().copied().eq("length".encode_utf16()) { return Ok(None); }
+                if let (Value::Array(values), Some(at)) = (&mut list, key_index(&key)) {
+                    if let Some(element) = values.as_mut_slice().get_mut(at) { *element = Value::Null; }
+                }
+                Ok(Some(list))
+            }
             Some(Value::Object(mut entries)) => {
                 let Some(key) = self.key(frame, key)? else { return Ok(None) };
                 let mut kept = OwnedVec::new(budget)?;
@@ -3062,14 +3282,30 @@ where P: ScopedTextProcessor + Calculator, C: TokenCounter, E: PatternEngine, R:
                 self.src(frame, key)?;
                 Ok(None)
             }
-            Some(_) => Err(unsupported("trigger-json-shape")),
+            // A string's own properties cannot be deleted; a number or a boolean has none.
+            Some(value) => {
+                let Some(key) = self.key(frame, key)? else { return Ok(None) };
+                Ok((has_own(&value, &key, budget)? == Some(false)).then_some(value))
+            }
             None => Ok(None),
         }
     }
 }
 
-/// `__proto__`, the key a plain object assignment does not define as an own property.
-fn proto_key(key: &[u16]) -> bool { key.iter().copied().eq("__proto__".encode_utf16()) }
+/// `values[at] = value`; the elements it skips are holes, which `JSON.stringify` writes as null.
+fn set_element(values: &mut Vec<Value>, at: usize, value: Value, budget: &Budget) -> Result<(), StageError> {
+    budget.work(at.saturating_sub(values.len()))?;
+    while values.len() <= at { values.push(Value::Null); }
+    values[at] = value;
+    Ok(())
+}
+
+/// `object[key] = value`, which defines no property for `__proto__` unless the object already holds one.
+fn set_member(object: &mut Value, key: Text, value: Value, budget: &Budget) -> Result<(), StageError> {
+    let name = units(&key);
+    if name.iter().copied().eq("__proto__".encode_utf16()) && has_own(object, &name, budget)? != Some(true) { return Ok(()); }
+    Ok(object.define(key, value, budget)?)
+}
 
 /// `message?.data ?? 'null'`, as written.
 fn stored_data(message: Option<&Message>, budget: &Budget) -> Result<Var, StageError> {
@@ -3265,6 +3501,27 @@ fn slot(value: &Text, replacement: &Text, budget: &Budget) -> Result<Text, Stage
     }
     output.extend_from_slice(&source[end..]);
     Ok(text(&output, budget)?)
+}
+
+/// The pattern and flags of a `regex` delimiter: `/^\/(.+)\/([gimuy]*)$/`, or the whole text without flags. Every split
+/// matches at one position at a time, as `y` does, so a single `y` adds nothing.
+fn split_pattern(delimiter: &Text, budget: &Budget) -> Result<(Text, Text), StageError> {
+    let source = units(delimiter);
+    budget.work(source.len())?;
+    let slash = u16::from(b'/');
+    let last = source.iter().rposition(|&unit| unit == slash).filter(|&last| last > 1 && source[0] == slash);
+    if let Some(last) = last {
+        let (pattern, flags) = (&source[1..last], &source[last + 1..]);
+        let one_line = !pattern.iter().any(|unit| matches!(unit, 0xA | 0xD | 0x2028 | 0x2029));
+        if one_line && flags.iter().all(|unit| b"gimuy".map(u16::from).contains(unit)) {
+            let sticky = u16::from(b'y');
+            let flags = if flags.iter().filter(|&&unit| unit == sticky).count() == 1 {
+                flags.iter().copied().filter(|&unit| unit != sticky).collect()
+            } else { flags.to_vec() };
+            return Ok((text(pattern, budget)?, text(&flags, budget)?));
+        }
+    }
+    Ok((delimiter.copy(budget)?, literal("", budget)?))
 }
 
 /// `AdvanceStringIndex`: one code unit, or a whole surrogate pair under the `u` and `v` flags.

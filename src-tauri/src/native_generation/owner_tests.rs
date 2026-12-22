@@ -2640,8 +2640,8 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "complete" => (Phase::Completed, "Edited First reply.", None),
             "stop" => (Phase::Cancelled, "First", None),
             "dialog-stop" => (Phase::Cancelled, "First reply.", None),
-            // The page function arrived with the changed card, so the reply is stored as received.
-            "host" => (Phase::Failed, "Firstseed{setvar::parsed::yes}} reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
+            // The page function arrived with the changed card, so the handler ends at its call.
+            "host" => (Phase::Failed, "First reply.", failure("unsupported-output", Some("lua-host:alertNormal"), Some("output"))),
             "init" => (Phase::Failed, "First reply.", failure("stage", None, Some("output"))),
             _ => unreachable!(),
         };
@@ -2652,13 +2652,15 @@ async fn streamed_send_runs_card_lua_once_after_the_terminal_parser() {
             "stop" | "checkpoint-failure" => assert!(execution.stream_emotions.is_none(), "{case}"),
             _ => {}
         }
-        let finalized = matches!(case, "complete" | "init");
+        let finalized = matches!(case, "complete" | "init" | "host");
         assert_output_row_at(&harness, &ticket, &execution, text, if finalized { 2 } else { 1 });
         let after = harness.conversation();
         let mut history = before["message"].as_array().unwrap().clone();
         if case == "complete" {
             history.last_mut().unwrap()["data"] = json!("Edited question.");
             assert_eq!(after["scriptstate"]["$seen"], "yes:First reply.");
+        } else if case == "host" {
+            assert_eq!(after["scriptstate"]["$seen"], "late");
         } else {
             assert!(after["scriptstate"].get("$seen").is_none(), "{case}");
         }
@@ -6131,7 +6133,8 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
         if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
-            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline") {
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline"
+                | "trigger-decline-command" | "trigger-decline-request-type") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -6139,7 +6142,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 39);
+    assert_eq!(compared, 44);
 }
 
 #[tokio::test]
@@ -6363,7 +6366,8 @@ fn response_fixture_sequence(id: &str) -> u64 {
     match id {
         "output-trigger-select-image" | "output-lua-trigger-order" | "output-lua-trigger-windowed-error-prefix"
         | "output-lua-module-listener-selected" | "output-lua-module-trigger-selected" | "output-lua-module-trigger-only"
-        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" => 2,
+        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" | "output-trigger-nested-calls"
+        | "output-trigger-any-mode" => 2,
         _ => 1,
     }
 }
@@ -6376,7 +6380,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 33);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6581,11 +6585,11 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
+// Response revalidation keeps the same structural edit boundary as prompt admission.
 #[test]
-fn response_admission_refuses_triggercode_and_structural_output_lua() {
+fn response_admission_refuses_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
+    for (first, code, refusal) in [("triggercode", "synthetic", None),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
@@ -6598,7 +6602,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
             None => assert!(refused.is_ok(), "{code}: {refused:?}"),
         }
     }
-    // A writer added after dispatch cannot gain access to a unit the page is no longer guarding.
+    // A writer added after dispatch does not lose the reply's scripts. Its write of a unit that is not reserved fails.
     let mut harness = output_harness("http://127.0.0.1:9", &json!({"character":{"triggerscript":[
         {"comment":"","type":"output","conditions":[],"effect":[{"type":"v2SetCharacterDesc","valueType":"value","value":"reply","indent":0}]}
     ]}}));
@@ -6606,8 +6610,7 @@ fn response_admission_refuses_triggercode_and_structural_output_lua() {
     snapshot.record_units = Some(vec![super::preparation_effects::RecordUnit::Character("desc")]);
     assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
     snapshot.record_units = Some(vec![]);
-    assert!(matches!(super::prepare::admit_response(&snapshot, &snapshot),
-        Err(risunest_ir::stage::StageError::Unsupported(name)) if name == "triggers"));
+    assert!(super::prepare::admit_response(&snapshot, &snapshot).is_ok());
 }
 
 #[test]
@@ -6732,7 +6735,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 40);
+    assert_eq!(scoped.len(), 43);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6874,7 +6877,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 40);
+    assert_eq!(compared, 43);
 }
 
 #[test]
@@ -7200,13 +7203,14 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
     ];
     let search = "onOutput = async(function(id) similarity(id, 'q', {'only'}):await() end)";
     let scripts = [
-        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", "lua-host:alertNormal"),
-        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", "lua-host:alertError"),
-        (search, "MiniLM", "memory-local-embedding"),
-        (search, "custom", "lua-host:similarity"),
+        ("listenEdit('editOutput', function(id, s) alertNormal(id, 'late') return s end)", "MiniLM", Some("lua-host:alertNormal")),
+        ("listenEdit('editOutput', function(id, s) alertError(id, 'late') return s end)", "MiniLM", Some("lua-host:alertError")),
+        (search, "MiniLM", Some("memory-local-embedding")),
+        // The custom model has no URL, which raises inside the handler.
+        (search, "custom", None),
     ].into_iter().map(|(code, model, refusal)| {
         let triggers = json!([{"comment":"","type":"manual","conditions":[],"effect":[{"type":"triggerlua","code":code}]}]);
-        (&["character", "character", "triggerscript"][..], triggers, Some(refusal), Some(model))
+        (&["character", "character", "triggerscript"][..], triggers, refusal, Some(model))
     });
     for (path, value, refusal, model) in settings.into_iter().map(|(path, value, refusal)| (path, value, refusal, None)).chain(scripts) {
         let release = Arc::new(Notify::new());

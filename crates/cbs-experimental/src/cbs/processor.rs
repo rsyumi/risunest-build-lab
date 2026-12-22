@@ -9,7 +9,7 @@
 // `Date.now()` reads the processor's clock.
 use super::parser::{self, ArgState, Options};
 use super::{families, host, Budget, Context, Units};
-use risunest_ir::clock::{Clock, System};
+use risunest_ir::clock::{Clock, LocalDate, System};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget as StageBudget, Text, Value};
@@ -525,6 +525,8 @@ impl<R: Rng + Send> ScopedTextProcessor for Processor<R> {
             None => result.map(|output| output.text),
         }
     }
+
+    fn local_date(&self) -> Option<&dyn LocalDate> { self.context.host.as_deref().map(|host| host as &dyn LocalDate) }
 }
 
 impl<R: Rng + Send> TextProcessor for Processor<R> {

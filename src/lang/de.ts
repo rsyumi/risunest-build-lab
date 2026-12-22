@@ -10,11 +10,6 @@ export const languageGerman = {
             upgradePending: 'Die Daten können nach der Umstellung des Datenbankformats geprüft werden. Beim Start wird das Format umgestellt.',
         },
         serverSync: { localStorageFull: 'Auf diesem Gerät ist zu wenig Speicherplatz verfügbar. Geben Sie Speicherplatz frei und versuchen Sie es erneut.' },
-        nativeGeneration: {
-            unsupported: 'Die Antwort konnte wegen einer Einstellung oder eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht erzeugt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
-            anyPart: 'Charakter, Modul oder Preset',
-            interaction: 'Der Trigger oder die Schaltfläche konnte wegen eines Inhalts, den RisuNest nicht unterstützt ({0}), nicht ausgeführt werden. Ändern oder entfernen Sie diesen Teil und versuchen Sie es erneut.',
-        },
         boot: {
             title: 'RisuNest konnte nicht gestartet werden',
             upgradeNoSpace: 'Beim Start fehlten etwa {0} Speicherplatz für die Umstellung des Datenbankformats. Geben Sie Speicherplatz frei und starten Sie RisuNest erneut.',

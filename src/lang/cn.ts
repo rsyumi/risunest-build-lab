@@ -10,11 +10,6 @@ export const languageChinese = {
             upgradePending: '转换数据库格式后即可检查数据。启动后会转换格式。',
         },
         serverSync: { localStorageFull: '设备存储空间不足。请释放空间后重试。' },
-        nativeGeneration: {
-            unsupported: '由于包含 RisuNest 不支持的设置或内容（{0}），无法生成回复。请修改或删除该部分后重试。',
-            anyPart: '角色、模块或预设',
-            interaction: '由于包含 RisuNest 不支持的内容（{0}），无法运行触发器或按钮。请修改或删除该部分后重试。',
-        },
         boot: {
             title: 'RisuNest 无法启动',
             upgradeNoSpace: '启动时还差约 {0} 的存储空间，无法转换数据库格式。请释放空间后重新启动 RisuNest。',

@@ -8,6 +8,7 @@ use crate::native_tokenizer::GenerationCountError;
 use risunest_tokenizer::id::TokenizerId;
 use super::{inputs::SendMode, live_output::LiveOutput, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort, ScriptProgress, ScriptVariables, StreamRow};
+use super::redraw::RedrawSink;
 use super::scripts::dynamic_assets::{self, AssetMatches, DynamicAssets};
 use risunest_ir::stage::PluginHookKind;
 use risunest_ir::stage::ScriptRunner;
@@ -212,6 +213,8 @@ pub(super) struct Response {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     pub(super) lua_request: Option<super::lua_admission::LuaRequest>,
+    pub(super) lua_host: Option<super::owner::OwnerHost>,
+    pub(super) redraw: Option<RedrawSink>,
     pub(super) lua_embedding: Option<Arc<HostPort>>,
     pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
     pub(super) lua_transport: super::ollama_transport::TransportLimits,
@@ -230,7 +233,7 @@ impl Response {
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            lua_request: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
             asset_matches: OnceLock::new() }
     }
@@ -432,16 +435,21 @@ impl Response {
         Draws::Fresh
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn answer_lua(&self, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut super::lua_admission::LuaRecords,
-        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>,
+        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>, redraw: Option<&RedrawSink>,
         hosts: Option<(Option<&HostPort>, &Cancellation)>, mut output: Option<OutputWait<'_>>)
         -> Result<(HostReply, bool), StageError> {
         use crate::native_script::lua_thread::{HostAnswer as LuaAnswer, HostCall as LuaCall};
         use super::lua_admission::Served;
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
+        // A page that is gone before the call answers nothing. One that goes during it ends the scripts.
+        let page = page.filter(|port| port.page_available());
+        let models = page.map(HostPort::follow_up);
         let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
-            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport };
+            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
+            models: self.lua_host.as_ref().map(|host| super::lua_models::ModelHost { host, port: models.as_ref(), lost: None }) };
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
             let call = match call {
                 LuaCall::OutputWait(call, effects) => {
@@ -465,7 +473,7 @@ impl Response {
                 }
                 return answer;
             }
-            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_)) && active.stop_requested() {
+            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_) | LuaCall::Model(_)) && active.stop_requested() {
                 return Served::Failed(StageError::Cancelled);
             }
             // Both editOutput and onOutput must stop after an open question, even without a variable publisher.
@@ -595,8 +603,8 @@ impl Response {
         let draws = self.draws();
         // Only a multiline reply can add variants.
         let multiline = matches!(reply, Reply::Multiline(_));
-        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
-        let has_module_triggers = has_module_lua || evaluation.module_output;
+        let has_module_triggers = evaluation.output_modules();
+        let output_lua = evaluation.output_lua(&snapshot.history.character);
         let has_output_trigger = has_module_triggers || super::triggers::has_card_output(&snapshot.history.character);
         let module_triggers = if has_module_triggers {
             super::modules::copy_triggers(&evaluation.modules, budget).map_err(stage_error)?
@@ -624,11 +632,11 @@ impl Response {
             }
             scripts.enable_lua_output();
         }
-        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character)))
-            .then(|| Arc::new(OnceLock::new()));
+        let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
-                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
+                evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
+                self.redraw.clone().map(super::redraw::from_triggers), budget).map_err(stage_error)?;
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -843,7 +851,7 @@ impl Response {
                             Ok(())
                         };
                         let response = self.answer_lua(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                            self.output_listener_notice.clone(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
+                            self.output_listener_notice.clone(), self.redraw.as_ref(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
                         if let Some(error) = failure { return Err(error); }
                         response.map_err(stage_error)?.0
                     };
@@ -854,7 +862,8 @@ impl Response {
                     if listener_passes == 0 && next.is_ok() { drop(std::mem::take(&mut records)); }
                     next
                 }
-                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => {
+                // A trigger the output run calls by name runs as a manual one.
+                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output | TriggerMode::Manual), .. } => {
                     drop(std::mem::take(&mut records));
                     if let Some(slot) = trigger_seed.take() {
                         let seed = slot.get().ok_or_else(|| stage_error(StageError::Invalid("lua-output-records".into())))?;
@@ -874,7 +883,7 @@ impl Response {
                         })
                     };
                     let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
-                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), hosts,
+                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
                             Some(OutputWait { publish: &mut publish, inlays }))
                     });
                     if let Some(error) = failure { return Err(error); }

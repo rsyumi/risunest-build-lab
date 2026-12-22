@@ -10,11 +10,6 @@ export const languageVietnamese = {
             upgradePending: 'Bạn có thể kiểm tra dữ liệu sau khi chuyển đổi định dạng cơ sở dữ liệu. Định dạng sẽ được chuyển đổi khi khởi động.',
         },
         serverSync: { localStorageFull: 'Thiết bị không đủ dung lượng lưu trữ. Hãy giải phóng dung lượng rồi thử lại.' },
-        nativeGeneration: {
-            unsupported: 'Không thể tạo câu trả lời vì có cài đặt hoặc nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.',
-            anyPart: 'nhân vật, mô-đun hoặc preset',
-            interaction: 'Không thể chạy trigger hoặc nút vì có nội dung mà RisuNest không hỗ trợ ({0}). Hãy thay đổi hoặc xóa phần đó rồi thử lại.',
-        },
         boot: {
             title: 'Không thể khởi động RisuNest',
             upgradeNoSpace: 'Khi khởi động, RisuNest còn thiếu khoảng {0} dung lượng để chuyển đổi định dạng cơ sở dữ liệu. Hãy giải phóng dung lượng rồi khởi động lại RisuNest.',

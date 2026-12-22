@@ -171,7 +171,7 @@ pub fn stream_snapshot_text(step: Step<ScriptOutput>) -> Result<Text, StageError
 /// Normalize a listener write against the visible window (including the stream slot, when present).
 /// A write outside the window is ignored.
 pub fn normalize_edit(effect: &mut Effect, history_start: usize, length: usize) -> Result<bool, StageError> {
-    validate_edit(effect, false)?;
+    validate_edit(effect, true)?;
     Ok(normalize_index(effect, history_start, length))
 }
 
@@ -477,7 +477,7 @@ impl ResponseStage {
     pub fn resume_stream_edit(&mut self, reply: HostReply, budget: &Budget)
         -> Result<Step<ResponseOutcome>, StageError> {
         if !self.streamed { return Err(invalid("response-stream-edit")); }
-        self.resume_edit(reply, false, budget)
+        self.resume_edit(reply, true, budget)
     }
 
     fn resume_edit(&mut self, mut reply: HostReply, records: bool, budget: &Budget) -> Result<Step<ResponseOutcome>, StageError> {

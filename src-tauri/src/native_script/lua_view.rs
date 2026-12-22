@@ -6,13 +6,12 @@ use super::lua_variables::{assigned_from_ir, assigned_input, matches_ir, matches
     RawOperation, RawVariables, ScopeKind, VariableFinish, VariableRead, VariableReader};
 use super::lua_values::{project_rows, HistoryText, Rows};
 use crate::native_generation::lua_lore::LoreRng;
-use crate::native_generation::operation::{first_prompt_row, history_id_vacant, StoredHistory};
 use crate::persistent_store::script_access::owned_value_bytes;
 use risunest_ir::chat::MessageRole;
 use risunest_ir::stage::{Effect, LuaView, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextScope, TextVariables};
 use risunest_ir::{json, Budget, Charge, Error as IrError, OwnedVec, Text, Value};
 use risunest_lorebook::{decorators, entry::LoreEntry, scan::{slice_start, LoreMessage}, selector::LoreInput};
-use risunest_native_lua_experimental::{Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
+use risunest_native_lua_experimental::{DateRead, Scalar, ValueLimits, VariableValue, ValueEvent, ValueVisitor};
 use risunest_records::edits::{window_at_index, window_slice, window_splice_index};
 use risunest_records::modules::strict_equals;
 use serde_json::{Map, Value as Json};
@@ -266,6 +265,8 @@ pub(super) trait Conversation {
     }
     fn expand_cbs(&self, _input: &Text, _budget: &Budget) -> Result<Text, String> { Err("lua-host-capability:cbs".into()) }
     fn persona_description(&self, _budget: &Budget) -> Result<Option<Value>, String> { Err("lua-host-capability:getPersonaDescription".into()) }
+    /// The clock and zone of `os.time` and `os.date`, which the CBS of the call reads too.
+    fn date(&self, _read: DateRead) -> Option<f64> { None }
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String>;
     fn length(&self) -> Result<i64, String>;
     fn first_loaded_index(&self) -> i64 { 0 }
@@ -295,44 +296,6 @@ fn unicode(text: &Text, label: &str) -> Result<String, String> { text.as_unicode
 
 // A variable name of an earlier write as it is stored, each isolated surrogate one U+FFFD.
 fn stored_name(text: &Text) -> String { String::from_utf16_lossy(&text.units().collect::<Vec<_>>()) }
-
-/// The JSON length and most escapes in one string for `getFullChat`, including the 36-byte IDs the send can assign.
-/// A row the read cannot coerce fails inside the handler, so it fits.
-pub(crate) fn history_projection(history: &StoredHistory, limits: ValueLimits) -> Option<(usize, usize)> {
-    const ID: &str = "00000000-0000-4000-8000-000000000000";
-    let messages = &history.messages;
-    let start = first_prompt_row(messages);
-    let named: Vec<Option<Json>> = messages.iter().enumerate().map(|(index, row)| match row {
-        Json::Object(fields) if history_id_vacant(row, history.window.is_some() || index >= start && row["disabled"] != true) => {
-            let mut fields = fields.clone();
-            fields.insert("chatId".into(), Json::String(ID.into()));
-            Some(Json::Object(fields))
-        }
-        _ => None,
-    }).collect();
-    let budget = Budget::new(super::lua_edit::ir_limits(), Arc::default()).ok()?;
-    let mut rows = messages.iter().zip(&named).map(|(row, named)| named.as_ref().unwrap_or(row));
-    match project_rows(Rows::Many(&mut rows), true, limits, &budget) {
-        Ok(text) => Some((text.as_ref().len(), most_escapes(text.as_ref()))),
-        Err(super::access::Error::Limit(_)) => None,
-        Err(_) => Some((0, 0)),
-    }
-}
-
-// The most escapes one string of a JSON text holds, each of which `json.lua` decodes into two parts.
-pub(crate) fn most_escapes(text: &str) -> usize {
-    let (mut inside, mut escaped, mut count, mut most) = (false, false, 0usize, 0usize);
-    for byte in text.bytes() {
-        if escaped { escaped = false; continue; }
-        match byte {
-            b'\\' if inside => { escaped = true; count += 1; }
-            b'"' if inside => { inside = false; most = most.max(count); }
-            b'"' => { inside = true; count = 0; }
-            _ => {}
-        }
-    }
-    most
-}
 
 /// A stored JSON value as the IR reads it.
 pub(super) fn ir_value(value: &Json, budget: &Budget) -> Result<Value, String> {
@@ -486,7 +449,7 @@ impl Overlay {
         let raw = raw.as_mut().ok_or("variable scope missing")?;
         let mut reader = OverlayVariables { snapshot: &self.snapshot, budget: &self.budget(), stored, defaults,
             defaults_charge, chat_fields, character_fields };
-        let limits = risunest_native_lua_experimental::Limits::default().values;
+        let limits = crate::native_script::lua_edit::LIMITS.values;
         let prepared = raw.prepare(key, value, force, |name| assigned_from_ir(&reader.stored(name)?, limits, &self.budget()))?;
         let Some(prepared) = prepared else { return Ok(false); };
         prepare(prepared.operation())?;
@@ -535,7 +498,7 @@ impl Overlay {
         {
             let mut state = overlay.state.borrow_mut();
             let mut raw = RawVariables::new(budget, BindingPolicy::AccessScope, 1);
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = crate::native_script::lua_edit::LIMITS.values;
             for (name, value) in std::mem::take(&mut state.pending) {
                 let key = super::lua_variables::string_key(&name, budget)?;
                 let value = assigned_from_ir(&value, limits, budget)?;
@@ -694,7 +657,7 @@ impl Overlay {
     }
 
     fn variable_value(&self, key: &str) -> Result<Value, String> {
-        let limits = risunest_native_lua_experimental::Limits::default().values;
+        let limits = crate::native_script::lua_edit::LIMITS.values;
         let value = self.variable_input(key, limits)?;
         assigned_from_ir_input(value, limits, &self.budget())?.value(&self.budget()).map_err(ir_error)
     }
@@ -909,7 +872,7 @@ impl TextVariables for PersonaVariables<'_> {
     }
 
     fn get_value(&mut self, key: Option<&Text>, budget: &Budget) -> Result<Value, StageError> {
-        let limits = risunest_native_lua_experimental::Limits::default().values;
+        let limits = crate::native_script::lua_edit::LIMITS.values;
         let key = match key {
             Some(key) => {
                 let held = Arc::new(budget.reserve_owned(key.len_units().saturating_mul(2).saturating_add(128))?);
@@ -1246,7 +1209,7 @@ impl Conversation for Overlay {
     fn apply_lore(&self, write: &Effect, prepare: &mut dyn FnMut(&RawOperation) -> Result<(), String>) -> Result<(), String> {
         let Effect::ChatVariable { name, value } = write else { return Err("lua-lore-write".into()) };
         let budget = self.budget();
-        let limits = risunest_native_lua_experimental::Limits::default().values;
+        let limits = crate::native_script::lua_edit::LIMITS.values;
         let held = Arc::new(budget.reserve_owned(name.len_units().saturating_mul(2).saturating_add(128)).map_err(ir_error)?);
         let key = VariableValue::text(name.units().collect(), limits).retain(held);
         let mut state = self.state.borrow_mut();
@@ -1267,6 +1230,16 @@ impl Conversation for Overlay {
 
     fn persona_description(&self, budget: &Budget) -> Result<Option<Value>, String> {
         process_persona(self, budget)
+    }
+
+    fn date(&self, read: DateRead) -> Option<f64> {
+        let processor = self.processor.as_ref()?.borrow();
+        let date = processor.local_date()?;
+        match read {
+            DateRead::Now => Some(date.now_ms()),
+            DateRead::Offset(instant) => date.offset(instant),
+            DateRead::Instant(local) => date.instant(local),
+        }
     }
 
     fn cut(&self, start: f64, end: Option<f64>) -> Result<(), String> {
@@ -1424,7 +1397,7 @@ mod store {
 
         pub(in super::super) fn with_locals(mut self, locals: &[(Text, Value)]) -> Result<Self, String> {
             let mut values = Vec::new();
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = crate::native_script::lua_edit::LIMITS.values;
             let bytes = locals.len().saturating_mul(4 * std::mem::size_of::<(Text, Assigned)>());
             self._locals_charge = Some(self.budget().reserve_owned(bytes).map_err(ir_error)?);
             for (name, value) in locals {
@@ -1486,7 +1459,7 @@ mod store {
         fn end(&self) -> Result<(), String> { self.close().map(|_| ()).map_err(failure) }
 
         fn variable(&self, key: &str) -> Result<Option<Scalar>, String> {
-            let limits = risunest_native_lua_experimental::Limits::default().values;
+            let limits = crate::native_script::lua_edit::LIMITS.values;
             let value = self.variable_input(key, limits)?;
             let value = assigned_from_ir_input(value, limits, &self.budget())?;
             Ok(given(&value.value(&self.budget()).map_err(ir_error)?))
