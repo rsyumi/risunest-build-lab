@@ -38,7 +38,6 @@ import {
     isSameSelectedConversationTarget,
     type ActiveConversationViewportSourceListener,
     type CharacterActivationOptions,
-    type NavigationOptions,
     type ConversationPublicationOptions,
     type CompleteConversationLease,
     type SelectedConversationTarget,
@@ -1928,17 +1927,15 @@ export function createPersistentDataRuntime(
         const prepare = options?.prepare
         const normalize = options?.normalize
         const onRetryExhausted = options?.onRetryExhausted
-        const onNavigation = options?.onNavigation
         if (!prepare) {
             return workingSet.activateCharacter(
                 id,
-                normalize || onRetryExhausted || onNavigation ? { normalize, onRetryExhausted, onNavigation } : undefined,
+                normalize || onRetryExhausted ? { normalize, onRetryExhausted } : undefined,
             )
         }
         return workingSet.activateCharacter(id, {
             normalize,
             onRetryExhausted,
-            onNavigation,
             async prepare() {
                 const prepared = await prepare()
                 if (!prepared) return null
@@ -2324,7 +2321,7 @@ export function createPersistentDataRuntime(
         coordinator.releaseRemovedSelectedConversation(false)
         return character.chats[0]?.id ?? null
     }
-    const openReconciled = (activate: (options: NavigationOptions) => Promise<boolean>) => {
+    const openReconciled = (activate: () => Promise<boolean>) => {
         let generation = workingSet.navigationGenerationToken
         const epoch = coordinator.storageAuthorityEpoch
         const isClosed = () => dependencies.state.canActivateWorkingSet?.() === false &&
@@ -2335,8 +2332,10 @@ export function createPersistentDataRuntime(
             void Promise.resolve().then(async () => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
                 if (!isClosed()) {
-                    if (await activate({ onNavigation: own => { generation = own } }) || !isClosed()) return
-                    if (workingSet.navigationGenerationToken !== generation) return
+                    if (await activate() || !isClosed()) return
+                    // The attempt itself counts as one navigation. More than that is a newer one.
+                    if (workingSet.navigationGenerationToken > generation + 1) return
+                    generation = workingSet.navigationGenerationToken
                 }
                 deferredConversationOpen = open
             }).catch((error) => dependencies.onBackgroundError?.(error))
@@ -2344,7 +2343,7 @@ export function createPersistentDataRuntime(
         open()
     }
     const openReconciledConversation = (id: string | null) => {
-        if (id) openReconciled(options => workingSet.activateConversation(id, options))
+        if (id) openReconciled(() => workingSet.activateConversation(id))
     }
     type UnitProjectionRecovery = { owner?: symbol; lease: PersistentRevisionLease; baselineLease?: PersistentRevisionLease; allowLocalFields: boolean; exactReceiveKeys?: readonly string[]
         onConflict?(error: unknown, kind: PersistentReceiveConflict['kind'], target: SelectedConversationTarget, generationBlocked: () => boolean): void
@@ -2366,7 +2365,7 @@ export function createPersistentDataRuntime(
             openReconciledConversation(reopen)
             const character = activate && database?.characters.find(value => value.chaId === selected)
             if (selected && character && getCatalogCharacterMetadata(character)?.residency === 'catalog') {
-                openReconciled(options => workingSet.activateCharacter(selected, options))
+                openReconciled(() => workingSet.activateCharacter(selected))
             }
         }
         if (recovery?.afterPause) recovery.afterPause(open)
@@ -2877,7 +2876,7 @@ export function createPersistentDataRuntime(
         const current = deferredReceive
         const native = dependencies.store.nativeReceive
         if (!native) return null
-        const producer = (await native.recover()).find(entry => entry.damaged || ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))
+        const producer = (await native.recover()).find(entry => ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))
         if (deferredReceive !== current) throw new PersistentMutationFencedError()
         if (current && producer && sameReceiveCapability(producer.state.capability, current.capability)) return current
         // The queue and the retained recovery finish the receives of this page.

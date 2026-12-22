@@ -1058,11 +1058,7 @@ fn admit_for_read(
         }
         return Ok(true);
     }
-    match store.recover_intents_holding(false, &admission) {
-        // The page gives up a kept history that cannot be read, but it has to read the library first.
-        Err(StoreError::Validation { .. }) if receive::damaged_history_kept(store.device_store()?.connection(), &store.connection)? => Ok(true),
-        result => result,
-    }
+    store.recover_intents_holding(false, &admission)
 }
 
 /// Runs a read, which a receive in progress does not refuse.

@@ -219,17 +219,16 @@ async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: Nati
 export async function runImage(call: ImageCall, signal: AbortSignal, ownsOutput?: () => boolean): Promise<string | undefined> {
     try {
         const { generateAIImage } = await import('./stableDiff')
-        const { newInlayMetadata, writeInlayImage, removeInlayAsset } = await import('./files/inlays')
+        const { writeInlayImage, removeInlayAsset } = await import('./files/inlays')
         signal.throwIfAborted()
         if (ownsOutput && !ownsOutput()) return
         const options = call.orientation ? { orientation: call.orientation } : undefined
-        const metadata = newInlayMetadata()
         const generated = await generateAIImage(call.prompt, call.character, call.negative, 'inlay', options, signal)
         signal.throwIfAborted()
         if (!generated) return replacerAnswer(call.v2 ? 'null' : 'Error: Image generation failed')
         const image = new Image()
         image.src = generated
-        const id = await writeInlayImage(image, { signal, metadata })
+        const id = await writeInlayImage(image, { signal })
         if (signal.aborted) {
             await removeInlayAsset(id)
             signal.throwIfAborted()

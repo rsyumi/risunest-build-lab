@@ -202,8 +202,8 @@ const cases: Case[] = [
     row('schema-memory-fallback', 'memory', {
         ...structured, fallbackWhenBlankResponse: true, fallbackModels: fallback('claude-sonnet-4-6', 'gpt4o'),
     }, buffered, [
-        // The first answer has no value at the extraction path, so it is blank.
-        { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: '{"note":"First summary."}' }] } },
+        // Claude uses the schema itself as the extraction path, so the first answer becomes blank.
+        { ...recovered, body: { ...recovered.body, content: [{ type: 'text', text: '{"answer":"First summary."}' }] } },
         answer('{"answer":"Second summary."}'),
     ]),
     row('schema-memory-gemini', 'memory', {

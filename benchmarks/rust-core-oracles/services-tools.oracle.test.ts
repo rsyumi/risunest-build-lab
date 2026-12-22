@@ -9,10 +9,11 @@ vi.mock('svelte/internal/client', async (original) => {
 })
 
 // The built-ins run as they do in the Tauri app. The HTTP plugin's `fetch` (native) is the network boundary, the
-// prompt answers from the case, and the graph memory's embedding search ranks as the case says. A command a run invokes
+// prompt answers from the case, and the local embedding model is the `runEmbedding` boundary. A command a run invokes
 // and an alert are recorded and fail the case.
 const boundary = vi.hoisted(() => ({
     prompt: null as null | ((message: string) => Promise<string>),
+    local: null as unknown,
     invokes: [] as string[],
     alerts: [] as string[],
 }))
@@ -28,6 +29,10 @@ vi.mock('../../src/ts/alert', async (original) => ({
     ...await original<typeof import('../../src/ts/alert')>(),
     alertError: (message: string | Error) => { boundary.alerts.push(String(message)) },
     alertInput: (async (message: string) => boundary.prompt!(message)) satisfies typeof import('../../src/ts/alert')['alertInput'],
+}))
+vi.mock('../../src/ts/process/transformers', async (original) => ({
+    ...(await original<typeof import('../../src/ts/process/transformers')>()),
+    runEmbedding: (async (...args) => (boundary.local as typeof import('../../src/ts/process/transformers')['runEmbedding'])(...args)) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding'],
 }))
 
 import * as http from '@tauri-apps/plugin-http'
@@ -246,37 +251,42 @@ describe('the internal:googlesearch client', () => {
 
 // internal:graphmem
 
-type Failure = { throws?: string; rejects?: string }
+type LocalReply = { vectors?: number; throws?: string; rejects?: string }
 type GraphCase = OracleCase & {
+    settings?: Record<string, Json>
     variable?: Json
     defaultVariables?: string
     templateDefaultVariables?: string
-    documents?: Failure
-    ranks?: Record<string, Json[] | Failure>
+    replies?: (HttpReply & LocalReply)[]
     converts?: boolean
     ops: Op[]
 }
-// One `similaritySearch` call: its text as JSON writes it, and the names it ranked, the message of an `Error`, or
-// `String` of anything else it threw.
-type Search = { query: Json; ranked: Json[] } | { query: Json; error: string } | { query: Json; nonError: string }
-// `read` is what `getChatVar` gives before the op, `documents` the names the op embedded, `failed` how that ended when
-// it failed, and `written` the script state value the op stored (null: none).
-type GraphResult = { ops: { read: string; documents: Json[]; failed?: { error: string } | { nonError: string }; searches: Search[]; written: Json; outcome: Outcome }[] }
+// One `getEmbeds` call: its purpose and input as JSON writes them, the request or local model call it made, and how it
+// ended: the number of vectors, the message of an `Error`, or `String` of anything else it threw.
+type Embed = {
+    purpose: string
+    input: Json
+    wire?: { method: string; url: string; headers: [string, string][]; body: Json }
+    local?: { texts: Json; model: string; device: string }
+    outcome?: { vectors: number } | { error: string } | { nonError: string }
+}
+// `read` is what `getChatVar` gives before the op, `written` the script state value the op stored (null: none).
+type GraphResult = { ops: { read: string; embeds: Embed[]; written: Json; outcome: Outcome }[] }
 
 const graphSources = [
-    'src/ts/process/mcp/graphmem.ts', 'src/ts/process/mcp/internalmcp.ts',
-    'src/ts/parser/chatVar.svelte.ts', 'src/ts/process/selectedChatVariables.ts',
+    'src/ts/process/mcp/graphmem.ts', 'src/ts/process/mcp/internalmcp.ts', 'src/ts/process/memory/hypamemory.ts',
+    'src/ts/parser/chatVar.svelte.ts', 'src/ts/process/selectedChatVariables.ts', 'src/ts/globalApi.svelte.ts',
 ]
 const KEY = '$graphmem_graph'
 const asJson = (value: unknown): Json => value === undefined ? null : JSON.parse(JSON.stringify(value)) as Json
-
-function fail(failure: Failure): never {
-    if (failure.throws !== undefined) throw new Error(failure.throws)
-    throw failure.rejects
-}
+// A query embeds one string and a document batch an array of strings.
+const texts = (embed: Embed) => embed.purpose === 'query'
+    ? typeof embed.input === 'string'
+    : Array.isArray(embed.input) && embed.input.every(item => typeof item === 'string')
 
 async function observeGraph(entry: GraphCase): Promise<GraphResult> {
     setDatabaseLite(normalizeDatabaseDefaults({
+        ...entry.settings,
         templateDefaultVariables: entry.templateDefaultVariables ?? '',
         characters: [{
             chaId: 'synthetic-character', name: 'Synthetic', chatPage: 0, defaultVariables: entry.defaultVariables ?? '',
@@ -285,33 +295,51 @@ async function observeGraph(entry: GraphCase): Promise<GraphResult> {
         botPresets: [], plugins: [], modules: [], enabledModules: [],
     } as unknown as Database))
     selectedCharID.set(0)
+    const replies = structuredClone(entry.replies ?? [])
     const harness: string[] = []
-    const unused = new Set(Object.keys(entry.ranks ?? {}))
-    let documents: Json[] = []
-    let failed: GraphResult['ops'][number]['failed']
-    let searches: Search[] = []
-    const thrown = (failure: Failure) => failure.throws !== undefined ? { error: failure.throws } : { nonError: String(failure.rejects) }
-    vi.spyOn(HypaProcesser.prototype, 'addText').mockImplementation(async (texts) => {
-        documents.push(...texts.map(asJson))
-        if (entry.documents) {
-            failed = thrown(entry.documents)
-            fail(entry.documents)
+    let embeds: Embed[] = []
+    let active: Embed | undefined
+    const take = () => {
+        const next = replies.shift()
+        if (next === undefined) {
+            harness.push('an embedding found no scripted reply')
+            throw new Error('Harness: no scripted reply')
+        }
+        return next
+    }
+    const getEmbeds = HypaProcesser.prototype.getEmbeds
+    vi.spyOn(HypaProcesser.prototype, 'getEmbeds').mockImplementation(async function (this: HypaProcesser, input, purpose = 'query') {
+        const embed: Embed = { purpose, input: asJson(input) }
+        embeds.push(embed)
+        active = embed
+        try {
+            const vectors = await getEmbeds.call(this, input, purpose)
+            embed.outcome = { vectors: vectors.length }
+            return vectors
+        } catch (error) {
+            embed.outcome = error instanceof Error ? { error: error.message } : { nonError: String(error) }
+            throw error
+        } finally {
+            active = undefined
         }
     })
-    vi.spyOn(HypaProcesser.prototype, 'similaritySearch').mockImplementation(async (query) => {
-        const answer = entry.ranks?.[String(query)]
-        unused.delete(String(query))
-        if (answer === undefined) {
-            harness.push(`a search for ${String(query)} found no scripted ranking`)
-            return []
-        }
-        if (Array.isArray(answer)) {
-            searches.push({ query: asJson(query), ranked: answer })
-            return answer as string[]
-        }
-        searches.push({ query: asJson(query), ...thrown(answer) })
-        return fail(answer)
+    vi.mocked(http.fetch).mockImplementation(async (input: unknown, init?: unknown) => {
+        const options = (init ?? {}) as { method?: string; headers?: Record<string, string>; dataText?: string }
+        if (active === undefined || active.wire !== undefined || active.local !== undefined) harness.push('a request outside one embedding call')
+        const embed = active ?? ({} as Embed)
+        embed.wire = { method: String(options.method), url: String(input), headers: Object.entries(options.headers ?? {}), body: JSON.parse(options.dataText ?? 'null') as Json }
+        return respond(take())
     })
+    boundary.local = (async (texts, model, device) => {
+        if (active === undefined || active.wire !== undefined || active.local !== undefined) harness.push('a local model call outside one embedding call')
+        const embed = active ?? ({} as Embed)
+        embed.local = { texts: asJson(texts), model: String(model), device }
+        const next = take()
+        if (next.throws !== undefined) throw new Error(next.throws)
+        if (next.rejects !== undefined) throw next.rejects
+        if (next.vectors === undefined) harness.push('a local model reply without vectors')
+        return Array.from({ length: next.vectors ?? 0 }, (_, index) => Float32Array.of(0.25, -0.5, index / 8))
+    }) satisfies typeof import('../../src/ts/process/transformers')['runEmbedding']
     stubWebViewFetch(harness)
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -321,23 +349,22 @@ async function observeGraph(entry: GraphCase): Promise<GraphResult> {
     const result: GraphResult = { ops: [] }
     try {
         for (const op of entry.ops) {
-            documents = []
-            failed = undefined
-            searches = []
+            embeds = []
             const read = getChatVar('graphmem_graph')
             const before = stored()
             const outcome = await run(client, op)
             guardRun(entry.id, harness)
             checkEngine(entry.id, op, outcome)
-            if (!entry.converts && ![...documents, ...searches.map(search => search.query)].every(text => typeof text === 'string')) throw new Error(`${entry.id}: a searched text is not a string; mark the case \`converts\``)
+            if (!entry.converts && !embeds.every(texts)) throw new Error(`${entry.id}: an embedding input is not text; mark the case \`converts\``)
             const after = stored()
-            result.ops.push({ read, documents, ...(failed ? { failed } : {}), searches, written: after === before ? null : asJson(after), outcome })
+            result.ops.push({ read, embeds, written: after === before ? null : asJson(after), outcome })
         }
     } finally {
         vi.unstubAllGlobals()
         vi.restoreAllMocks()
+        boundary.local = null
     }
-    if (unused.size !== 0 && result.ops.some(op => op.searches.length !== 0)) throw new Error(`${entry.id}: no search for ${[...unused].join(', ')}`)
+    if (replies.length !== 0) throw new Error(`${entry.id}: ${replies.length} scripted replies were not requested`)
     return result
 }
 

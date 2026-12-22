@@ -172,17 +172,17 @@
     <ModelList bind:value={DBState.db.subModel}/>
 
     {#if modelInfo.provider === LLMProvider.GoogleCloud || subModelInfo.provider === LLMProvider.GoogleCloud}
-        <span class="text-textcolor">GoogleAI {language.apiKey}</span>
+        <span class="text-textcolor">GoogleAI API Key</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." hideText={DBState.db.hideApiKey} bind:value={DBState.db.google.accessToken}/>
     {/if}
     {#if modelInfo.provider === LLMProvider.VertexAI || subModelInfo.provider === LLMProvider.VertexAI}
-        <span class="text-textcolor">{language.modelSettings.project}</span>
+        <span class="text-textcolor">Project ID</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.google.projectId} oninput={clearVertexToken}/>
-        <span class="text-textcolor">{language.modelSettings.email}</span>
+        <span class="text-textcolor">Vertex Client Email</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.vertexClientEmail} oninput={clearVertexToken}/>
-        <span class="text-textcolor">{language.modelSettings.privateKey}</span>
+        <span class="text-textcolor">Vertex Private Key</span>
         <TextInput marginBottom={true} size={"sm"} placeholder="..." hideText={DBState.db.hideApiKey} bind:value={DBState.db.vertexPrivateKey} oninput={clearVertexToken}/>
-        <span class="text-textcolor">{language.modelSettings.region}</span>
+        <span class="text-textcolor">Region</span>
         <SelectInput value={DBState.db.vertexRegion} onchange={(e) => {
             DBState.db.vertexRegion = e.currentTarget.value
             clearVertexToken()
@@ -216,22 +216,22 @@
         <TextInput hideText={DBState.db.hideApiKey} marginBottom={true} size={"sm"} placeholder="..." bind:value={DBState.db.mistralKey}/>
     {/if}
     {#if modelInfo.provider === LLMProvider.NovelAI || subModelInfo.provider === LLMProvider.NovelAI}
-        <span class="text-textcolor">{language.modelSettings.token}</span>
+        <span class="text-textcolor">NovelAI Bearer Token</span>
         <TextInput bind:value={DBState.db.novelai.token}/>
     {/if}
     {#if DBState.db.aiModel === 'reverse_proxy' || DBState.db.subModel === 'reverse_proxy'}
         <span class="text-textcolor mt-2">URL <Help key="forceUrl"/></span>
         <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.forceReplaceUrl} placeholder="https//..." />
         <span class="text-textcolor mt-4"> {language.proxyAPIKey}</span>
-        <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} placeholder={language.modelSettings.noPassword} bind:value={DBState.db.proxyKey} />
+        <TextInput hideText={DBState.db.hideApiKey} marginBottom={false} size={"sm"} placeholder="leave it blank if it hasn't password" bind:value={DBState.db.proxyKey} />
         <span class="text-textcolor mt-4"> {language.proxyRequestModel}</span>
-        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.customProxyRequestModel} placeholder={language.name} />
+        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.customProxyRequestModel} placeholder="Name" />
         <span class="text-textcolor mt-4"> {language.format}</span>
         <SelectInput value={DBState.db.customAPIFormat.toString()} onchange={(e) => {
             DBState.db.customAPIFormat = parseInt(e.currentTarget.value) as LLMFormat
         }}>
             <OptionInput value={LLMFormat.OpenAICompatible.toString()}>
-                {language.modelSettings.compatible}
+                OpenAI Compatible
             </OptionInput>
             <OptionInput value={LLMFormat.OpenAIResponseAPI.toString()}>
                 OpenAI Response API
@@ -265,14 +265,14 @@
         <SegmentedControl
             bind:value={DBState.db.ollamaInputMode}
             options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
+                { value: 'list', label: (language as any).nanoGPTSelectFromList || 'Select from List' },
+                { value: 'manual', label: (language as any).nanoGPTManualInput || 'Manual Input' }
             ]}
             size="md"
         />
 
         {#if DBState.db.ollamaInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaCloudModel} placeholder={language.model} oninput={() => DBState.db.ollamaCloudModelName = ''} />
+            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaCloudModel} placeholder="Model" oninput={() => DBState.db.ollamaCloudModelName = ''} />
         {:else}
             {#await getOllamaModels(DBState.db.ollamaURL, 'cloud', DBState.db.ollamaApiKey)}
                 <ModelGrid bind:value={DBState.db.ollamaCloudModel} loading={true} />
@@ -300,7 +300,7 @@
                     Ollama SDK
                 </OptionInput>
                 <OptionInput value={LLMFormat.OpenAICompatible.toString()}>
-                    {language.modelSettings.compatible}
+                    OpenAI Compatible
                 </OptionInput>
                 <OptionInput value={LLMFormat.OpenAIResponseAPI.toString()}>
                     OpenAI Response API
@@ -316,30 +316,30 @@
         {/if}
 
         {#if usesOllamaLocal}
-        <span class="text-textcolor mt-4">Ollama {language.model}</span>
-        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaModel} placeholder={language.model} oninput={() => { DBState.db.ollamaModelSource = 'local'; DBState.db.ollamaModelName = '' }} />
+        <span class="text-textcolor mt-4">Ollama Model</span>
+        <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.ollamaModel} placeholder="Model" oninput={() => { DBState.db.ollamaModelSource = 'local'; DBState.db.ollamaModelName = '' }} />
         {/if}
 
         {#if usesOllamaLocal || (usesOllamaCloud && DBState.db.ollamaRequestFormat === LLMFormat.Ollama)}
-        <span class="text-textcolor mt-4">Ollama {language.thinkingType}</span>
+        <span class="text-textcolor mt-4">Ollama Thinking</span>
         <SelectInput bind:value={DBState.db.ollamaThinkingMode}>
             <OptionInput value="auto">
-                {language.modelSettings.auto}
+                Auto
             </OptionInput>
             <OptionInput value="off">
-                {language.modelSettings.off}
+                Off
             </OptionInput>
             <OptionInput value="on">
-                {language.modelSettings.on}
+                On
             </OptionInput>
             <OptionInput value="low">
-                {language.modelSettings.low}
+                Low
             </OptionInput>
             <OptionInput value="medium">
-                {language.modelSettings.medium}
+                Medium
             </OptionInput>
             <OptionInput value="high">
-                {language.modelSettings.high}
+                High
             </OptionInput>
         </SelectInput>
         {/if}
@@ -360,14 +360,14 @@
         <SegmentedControl
             bind:value={nanogptInputMode}
             options={[
-                { value: 'list', label: language.nanoGPTSelectFromList },
-                { value: 'manual', label: language.nanoGPTManualInput }
+                { value: 'list', label: (language as any).nanoGPTSelectFromList || 'Select from List' },
+                { value: 'manual', label: (language as any).nanoGPTManualInput || 'Manual Input' }
             ]}
             size="md"
         />
 
         {#if nanogptInputMode === 'manual'}
-            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={language.nanoGPTManualModelSelect} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
+            <TextInput marginBottom={false} size={"sm"} bind:value={DBState.db.nanogptRequestModel} placeholder={(language as any).nanoGPTManualModelSelect || "Manual Model Select"} oninput={() => DBState.db.nanogptRequestModelName = ''}/>
         {:else}
             {#await Promise.all([getNanoGPTModels(), getNanoGPTSubscriptionModels(DBState.db.nanogptKey)])}
                 <ModelGrid bind:value={DBState.db.nanogptRequestModel} loading={true} />
@@ -445,7 +445,7 @@
     {#if DBState.db.aiModel === 'custom' || DBState.db.subModel === 'custom'}
         <span class="text-textcolor mt-2">{language.plugin}</span>
         <SelectInput className="mt-2 mb-4" bind:value={DBState.db.currentPluginProvider}>
-            <OptionInput value="">{language.none}</OptionInput>
+            <OptionInput value="">None</OptionInput>
             {#each $customProviderStore as plugin}
                 <OptionInput value={plugin}>{plugin}</OptionInput>
             {/each}
@@ -458,9 +458,9 @@
     {/if}
 
     {#if DBState.db.aiModel === 'echo_model' || DBState.db.subModel === 'echo_model'}
-        <span class="text-textcolor mt-2">{language.modelSettings.echo}</span>
-        <TextAreaInput margin="bottom" bind:value={DBState.db.echoMessage} placeholder={language.modelSettings.echoHint}/>
-        <span class="text-textcolor mt-2">{language.modelSettings.echoDelay}</span>
+        <span class="text-textcolor mt-2">Echo Message</span>
+        <TextAreaInput margin="bottom" bind:value={DBState.db.echoMessage} placeholder={"The message you want to receive as the bot's response\n(e.g., Lumi tilts her head, her white hair sliding down as her pretty green and aqua eyes sparkle…)"}/>
+        <span class="text-textcolor mt-2">Echo Delay (Seconds)</span>
         <NumberInput marginBottom={true} bind:value={DBState.db.echoDelay} min={0}/>
     {/if}
 
@@ -470,15 +470,15 @@
     {/if}
     {#if DBState.db.aiModel === 'textgen_webui' || DBState.db.subModel === 'textgen_webui'
         || DBState.db.aiModel === 'mancer' || DBState.db.subModel === 'mancer'}
-        <span class="text-textcolor mt-2">{language.modelSettings.blocking}</span>
+        <span class="text-textcolor mt-2">Blocking {language.providerURL}</span>
         <TextInput marginBottom={true} bind:value={DBState.db.textgenWebUIBlockingURL} placeholder="https://..."/>
-        <span class="text-draculared text-xs mb-2">{language.modelSettings.textgen}</span>
-        <span class="text-textcolor mt-2">{language.modelSettings.stream}</span>
+        <span class="text-draculared text-xs mb-2">You must use textgen webui with --public-api</span>
+        <span class="text-textcolor mt-2">Stream {language.providerURL}</span>
         <TextInput marginBottom={true} bind:value={DBState.db.textgenWebUIStreamURL} placeholder="wss://..."/>
         {#if !isTauri}
-            <span class="text-draculared text-xs mb-2">{language.modelSettings.webTunnel}</span>
+            <span class="text-draculared text-xs mb-2">You are using web version. you must use ngrok or other tunnels to use your local webui.</span>
         {/if}
-        <span class="text-draculared text-xs mb-2">{language.modelSettings.oobaWarning} http://127.0.0.1:5000/v1/chat/completions</span>
+        <span class="text-draculared text-xs mb-2">Warning: For Ooba version over 1.7, use "Ooba" as model, and use url like http://127.0.0.1:5000/v1/chat/completions</span>
     {/if}
     {#if DBState.db.aiModel === 'ooba' || DBState.db.subModel === 'ooba'}
         <span class="text-textcolor mt-2">Ooba {language.providerURL}</span>
@@ -497,9 +497,9 @@
     <!-- Data-driven basic parameters -->
     <SettingRenderer items={allBasicParameterItems} {modelInfo} {subModelInfo} />
     {#if DBState.db.aiModel === 'textgen_webui' || DBState.db.aiModel === 'mancer' || DBState.db.aiModel.startsWith('hf:::')}
-        <span class="text-textcolor">{language.modelSettings.repeat}</span>
+        <span class="text-textcolor">Repetition Penalty</span>
         <SliderInput min={1} max={1.5} step={0.01} fixed={2} marginBottom bind:value={DBState.db.ooba.repetition_penalty}/>
-        <span class="text-textcolor">{language.modelSettings.length}</span>
+        <span class="text-textcolor">Length Penalty</span>
         <SliderInput min={-5} max={5} step={0.05} marginBottom fixed={2} bind:value={DBState.db.ooba.length_penalty}/>
         <span class="text-textcolor">Top K</span>
         <SliderInput min={0} max={100} step={1} marginBottom bind:value={DBState.db.ooba.top_k} />
@@ -509,19 +509,19 @@
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ooba.typical_p}/>
         <span class="text-textcolor">Top A</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ooba.top_a}/>
-        <span class="text-textcolor">{language.modelSettings.ngram}</span>
+        <span class="text-textcolor">No Repeat n-gram Size</span>
         <SliderInput min={0} max={20} step={1} marginBottom bind:value={DBState.db.ooba.no_repeat_ngram_size}/>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.do_sample} name={language.modelSettings.sample}/>
+            <Check bind:check={DBState.db.ooba.do_sample} name={'Do Sample'}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.add_bos_token} name={language.modelSettings.bos}/>
+            <Check bind:check={DBState.db.ooba.add_bos_token} name={'Add BOS Token'}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.ban_eos_token} name={language.modelSettings.eos}/>
+            <Check bind:check={DBState.db.ooba.ban_eos_token} name={'Ban EOS Token'}/>
         </div>
         <div class="flex items-center mt-4">
-            <Check bind:check={DBState.db.ooba.skip_special_tokens} name={language.modelSettings.skip}/>
+            <Check bind:check={DBState.db.ooba.skip_special_tokens} name={'Skip Special Tokens'}/>
         </div>
         <div class="flex items-center mt-4">
             <Check check={!!DBState.db.localStopStrings} name={language.customStopWords} onChange={() => {
@@ -565,9 +565,9 @@
     
     {:else if modelInfo.format === LLMFormat.NovelAI}
         <div class="flex flex-col p-3 bg-darkbg mt-4">
-            <span class="text-textcolor">{language.modelSettings.starter}</span>
+            <span class="text-textcolor">Starter</span>
             <TextInput bind:value={DBState.db.NAIsettings.starter} placeholder={'⁂'} />
-            <span class="text-textcolor">{language.modelSettings.separator}</span>
+            <span class="text-textcolor">Seperator</span>
             <TextInput bind:value={DBState.db.NAIsettings.seperator} placeholder={"\\n"}/>
         </div>
         <span class="text-textcolor">Top P</span>
@@ -576,35 +576,35 @@
         <SliderInput min={0} max={100} step={1} marginBottom bind:value={DBState.db.NAIsettings.topK}/>
         <span class="text-textcolor">Top A</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.topA}/>
-        <span class="text-textcolor">{language.modelSettings.tail}</span>
+        <span class="text-textcolor">Tailfree Sampling</span>
         <SliderInput min={0} max={1} step={0.001} marginBottom fixed={3} bind:value={DBState.db.NAIsettings.tailFreeSampling}/>
         <span class="text-textcolor">Typical P</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.typicalp}/>
-        <span class="text-textcolor">{language.modelSettings.repeat}</span>
+        <span class="text-textcolor">Repetition Penalty</span>
         <SliderInput min={0} max={3} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.repetitionPenalty}/>
-        <span class="text-textcolor">{language.modelSettings.range}</span>
+        <span class="text-textcolor">Repetition Penalty Range</span>
         <SliderInput min={0} max={8192} step={1} marginBottom fixed={0} bind:value={DBState.db.NAIsettings.repetitionPenaltyRange}/>
-        <span class="text-textcolor">{language.modelSettings.slope}</span>
+        <span class="text-textcolor">Repetition Penalty Slope</span>
         <SliderInput min={0} max={10} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.repetitionPenaltySlope}/>
-        <span class="text-textcolor">{language.frequencyPenalty}</span>
+        <span class="text-textcolor">Frequency Penalty</span>
         <SliderInput min={-2} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.frequencyPenalty}/>
-        <span class="text-textcolor">{language.presensePenalty}</span>
+        <span class="text-textcolor">Presence Penalty</span>
         <SliderInput min={-2} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.presencePenalty}/>
         <span class="text-textcolor">Mirostat LR</span>
         <SliderInput min={0} max={1} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.mirostat_lr}/>
         <span class="text-textcolor">Mirostat Tau</span>
         <SliderInput min={0} max={6} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.mirostat_tau}/>
-        <span class="text-textcolor">{language.modelSettings.cfg}</span>
+        <span class="text-textcolor">Cfg Scale</span>
         <SliderInput min={1} max={3} step={0.01} marginBottom fixed={2} bind:value={DBState.db.NAIsettings.cfg_scale}/>
 
     {:else if modelInfo.format === LLMFormat.NovelList}
         <span class="text-textcolor">Top P</span>
         <SliderInput min={0} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ainconfig.top_p}/>
-        <span class="text-textcolor">{language.modelSettings.repeat}</span>
+        <span class="text-textcolor">Reputation Penalty</span>
         <SliderInput min={0} max={2} step={0.01} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen}/>
-        <span class="text-textcolor">{language.modelSettings.range}</span>
+        <span class="text-textcolor">Reputation Penalty Range</span>
         <SliderInput min={0} max={2048} step={1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen_range}/>
-        <span class="text-textcolor">{language.modelSettings.slope}</span>
+        <span class="text-textcolor">Reputation Penalty Slope</span>
         <SliderInput min={0} max={10} step={0.1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.rep_pen_slope}/>
         <span class="text-textcolor">Top K</span>
         <SliderInput min={1} max={500} step={1} marginBottom fixed={2} bind:value={DBState.db.ainconfig.top_k}/>
@@ -629,11 +629,11 @@
 {/if}
 
 {#if submenu === 3 || submenu === -1}
-    <Accordion styled name={language.modelSettings.bias} help="bias" summary={listSummary(DBState.db.bias)} openKey="botSettings.others.bias">
+    <Accordion styled name="Bias " help="bias" summary={listSummary(DBState.db.bias)} openKey="botSettings.others.bias">
         <table class="contain w-full max-w-full tabler">
             <tbody>
             <tr>
-                <th class="font-medium">{language.modelSettings.bias}</th>
+                <th class="font-medium">Bias</th>
                 <th class="font-medium">{language.value}</th>
                 <th>
                     <button class="font-medium cursor-pointer hover:text-green-500 w-full flex justify-center items-center" onclick={() => {

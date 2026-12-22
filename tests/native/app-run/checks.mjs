@@ -2,8 +2,6 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { statSync } from 'node:fs'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { until } from './app.mjs'
@@ -357,7 +355,6 @@ const sends = [
         return { notice, closed: request.closed, opening }
     }],
     ['2.12 everything is there after a restart', async s => {
-        await s.at('long', 'long-a')
         await s.idle()
         await delay(1_000)
         const before = await s.conversation('long', 'long-a')
@@ -510,9 +507,6 @@ const display = [
         await until(async () => (await s.rows()).find(({ index }) => index === 1999)?.text.includes('aside') === false, 'the message without the hidden text')
         const stored = await s.stored('injecting', 'injecting-long', value => last(value).data.endsWith('[[aside:Injecting]]'), 'the injected text')
         assert.equal(stored.message.length, 2000)
-        // The text can be stored while the other rows still load. A page that writes again and again never rests.
-        const working = ({ command }) => command === 'render_display_start' || command === 'pds_commit'
-        await until(() => Date.now() - s.app.ipc.findLast(working).at > 1_000, 'the page at rest')
         const mark = s.mark()
         await delay(3_000)
         const idle = await s.evidence(mark)
@@ -692,9 +686,7 @@ async function toolReply(s, tool, result, marker, approve) {
     const [first, second, ...more] = s.main().slice(from)
     assert.equal(more.length, 0)
     assert.deepEqual(first.body.tools?.map(({ function: { name } }) => name), [tool])
-    // The request also holds the calls of earlier replies.
-    const results = ({ body }) => body.messages.filter(({ role }) => role === 'tool').map(({ content }) => content)
-    assert.deepEqual(results(second), [...results(first), result])
+    assert.deepEqual(second.body.messages.filter(({ role }) => role === 'tool').map(({ content }) => content), [result])
     const seen = await s.do('watched')
     assert.ok(seen.every(({ count }) => count <= 1), `the reply is never shown twice: ${JSON.stringify(seen)}`)
     const { counts } = await s.ranOnRoute(mark)
@@ -763,7 +755,7 @@ const localTools = [
  * The process ends inside a receive, which the reply of a send starts. The next start finishes it, stores an edit and
  * closes.
  */
-async function interrupted(s, command, answered, question, name, whileEnded) {
+async function interrupted(s, command, answered, question, name) {
     await s.at('second', 'second-c')
     const from = s.main().length
     s.plans.push({ parts: words(`${name}BEFORE`, 4) })
@@ -772,11 +764,10 @@ async function interrupted(s, command, answered, question, name, whileEnded) {
     await s.submit(question)
     await s.request(from)
     await reached
-    whileEnded?.()
     const mark = s.mark()
     await s.app.launch()
     await s.ready()
-    const open = ({ state, damaged }) => damaged || receiving.includes(state.phase)
+    const open = ({ state }) => receiving.includes(state.phase)
     await until(async () => !(await s.app.invoke('pds_native_receive_recover')).some(open), 'no open receive')
     await done()
     const calls = s.app.ipc.slice(mark)
@@ -792,7 +783,7 @@ async function interrupted(s, command, answered, question, name, whileEnded) {
     const exit = await s.app.restart()
     await s.ready()
     assert.deepEqual(await conversations(s), before)
-    return { found: found?.map(({ state, finished, damaged }) => ({ phase: state.phase, outcome: state.outcome, finished, damaged })), busy, reply, exit,
+    return { found: found?.map(({ state, finished }) => ({ phase: state.phase, outcome: state.outcome, finished })), busy, reply, exit,
         messages: Object.fromEntries(Object.entries(before).map(([id, messages]) => [id, messages.length])) }
 }
 const receiving = ['admitting', 'producing', 'finalizing']
@@ -820,25 +811,7 @@ const receives = [
         return result
     }],
     ['8.3 the process ends while a receive begins', s => interrupted(s, 'pds_native_receive_begin', false, 'Question at the beginning.', 'THIRD')],
-    ['8.4 the records of an open receive are damaged while the app is closed', async s => {
-        const result = await interrupted(s, 'pds_native_receive_begin', true, 'Question before the open damage.', 'FOURTH', () => damageReceive(s))
-        assert.ok(result.found?.some(({ damaged }) => damaged), `the receive was damaged: ${JSON.stringify(result.found)}`)
-        return result
-    }],
-    ['8.5 the records of a closed receive are damaged while the app is closed', async s => {
-        const result = await interrupted(s, 'pds_native_receive_acknowledge_delivery', true, 'Question before the closed damage.', 'FIFTH', () => damageReceive(s))
-        assert.ok(result.found?.some(({ damaged }) => damaged), `the receive was damaged: ${JSON.stringify(result.found)}`)
-        return result
-    }],
 ]
-/** Takes the library's own record of the kept receive away, as a damaged file would. */
-function damageReceive(s) {
-    const library = new DatabaseSync(join(s.app.data, 'persistent', 'persistent.sqlite'))
-    try {
-        const { changes } = library.prepare("DELETE FROM app_kv WHERE key GLOB '__risunest_receive_v1__:operation:*:manifest'").run()
-        assert.equal(changes, 1)
-    } finally { library.close() }
-}
 
 const hypa = origin => ({
     hypaV3: true, hypaV3PresetId: 0, hypaModel: 'custom', hypaCustomSettings: { url: `${origin}/v1/embeddings`, key: 'sk-synthetic', model: 'app-run-embedding' },

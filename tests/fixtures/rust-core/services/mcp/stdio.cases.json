@@ -22,6 +22,9 @@
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
         },
         {
+          "timer": 1
+        },
+        {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
         }
       ]
@@ -45,6 +48,9 @@
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
+        },
+        {
+          "timer": 1
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
@@ -76,6 +82,9 @@
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
+        },
+        {
+          "timer": 1
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
@@ -129,7 +138,7 @@
       ]
     },
     {
-      "id": "stdio-slow-start-pings-less-often",
+      "id": "stdio-no-pong",
       "client": {
         "stdio": {
           "command": "synthetic-mcp",
@@ -174,15 +183,6 @@
         },
         {
           "timer": 10
-        },
-        {
-          "timer": 11
-        },
-        {
-          "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000012-0000-4000-8000-000000000012\",\"result\":{}}\n"
-        },
-        {
-          "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000014-0000-4000-8000-000000000014\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
         }
       ]
     },
@@ -205,6 +205,9 @@
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
+        },
+        {
+          "timer": 1
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
@@ -263,6 +266,9 @@
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
         },
         {
+          "timer": 1
+        },
+        {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
         },
         {
@@ -299,6 +305,9 @@
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
+        },
+        {
+          "timer": 1
         },
         {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
@@ -342,6 +351,9 @@
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
         },
         {
+          "timer": 1
+        },
+        {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
         },
         {
@@ -383,6 +395,9 @@
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000002-0000-4000-8000-000000000002\",\"result\":{}}\n"
         },
         {
+          "timer": 1
+        },
+        {
           "stdout": "{\"jsonrpc\":\"2.0\",\"id\":\"00000003-0000-4000-8000-000000000003\",\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":true}},\"serverInfo\":{\"name\":\"Synthetic MCP\",\"version\":\"1.0.0\"},\"instructions\":\"Synthetic instructions.\"}}\n"
         },
         {
@@ -393,12 +408,6 @@
             "args": {
               "text": "hello"
             }
-          }
-        },
-        {
-          "start": {
-            "op": "l",
-            "call": "listTools"
           }
         },
         {

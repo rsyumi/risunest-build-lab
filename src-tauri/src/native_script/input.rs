@@ -300,8 +300,8 @@ fn snapshot(input: &PromptInput, selected: &SelectedModules, host: &InputHost, b
         alternate_greetings,
         default_variables: field_text("defaultVariables")?.unwrap_or_default(),
         global_lore: Vec::new(),
-        emotion_images: crate::cbs_records::assets(field("emotionImages")?, None, budget)?,
-        additional_assets: crate::cbs_records::assets(field("additionalAssets")?, None, budget)?,
+        emotion_images: values(field("emotionImages")?, budget)?,
+        additional_assets: values(field("additionalAssets")?, budget)?,
         prebuilt_asset_command: character.truthy("prebuiltAssetCommand", budget)?,
         prebuilt_asset_exclude: values(field("prebuiltAssetExclude")?, budget)?,
         chat: Chat {
@@ -328,7 +328,7 @@ fn snapshot(input: &PromptInput, selected: &SelectedModules, host: &InputHost, b
         _ => None,
     };
     let database = Database {
-        modules: crate::cbs_records::modules(selected.records(), None, budget)?,
+        modules: crate::cbs_records::modules(selected.records(), budget)?,
         character: Some(card),
         persona_prompt,
         main_prompt: setting_text("mainPrompt")?,

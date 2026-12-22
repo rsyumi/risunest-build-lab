@@ -1113,9 +1113,7 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
         }
         let sent = outbox(&f.b);
         assert!(sent.contains(&r#"["root","language"]"#.to_owned()));
-        assert_eq!(sent.contains(&r#"["messages","char-receive","one"]"#.to_owned()), known.contains("one"));
-        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") ||
-            key == r#"["messages","char-receive","one"]"# || key.starts_with(r#"["order""#)),
+        assert!(sent.iter().all(|key| waiting.contains(&key.as_str()) || key.contains("language") || key.contains("added") || key.starts_with(r#"["order""#)),
             "after {steps} rows: {sent:?}");
         drain_publications(&f.cb, &mut f.b, &[]).expect("publish from B");
 
@@ -1150,7 +1148,7 @@ fn a_receive_released_at_any_row_sends_only_local_edits_and_shortens_nothing() {
         assert_clean(&mut f.a, "A");
         assert_clean(&mut f.b, "B");
     }
-    assert_eq!(arrived, BTreeSet::from([0, 3]), "the stops cover a missing and a complete character");
+    assert!(arrived.len() > 1, "the stops cover a missing character and one without some of its chats: {arrived:?}");
 }
 
 /// A transport log that cannot be read stops the sync, but not the end of an open receive, which holds back every save.
@@ -1207,7 +1205,7 @@ fn an_open_receive_ends_without_its_transport_log() {
 /// every edit of this device goes out with the next send, and the page arrives again.
 #[test]
 fn an_open_receive_with_damaged_records_is_given_up_and_loses_no_edit() {
-    // A record that begins the history, one that is missing and one that only the validation before the seal reads.
+    // A record that begins the history, one that is missing and one that only the seal reads.
     for damage in [
         ("device_settings", "%:manifest", "UPDATE device_settings SET value='{}' WHERE key LIKE ?1"),
         ("app_kv", "%:manifest", "DELETE FROM app_kv WHERE key LIKE ?1"),
@@ -1238,14 +1236,6 @@ fn give_up_damaged_after(steps: usize, (table, record, change): (&str, &str, &st
     if state.phase != Phase::Producing { return None; }
     let connection = if table == "app_kv" { &f.b.connection } else { f.b.device_store().unwrap().connection() };
     if connection.execute(change, [format!("%{}{record}", state.capability.sequence.0)]).unwrap() == 0 { return Some(false); }
-    if record == "%:effect:%" {
-        // As after a change beside the receive, what it has stored so far is validated again.
-        let tx = connection.unchecked_transaction().unwrap();
-        let mut manifest = read_manifest(&tx, Partition::Library, &state.capability).unwrap().unwrap();
-        manifest.validated = None;
-        write_manifest(&tx, Partition::Library, &manifest).unwrap();
-        tx.commit().unwrap();
-    }
     let edit = |store: &mut PersistentStore, value: &str| {
         let mutations = vec![RootMutation::Set { key: "additionalPrompt".into(), value: json!(value) }];
         store.commit(&WorkingSetCommit { root_mutations: Some(mutations), ..empty_working_set_commit(store.revision().unwrap()) })
@@ -1285,62 +1275,6 @@ fn give_up_damaged_after(steps: usize, (table, record, change): (&str, &str, &st
     }
     assert_eq!(synced(character(&f.b).unwrap()), synced(character(&f.a).unwrap()));
     Some(true)
-}
-
-/// The records of a closed receive are damaged. The page reads the library before it can give the receive up, so the
-/// library opens and can be read although it refuses every commit until then.
-#[test]
-fn a_library_with_a_damaged_closed_receive_opens_and_saves_once_it_is_given_up() {
-    use crate::persistent_store::{commands::*, receive_batches::*, RootMutation};
-    use tauri::Manager;
-    for closed in [Phase::Sealed, Phase::Delivered, Phase::Settled] {
-        let mut f = Server::new();
-        crate::server_sync::lww_tests::save(&mut f.a, &["root", "language"], json!("ko"));
-        f.publish_a();
-        let (header, mut state) = stop_after(&mut f, usize::MAX);
-        while state.phase != Phase::Sealed {
-            let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
-            let AdvanceResult::Advanced { state: next, .. } = f.cb.advance_stored_receive(&mut f.b, &advance).unwrap() else { panic!("nothing else writes") };
-            state = next;
-        }
-        let capability = state.capability.clone();
-        if closed != Phase::Sealed {
-            let retire = deliver(&mut f.b, state);
-            if closed == Phase::Settled {
-                f.b.lww_finish_native_receive(&header, &capability).unwrap();
-                f.cb.finish_stored_receive(&f.b, &header, Some(&capability)).unwrap();
-                assert!(matches!(f.b.retire_native_receive(Some(&f.cb.log.0), &retire).unwrap(), RetireResult::Retired));
-            }
-        }
-        assert_eq!(f.b.recover_native_receive().unwrap()[0].state.phase, closed);
-        assert_eq!(f.b.connection.execute("DELETE FROM app_kv WHERE key LIKE ?1", [format!("%{}%:manifest", capability.sequence.0)]).unwrap(), 1);
-        let Server { b, cb, _rb, .. } = f;
-        drop((b, cb));
-
-        let app = crate::test_app::mock_app();
-        app.manage(PersistentStoreState::default());
-        open_renderer_persistent_store(&app.state::<PersistentStoreState>(), _rb.path()).unwrap();
-        let language = || {
-            let revision = pds_read_revision(app.state()).unwrap();
-            let lease = pds_acquire_revision(app.state(), revision, None).unwrap_or_else(|error| panic!("{closed:?}: {error:?}")).lease;
-            let root = with_store(app.state(), |store| store.read_root(Some(&lease))).unwrap().value;
-            pds_release_revision(app.state(), lease).unwrap();
-            root["language"].clone()
-        };
-        let edit = |value: &str| pds_commit(app.state(), WorkingSetCommit {
-            root_mutations: Some(vec![RootMutation::Set { key: "language".into(), value: json!(value) }]),
-            ..empty_working_set_commit(pds_read_revision(app.state()).unwrap())
-        }, Vec::new());
-        assert_eq!(language(), "ko");
-        assert!(edit("refused").is_err(), "{closed:?}");
-        let kept = pds_native_receive_recover(app.state()).unwrap();
-        assert_eq!(kept.iter().map(|entry| (&entry.state.capability, entry.damaged)).collect::<Vec<_>>(), [(&capability, true)]);
-        let release = ReleaseRequest { capability, expected_progress_token: kept[0].state.progress_token.clone() };
-        assert!(matches!(pds_native_receive_release(app.state(), release).unwrap(), ReleaseResult::Abandoned), "{closed:?}");
-        assert!(pds_native_receive_recover(app.state()).unwrap().is_empty());
-        edit("en").unwrap();
-        assert_eq!(language(), "en");
-    }
 }
 
 /// The list of what a complete receive changed is damaged. The receive is finished without it and does not stay in the way.

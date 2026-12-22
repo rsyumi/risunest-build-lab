@@ -302,24 +302,12 @@ it('records strongBan expansions and its localStorage cache', async () => {
     const results = []
     for (const entry of set.cases) {
         const [settings, extra] = accountingSettings({ ...entry, id: entry.id, call: 'tokenize' })
-        configure(settings, { ...extra, caching: false }, `strong-ban-${entry.id}`)
+        configure(settings, { ...extra, caching: entry.caching }, `strong-ban-${entry.id}`)
         const data = decodeText(entry.data)
         const key = 'strongBan_' + data
-        const result: Record<string, unknown> = {}
-        // The name strongBan gives the active tokenizer, read from what it keeps for another text. It runs without the
-        // memo, which would otherwise hold the single characters before the case starts.
-        await strongBan('x', {})
-        const { tokenizer } = JSON.parse(localStorage.getItem('strongBan_x') ?? '{}') as { tokenizer: string }
-        localStorage.removeItem('strongBan_x')
-        requests = []
-        configure(settings, { ...extra, caching: entry.caching }, `strong-ban-${entry.id}`)
-        result.tokenizer = encodeText(tokenizer)
         localStorage.removeItem(key)
-        if (entry.cache !== undefined) {
-            const cache = entry.cache.replace('@', JSON.stringify(tokenizer))
-            localStorage.setItem(key, cache)
-            result.cache = encodeText(cache)
-        }
+        if (entry.cache !== undefined) localStorage.setItem(key, entry.cache)
+        const result: Record<string, unknown> = {}
         try {
             result.result = JSON.stringify(await strongBan(data, JSON.parse(entry.bias)))
         } catch (error) {

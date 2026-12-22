@@ -593,14 +593,6 @@ fn adopted_messages(ctx: &Ctx, conversation: Conversation<'_>, history_start: us
     Ok(Some(adopted))
 }
 
-/// Whether the stages before the history removed every message of the window.
-fn loaded_messages_removed(ctx: &Ctx, conversation: Conversation<'_>, history_start: usize) -> Result<bool, StageError> {
-    let budget = ctx.budget();
-    let Some(adopted) = adopted_messages(ctx, conversation, history_start, &budget)? else { return Ok(false) };
-    let removed = Conversation::new(&adopted)?.messages(&budget)?.is_empty();
-    Ok(removed)
-}
-
 /// The stored character with every character write the stages before the history made, in order; `None` when they
 /// made none.
 fn written_character(ctx: &Ctx, character: &Value, budget: &Budget) -> Result<Option<Value>, StageError> {
@@ -702,17 +694,6 @@ async fn run(ctx: &mut Ctx, input: &PromptInput, modules: Option<&SelectedModule
     let trigger = ctx.trigger(start_trigger()).await?;
     tokens += f64::from(trigger.tokens);
     if trigger.stop_sending { return Ok(failed(ctx, PromptFailure::StopSending)); }
-    if greeting_outside_window && loaded_messages_removed(ctx, conversation, history_offset)? {
-        // Nothing stands in for the greeting any more. Its own scripts can write the character and the messages, so both
-        // are read again below.
-        let budget = ctx.budget();
-        let written = written_character(ctx, &input.character, &budget)?;
-        let character = match &written { Some(written) => Character::new(written)?, None => character };
-        let source = history::greeting_source(character, conversation, &budget)?;
-        let greeting = history::greeting(ctx, &source, character, &template, prompt_settings).await?;
-        tokens += ctx.count(&greeting).await?;
-        chats.push(prompt.add(greeting));
-    }
     // `currentChar` is the stored character, which the trigger's and its Lua's writes changed in place.
     let budget = ctx.budget();
     let written = written_character(ctx, &input.character, &budget)?;
@@ -1219,19 +1200,7 @@ pub(crate) mod tests {
         fn resume(&mut self, _: HostReply, _: &Budget) -> Result<Step<ScriptOutput>, StageError> { Err(invalid("resume")) }
     }
 
-    /// The literal text of a window case. Its scripts read the chat through their own CBS, which gets every change too.
-    struct WindowText { literal: LiteralText, scripts: PlacementText }
-    impl TextProcessor for WindowText {
-        fn process(&mut self, input: &Text, context: &TextContext, budget: &Budget) -> Result<TextOutput, StageError> {
-            self.literal.process(input, context, budget)
-        }
-        fn apply(&mut self, effect: &Effect, budget: &Budget) -> Result<(), StageError> {
-            self.literal.apply(effect, budget)?;
-            self.scripts.apply(effect, budget)
-        }
-    }
-
-    fn window_scripts(input: &PromptInput, budget: &Budget) -> (PlacementText, Box<dyn ScriptRunner + Send>) {
+    fn window_scripts(input: &PromptInput, budget: &Budget) -> Box<dyn ScriptRunner + Send> {
         use risunest_cbs_experimental::cbs::processor::{Character, Chat, Database, Processor, Snapshot, Source};
         use risunest_regex::{cache::ResultLimits, runner::{Runner, ScriptRunnerConfig}, script::CustomScript};
         let scripts = at(&input.character, "customscript", budget).array().unwrap().iter()
@@ -1249,10 +1218,9 @@ pub(crate) mod tests {
         };
         let source = Source::Database(Box::new(Database { character: Some(character), ..Database::default() }));
         let processor = Processor::new(Snapshot { source, ..Snapshot::default() }, risunest_ir::rng::Tape::new(Vec::new()));
-        let processor = PlacementText(Arc::new(Mutex::new(Box::new(processor))));
         let mut config = ScriptRunnerConfig::new(scripts);
         config.result_cache = true;
-        (processor.clone(), Box::new(Runner::new(config, processor, ResultLimits::NORMAL)))
+        Box::new(Runner::new(config, processor, ResultLimits::NORMAL))
     }
 
     /// `processScriptFull` with no scripts and `hooks` plugin `editprocess` hooks: a string reply replaces the text,
@@ -1451,15 +1419,15 @@ pub(crate) mod tests {
 
     // Only the CBS fields read by the synthetic placement and asset cases.
     fn replay_snapshot(input: &PromptInput, budget: &Budget) -> risunest_cbs_experimental::cbs::processor::Snapshot {
-        use risunest_cbs_experimental::cbs::processor::{AssetEntries, Character as CbsCharacter, Chat, Database, Snapshot, Source};
+        use risunest_cbs_experimental::cbs::processor::{Character as CbsCharacter, Chat, Database, Snapshot, Source};
         let text_field = |record: &Value, key| match get(record, key, budget) {
             Some(Value::Text(text)) => text.units().collect(), _ => Vec::new(),
         };
         let entries = |key| get(&input.character, key, budget).and_then(Value::array)
-            .map(|rows| rows.iter().map(|row| copy(row, budget).unwrap()).collect::<Vec<_>>());
+            .map(|rows| rows.iter().map(|row| copy(row, budget).unwrap()).collect());
         let character = CbsCharacter {
             prebuilt_asset_command: Character::new(&input.character).unwrap().truthy("prebuiltAssetCommand", budget).unwrap(),
-            additional_assets: entries("additionalAssets").map(AssetEntries::Loaded), prebuilt_asset_exclude: entries("prebuiltAssetExclude"),
+            additional_assets: entries("additionalAssets"), prebuilt_asset_exclude: entries("prebuiltAssetExclude"),
             id: text_field(&input.character, "chaId"), name: text_field(&input.character, "name"),
             nickname: text_field(&input.character, "nickname"),
             chat: Chat { id: Some(text_field(&input.conversation, "id")), ..Chat::default() },
@@ -1557,25 +1525,16 @@ pub(crate) mod tests {
         // The recording's Node 24.12 lowers with Unicode 16 tables under an untailored locale.
         let continue_instruction = matches!(get(params, "continue", budget), Some(Value::Bool(true)));
         let input = PromptInput { root, preset, character, conversation, history_start, history_ended_at_all_before, continue_instruction };
-        let (window_text, scripts): (_, Box<dyn ScriptRunner + Send>) = if history_window.is_some() {
-            let (text, scripts) = window_scripts(&input, budget);
-            (Some(text), scripts)
-        } else if is_text(get(params, "decline", budget), "regex") {
-            (None, Box::new(NoRegex))
-        } else {
-            (None, Box::new(HookScripts { hooks, pending: None }))
-        };
-        let text: Box<dyn TextProcessor + Send> = match window_text {
-            Some(scripts) => Box::new(WindowText { literal: LiteralText { name }, scripts }),
-            None => Box::new(LiteralText { name }),
-        };
+        let scripts: Box<dyn ScriptRunner + Send> = if history_window.is_some() { window_scripts(&input, budget) }
+            else if is_text(get(params, "decline", budget), "regex") { Box::new(NoRegex) }
+            else { Box::new(HookScripts { hooks, pending: None }) };
         let triggers = match trigger_tokens {
             Some(counter) => start_triggers_with(&input, budget, counter, risunest_triggers::input::RandomIds(risunest_ir::rng::OsEntropy)),
             None => start_triggers(&input, budget),
         };
         let stages = PromptStages {
             additional: None,
-            text, scripts, lore: Box::new(NoLore), triggers, memory: Box::new(NoMemory),
+            text: Box::new(LiteralText { name }), scripts, lore: Box::new(NoLore), triggers, memory: Box::new(NoMemory),
             tokens: Box::new(tokens),
         };
         let mut replay = Replay { input, stages, stored_last_memory, stored_scriptstate, stored_messages };
@@ -1867,7 +1826,7 @@ pub(crate) mod tests {
     #[test]
     fn prompt_preparation_matches_the_send_oracle() {
         let (cases, declined, mismatches) = replay(SEND_EXPECTED, SEND_CASES, false);
-        assert_eq!((cases, declined), (131, 8));
+        assert_eq!((cases, declined), (129, 8));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -1951,7 +1910,7 @@ pub(crate) mod tests {
             set(replay.input.preset.as_mut().unwrap(), "promptSettings", r#"{"maxThoughtTagDepth":5}"#, &budget);
             replay.input.history_start = start;
             if let Some(covered) = covered { replay.stages.memory = Box::new(Covered(covered)); }
-            replay.stages.scripts = window_scripts(&replay.input, &budget).1;
+            replay.stages.scripts = window_scripts(&replay.input, &budget);
             let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
             let messages = contents(&outcome);
             assert!(messages.contains(&format!("user:read=STORED:first/{script_index}")), "{messages:?}");
@@ -1981,7 +1940,7 @@ pub(crate) mod tests {
                 ]"#, budget);
             });
             replay.input.history_start = start;
-            replay.stages.scripts = window_scripts(&replay.input, &budget).1;
+            replay.stages.scripts = window_scripts(&replay.input, &budget);
             let outcome = drive(replay, &budget, |request| panic!("{request:?}")).unwrap();
             let messages = contents(&outcome);
             assert!(messages.contains(&"user:second:STORED".to_string()), "{start:?}: {messages:?}");

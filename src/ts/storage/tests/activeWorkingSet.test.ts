@@ -770,15 +770,10 @@ describe('ActiveWorkingSet', () => {
         })
 
         let exhaustedGeneration: number | undefined
-        const before = harness.workingSet.navigationGenerationToken
-        const own: number[] = []
         await expect(harness.workingSet.activateCharacter('b', {
             onRetryExhausted: (generation) => { exhaustedGeneration = generation },
-            onNavigation: (generation) => { own.push(generation) },
         })).resolves.toBe(false)
         expect(exhaustedGeneration).toBe(harness.workingSet.navigationGenerationToken)
-        expect(own).toEqual([1, 2, 3, 4].map(attempt => before + attempt))
-        expect(own.at(-1)).toBe(harness.workingSet.navigationGenerationToken)
         expect(harness.coordinator.runSelectedConversationTransition).not.toHaveBeenCalled()
         expect(harness.database.characters[0]).toBe(previous)
         expect(harness.workingSet.captureSelectedConversationTarget()?.characterId).toBe('a')

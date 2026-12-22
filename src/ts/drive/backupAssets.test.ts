@@ -293,7 +293,7 @@ describe('pinned backup reference accumulator', () => {
             'assets/preset.png',
         ])
         expect(result.inlayKeys).toEqual([])
-        expect(result.assetLabels.get('assets/profile.png')).toMatchObject({ kind: 'characterIcon', owner: 'Character' })
+        expect(result.assetLabels.get('assets/profile.png')?.assetName).toBe('Profile Image')
     })
 
     test('scans a partial backup from the profile fields of the pinned root', async () => {

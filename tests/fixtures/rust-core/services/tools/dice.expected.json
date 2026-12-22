@@ -5,7 +5,7 @@
   "tsSourceSha256": {
     "src/ts/process/mcp/dice.ts": "3b5b1075709d82562fb7dd9912e28970d0460bf5da436a56a4cb4be6867c0884",
     "src/ts/process/mcp/internalmcp.ts": "7cac788fb7ef1517e632a018fdb611b32bf8a50e789ee03ba05306dc2a6e3262",
-    "src/ts/process/mcp/mcp.ts": "ba95491ee60205d7e8a8574339caa9d3c2de819721a442a7cd19997627ea9d01"
+    "src/ts/process/mcp/mcp.ts": "033add8228c6b80b7e21938f634dc8d5b124c8e0a2debe77272b23c636e6f268"
   },
   "node": "v24.12.0",
   "unicode": "16.0",

@@ -182,7 +182,7 @@ struct KeyPart {
 
 /// The execution plan and cache key parts of one mode, kept while the scripts are unchanged like
 /// `getRegexExecutionPlan`'s plan cache.
-struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart>, uses_conversation: bool }
+struct ModePlan { entries: Vec<PlanEntry>, key: Vec<KeyPart> }
 
 impl ModePlan {
     fn build(scripts: &[CustomScript], mode: ScriptMode, budget: &Budget) -> Result<Self, StageError> {
@@ -199,8 +199,7 @@ impl ModePlan {
             after_chat.push(if script.able_flag { 49 } else { 48 });
             KeyPart { cbs_pattern: cbs.then(|| script.pattern.units().collect()), before_chat, after_chat }
         }).collect();
-        let uses_conversation = entries.iter().any(directives::uses_conversation);
-        Ok(Self { entries, key, uses_conversation })
+        Ok(Self { entries, key })
     }
 }
 
@@ -450,9 +449,9 @@ impl<P: TextProcessor> Runner<P> {
         let Self { config, processor, cache, patterns, report, plans, .. } = self;
         let config: &ScriptRunnerConfig = config;
         let has_scripts = !recovery && !config.scripts.is_empty();
-        let empty = ModePlan { entries: Vec::new(), key: Vec::new(), uses_conversation: false };
+        let empty = ModePlan { entries: Vec::new(), key: Vec::new() };
         let plan = if recovery { &empty } else { plans[slot].as_ref().expect("plan") };
-        let state = RunState { context, prompt_index, effects, emotion_changed: false, repeated: false, messages, stale };
+        let state = RunState { context, prompt_index, effects, emotion_changed: false, messages, stale };
         let mut run = Run { config, processor, patterns, report, budget, mode, state, output_limits: self.output_limits.as_deref() };
         let mut data = if config.skip_declined { run.parse_cbs(Data::from_text(data), true)? } else { run.parse_output_data(Data::from_text(data))? };
         let key = if config.result_cache { Some(run.cache_key(plan, mode, &mut data)?) } else {
@@ -463,12 +462,9 @@ impl<P: TextProcessor> Runner<P> {
         };
         if let Some(key) = &key {
             if let Some(hit) = cache.get(&key.data) {
-                // What such a rule reads or writes can have changed since.
-                if plan.uses_conversation { run.state.repeated = true; } else {
-                    let text = Text::from_units(hit, budget)?;
-                    run.report.cache_hit = true;
-                    return Ok(Step::Done(ScriptOutput { text, emotion_changed: false, effects: run.state.effects }));
-                }
+                let text = Text::from_units(hit, budget)?;
+                run.report.cache_hit = true;
+                return Ok(Step::Done(ScriptOutput { text, emotion_changed: false, effects: run.state.effects }));
             }
         }
         if !has_scripts {
@@ -683,8 +679,6 @@ struct RunState {
     prompt_index: Option<usize>,
     effects: Vec<Effect>,
     emotion_changed: bool,
-    /// The same text at the same place again. Its emotions were reported then.
-    repeated: bool,
     /// [`ScriptRunnerConfig::message_count`] as the run stands; `None` once a Lua listener changed the messages in a way
     /// the runner does not count.
     messages: Option<usize>,
@@ -902,7 +896,7 @@ impl<P: TextProcessor> Run<'_, P> {
                         .map(|(_, image)| image.copy(budget)).transpose()?,
                     None => None,
                 };
-                if image.is_some() && !self.state.repeated {
+                if image.is_some() {
                     self.state.emotion_changed = true;
                     self.report.emotions.push(EmotionEvent { name, image });
                 }
