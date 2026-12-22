@@ -3,17 +3,25 @@
 use super::{
     embedding_search,
     host_port::HostPort,
+    inputs::{PreparationError, PreparationSnapshot},
     memory_http::Operation,
-    trigger_similarity,
+    trigger_similarity::{self, Model},
 };
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
 use risunest_ir::{stage::StageError, Budget, Text};
 use risunest_memory::hanurai::ScoredDocument;
 use serde_json::Value;
 
-pub(super) struct Plan { settings: Value }
+pub(super) struct Plan {
+    model: Model,
+    settings: Value,
+}
 
-pub(super) fn screen(db: &Value) -> Plan { Plan { settings: trigger_similarity::settings(db) } }
+pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, _user_agent: &str) -> Result<Plan, PreparationError> {
+    let model = trigger_similarity::search_model(db, snapshot.host.as_ref().is_some_and(|host| host.emotion_mini_lm))
+        .ok_or_else(|| PreparationError::Unsupported("memory-local-embedding".into()))?;
+    Ok(Plan { model, settings: trigger_similarity::settings(db) })
+}
 
 fn name(row: &ScoredDocument) -> Option<&str> {
     row.document.as_ref()?.as_unicode()?.strip_prefix("emotion:")
@@ -37,7 +45,7 @@ fn select(mut rows: Vec<ScoredDocument>, recent: &[String], budget: &Budget) -> 
 }
 
 impl Plan {
-    pub(super) fn local_embedding(&self) -> bool { trigger_similarity::local(&self.settings) }
+    pub(super) fn local_embedding(&self) -> bool { self.model == Model::Local }
 
     pub(super) async fn run(&self, result: &Text, names: &[String], recent: &[String], operation: &Operation,
         cache: NativeCache, port: Option<&HostPort>) -> Result<Option<String>, StageError> {
@@ -45,7 +53,7 @@ impl Plan {
         let _documents = budget.reserve_owned(names.len().saturating_mul(std::mem::size_of::<Text>()))?;
         let documents = names.iter().map(|name| Text::from_str(&format!("emotion:{name}"), budget))
             .collect::<Result<Vec<_>, _>>()?;
-        let rows = embedding_search::search(&self.settings, documents, result.copy(budget)?, operation, cache, port, &mut false).await?;
+        let rows = embedding_search::search(&self.settings, self.model, documents, result.copy(budget)?, operation, cache, port, &mut false).await?;
         select(rows, recent, budget)
     }
 }
@@ -53,7 +61,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_generation::{host_port::HostExchange, prepare::PREPARATION_LIMITS};
+    use crate::native_generation::{cbs::HostCapture, host_port::HostExchange, prepare::PREPARATION_LIMITS};
     use crate::persistent_store::{commands::PersistentStoreState, generation::preparation_tests::{database, stored}};
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
@@ -62,8 +70,12 @@ mod tests {
 
     #[tokio::test]
     async fn minilm_uses_the_reply_and_penalizes_repeated_emotions() {
-        let (_directory, store, _intent) = stored(&database(&json!({})));
-        let plan = screen(&json!({}));
+        let (_directory, mut store, intent) = stored(&database(&json!({})));
+        let mut snapshot = store.generation_preparation_snapshot(&intent).unwrap();
+        let mut host = HostCapture::new(vec![(0, 0)], 8_640_000_000_000_000);
+        host.emotion_mini_lm = true;
+        snapshot.host = Some(host);
+        let plan = screen(&snapshot, &json!({}), "").unwrap();
         assert!(plan.local_embedding());
         let cache = NativeCache::new(Arc::new(PersistentStoreState::with_test_store(store)), Arc::new(|| {}));
         let operation = Operation::new(Arc::new(Semaphore::new(1)), PREPARATION_LIMITS).unwrap();

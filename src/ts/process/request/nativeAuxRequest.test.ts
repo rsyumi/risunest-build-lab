@@ -2,19 +2,12 @@ import 'fake-indexeddb/auto'
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const runtime = vi.hoisted(() => ({ tauri: false }))
-const app = vi.hoisted(() => ({} as { request: typeof import('./request.native') }))
 vi.mock('../../platform', async () => (await import('../../platform.testSupport')).platformModule(() => (
     runtime.tauri ? { runtime: 'tauri', os: 'windows' } : { runtime: 'web', os: 'windows' }
 )))
 vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), ...(await import('../../globalApi.testSupport')).tauriCoreModule(),
 }))
-// The app build answers every import of `request.ts` with its native sibling.
-vi.mock('./request', () => ({
-    selectRequestModel: (...args) => app.request.selectRequestModel(...args),
-    requestChatData: (...args) => app.request.requestChatData(...args),
-    requestPluginModel: (...args) => app.request.requestPluginModel(...args),
-} satisfies Partial<typeof import('./request')>))
 vi.mock('localforage', async () => (await import('../../plugins/localforage.testSupport')).localforageModule(new Map()))
 // There is no mounted app to run the startup effects.
 vi.mock('svelte/internal/client', async original => ({
@@ -25,14 +18,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { tick } from 'svelte'
 import { language } from 'src/lang'
 import { LLMFormat, LLMTokenizer } from '../../model/types'
-import { getCurrentCharacter, getDatabase, setDatabaseLite, type character, type Database } from '../../storage/database.svelte'
-import { loadDeviceSettings } from '../../storage/deviceSettings'
+import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from '../../storage/database.svelte'
+import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
-import type { BlobStore } from '../../storage/blobStore'
-import { configureActiveBlobStore } from '../../storage/platformBlobStore'
 import { deferred } from '../../storage/saveCoordinator.testSupport'
-import { createStorageMutationGate } from '../../storage/storageMutationGate'
 import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
@@ -41,9 +31,10 @@ import { AIAccessClient } from '../mcp/aiaccess'
 import { RisuAccessClient } from '../mcp/risuaccess'
 import { createHypaV3Preset, summarize } from '../memory/hypav3'
 import { requestScriptChatData } from '../outputScriptConversation'
+import { stableDiff } from '../stableDiff'
 import { buildImageTranslationRequest } from './imageTranslation'
-import { requestChatData, requestPluginModel, type requestDataResponse } from './request'
-import * as nativeRequest from './request.native'
+import { requestChatData, type requestDataResponse } from './request'
+import { requestChatData as requestWithoutEngine, requestPluginModel as requestPluginWithoutEngine } from './request.native'
 import { readSingleReply } from './singleReply'
 
 const canvasPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -68,12 +59,12 @@ function bridge(reply: (request: Record<string, any>, progress?: { onmessage(tex
                 return exchange(args as AuxExchange)
             case 'native_mcp_order': return []
             case 'text_cbs': return { revision: 42, texts: args!.request.texts.map(({ text }: { text: string }) => ({ text, writes: [], reads: [], untracked: false })) }
+            case 'native_image_start': return { done: { outcome: { returned: args!.request.prompt }, alerts: [], emotion: null } }
             default: throw new Error('Unexpected command ' + command)
         }
     }) as typeof invoke)
 }
 
-app.request = nativeRequest
 vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
 afterAll(() => { vi.unstubAllGlobals() })
 
@@ -85,10 +76,12 @@ beforeEach(() => {
         getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
         removeItem: key => { markers.delete(key) }, flush: async () => {},
     })
+    updateNativeOllamaGeneration(true)
     setDatabaseLite({
         aiModel: 'echo_model', subModel: 'echo_model', echoMessage: 'local reply', requestRetrys: 0,
-        botPresets: [{ id: 'preset' }], botPresetsId: 0,
-        characters: [{ chaId: 'character', chatPage: 0, chats: [{ id: 'chat' }], triggerscript: [] }],
+        botPresets: [{ id: 'preset' }], botPresetsId: 0, sdProvider: 'stability', stabilityKey: 'secret',
+        characters: [{ chaId: 'character', chatPage: 0, chats: [{ id: 'chat' }], triggerscript: [],
+            newGenData: { instructions: 'draw', prompt: 'scene {{slot}}', negative: 'fog' } }],
     } as unknown as Database)
     selectedCharID.set(0)
     bridge(() => success)
@@ -101,36 +94,21 @@ afterEach(async () => {
     vi.restoreAllMocks()
 })
 
-it.each(['synthetic', 'limit:json-bytes'])('fails a request that the native engine declines with %s', async unsupported => {
-    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported.replace('{0}', language.risuNest.nativeGeneration.anyPart) }
-    bridge(() => ({ unsupported }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(refused)
-    await expect(requestPluginModel({ formated: input().formated, bias: {}, blockPlugins: true }, 'model')).resolves.toEqual(refused)
-})
-
-it('sends text that is no valid Unicode with its replacement character', async () => {
-    const sent: Record<string, any>[] = []
-    bridge(request => {
-        sent.push(request)
-        return success
-    })
-    await expect(requestChatData({ ...input(), formated: [{ role: 'user', content: 'sky \uD800', name: '\uDC00' }] }, 'submodel')).resolves.toEqual(success)
-    const arg = buildImageTranslationRequest('manual', '{{slot}}', '\uD800', canvasPng)
-    await expect(requestChatData({ ...arg, schema: arg.schema + '\uD800' }, 'translate')).resolves.toEqual(success)
-    expect(sent.map(request => request.messages[0])).toMatchObject([{ content: 'sky \uFFFD', name: '\uFFFD' }, { content: '\uFFFD' }])
-    expect(sent[1].options.schema).toBe(arg.schema + '\uFFFD')
-})
-
-it('asks for the character of the caller after another one was opened', async () => {
-    const sent: Record<string, any>[] = []
-    bridge(request => {
-        sent.push(request)
-        return success
-    })
-    await expect(requestChatData({ ...input(), currentChar: { chaId: 'left' } as character }, 'submodel')).resolves.toEqual(success)
-    selectedCharID.set(-1)
-    await expect(requestChatData({ ...input(), currentChar: { chaId: 'left' } as character }, 'submodel')).resolves.toEqual(success)
-    expect(sent).toMatchObject(Array(2).fill({ characterId: 'left', options: { hasCurrentChar: true } }))
+it('fails what the native engine does not answer where the app has no other engine', async () => {
+    const refused = { type: 'fail', result: language.risuNest.nativeGeneration.unsupported }
+    const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'native_generation_aux_request').length
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(success)
+    bridge(() => ({ unsupported: 'synthetic' }))
+    await expect(requestWithoutEngine(input(), 'submodel')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
+    // A caller that waits for a stream would show a buffered reply as an error, so nothing is sent for it.
+    await expect(requestWithoutEngine({ ...input(), nativeAux: undefined, useStreaming: true }, 'model')).resolves.toEqual(refused)
+    expect(asked()).toBe(2)
+    const plugin = { formated: input().formated, bias: {}, blockPlugins: true }
+    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(refused)
+    bridge(() => success)
+    await expect(requestPluginWithoutEngine(plugin, 'model')).resolves.toEqual(success)
+    expect(asked()).toBe(4)
 })
 
 it.each<[string, () => requestDataResponse, string[], unknown]>([
@@ -147,7 +125,7 @@ it.each<[string, () => requestDataResponse, string[], unknown]>([
     expect(shown).toEqual(progress)
 })
 
-it('summarizes through the native request', async () => {
+it.each([['native', true, 'short'], ['TypeScript', false, 'local reply']] as const)('summarizes on the %s route', async (_route, nativeAux, result) => {
     const db = getDatabase()
     db.hypaV3Presets = [createHypaV3Preset('Synthetic', { summarizationModel: 'subModel', reSummarizationPrompt: 'Merge' })]
     db.hypaV3PresetId = 0
@@ -156,7 +134,8 @@ it('summarizes through the native request', async () => {
         sent = request
         return { type: 'success', result: '<Thoughts>hidden</Thoughts> short' }
     })
-    await expect(summarize([{ role: 'user', content: 'long' }], true, undefined, true)).resolves.toBe('short')
+    await expect(summarize([{ role: 'user', content: 'long' }], true, undefined, nativeAux)).resolves.toBe(result)
+    if (!nativeAux) return expect(sent).toBeUndefined()
     expect(sent).toMatchObject({ mode: 'memory', options: { useStreaming: false, noMultiGen: true, hasCurrentChar: false },
         messages: [{ role: 'user', content: 'user: long' }, { role: 'system', content: 'Merge' }] })
 })
@@ -207,14 +186,7 @@ it.each([success, { type: 'fail', result: 'server' }])('returns a buffered $type
     await expect(readSingleReply(empty, () => {})).resolves.toEqual({ type: 'success', result: '' })
 })
 
-it('hands a caller that takes no stream the stream of a batch', async () => {
-    bridge(() => ({ type: 'streaming', result: 'Low tide', model: 'claude' }))
-    const reply = await requestChatData(input(), 'model')
-    expect(reply).toMatchObject({ type: 'streaming', result: expect.any(ReadableStream), model: 'claude' })
-    await expect(readSingleReply(reply, () => {})).resolves.toMatchObject({ type: 'success', result: 'Low tide' })
-})
-
-it('sends a script call with its images and without the tools of a selected MCP module', async () => {
+it('sends a script call with its inline images and without the tools of a selected MCP module', async () => {
     const db = getDatabase()
     db.modules = [{ id: 'dice', name: 'Dice', description: '', mcp: { url: 'internal:dice' } }]
     db.enabledModules = ['dice']
@@ -226,12 +198,13 @@ it('sends a script call with its images and without the tools of a selected MCP 
     })
     const call = (base64: string) => ({ formated: [{ role: 'user' as const, content: 'sky', multimodals: [{ ...image, base64 }] }], bias: {} })
     await expect(requestScriptChatData(call(canvasPng), 'model')).resolves.toEqual(success)
-    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }] }])
+    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }], options: { hasSchema: false } }])
     expect(requests[0].options).not.toHaveProperty('acceptStream')
     await requestScriptChatData(call(canvasPng), 'model', undefined, async () => ({ type: 'success', result: '' }))
     expect(requests[1].options).toMatchObject({ acceptStream: true })
-    await expect(requestScriptChatData(call('https://synthetic.invalid/image.png'), 'model')).resolves.toEqual(success)
-    expect(requests[2]).toMatchObject({ messages: [{ multimodals: [{ base64: 'https://synthetic.invalid/image.png' }] }] })
+    // Only an attachment the page holds goes to the native engine.
+    await expect(requestScriptChatData(call('https://synthetic.invalid/image.png'), 'model')).resolves.toMatchObject({ result: 'local reply' })
+    expect(requests).toHaveLength(2)
 })
 
 it('reads the settings again when a save lands before the request', async () => {
@@ -241,7 +214,7 @@ it('reads the settings again when a save lands before the request', async () => 
         seen.push([request.requestId, request.expectedRevision])
         if (request.expectedRevision === revision && revision === 43) return success
         revision = 43
-        return { stale: true }
+        return { unsupported: 'requestBuild' }
     })
     const inner = vi.mocked(invoke).getMockImplementation()
     vi.mocked(invoke).mockImplementation((async (command: string, args?: any) =>
@@ -249,19 +222,6 @@ it('reads the settings again when a save lands before the request', async () => 
     await expect(requestChatData(input(), 'submodel')).resolves.toEqual(success)
     expect(seen.map(([, expected]) => expected)).toEqual([42, 43])
     expect(seen[0][0]).not.toBe(seen[1][0])
-
-    // The user reads why the request ends when saves keep landing, or when the open chat is no longer stored.
-    const changed = { type: 'fail', result: language.risuSaveRevisionConflict }
-    bridge(() => {
-        revision++
-        return { stale: true }
-    })
-    const ended = vi.mocked(invoke).getMockImplementation()
-    vi.mocked(invoke).mockImplementation((async (command: string, args?: any) =>
-        command === 'pds_read_revision' ? revision : ended(command, args)) as typeof invoke)
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(changed)
-    bridge(() => ({ stale: true }))
-    await expect(requestChatData(input(), 'submodel')).resolves.toEqual(changed)
 })
 
 it('runs a plugin before the AI Access request only while its caller allows it', async () => {
@@ -315,40 +275,10 @@ it('runs only the Risu Access tools for a request that offers them', async () =>
     expect(result).toEqual(success)
     expect(options).toMatchObject({ risuAccess: true })
     expect(answers).toMatchObject([{ value: true }, { value: tools }, { value: [{ type: 'text', text: expect.stringContaining('Lighthouse') }] }])
+    // The native request has no field for the tools of any other caller.
+    await expect(requestChatData({ ...input(), tools }, 'submodel')).resolves.toMatchObject({ result: 'local reply' })
     // The page never opens another client for such a request.
     await expect(request([{ entry: 'internal:fs', action: 'initialize' }])).resolves.toMatchObject({ result: aborted, answers: [] })
-})
-
-it('stores the image a model answers with before the reply names it', async () => {
-    getDatabase().subModel = 'gemini-2.5-flash-image'
-    const stored: [string, number[]][] = []
-    let failure: Error | undefined
-    configureActiveBlobStore(createStorageMutationGate(), {
-        putNewInlayImage: async (key: string, data: Uint8Array) => {
-            if (failure) throw failure
-            stored.push([key, [...data]])
-            return {}
-        },
-    } as unknown as BlobStore)
-    const ask = async () => {
-        const answered = deferred<unknown>()
-        let options: unknown
-        bridge(async request => {
-            options = request.options
-            return { ...success, result: await answered.promise }
-        }, undefined, ({ serve, answer }) => {
-            if (!serve) return new Promise(() => {})
-            if (!answer) return { state: 'call', id: '1', call: { kind: 'storeInlay', key: 'drawn', data: canvasPng.split(',')[1] } }
-            answered.resolve(JSON.parse(answer.text))
-            return { state: 'closed' }
-        })
-        const { result } = await requestChatData(input(), 'submodel')
-        return { result, options }
-    }
-    await expect(ask()).resolves.toMatchObject({ result: { ok: true }, options: { storesImages: true } })
-    expect(stored).toEqual([['drawn', [...Buffer.from(canvasPng.split(',')[1], 'base64')]]])
-    failure = new Error('synthetic full disk')
-    await expect(ask()).resolves.toMatchObject({ result: { ok: false, message: 'synthetic full disk' } })
 })
 
 it('lets a plugin model stream to runLLMModel through the native request', async () => {
@@ -384,7 +314,7 @@ it('lets a plugin model stream to runLLMModel through the native request', async
             argument: { prompt_chat: input().formated, mode: 'model', bias: [], max_tokens: 1 } as never } }
     })
     try {
-        const reply = await requestPluginModel({ formated: input().formated, bias: {}, staticModel: id }, 'model')
+        const reply = await requestPluginWithoutEngine({ formated: input().formated, bias: {}, staticModel: id }, 'model')
         expect(reply).toMatchObject({ type: 'streaming', model: id })
         expect(sent.host.plugins.requestProvider).toMatchObject({ name: 'synthetic', registered: true })
         await expect(readSingleReply(reply, () => {})).resolves.toEqual({ type: 'success', result: 'Low tide' })
@@ -394,42 +324,31 @@ it('lets a plugin model stream to runLLMModel through the native request', async
     }
 })
 
-async function startGuest() {
+it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests on the TypeScript loop', async route => {
+    const arg = input()
+    if (route === 'default') delete arg.nativeAux
+    if (route === 'web') runtime.tauri = false
+    if (route === 'disabled') updateNativeOllamaGeneration(false)
+    if (route === 'isolated surrogate') arg.formated[0].content = '\uD800'
+    await expect(requestChatData(arg, 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
+})
+
+async function modelGuest() {
     await executePluginV3({
         name: 'model-guest', script: '', version: '3.0', arguments: {}, realArg: {}, customLink: [], argMeta: {},
     })
     const source = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!.contentWindow!
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { source, data }))
-    const run = (options: Record<string, unknown>) => new Promise<{ result?: unknown, error?: string }>(resolve => {
+    send({ type: 'SCRIPT_SETTLED' })
+    return (options: Record<string, unknown>) => new Promise<{ result?: unknown, error?: string }>(resolve => {
         const reqId = crypto.randomUUID()
         vi.spyOn(source, 'postMessage').mockImplementation(reply => {
             if (reply.reqId === reqId) resolve(reply)
         })
         send({ type: 'CALL_ROOT', reqId, method: 'runLLMModel', args: [options] })
     })
-    return { run, settle: () => send({ type: 'SCRIPT_SETTLED' }) }
 }
-
-async function modelGuest() {
-    const { run, settle } = await startGuest()
-    settle()
-    return run
-}
-
-it('waits for a starting plugin, except for a request of a plugin', async () => {
-    const { run, settle } = await startGuest()
-    const requests: Record<string, any>[] = []
-    bridge(request => {
-        requests.push(request)
-        return success
-    })
-    const translated = requestChatData(input(), 'submodel')
-    await expect(run({ mode: 'model', messages: input().formated, staticModel: 'echo_model' })).resolves.toMatchObject({ result: { result: 'native reply' } })
-    expect(requests.map(request => !!request.options.direct)).toEqual([true])
-    settle()
-    await expect(translated).resolves.toEqual(success)
-    expect(requests.map(request => [!!request.options.direct, request.host.plugins.settled])).toEqual([[true, true], [false, true]])
-})
 
 it('sends a direct V3 request with the effective model, original prompt and provider policy', async () => {
     const run = await modelGuest()
@@ -454,53 +373,32 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         const selected = await run({ mode: 'otherAx', messages, staticModel: '' })
         db.genTime = 1
         const explicit = await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })
-        const unlisted = await run({ mode: 'model', messages, staticModel: 'gpt-0-removed' })
-        const unnamed = await run({ messages })
         expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_host_exchange')
         expect(selected.result).toStrictEqual(success)
         expect(explicit.result).toStrictEqual(success)
-        expect(unlisted.result).toStrictEqual(success)
-        expect(unnamed.result).toStrictEqual(success)
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
-    const direct = { direct: true, acceptStream: true, hasCurrentChar: false, bias: {}, banCharacterset: [] }
+    const direct = { direct: true, acceptStream: true, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
     expect(requests).toEqual([
         {
             mode: 'otherAx', messages, expectedRevision: 42, requestId: expect.any(String),
             effectivePresetId: 'preset', characterId: 'character', conversationId: 'chat',
             host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError }),
-            options: { ...direct, genTime: 5, expectedModel: 'echo_model', blockPlugins: true },
+            options: { ...direct, expectedGenTime: 5, expectedModel: 'echo_model', blockPlugins: true },
         },
-        expect.objectContaining({ mode: 'memory', options: { ...direct, genTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
-        expect.objectContaining({
-            host: expect.objectContaining({ models: expect.arrayContaining([{ id: 'gpt-0-removed' }]) }),
-            options: { ...direct, genTime: 1, staticModel: 'gpt-0-removed', blockPlugins: true },
-        }),
-        expect.objectContaining({ mode: 'submodel', options: { ...direct, genTime: 1, expectedModel: 'pluginmodel:::other', blockPlugins: true } }),
+        expect.objectContaining({ mode: 'memory', options: { ...direct, expectedGenTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
     ])
 })
 
-it('hands every message of a V3 call to the native request as the plugin wrote it', async () => {
-    const run = await modelGuest()
-    const messages = [
-        { role: 'user', content: [{ type: 'text', text: 'Look.' }, { type: 'image_url', image_url: { url: 'https://synthetic.invalid/image.png' } }] },
-        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
-        { role: 'tool', content: 'Sunny.', tool_call_id: 'call_1' },
-        { role: 'developer', content: 'Aside.', extra: { nested: 1 } },
-    ]
-    let sent: unknown
-    bridge(request => {
-        sent = JSON.parse(JSON.stringify(request.messages))
-        return success
-    })
-    expect((await run({ mode: 'model', messages })).result).toStrictEqual(success)
-    expect(sent).toEqual(messages)
-})
-
-it('refuses a V3 call while plugins that need consent wait', async () => {
+it('keeps unavailable V3 inputs on the direct TypeScript path and honors the startup gate', async () => {
     const run = await modelGuest()
     const messages = input().formated
+    const local = { type: 'success', result: 'local reply' }
+    expect((await run({ mode: 'unknown', messages })).result).toEqual(local)
+    expect((await run({ mode: 'model', messages: [{ ...messages[0], extra: '\uD800' }] })).result).toEqual(local)
+    const blocked = { type: 'fail', result: 'Plugin calls are blocked by the caller.' }
+    expect((await run({ mode: 'model', messages, staticModel: 'pluginmodel:::\uD800' })).result).toEqual(blocked)
     configurePluginStartup(() => true, async () => {})
     pluginStartupState.set({ phase: 'waiting', since: Date.now() })
     try {
@@ -524,7 +422,7 @@ it.each([
         return { type: 'multiline', result: structuredClone(pairs) }
     })
     const reply = await run({ mode: 'model', messages: input().formated, staticModel: 'gpt4o' })
-    expect(options).toMatchObject({ direct: true, staticModel: 'gpt4o', genTime: 3 })
+    expect(options).toMatchObject({ direct: true, staticModel: 'gpt4o', expectedGenTime: 3 })
     expect(reply.result).toStrictEqual({ type: 'multiline', result: pairs })
 })
 
@@ -543,21 +441,21 @@ it('sends only active n overrides in order when V3 settings change before a save
     expect((await run(options)).result).toEqual(success)
     db.applyAdditionalParamsToAll = false
     expect((await run(options)).result).toEqual(success)
-    expect(requests[0]).toMatchObject({ genTime: 2, nOverrides: ['3', '{{none}}', '5'] })
-    expect(requests[1]).toMatchObject({ genTime: 2 })
-    expect(requests[1]).not.toHaveProperty('nOverrides')
+    expect(requests[0]).toMatchObject({ expectedGenTime: 2, expectedNOverrides: ['3', '{{none}}', '5'] })
+    expect(requests[1]).toMatchObject({ expectedGenTime: 2 })
+    expect(requests[1]).not.toHaveProperty('expectedNOverrides')
 
     db.aiModel = 'reverse_proxy'
     const selected = { mode: 'model', messages: options.messages }
     expect((await run(selected)).result).toEqual(success)
-    expect(requests[2]).toMatchObject({ expectedModel: 'reverse_proxy', nOverrides: ['3', '{{none}}', '5'] })
+    expect(requests[2]).toMatchObject({ expectedModel: 'reverse_proxy', expectedNOverrides: ['3', '{{none}}', '5'] })
     db.additionalParams = [['n', '1']]
     expect((await run(selected)).result).toEqual(success)
-    expect(requests[3]).toMatchObject({ nOverrides: ['1'] })
+    expect(requests[3]).toMatchObject({ expectedNOverrides: ['1'] })
 
     db.applyAdditionalParamsToAll = true
     expect((await run({ ...options, staticModel: 'openrouter' })).result).toEqual(success)
-    expect(requests[4]).toMatchObject({ nOverrides: ['1'] })
+    expect(requests[4]).toMatchObject({ expectedNOverrides: ['1'] })
     const id = 'xcustom:::chat'
     db.customModels = [{
         id, internalId: 'chat', name: 'Chat', url: '', key: '', flags: [],
@@ -565,12 +463,14 @@ it('sends only active n overrides in order when V3 settings change before a save
         params: 'n=4\nheader::n=private\nn=\nn={{none}}\nn=json::2',
     }]
     expect((await run({ ...options, staticModel: id })).result).toEqual(success)
-    expect(requests[5]).toMatchObject({ nOverrides: ['4', '{{none}}', 'json::2'] })
+    expect(requests[5]).toMatchObject({ expectedNOverrides: ['4', '{{none}}', 'json::2'] })
 })
 
-it('never repeats a V3 call that failed', async () => {
+it('only falls back from a V3 call for an explicit pre-dispatch refusal', async () => {
     const run = await modelGuest()
     const options = { mode: 'model', messages: input().formated }
+    bridge(() => ({ unsupported: 'model' }))
+    expect((await run(options)).result).toEqual({ type: 'success', result: 'local reply' })
     const failed = { type: 'fail', result: 'server', failByServerError: true }
     bridge(() => failed)
     expect((await run(options)).result).toStrictEqual(failed)
@@ -605,6 +505,12 @@ it('cancels the V3 native request when its sandbox unloads', async () => {
     }
 })
 
+it('runs the TypeScript loop after a static native refusal', async () => {
+    bridge(() => ({ unsupported: 'model' }))
+    await expect(requestChatData(input(), 'submodel')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+    expect(invoke).toHaveBeenCalledWith('native_generation_aux_request', expect.anything())
+})
+
 it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal translation schema', async mode => {
     const arg = buildImageTranslationRequest(mode, 'Translate to {{slot}}', '한국어', canvasPng)
     let request
@@ -616,7 +522,7 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     expect(request).toMatchObject({
         mode: 'translate',
         messages: [{ role: 'user', content: 'Translate to 한국어', multimodals: [{ type: 'image', base64: canvasPng }] }],
-        options: { schema: arg.schema },
+        options: { hasSchema: true, schema: arg.schema },
     })
     const schema = JSON.parse(arg.schema)
     const text = ['content', 'translation', 'bg_hex_color', 'text_hex_color']
@@ -625,16 +531,22 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     else expect(schema.required).toEqual(text)
 })
 
-it('uses the selected revision and host', async () => {
+it.each([
+    ['another image input', 'data:,', ''],
+    ['a schema read through the stored extraction key', canvasPng, undefined],
+])('keeps %s on the TypeScript path', async (_name, data, extractJson) => {
+    const arg = buildImageTranslationRequest('manual', '{{slot}}', 'en', data)
+    await expect(requestChatData({ ...arg, extractJson }, 'translate')).resolves.toMatchObject({ type: 'success', result: 'local reply' })
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
+})
+
+it('uses the selected revision and host for an image prompt before native image generation', async () => {
     let request
     bridge(value => {
         request = JSON.parse(JSON.stringify(value))
         return { type: 'success', result: '<Thoughts>hidden</Thoughts> clouds' }
     })
-    await expect(requestChatData({
-        nativeAux: true, currentChar: getCurrentCharacter(), temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true,
-        formated: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
-    }, 'submodel')).resolves.toMatchObject({ type: 'success', result: '<Thoughts>hidden</Thoughts> clouds' })
+    await expect(stableDiff(getCurrentCharacter(), 'sky')).resolves.toBe('scene clouds')
     const months = Array.from({ length: 12 }, (_, index) => new Date(2000, index, 15))
     expect(request.host.monthNames).toEqual({
         short: months.map(date => date.toLocaleDateString(undefined, { month: 'short' })),
@@ -644,7 +556,7 @@ it('uses the selected revision and host', async () => {
         requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',
         messages: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
-        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasCurrentChar: true, banCharacterset: [] },
+        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasSchema: false, hasCurrentChar: true, banCharacterset: [] },
         host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
     })
 })

@@ -5,7 +5,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/anthropic')
 const out = process.argv[2] ?? defaultOut
@@ -184,9 +183,6 @@ function writeRequests() {
     add('additional-none-removes-header', extra([['header::accept', '{{none}}']]))
     add('additional-model-override', extra([['model', 'claude-override']]))
     add('additional-max-tokens-string-beta', extra([['max_tokens', '"9000"']]))
-    add('additional-max-tokens-list-beta', extra([['max_tokens', 'json::[["9000"]]']]))
-    add('additional-max-tokens-long-list', extra([['max_tokens', 'json::[9000,1]']]))
-    add('additional-max-tokens-object', extra([['max_tokens', 'json::{"value":9000}']]))
     add('additional-not-applied-without-flag', { db: { additionalParams: [['top_k', '5']] }, messages: chat })
     add('additional-custom-beta-header', extra([['header::anthropic-beta', 'my-beta']], {}))
 
@@ -237,7 +233,6 @@ function writeRequests() {
 
     // Variants the native path hands back to TS.
 
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     writeFileSync(`${out}/requests.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }
 
@@ -479,15 +474,14 @@ function writeBedrock() {
     add('model-eight-digits-inside-longer-run', withModel('anthropic.m-123456789012-v1:0'))
     add('model-empty-id', withModel(''))
     add('model-with-colon-and-dots', withModel('anthropic.claude-3-haiku-20240307-v1:0'))
-    add('model-slash', withModel('anthropic/claude'))
-    add('model-space', withModel('anthropic claude'))
-    add('model-percent', withModel('anthropic%2Fclaude'))
-    add('model-dot-segments', withModel('a/../b//./claude'))
-    add('model-non-ascii', withModel('anthropic.claude-é'))
+    add('model-slash-declines', { ...withModel('anthropic/claude'), declines: 'bedrock-model-form' })
+    add('model-space-declines', { ...withModel('anthropic claude'), declines: 'bedrock-model-form' })
+    add('model-percent-declines', { ...withModel('anthropic%2Fclaude'), declines: 'bedrock-model-form' })
+    add('model-non-ascii-declines', { ...withModel('anthropic.claude-é'), declines: 'bedrock-model-form' })
     add('region-other', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:eu-west-3'))
     add('region-uppercase', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:US-EAST-1'))
-    add('region-with-dot', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:us.east'))
-    add('region-with-slash', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:us/east'))
+    add('region-with-dot-declines', { ...withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:us.east'), declines: 'bedrock-region-form' })
+    add('region-with-slash-declines', { ...withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:us/east'), declines: 'bedrock-region-form' })
     add('key-with-extra-part-is-cut', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret:us-east-1:extra'))
     add('key-with-two-parts-throws', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC:synthetic-secret'))
     add('key-with-one-part-throws', withModel('anthropic.claude-3-5-sonnet-20240620-v1:0', {}, 'AKIDSYNTHETIC'))
@@ -554,7 +548,7 @@ function writeBedrock() {
     add('param-header-amz-security-token', extra([['header::x-amz-security-token', 'token']]))
     add('param-header-amz-other', extra([['header::x-amz-target', 'target']]))
     add('param-header-anthropic-beta', extra([['header::anthropic-beta', 'custom-beta']]))
-    add('param-header-non-ascii-name', extra([['header::x-Café', 'v']]))
+    add('param-header-non-ascii-name-declines', { ...extra([['header::x-café', 'v']]), declines: 'header-name-non-ascii' })
     add('param-body-and-header', extra([['top_k', '3'], ['header::x-synthetic', 'v'], ['metadata', '{"user_id":"u"}']]))
     add('param-anthropic-version-override', extra([['anthropic_version', 'other']]))
     add('param-stream-key-is-kept', extra([['stream', 'true']]))

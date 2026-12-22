@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { untrack } from 'svelte'
 import { get } from 'svelte/store'
 import { language } from '../../lang'
-import { getPageModelInfo } from '../model/modellist'
+import { getModelInfo } from '../model/modellist'
 import {
     answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
     type NativeDisplayRunner, type NativeScriptStep, type WireText,
@@ -274,7 +274,6 @@ export async function activateLore(target = selectedTextTarget()): Promise<LoreA
         if (!('actives' in second)) throw new TextServiceError('failed', 'lore-count')
         return second
     }, true)
-    if (lore.skipped) (await import('../process/scriptTimeoutNotice')).noticeRegexTimeout()
     const writes = readWrites(lore.writes)
     if (writes.length) {
         const { setSelectedChatVariable } = await import('../process/selectedChatVariables')
@@ -332,7 +331,7 @@ type WireLore = Omit<ActivatedLore, 'pos' | 'prompt' | 'source' | 'inject' | 'de
     inject: Omit<ActivatedLore['inject'], 'location' | 'param'> & { location: WireText, param: WireText } | null
 }
 type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
-    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites, skipped: boolean
+    revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
 }
 
 export const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })
@@ -451,8 +450,9 @@ async function withRecords<T>(
 }
 
 function textHost({ database, currentTime }: TextTarget) {
-    const model = getPageModelInfo(database.aiModel, database)
-    const { tauri: _tauri, messageTime: _messageTime, ...host } = displayHost(currentTime, undefined, model)
+    const { aiModel } = database
+    const plugin = typeof aiModel === 'string' && aiModel.startsWith('pluginmodel:::') ? getModelInfo(aiModel, database) : undefined
+    const { tauri: _tauri, messageTime: _messageTime, ...host } = displayHost(currentTime, undefined, plugin)
     return { ...host, triggerId: wireOrNull(get(CurrentTriggerIdStore)) }
 }
 

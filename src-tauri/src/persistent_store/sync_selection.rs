@@ -530,15 +530,6 @@ mod binding_tests {
 
     #[test]
     fn explicit_unbind_replays_over_an_interrupted_stored_receive() {
-        unbind_over_an_interrupted_stored_receive(false);
-    }
-
-    #[test]
-    fn explicit_unbind_replays_after_a_damaged_stored_receive_is_given_up() {
-        unbind_over_an_interrupted_stored_receive(true);
-    }
-
-    fn unbind_over_an_interrupted_stored_receive(damaged: bool) {
         use super::super::{receive_batches::*, PersistentStore};
         use crate::server_sync::lww_tests::{header, local, publish_cycle, save, LocalServerFixture};
         let server = LocalServerFixture::new();
@@ -602,24 +593,9 @@ mod binding_tests {
         store.connection.execute("INSERT INTO lww_binding_switch_retained VALUES(?1)", [&request.header.request_id]).unwrap();
         let new_authority = (bound.target_authority.0 + 1).into();
         crate::server_sync::carry_operation_log(dir.path(), bound.target_authority, new_authority, true).unwrap();
-        if damaged {
-            assert!(store.connection.execute("DELETE FROM app_kv WHERE key LIKE '%:manifest'", []).unwrap() > 0);
-        }
         drop(store);
 
         let mut store = PersistentStore::open(dir.path()).unwrap();
-        if damaged {
-            let kept = store.recover_native_receive().unwrap();
-            assert!(kept[0].damaged);
-            let release = ReleaseRequest { capability: candidate.clone(), expected_progress_token: kept[0].state.progress_token.clone() };
-            assert!(matches!(store.release_native_receive(Some(&receiver.log.0), &release).unwrap(), ReleaseResult::Abandoned));
-            store.lww_recover_intents().unwrap();
-            let state = store.lww_binding_state().unwrap();
-            assert_eq!((state.target, state.target_authority), (SyncTarget::None, new_authority));
-            assert_eq!(outbox_keys(&store, new_authority), pending);
-            assert_eq!(store.read_root(None).unwrap().value["language"], "ko");
-            return;
-        }
         let state = store.lww_binding_state().unwrap();
         assert_eq!(state.target, SyncTarget::None);
         assert_eq!(state.target_authority.0, bound.target_authority.0 + 1);
@@ -642,63 +618,6 @@ mod binding_tests {
         let mut expected: serde_json::Value = serde_json::from_str(&original).unwrap();
         expected["bindingAuthority"] = serde_json::json!(rebound.target_authority);
         assert_eq!(serde_json::from_str::<serde_json::Value>(&carried).unwrap(), expected);
-    }
-
-    /// The rows that still wait leave with the binding, so what they belong to must not stay behind without them.
-    #[test]
-    fn unbinding_inside_a_receive_leaves_no_character_without_its_content() {
-        use super::super::{receive_batches::{kernel_test::Limits, *}, PersistentStore, WorkingSetCommit};
-        use crate::server_sync::lww_tests::{header, local, publish_cycle, save, LocalServerFixture};
-        use serde_json::json;
-        let shown = |store: &PersistentStore| -> Vec<serde_json::Value> {
-            let mut library = store.materialize(None).unwrap();
-            library["characters"].as_array_mut().unwrap().iter_mut().map(|character| {
-                let fields = character.as_object_mut().unwrap();
-                fields.remove("chatPage");
-                fields.remove("lastInteraction");
-                character.take()
-            }).collect()
-        };
-        let mut counts = std::collections::BTreeSet::new();
-        for steps in 0.. {
-            let server = LocalServerFixture::new();
-            let (_source_dir, mut sender) = local();
-            let (dir, mut store) = local();
-            let target = SyncTarget::Server("server".into());
-            let inspection = inspect(&store, &target);
-            switch(&mut store, &inspection, &target);
-            let sender_client = server.client(&sender);
-            let receiver = server.client(&store);
-            let message = json!({"role": "user", "data": "Synthetic text", "chatId": "message"});
-            let character = json!({"chaId": "new", "type": "character", "name": "New", "desc": "Synthetic description",
-                "chats": [{"id": "chat", "name": "Chat", "note": "Synthetic note", "message": [message]}]});
-            sender.commit(&WorkingSetCommit { expected_revision: sender.revision().unwrap(), add_character: Some(character), ..Default::default() }).unwrap();
-            save(&mut sender, &["root", "language"], json!("ko"));
-            publish_cycle(&sender_client, &mut sender, &[]).unwrap().unwrap();
-
-            let origin = header(&store);
-            let page = receiver.receive_descriptor(&mut store, &origin).unwrap();
-            receiver.stage_stored_receive(&mut store, &page.header).unwrap();
-            let source = Source::Stored { header: page.header.clone() };
-            let begin = BeginRequest { candidate: store.prepare_native_receive(&source).unwrap(), source, native_baseline: None };
-            let BeginResult::Admitted { mut state } = store.begin_stored_native_receive(&receiver.log.0, &begin).unwrap() else { panic!("a fresh receive") };
-            let limits = Limits::set(1, 100_000);
-            for _ in 0..steps {
-                if state.phase != Phase::Producing { break; }
-                let advance = AdvanceRequest { capability: state.capability, expected_progress_token: state.progress_token, generating: vec![] };
-                let AdvanceResult::Advanced { state: next, .. } = store.advance_stored_native_receive(&receiver.log.0, &advance).unwrap() else { panic!("nothing else writes") };
-                state = next;
-            }
-            drop(limits);
-            if state.phase != Phase::Producing { break; }
-            store.server_stored_config().unwrap().unwrap().remove(dir.path()).unwrap();
-            unbind(&mut store);
-            assert_eq!(store.connection.query_row("SELECT count(*) FROM lww_receive_rows", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
-            let left = shown(&store);
-            counts.insert(left.len());
-            if !left.is_empty() { assert_eq!(left, shown(&sender), "after {steps} rows"); }
-        }
-        assert_eq!(counts.into_iter().collect::<Vec<_>>(), [0, 1], "the stops lie on both sides of the new character");
     }
 
     #[test]

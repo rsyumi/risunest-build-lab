@@ -9,7 +9,7 @@ use crate::common::js::tests::budget;
 use crate::common::owner::{settle, BufferedReply, Progress, Settled};
 use crate::common::replay_kit::{parse, same_hash, t, to_value, Jv};
 use crate::common::BuildError;
-use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s, threw_in_template};
+use crate::text_completion::testkit::{assert_request, assert_thrown, common, ids_of, messages, reply, s};
 use risunest_ir::chat::PromptMessage;
 use risunest_ir::provider::{FailureStage, LlmFormat, ProviderCall, ResponseKind};
 use risunest_ir::Budget;
@@ -43,7 +43,7 @@ fn build(fixture: &Jv, entry: &Jv, result: &Jv, b: &Budget) -> Built {
         local_stop_strings: db.get("localStopStrings").map(|items| items.list().iter().map(|item| unescape_stop_string(&item.text(b), b).unwrap()).collect()),
         top_p: db.num("top_p"), presence_penalty: db.num("PresensePenalty"), frequency_penalty: db.num("frequencyPenalty"),
         max_response: db.num("maxResponse"), temperature: db.num("temperature"), ooba_args: to_value(db.need("reverseProxyOobaArgs"), b),
-        mancer_header: db.text("mancerHeader", b), legacy_server: Default::default(), additional_params: common.additional_params,
+        mancer_header: db.text("mancerHeader", b), additional_params: common.additional_params,
     };
     let prompt = result.need("prompts").list().first().map(|value| value.text(b)).expect("a rendered template");
     let inputs = OobaInputs {
@@ -109,7 +109,6 @@ fn replay(set: usize, check_reply: bool) -> (usize, usize, usize, usize, usize) 
         let id = entry.need("id").string();
         assert_eq!(record.need("id").string(), id);
         let result = record.need("result");
-        if threw_in_template(&id, result) { thrown += 1; continue; }
         let built = build(&fixture, entry, result, &b);
         let outcome = result.need("outcome");
         let decline = entry.get("declines").map(Jv::string);
@@ -167,7 +166,7 @@ fn request_bytes_match_the_typescript_requests() {
     let fixture = parse(CASES[0], &b);
     assert!(ids_of(fixture.need("cases").list(), "declines").is_empty());
     assert_eq!(ids_of(fixture.need("cases").list(), "events"), ["legacy-stream", "legacy-stream-no-api"]);
-    assert_eq!(replay(0, false), (69, 3, 0, 0, 3));
+    assert_eq!(replay(0, false), (59, 1, 0, 0, 3));
 }
 
 #[test]

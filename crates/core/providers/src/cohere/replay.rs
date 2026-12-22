@@ -88,7 +88,7 @@ fn assert_request(id: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(String::from_utf8(spec.body.clone()).expect("utf-8"), want.need("body").string(), "{id}: body");
 }
 
-const REQUEST_CASES: usize = 77;
+const REQUEST_CASES: usize = 71;
 
 #[test]
 fn request_bytes_match_the_typescript_requests() {
@@ -141,7 +141,7 @@ fn request_bytes_match_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, native with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, failed, declined, refused), (67, 4, 3, 1, 2));
+    assert_eq!((sent, thrown, failed, declined, refused), (61, 4, 3, 1, 2));
 }
 
 fn json_text(value: &Jv) -> String {
@@ -252,12 +252,15 @@ fn projected_stored_settings_build_the_typescript_requests() {
         let db = Db::new(&fixture, entry);
         let mut fields: Vec<(&'static str, Value)> = FIELDS.iter().filter(|name| **name != "aiModel")
             .filter_map(|&name| db.get(name).map(|value| (name, to_value(value, &b)))).collect();
+        let model = entry.need("model").string();
         fields.push(("aiModel", to_value(entry.need("model"), &b)));
         let result = record.need("result");
         let preview = result.need("preview");
         match (preview.need("type").string().as_str(), project_and_build(&Stored(fields), entry, &b)) {
             (_, Err(BuildError::Unsupported(found))) if entry.has("declines") => {
-                assert_eq!(found, entry.need("declines").string(), "{id}");
+                // A model the Cohere projection does not serve declines before its format is read.
+                let name = if model == "reverse_proxy" || crate::catalog::is_direct_cohere(&model) { entry.need("declines").string() } else { "model".to_owned() };
+                assert_eq!(found, name, "{id}");
                 declined += 1;
             }
             ("thrown", Err(BuildError::Thrown(text))) => {
@@ -285,7 +288,7 @@ fn projected_stored_settings_build_the_typescript_requests() {
             (kind, other) => panic!("{id}: TypeScript ended with {kind}, the projection with {other:?}"),
         }
     }
-    assert_eq!((sent, thrown, declined, skipped, refused), (54, 4, 1, 16, 2));
+    assert_eq!((sent, thrown, declined, skipped, refused), (48, 4, 1, 16, 2));
 }
 
 #[test]
@@ -339,8 +342,9 @@ fn an_absent_cohere_key_is_spelled_in_the_header_and_never_a_credential() {
     let debug = format!("{projected:?}");
     assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url") && !debug.contains("synthetic-cohere-key"), "{debug}");
     assert_eq!(s(&project(&proxy(true), &mode, &b).unwrap().label), "custom-ooba");
-    for (model, format) in [("reverse_proxy", 0.0), ("reverse_proxy", 4.0), ("gpt4o", 8.0), ("mistral-small-latest", 8.0), ("command-r", 8.0)] {
+    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 4.0, "format"), ("gpt4o", 8.0, "model"),
+        ("mistral-small-latest", 8.0, "model"), ("command-r", 8.0, "model")] {
         let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
-        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported("format"))), "{model} {format}");
+        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
     }
 }

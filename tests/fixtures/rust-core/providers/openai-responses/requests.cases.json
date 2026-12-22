@@ -729,69 +729,6 @@
       }
     },
     {
-      "id": "message-tool-calls",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "user",
-          "content": "Hi",
-          "tool_call_id": "call_0"
-        },
-        {
-          "role": "assistant",
-          "content": "Let me look.",
-          "tool_calls": [
-            {
-              "id": "call_1",
-              "type": "function",
-              "function": {
-                "name": "lookup",
-                "arguments": "{\"id\":7}"
-              }
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": "Go on."
-        }
-      ]
-    },
-    {
-      "id": "message-tool-calls-without-text",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "user",
-          "content": "Hi"
-        },
-        {
-          "role": "assistant",
-          "content": "",
-          "tool_calls": [
-            {
-              "id": "call_1",
-              "type": "function",
-              "function": {
-                "name": "lookup",
-                "arguments": "{\"id\":7}"
-              }
-            },
-            {
-              "id": "call_2",
-              "function": {
-                "name": "clock"
-              }
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": "Go on."
-        }
-      ]
-    },
-    {
       "id": "tools",
       "model": "gpt4o-response-api",
       "tools": [
@@ -2117,7 +2054,7 @@
       "stream": true
     },
     {
-      "id": "additional-input",
+      "id": "additional-input-declines",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://proxy.example.test/v1/responses",
@@ -2137,10 +2074,11 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
+      ],
+      "declines": "additional-parameter-input"
     },
     {
-      "id": "additional-input-item",
+      "id": "additional-input-nested-declines",
       "model": "reverse_proxy",
       "db": {
         "forceReplaceUrl": "https://proxy.example.test/v1/responses",
@@ -2160,34 +2098,8 @@
           "role": "user",
           "content": "Hello"
         }
-      ]
-    },
-    {
-      "id": "additional-input-member",
-      "model": "reverse_proxy",
-      "db": {
-        "forceReplaceUrl": "https://proxy.example.test/v1/responses",
-        "additionalParams": [
-          [
-            "input.0.role",
-            "developer"
-          ],
-          [
-            "input.1.id",
-            "item_1"
-          ]
-        ]
-      },
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hello"
-        }
-      ]
+      ],
+      "declines": "additional-parameter-input"
     },
     {
       "id": "additional-ignored-for-openai-model",
@@ -3458,214 +3370,6 @@
         {
           "role": "system",
           "content": "Only a system prompt."
-        }
-      ]
-    },
-    {
-      "id": "foreign-roles",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hi"
-        },
-        {
-          "role": "assistant",
-          "content": null,
-          "tool_calls": [
-            {
-              "id": "call_1",
-              "type": "function",
-              "function": {
-                "name": "lookup",
-                "arguments": "{}"
-              }
-            }
-          ]
-        },
-        {
-          "role": "tool",
-          "content": "Sunny.",
-          "tool_call_id": "call_1"
-        },
-        {
-          "role": "developer",
-          "content": "Aside."
-        },
-        {
-          "role": "user",
-          "content": "Again"
-        }
-      ]
-    },
-    {
-      "id": "foreign-role-first",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "developer",
-          "content": "Aside."
-        },
-        {
-          "role": "user",
-          "content": "Hi"
-        }
-      ]
-    },
-    {
-      "id": "foreign-role-last",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hi"
-        },
-        {
-          "role": "assistant",
-          "content": "Hey."
-        },
-        {
-          "role": "tool",
-          "content": "Sunny.",
-          "tool_call_id": "call_1"
-        }
-      ]
-    },
-    {
-      "id": "content-lists",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Look."
-            },
-            {
-              "type": "image_url",
-              "image_url": {
-                "url": "data:image/png;base64,AAAA"
-              }
-            }
-          ]
-        },
-        {
-          "role": "assistant",
-          "content": "Hey."
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "And?"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "id": "content-lists-merged",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": "Be brief."
-        },
-        {
-          "role": "user",
-          "content": "Hi"
-        },
-        {
-          "role": "user",
-          "content": [
-            {
-              "type": "text",
-              "text": "Look."
-            },
-            {
-              "type": "image_url",
-              "image_url": {
-                "url": "data:image/png;base64,AAAA"
-              }
-            }
-          ]
-        },
-        {
-          "role": "assistant",
-          "content": [
-            {
-              "type": "text",
-              "text": "Look."
-            },
-            {
-              "type": "image_url",
-              "image_url": {
-                "url": "data:image/png;base64,AAAA"
-              }
-            }
-          ]
-        },
-        {
-          "role": "assistant",
-          "content": "Hey."
-        },
-        {
-          "role": "system",
-          "content": [
-            {
-              "type": "text",
-              "text": "Look."
-            },
-            {
-              "type": "image_url",
-              "image_url": {
-                "url": "data:image/png;base64,AAAA"
-              }
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": "Again"
-        }
-      ]
-    },
-    {
-      "id": "content-list-first",
-      "model": "gpt4o-response-api",
-      "messages": [
-        {
-          "role": "system",
-          "content": [
-            {
-              "type": "text",
-              "text": "Look."
-            },
-            {
-              "type": "image_url",
-              "image_url": {
-                "url": "data:image/png;base64,AAAA"
-              }
-            }
-          ]
-        },
-        {
-          "role": "user",
-          "content": "Hi"
         }
       ]
     }

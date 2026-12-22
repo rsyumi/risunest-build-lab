@@ -185,18 +185,21 @@ fn base_host() -> DisplayHost {
 }
 
 #[test]
-fn display_model_metadata_tracks_live_custom_and_page_registered_models() {
+fn display_model_metadata_tracks_live_custom_and_registered_plugin_models() {
     on_stack(|| {
         let budget = budget();
         let file = cases();
         let mut host = base_host();
+        host.plugin_model = Some(json!({
+            "id":"pluginmodel:::registered", "name":"Plugin", "internalID":"plugin-id", "flags":[],
+            "provider":4, "format":12, "tokenizer":1,
+        }));
         let text = Text::from_str("{{metadata::modelname}}|{{metadata::modelinternalid}}|{{prefillsupported}}", &budget).unwrap();
         let row = DisplayRow { index: Some(1), role: Some("char"), first_message: false };
         for (model, live, expected) in [
             ("xcustom:::one", true, "Custom|custom-id|1"),
             ("xcustom:::one", false, "xcustom:::one|xcustom:::one|0"),
-            ("pluginmodel:::registered", false, "Page|page-id|0"),
-            ("dynamic_registered", false, "Page|page-id|0"),
+            ("pluginmodel:::registered", false, "Plugin|plugin-id|0"),
             ("pluginmodel:::removed", true, "pluginmodel:::removed|pluginmodel:::removed|0"),
             ("hf:::local", false, "local|local|0"),
         ] {
@@ -205,11 +208,8 @@ fn display_model_metadata_tracks_live_custom_and_page_registered_models() {
             }]}});
             let (_dir, store, _) = stored(&database(&file, &case));
             let records = base_records(&store, &budget);
-            host.plugin_model = model.ends_with("registered").then(|| json!({
-                "id":model, "name":"Page", "internalID":"page-id", "flags":[], "provider":4, "format":12, "tokenizer":1,
-            }));
             let rng = Tape::new(Vec::new());
-            let mut cbs = if live { DisplayCbs::live(&records.input, &host, rng, None, &budget) }
+            let mut cbs = if live { DisplayCbs::live(&records.input, None, &host, rng, None, &budget) }
                 else { DisplayCbs::new(&records, &host, rng, &budget) }.unwrap();
             let output = cbs.run(&text, &row, Some(complete_history(&records.messages, &budget).unwrap()), &budget).unwrap();
             assert_eq!(string(&output.text), expected, "{model} live={live}");
