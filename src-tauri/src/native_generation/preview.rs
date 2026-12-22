@@ -225,7 +225,6 @@ pub(super) async fn prepare<R: Future<Output = VariableRead>>(snapshot: Preparat
 async fn list_tools(selection: super::tool_entries::ToolSelection, mcp: McpOwner, port: Option<Arc<HostPort>>, context: &TransportContext)
     -> Result<Vec<ToolSpec>, Failure> {
     if selection.entries.is_empty() { return Ok(Vec::new()); }
-    let port = port.map(|port| Arc::new(HostPort::clone(&port).with_mcp()));
     let mut tools = Tools::for_preview(mcp.without_login(), selection, port, context.cancel.clone()).map_err(tool_driver::tools_failure)?;
     match tools.list(&context.budget).await.map_err(tool_driver::tools_failure)? {
         Ok(listed) => Ok(listed.into_iter().map(super::tools::Listed::into_spec).collect()),

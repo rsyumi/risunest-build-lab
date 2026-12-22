@@ -200,6 +200,100 @@ fn a_window_gives_its_rows_without_an_id_one_in_the_same_commit() {
     assert_eq!(rows[3]["data"], format!("{characters}|{users}"));
 }
 
+/// A chat of `count` short messages without IDs, and a context that holds only the last few.
+fn long_chat(count: usize, change: impl FnOnce(&mut Value)) -> (tempfile::TempDir, PersistentStore) {
+    fixture_with(|database| {
+        database["googleClaudeTokenizing"] = json!(true);
+        database["botPresets"][0]["maxContext"] = json!(30);
+        let rows: Vec<Value> = (0..count).map(|index| json!({ "role": if index % 2 == 0 { "user" } else { "char" },
+            "data": format!("message-{index:03}") })).collect();
+        database["characters"][0]["chats"][0]["message"] = json!(rows);
+        change(database);
+    })
+}
+
+fn read_with(store: &mut PersistentStore, request: &InputRequest, bounds: (usize, usize)) -> Result<Records, InputReply> {
+    let lease = store.acquire_revision(request.expected_revision).unwrap().lease;
+    let records = read_records(store, request, &lease, bounds, &budget(Arc::new(AtomicBool::new(false))));
+    store.release_revision(&lease).unwrap();
+    records.map_err(|error| match error { ReadError::Reply(reply) => reply, ReadError::Store(error) => panic!("{error:?}") })
+}
+
+#[test]
+fn a_chat_of_any_number_of_messages_takes_the_input() {
+    let (_directory, mut store) = long_chat(5000, |_| {});
+    let request = request(&store, "{{lastmessageid}}");
+    assert!(matches!(run(&mut store, &request).unwrap(), InputReply::Committed { .. }));
+    let rows = rows(&store);
+    assert_eq!((rows.len(), &rows[5000]["data"], rows[0].get("chatId")), (5001, &json!("4999"), None));
+}
+
+#[test]
+fn a_chat_past_the_whole_read_is_a_window_unless_something_reads_older_messages() {
+    const WHOLE: usize = 4096;
+    const MOST: usize = 1 << 20;
+    let first = |value: Value| stored_trigger(json!([value]));
+    let by_index = first(json!({ "type": "v2GetMessageAtIndex", "index": "0", "indexType": "value", "outputVar": "first", "indent": 0 }));
+    let lua = first(json!({ "type": "triggerlua", "code": "function onInput(id) getChat(id, 0) end" }));
+    let count = first(json!({ "type": "v2GetMessageCount", "outputVar": "count", "indent": 0 }));
+
+    let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([count]));
+    let mut asked = request(&store, "{{lastmessageid}} {{lastmessage}} {{getvar::count}}");
+    let mut records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
+    let (window, kept) = (records.snapshot.history.window.unwrap(), records.snapshot.history.messages.len());
+    assert!((1..200).contains(&kept));
+    assert_eq!((window.start + kept, records.total), (200, 200));
+    let prepared = prepare(&mut records, &asked, Tape::new(vec![0.25; 64]), Arc::new(Fixed(NOW)), &mut || "new".into(), None,
+        &mut InputLua::default(), &budget(Arc::new(AtomicBool::new(false)))).unwrap();
+    assert_eq!(prepared.row.unwrap()["data"], "199 message-199 200");
+    // Only the window of the option gives its messages IDs.
+    assert!(prepared.edits.is_empty());
+
+    // The text itself names every message.
+    asked.text = "{{history}}".into();
+    let records = read_with(&mut store, &asked, (WHOLE, MOST)).unwrap();
+    assert_eq!((records.snapshot.history.window.is_none(), records.snapshot.history.messages.len()), (true, 200));
+
+    for (trigger, limited) in [(by_index, None), (lua, Some("history-limit"))] {
+        let (_directory, mut store) = long_chat(200, |database| database["characters"][0]["triggerscript"] = json!([trigger]));
+        let mut asked = request(&store, "hello");
+        assert_eq!(read_with(&mut store, &asked, (WHOLE, MOST)).unwrap().snapshot.history.messages.len(), 200);
+        // Past the larger bound a trigger misses the older messages, and a script does not run without them.
+        let read = read_with(&mut store, &asked, (WHOLE, WHOLE));
+        let Some(name) = limited else {
+            assert!(read.unwrap().snapshot.history.window.is_some());
+            continue;
+        };
+        assert_eq!(read.err(), Some(InputReply::Interactive { name: Cow::Borrowed(name) }));
+        asked.phase = InputPhase::Chained;
+        assert_eq!(read_with(&mut store, &asked, (WHOLE, WHOLE)).err(), Some(failed(name)));
+    }
+}
+
+#[test]
+fn a_model_without_a_native_token_count_takes_a_general_count_for_the_window() {
+    let window = |change: &dyn Fn(&mut Value)| {
+        let (_directory, mut store) = long_chat(200, |database| change(database));
+        let mut request = request(&store, "hello");
+        request.history_window = Some(HistoryWindowRequest { multiplier: 2.0 });
+        read_with(&mut store, &request, HISTORY_BYTES).unwrap().snapshot.history.window.unwrap().start
+    };
+    let general = window(&|_| {});
+    assert!(general > 0);
+    // A plugin model counts in the page.
+    assert_eq!(window(&|database| {
+        database["googleClaudeTokenizing"] = json!(false);
+        database["botPresets"][0]["aiModel"] = json!("custom");
+        database["botPresets"][0]["currentPluginProvider"] = json!("fixture");
+    }), general);
+    // The model's own count refuses this message.
+    assert!(window(&|database| {
+        database["googleClaudeTokenizing"] = json!(false);
+        database["botPresets"][0]["aiModel"] = json!("synthetic-cl100k");
+        database["characters"][0]["chats"][0]["message"][199]["data"] = json!("<|fim_prefix|>");
+    }) > 0);
+}
+
 #[test]
 fn a_replayed_request_returns_its_first_reply_and_commits_once() {
     let (_directory, mut store) = fixture();
@@ -457,6 +551,8 @@ fn a_script_that_needs_the_page_or_the_network_is_named_before_any_effect() {
         ("trigger-effect-v2CheckSimilarity", true, stored_trigger(json!([value("v2CheckSimilarity")]))),
         ("lua-host:alertNormal", false, stored_trigger(json!([value("v2SetVar"), {"type": "triggerlua", "code": "alertNormal('x')"}]))),
         ("trigger-effect-v2Tokenize", false, stored_trigger(json!([value("v2Tokenize")]))),
+        // The page sends these messages after an interaction, before the text of the submit.
+        ("trigger-sends", false, stored_trigger(json!([{"type": "command", "value": "/multisend a|||b"}]))),
         // A `triggercode`-first trigger runs for input whatever its type.
         ("trigger-effect-v2ShowAlert", false, json!({"comment": "", "type": "start", "conditions": [],
             "effect": [{"type": "triggercode", "code": ""}, value("v2ShowAlert")]})),
@@ -486,7 +582,7 @@ fn with_handlers(store: &PersistentStore, text: &str, phase: InputPhase) -> Inpu
 }
 
 #[test]
-fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
+fn only_the_initial_call_needs_every_plugin_and_handlers_check_their_own_authority() {
     let (_directory, mut store) = fixture();
     let revision = store.revision().unwrap();
     let trigger = with_handlers(&store, "hello {{user}}", InputPhase::Trigger);
@@ -499,7 +595,7 @@ fn only_the_initial_call_can_decline_and_handlers_check_their_own_authority() {
     assert_eq!(run(&mut store, &replaced).unwrap(), stale("stale-authority"));
     let mut starting = with_handlers(&store, "hello", InputPhase::Trigger);
     starting.host.plugins.settled = false;
-    assert_eq!(run(&mut store, &starting).unwrap(), declined("plugins-starting"));
+    assert_eq!(run(&mut store, &starting).unwrap(), failed("plugins-starting"));
     for (text, phase, reply) in [("hello", InputPhase::Whole, failed("invalid.phase")), ("", InputPhase::Handlers, InputReply::Chained { text: String::new() }),
         ("", InputPhase::Trigger, failed("invalid.phase")), ("", InputPhase::Whole, InputReply::Unchanged { revision, lua: InputLua::default() })] {
         let request = with_handlers(&store, text, phase);
@@ -722,7 +818,7 @@ fn check_lua(store: &PersistentStore, reply: &InputReply, result: &Value) {
 
 // The committed input stage oracle (`benchmarks/rust-core-oracles/input-stage.oracle.test.ts`): over the records TS stored for
 // each case, the command stores the rows, chat variables and records TypeScript stored and reports the emotions it recorded,
-// or declines as the case names.
+// or fails as the case names.
 #[test]
 fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     use sha2::{Digest, Sha256};
@@ -736,7 +832,7 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
     let (cases, recorded) = (cases["cases"].as_array().unwrap(), expected["cases"].as_array().unwrap());
     assert_eq!(cases.len(), recorded.len());
     let base = &recorded[0]["result"]["database"]["root"];
-    let mut declined = 0;
+    let mut refused = 0;
     for (case, recorded) in cases.iter().zip(recorded) {
         let id = case["id"].as_str().unwrap();
         assert_eq!(recorded["id"], case["id"]);
@@ -781,8 +877,8 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
             submit_with_handlers(&mut store, &request, handlers, result)
         };
         if let Some(name) = case["decline"].as_str() {
-            assert_eq!(reply, InputReply::Declined { name: Cow::Owned(name.to_owned()) }, "{id}");
-            declined += 1;
+            assert_eq!(reply, failed(name), "{id}");
+            refused += 1;
             continue;
         }
         let emotions = match (reply, result["rejected"].as_str()) {
@@ -822,51 +918,29 @@ fn every_oracle_case_stores_what_the_typescript_stage_stored() {
         let errors = if id == "lua-handler-errors" { json!(["input boom", "edit boom"]) } else { json!([]) };
         assert_eq!(result["errors"], errors, "{id}");
     }
-    assert_eq!(declined, 1);
+    assert_eq!(refused, 1);
 }
 
 #[test]
-fn every_decline_is_decided_before_any_effect() {
-    fn nested(depth: usize) -> Value { (0..depth).fold(json!(0), |inner, _| json!([inner])) }
-    type Case = (&'static str, Box<dyn Fn(&mut Value)>, Box<dyn Fn(&mut InputRequest)>);
-    let none = || -> Box<dyn Fn(&mut Value)> { Box::new(|_| {}) };
-    let keep = || -> Box<dyn Fn(&mut InputRequest)> { Box::new(|_| {}) };
-    let cases: Vec<Case> = vec![
-        ("command", none(), Box::new(|request| request.text = "/echo hi".into())),
-        ("plugins-starting", none(), Box::new(|request| request.host.plugins.settled = false)),
-        ("character-type", Box::new(|database| database["characters"][0]["type"] = json!("group")), keep()),
-        ("preset", none(), Box::new(|request| request.effective_preset_id = "preset-missing".into())),
-        ("history-limit", Box::new(|database| {
-            let rows = database["characters"][0]["chats"][0]["message"].as_array_mut().unwrap();
-            let template = rows[0].clone();
-            for index in rows.len()..=MAX_HISTORY_ROWS {
-                let mut row = template.clone();
-                row["chatId"] = json!(format!("row-{index}"));
-                rows.push(row);
-            }
-        }), keep()),
-        ("history-window", none(), Box::new(|request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 }))),
+fn an_input_that_cannot_run_is_refused_before_any_effect() {
+    type Case = (&'static str, fn(&mut Value), fn(&mut InputRequest));
+    let cases: [Case; 4] = [
+        ("plugins-starting", |_| {}, |request| request.host.plugins.settled = false),
+        ("character-type", |database| database["characters"][0]["type"] = json!("group"), |_| {}),
+        ("preset", |_| {}, |request| request.effective_preset_id = "preset-missing".into()),
+        ("history-window", |_| {}, |request| request.history_window = Some(HistoryWindowRequest { multiplier: 0.5 })),
     ];
-    let mut covered = Vec::new();
-    for (name, edit, adjust) in cases {
-        let (_directory, mut store) = fixture_with(|database| edit(database));
-        let (revision, count) = (store.revision().unwrap(), store.read_conversation_metadata("char-b", "conv-beta", None)
-            .unwrap().unwrap().value.total_messages);
+    for (name, change, adjust) in cases {
+        let (_directory, mut store) = fixture_with(|database| {
+            database["characters"][0]["triggerscript"] = json!([stored_trigger(json!([
+                {"type": "setvar", "operator": "=", "var": "first", "value": "1"},
+            ]))]);
+            change(database);
+        });
+        let revision = store.revision().unwrap();
         let mut request = request(&store, "hello");
         adjust(&mut request);
-        assert_eq!(run(&mut store, &request).unwrap(), InputReply::Declined { name: Cow::Borrowed(name) }, "{name}");
-        assert_eq!(store.revision().unwrap(), revision, "{name}");
-        assert_eq!(store.read_conversation_metadata("char-b", "conv-beta", None).unwrap().unwrap().value.total_messages, count, "{name}");
-        covered.push(name);
+        assert_eq!(run(&mut store, &request).unwrap(), failed(name), "{name}");
+        assert_eq!((store.revision().unwrap(), rows(&store).len()), (revision, 3), "{name}");
     }
-    // The store already refuses a record deeper than the stage reads, so the read that declines as `records` is shown
-    // on the reader itself.
-    let deep = json!({ "deepSetting": nested(PREPARATION_LIMITS.max_depth + 8) });
-    assert!(ir(&deep, &budget(Arc::new(AtomicBool::new(false)))).is_err());
-    covered.push("records");
-    covered.sort_unstable();
-    covered.dedup();
-    let mut names = DECLINES.to_vec();
-    names.sort_unstable();
-    assert_eq!(covered, names);
 }

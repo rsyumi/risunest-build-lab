@@ -502,10 +502,8 @@ fn native_mcp_a_call_without_login_never_reaches_the_page() {
         assert!(owner.ensure(&entries).await.is_empty());
         assert_eq!(page.opened.lock().unwrap().len(), 1);
         assert_eq!(returned(quiet.entry_tools(&url).await), tools());
-        // A tool call loses the session. The preview's listing needs a new handshake, which ends the client without
-        // asking the page.
+        // The server drops the session: the preview's listing ends the client without asking the page.
         token.store(2, Ordering::SeqCst);
-        owner.entry_call(&url, "echo", None).await.unwrap();
         assert!(quiet.entry_tools(&url).await.is_some_and(|reply| reply.login_required()));
         assert_eq!((page.opened.lock().unwrap().len(), page.prompts.lock().unwrap().len()), (1, 1));
         assert!(owner.ensure(&entries).await.is_empty());
