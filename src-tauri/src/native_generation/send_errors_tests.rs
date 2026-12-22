@@ -1,0 +1,1 @@
+//! Errors a send reports.

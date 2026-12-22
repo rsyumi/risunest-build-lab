@@ -158,8 +158,14 @@ impl GeminiConfig {
         spec
     }
 
-    // Previews and auxiliary validation do not mint or expose a bearer token.
+    // An auxiliary request has no session to answer the calls of a function an additional parameter declares.
     pub(super) fn build(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
+        if self.projected.declares_functions { return Err(BuildError::Unsupported("tools")); }
+        self.build_unminted(messages, budget)
+    }
+
+    // Previews and auxiliary validation do not mint or expose a bearer token.
+    fn build_unminted(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<BuiltRequest, BuildError> {
         let placeholder = self.is_vertex().then(|| Text::from_str("[redacted]", budget)).transpose()?;
         self.build_with_bearer(messages, placeholder.as_ref(), budget)
     }
@@ -217,7 +223,7 @@ impl GeminiConfig {
 
     // The `previewBody` result: the request `build` makes for these messages, as TS shows it instead of sending.
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
-        self.build(messages, budget).and_then(|built| built.preview(budget))
+        self.build_unminted(messages, budget).and_then(|built| built.preview(budget))
             .map_err(|error| self.request_error(error, self.projected.wire_key().as_unicode(), budget))
     }
 }

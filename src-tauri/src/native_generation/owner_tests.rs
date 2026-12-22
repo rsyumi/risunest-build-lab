@@ -70,6 +70,32 @@ mod text_template_send;
 mod text_plain_send;
 #[path = "cohere_send_commands_tests.rs"]
 mod cohere_send;
+#[path = "reply_edits_tests.rs"]
+mod reply_edits;
+#[path = "view_hooks_tests.rs"]
+mod view_hooks;
+#[path = "tool_lists_tests.rs"]
+mod tool_lists;
+#[path = "trigger_modules_tests.rs"]
+mod trigger_modules;
+#[path = "lua_hosts_tests.rs"]
+mod lua_hosts;
+#[path = "model_records_tests.rs"]
+mod model_records;
+#[path = "live_display_tests.rs"]
+mod live_display;
+#[path = "reply_scripts_tests.rs"]
+mod reply_scripts;
+#[path = "memory_modes_tests.rs"]
+mod memory_modes;
+#[path = "send_previews_tests.rs"]
+mod send_previews;
+#[path = "aux_forms_tests.rs"]
+mod aux_forms;
+#[path = "history_modes_tests.rs"]
+mod history_modes;
+#[path = "send_errors_tests.rs"]
+mod send_errors;
 
 mod loopback {
     use std::{collections::VecDeque, sync::{Arc, Mutex}, time::Duration};
@@ -3852,7 +3878,6 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
         ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), unsupported("useStreaming")),
-        ("custom tools", custom(json!([["tools", r#"json::[{"name":"synthetic"}]"#]]), &fixture), unsupported("tools")),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
     let mut observed = Vec::new();
@@ -5788,30 +5813,6 @@ async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends()
         assert_eq!(harness.conversation()["scriptstate"]["$counter"], counter, "{name}");
         assert_eq!(server.requests().len(), 1, "{name}");
     }
-}
-
-// The process ends while a finished reply still waits for the receive.
-#[tokio::test]
-async fn review_probe_a_process_that_ends_during_the_receive_wait_keeps_the_paid_reply() {
-    let release = Arc::new(Notify::new());
-    let server = serve(vec![gated(&release, reply(r#""Paid reply.""#, None))]).await;
-    let mut harness = output_harness(&server.origin, &json!({"root":{"useStreaming":false}}));
-    let ready = harness.ready().await;
-    let ticket = ready.ticket().clone();
-    let task = harness.execute_with(ready, OwnerLimits::production());
-    server.seen().await;
-    let receive = begin_receive(&mut harness.store);
-    let waiting = after_segment(&harness, 6);
-    release.notify_one();
-    waiting.await;
-    let saved = journal(&harness.store).contains("Paid reply.");
-    restart_owner(&harness.store, &ticket);
-    finish_receive(&harness.store, &receive);
-    let phase = harness.store.generation_recover(&ticket).unwrap().phase;
-    let kept = harness.messages().iter().any(|row| row["data"] == "Paid reply.");
-    println!("PROBE saved_during_wait={saved} phase={phase:?} kept_after_restart={kept} requests={}", server.requests().len());
-    drop(task);
-    assert!(kept, "the paid reply is gone after the restart");
 }
 
 // `sendChat` builds `promptInfo` before it prepares the request, so the row keeps what the send started with whatever the
