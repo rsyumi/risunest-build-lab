@@ -61,12 +61,6 @@ impl OfferWrite {
         })
     }
 
-    // `graph` is the pending graph write of the send's tools.
-    fn save_held(&self, store: &mut PersistentStore, owner: &Owner, lifecycle_id: &str, graph: Option<&PreparedVariablePlan>) -> bool {
-        self.unsaved_reply().is_none_or(|(output, (role, variants))| save_held_reply(store, owner, lifecycle_id, &output, graph,
-            (!self.streaming).then_some((role, variants.as_slice()))))
-    }
-
     pub(super) fn unsaved_reply(&self) -> Option<(ClosingOutput, Choices)> {
         let reply = self.reply.as_ref()?;
         let (CheckpointRows::Reply { role, variants } | CheckpointRows::FinalChoices { role, variants, .. }) = &reply.rows else { return None };
@@ -76,12 +70,6 @@ impl OfferWrite {
 }
 
 type Choices = (ir::chat::MessageRole, Vec<String>);
-
-// A busy journal takes the reply at a later look. One it refuses is left to the commit.
-fn save_held_reply(store: &mut PersistentStore, owner: &Owner, lifecycle_id: &str, output: &ClosingOutput, graph: Option<&PreparedVariablePlan>,
-    choices: Option<(ir::chat::MessageRole, &[String])>) -> bool {
-    matches!(store.generation_save_reply(owner, lifecycle_id, output, graph, choices), Ok(_) | Err(StoreError::Validation { .. }))
-}
 
 // A reply left over from scripts whose write a receive refused, with the failure that ended them unless Stop did. The
 // response worker fills it, because Stop drops the offer that waits for the worker.
@@ -130,11 +118,10 @@ fn offer_segment(store: &mut PersistentStore, owner: &Owner, checkpoint: &Checkp
 // receive kept the write out, so nothing landed.
 #[allow(clippy::too_many_arguments)]
 fn offer_first_choice(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, text: &str, effects: &PreparedVariablePlan,
-    info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], refused: &Cell<bool>,
-    save: impl FnMut(&mut PersistentStore) -> bool) -> Result<OutputReceipt, Refusal> {
+    info: &OutputInfo, streaming: bool, rows: CheckpointRows, inlays: &[String], refused: &Cell<bool>) -> Result<OutputReceipt, Refusal> {
     let checkpoint = Checkpoint { sequence: 1, text: text.to_owned() };
     let hash = rows.hash(text);
-    let offered = receive.run_held(access, save, |store, late| {
+    let offered = receive.run(access, |store, late| {
         if cancel.is_cancelled() && !late { return Ok(Offered::Uncommitted { closed: true }); }
         offer_segment(store, owner, &checkpoint, &hash, effects, info, streaming, rows, inlays, late)
     });
@@ -178,12 +165,12 @@ fn record_first(first: &FirstChoice, receipt: OutputReceipt) -> Result<(), Refus
 #[allow(clippy::too_many_arguments)]
 fn commit_listener(access: &dyn OwnerStore, receive: &ReceiveWait, owner: &Owner, cancel: &Cancellation, first: &FirstChoice,
     effects: &PreparedVariablePlan, text: Option<&str>, records: &[(String, serde_json::Value)], inlays: &[String],
-    refused: &Cell<bool>, save: impl FnMut(&mut PersistentStore) -> bool) -> Result<(), Refusal> {
+    refused: &Cell<bool>) -> Result<(), Refusal> {
     let previous = first_receipt(first);
     let evidence = || Refusal::Failed(descriptor("store", Some("output-evidence-unavailable"), Some("output")));
     if previous.is_some() != text.is_some() { return Err(evidence()); }
     let choice = previous.as_ref().zip(text);
-    let result = receive.run_held(access, save, |store, late| {
+    let result = receive.run(access, |store, late| {
         let written = if cancel.is_cancelled() { Ok(ListenerCommit::Closed) }
             else { store.generation_commit_listener(owner, effects, choice, records, inlays) };
         // Stop drops the script's write that a receive held up, not the reply.
@@ -533,8 +520,8 @@ impl CheckpointSink {
             self.state = OfferState::Unresolved { offer: Arc::new(offer), failure };
         }
         let OfferState::Unresolved { offer, .. } = &self.state else { return };
-        let (owner, saved, offer) = (self.owner.clone(), self.save_held(offer), offer.clone());
-        let resolved = joined(self.receive.segment_held(&self.access, saved, move |store, _| offer.resolve(store, &owner))).await;
+        let (owner, offer) = (self.owner.clone(), offer.clone());
+        let resolved = joined(self.receive.segment(&self.access, move |store, _| offer.resolve(store, &owner))).await;
         let OfferState::Unresolved { offer, failure } = std::mem::replace(&mut self.state, OfferState::Idle) else { return };
         self.state = match resolved {
             Ok(Offered::Committed(receipt)) => OfferState::Committed {
@@ -542,13 +529,6 @@ impl CheckpointSink {
             Ok(Offered::Uncommitted { .. }) => return self.uncommitted(failure),
             Ok(Offered::Unresolved) | Err(_) => OfferState::Unresolved { offer, failure },
         };
-    }
-
-    pub(super) fn tool_graph(&self) -> Option<Arc<PreparedVariablePlan>> { self.tool_calls.as_ref().and_then(|records| records.graph()) }
-
-    fn save_held(&self, offer: &Arc<OfferWrite>) -> impl FnMut(&mut PersistentStore) -> bool + Send + 'static {
-        let (offer, owner, id, graph) = (offer.clone(), self.owner.clone(), self.lifecycle_id.clone(), self.tool_graph());
-        move |store| offer.save_held(store, &owner, &id, graph.as_deref())
     }
 
     // A reply that failed its scripts and could not be stored either ends with the first reason.
@@ -656,7 +636,6 @@ impl OutputSink for CheckpointSink {
             (stream.latest.clone(), stream.latest.newest(), replay, stream.terminal_repeat)
         });
         let (access, receive, owner, port) = (self.access.clone(), self.receive.clone(), self.owner.clone(), self.host_port.clone());
-        let lifecycle_id = self.lifecycle_id.clone();
         let streaming = stream_context.is_some();
         let role = multiline_role.unwrap_or(ir::chat::MessageRole::Char);
         let (first, mut info) = (self.first_choice.clone(), self.info.clone());
@@ -678,17 +657,7 @@ impl OutputSink for CheckpointSink {
             // A held listener may replace the graph between the snapshot and the first write.
             let pending = std::cell::Cell::new(graph);
             let take_graph = || pending.take().filter(|graph| tool_calls.as_ref().is_some_and(|calls| !calls.retired_graph(graph)));
-            let (refused, progress) = (Cell::new(false), std::cell::RefCell::new(None::<ReplyProgress>));
-            let timed = || OutputInfo { stage3: u64::try_from(dispatched.elapsed().as_millis()).unwrap_or(u64::MAX), ..info.clone() };
-            // The reply as far as its scripts got. A stream stores its first row with `text`.
-            let save = |store: &mut PersistentStore, text: Option<&str>| {
-                let progress = progress.borrow();
-                let Some(text) = text.filter(|_| streaming).or(progress.as_ref().map(|reply| reply.text.as_str())) else { return true };
-                let output = ClosingOutput { text: text.into(), info: timed(), prepared_inlays: Some(inlays.borrow().as_slice().into()) };
-                let variants = progress.as_ref().map(|reply| reply.variants.as_slice()).unwrap_or_default();
-                let graph = tool_calls.as_ref().and_then(|records| records.graph());
-                save_held_reply(store, &owner, &lifecycle_id, &output, graph.as_deref(), (!streaming).then_some((role, variants)))
-            };
+            let (refused, progress) = (Cell::new(false), std::cell::RefCell::new(None));
             // A write that a receive refused leaves the graph to the reply.
             let with_graph = |effects: &PreparedVariablePlan, write: &dyn Fn(&PreparedVariablePlan) -> Result<(), Refusal>| {
                 let Some(graph) = take_graph() else { return write(effects) };
@@ -699,18 +668,16 @@ impl OutputSink for CheckpointSink {
                 written
             };
             let listener = |effects: &PreparedVariablePlan, text: Option<&str>| with_graph(effects, &|plan|
-                commit_listener(&*access, &receive, &owner, &cancel, &first, plan, text, &info.tool_calls, &inlays.borrow(), &refused,
-                    |store| save(store, None)));
+                commit_listener(&*access, &receive, &owner, &cancel, &first, plan, text, &info.tool_calls, &inlays.borrow(), &refused));
             let checkpoint = |text: &str, effects: &PreparedVariablePlan, variants: Vec<String>| with_graph(effects, &|plan| {
                 let rows = CheckpointRows::FirstChoice { first: first_receipt(&first), role, variants: variants.clone() };
-                let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan, &info, streaming, rows, &inlays.borrow(), &refused,
-                    |store| save(store, Some(text)))?;
+                let receipt = offer_first_choice(&*access, &receive, &owner, &cancel, text, plan, &info, streaming, rows, &inlays.borrow(), &refused)?;
                 record_first(&first, receipt)
             });
             let mut shown = None;
             let mut storage = if let Some((latest, previous, replay, terminal_repeat)) = stream_context {
                 response.apply_stream(current, time, &snapshot.value, previous.as_deref(), &budget, maximum,
-                    &cancel, port.as_deref(), &inlays, &mut shown, &progress, replay, listener, checkpoint, &latest, terminal_repeat)
+                    &cancel, port.as_deref(), &inlays, &mut shown, replay, listener, checkpoint, &latest, terminal_repeat)
             } else if let Some(role) = multiline_role {
                 response.apply_multiline(current, time, role, &snapshot.value, &budget, &cancel, maximum,
                     port.as_deref(), &inlays, &progress, listener, checkpoint)
@@ -723,7 +690,7 @@ impl OutputSink for CheckpointSink {
                     AfterRequest::Fallback(text) => response.apply_after_request_fallback(current, text, &budget, &cancel, maximum),
                 }
             };
-            if let Some(ReplyProgress { text, variants }) = progress.take().filter(|_| refused.get() && !streaming) {
+            if let Some(ReplyProgress { text, variants }) = progress.take().filter(|_| refused.get()) {
                 match &mut storage {
                     // The receive outlived the wait. The reply is offered as far as its scripts got.
                     Ok(storage) => (storage.text, storage.variants) = (Some(text), variants),
@@ -733,7 +700,8 @@ impl OutputSink for CheckpointSink {
                         if !variants.is_empty() || first.as_ref().is_none_or(|first| first.output_hash != risunest_sync_wire::hash(text.as_bytes())) {
                             let mut effects = PreparedVariablePlan::default();
                             if let Some(graph) = take_graph() { tools::GraphMem::prepend(&graph, &mut effects); }
-                            let offer = OfferWrite::reply(sequence, first, role, Some(text), variants, effects, timed(), inlays.borrow().clone(), false);
+                            let info = OutputInfo { stage3: u64::try_from(dispatched.elapsed().as_millis()).unwrap_or(u64::MAX), ..info.clone() };
+                            let offer = OfferWrite::reply(sequence, first, role, Some(text), variants, effects, info, inlays.borrow().clone(), false);
                             let failure = if let Refusal::Failed(failure) = error { Some(failure.clone()) } else { None };
                             *refused_reply.lock().unwrap_or_else(PoisonError::into_inner) = Some((offer, failure));
                         }
@@ -769,15 +737,15 @@ impl OutputSink for CheckpointSink {
             stage4_started: storage.failure.is_none().then(Instant::now), ..info };
         let offer = Arc::new(OfferWrite::reply(sequence, first_receipt(&self.first_choice), role, storage.text, storage.variants,
             storage.effects, info, inlays, streaming));
-        let (owner, write, saved) = (self.owner.clone(), offer.clone(), self.save_held(&offer));
+        let (owner, write) = (self.owner.clone(), offer.clone());
         #[cfg(not(all(test, target_os = "windows")))]
-        let handle = self.receive.segment_held(&self.access, saved, move |store, late| write.run(store, &owner, late));
+        let handle = self.receive.segment(&self.access, move |store, late| write.run(store, &owner, late));
         #[cfg(all(test, target_os = "windows"))]
         let handle = {
             use crate::ollama_ui_verification::{adapters, controller::{Kind, ResultKind}};
             let observation = adapters::current();
             let access = adapters::output_store(Arc::clone(&self.access), observation.as_ref());
-            self.receive.segment_held(&access, saved, move |store, late| {
+            self.receive.segment(&access, move |store, late| {
                 let result = write.run(store, &owner, late);
                 if let Some(session) = observation {
                     session.record(Kind::OutputResolved, Some(match &result {
