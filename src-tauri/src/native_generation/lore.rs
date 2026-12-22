@@ -11,6 +11,8 @@ use std::borrow::Cow;
 pub(super) struct CapturedLore { input: Option<LoreInput> }
 
 impl CapturedLore {
+    pub(super) fn bearing(&self) -> bool { self.input.is_some() }
+
     /// The index of the oldest of `total` messages that a scan can read, or `total` when nothing scans.
     pub(super) fn start(&self, total: usize, budget: &Budget) -> Result<usize, StageError> {
         let Some(input) = &self.input else { return Ok(total) };

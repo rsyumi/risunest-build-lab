@@ -3,7 +3,7 @@ use super::{
     cbs::HostCapture,
     inputs::{array, text, truth, LocalEmbedding, PreparationError, PreparationSnapshot},
     memory_http::Operation,
-    memory_retrieval::PolicyRetrieval,
+    memory_retrieval::{self, PolicyRetrieval},
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
     prepare::{ir_value, names, stored_scalar},
     provider_http::DiagnosticSecrets,

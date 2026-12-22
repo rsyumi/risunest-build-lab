@@ -89,6 +89,11 @@ impl PreparationSnapshot {
 
     pub(crate) fn raw_batching(&self) -> bool { truth(&self.root["claudeBatching"]) }
 
+    /// Screen preparation for every possible stream, including a plugin or a successful batch creation.
+    pub(crate) fn requested_streaming(&self) -> bool {
+        super::profile::send_targets(self).map_or(true, |targets| targets.iter().any(|target| target.can_stream()))
+    }
+
     pub(crate) fn streaming_display_deferred(&self) -> bool {
         self.defer_streaming_display.unwrap_or_else(|| truth(&self.root["streamingDeferDisplayProcessing"]))
     }

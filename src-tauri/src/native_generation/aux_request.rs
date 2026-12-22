@@ -14,7 +14,7 @@ use super::{
     operation::StoredHistory,
     owner::{self, CompatibleProvider, OwnerLimits},
     plugin_transport::{self, PluginConfig},
-    preparation_effects::saved_text,
+    preparation_effects::{saved_text, stored},
     prepare::{self, PREPARATION_LIMITS},
     profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},

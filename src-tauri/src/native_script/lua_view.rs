@@ -2,7 +2,7 @@
 //! request's view replayed over them; a write changes the overlay only, and the caller reports it as an effect.
 use super::access::{FullMessage, HistorySelection, NumberArgument};
 use super::lua_edit::copy_value;
-use super::lua_variables::{assigned_from_ir, matches_ir, matches_json, BindingPolicy,
+use super::lua_variables::{assigned_from_ir, assigned_input, matches_ir, matches_json, BindingPolicy,
     RawOperation, RawVariables, ScopeKind, VariableFinish, VariableRead, VariableReader};
 use super::lua_values::{project_rows, HistoryText, Rows};
 use crate::native_generation::{lua_lore::LoreRng, request_triggers::{RequestView, ViewRecords}};

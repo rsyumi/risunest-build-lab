@@ -348,7 +348,7 @@ it('characterizes synthetic responses through real Ollama Send, application and 
             requestEntered!()
             await responseReleased
         }
-        if (active.id === 'output-windowed-presend-history' || active.id === 'output-trigger-parsed-reply' || active.id === 'output-trigger-any-mode'
+        if (active.id === 'output-windowed-presend-history' || active.id === 'output-trigger-parsed-reply'
             || active.id.startsWith('output-lua-listener-') || active.postParserLua || active.moduleOutput || active.records) {
             await getPersistentDataRuntime().flushPendingDataLocally('synthetic-owner-before-provider-reply')
             const chat = (await store.readConversation('character', 'conversation'))!.value
@@ -726,12 +726,6 @@ it('characterizes synthetic responses through real Ollama Send, application and 
                         $triggerNote: 'Linked synthesis note.', $triggerComparison: 'left < right' })
                     expect(flushed.value.note).toBe(original.note)
                     expect(flushed.value.authorNotePreset).toEqual(original.authorNotePreset)
-                }
-                if (entry.id === 'output-trigger-any-mode') {
-                    const held = events('provider:flushed-before-reply')[0].value
-                    expect(held).toEqual({ messages: original.message, scriptstate: { ...original.scriptstate,
-                        $order: 'seed>code>after lead>module code>module after' } })
-                    result.observations.beforeProviderReply = held
                 }
                 if (entry.id.startsWith('output-lua-listener-')) {
                     const held = events('provider:flushed-before-reply')[0].value

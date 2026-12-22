@@ -2431,33 +2431,6 @@ async fn a_skipped_output_regex_reports_a_timeout_on_the_completed_ticket() {
     assert_eq!(server.requests(), 1);
 }
 
-/// A trigger's pattern past what the engine compiles acts as one JavaScript rejects, and the user learns of it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_trigger_pattern_past_the_engine_limits_is_invalid_and_reported() {
-    let nested = format!("{}a{}", "(?:".repeat(300), ")".repeat(300));
-    for (pattern, notice) in [("(", None), (nested.as_str(), Some(&json!(true)))] {
-        for phase in ["start", "request", "output"] {
-            let server = serve("200 OK", &reply(json!("Answer.")), false).await;
-            let mut effects = vec![json!({"type":"v2RegexTest","value":"a","valueType":"value","regex":pattern,"regexType":"value",
-                "flags":"","flagsType":"value","outputVar":"matched","indent":0})];
-            if phase == "request" {
-                effects.push(json!({"type":"v2SetRequestState","index":"0","indexType":"value","value":"matched","valueType":"var","indent":0}));
-            }
-            let harness = setup_character(&server.origin, json!({}), None,
-                json!({"triggerscript":[{"comment":"","type":phase,"conditions":[],"effect":effects}]}));
-            let ticket = harness.reserve().await;
-            harness.execute(&ticket).await;
-            let settled = harness.settled(&ticket).await;
-            assert_eq!(settled.phase, Phase::Completed, "{phase}: {:?}", settled.failure);
-            assert_eq!(serde_json::to_value(&settled).unwrap().get("regexTimeoutNotice"), notice, "{phase}");
-            let matched = if phase == "request" {
-                serde_json::from_slice::<Value>(&server.bodies()[0]).unwrap()["messages"][0]["content"].clone()
-            } else { harness.conversation()["scriptstate"]["$matched"].clone() };
-            assert_eq!(matched, "0", "{phase}");
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lua_request_listener_error_is_a_notice_and_the_next_card_reaches_the_provider() {
     let body = reply(json!("{{getvar::requestLength}}"));
@@ -3326,11 +3299,11 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     assert_eq!(harness.reservation().await, Reservation::Unsupported { unsupported: "cipherChat".into() });
     assert!(harness.active().await.is_empty());
     assert_eq!(harness.revision(), revision);
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
-    assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     // Only the main request runs an editRequest listener.
     let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
+    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
+    assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, unsupported, None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));

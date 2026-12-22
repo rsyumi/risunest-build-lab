@@ -520,16 +520,90 @@ fn output_reserves_and_rechecks_the_page_only_for_reachable_calls() {
     assert!(!admit_ollama(&current).unwrap().page_calls);
     current.history.character["lowLevelAccess"] = json!(true);
     current.host = Some(lore_host());
-    assert_eq!(admitted(&current), Err(PreparationError::Unsupported("page-calls".into())));
+    assert_eq!(admitted(&current), Err(PreparationError::Unsupported("triggers".into())));
     current.host = issued.host.clone();
     assert!(admit_ollama(&current).unwrap().page_calls);
     for streaming in [false, true] {
         current.streaming = Some(streaming);
         let (evaluation, trigger_page) = admit_response(&current, &issued).unwrap();
         assert!(matches!(admit_output_hosts(&current, &evaluation, trigger_page, false, false),
-            Err(StageError::Unsupported(name)) if name == "page-calls"));
+            Err(StageError::Unsupported(name)) if name == "triggers"));
         admit_output_hosts(&current, &evaluation, trigger_page, true, false).unwrap();
     }
+}
+
+#[test]
+fn request_triggers_decline_unsupported_patterns_before_reservation_but_admit_caught_syntax_errors() {
+    use crate::native_generation::service::{self, GenerationError};
+
+    for op in ["v2RegexTest", "v2ExtractRegex"] {
+        let card = |regex: &str, flags: &str| {
+            let mut effect = json!({"type":op,"value":"x","valueType":"value","regex":regex,"regexType":"value",
+                "flags":flags,"flagsType":"value","outputVar":"out","indent":0});
+            if op == "v2ExtractRegex" {
+                effect["result"] = json!("$&");
+                effect["resultType"] = json!("value");
+            }
+            database(&json!({"character":{"triggerscript":[{"type":"request","comment":"","conditions":[],"effect":[effect]}]}}))
+        };
+        let (_directory, mut store, intent) = stored(&card(&nested_pattern(), ""));
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(reason))) if reason == "triggers"), "{op}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{op}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{op}");
+
+        let (_directory, mut store, intent) = stored(&card("(", ""));
+        service::reserve_ollama(&mut store, &intent).unwrap();
+    }
+}
+
+#[test]
+fn request_triggers_decline_unserved_auxiliary_calls_before_reservation() {
+    use crate::native_generation::{inputs::SendMode, service::{self, GenerationError}};
+
+    let request = json!({"type":"request","comment":"","conditions":[],"effect":[
+        {"type":"v2SetRequestState","index":"0","indexType":"value","value":"Rewritten.","valueType":"value","indent":0}
+    ]});
+    let card = json!({"triggerscript":[request]});
+    let module = json!({"enabledModules":["active"],"modules":[{"id":"active","trigger":[request]}]});
+    let igp = json!({"igpPrompt":"<|im_start|>user Mood"});
+    let memory: Value = serde_json::from_str(include_str!("../../../tests/fixtures/rust-core/memory/send.cases.json")).unwrap();
+    let mut summary = memory["base"].clone();
+    summary["root"] = merge(&summary["root"], &module);
+    for (patch, mode) in [
+        (summary.clone(), SendMode::Ordinary),
+        (json!({"root":merge(&module, &igp),"preset":{"subModel":"ollama-hosted"}}), SendMode::Continue { used_continue_tokens: 0 }),
+        (json!({"root":igp,"preset":{"subModel":"ollama-hosted"},
+            "character":card}), SendMode::Ordinary),
+        (json!({"root":module,"preset":{"subModel":"ollama-hosted"},"character":{"lowLevelAccess":true,
+            "triggerscript":[{"type":"start","comment":"","conditions":[],"effect":[
+                {"type":"v2RunLLM","model":"submodel","value":"Hi","valueType":"value","outputVar":"result","indent":0}
+            ]}]}}), SendMode::Ordinary),
+    ] {
+        let mut data = database(&patch);
+        if mode.is_continue() {
+            data["characters"][0]["chats"][0]["message"] = json!([{"role":"char","data":"Partial","chatId":"a"}]);
+        }
+        let (_directory, mut store, mut intent) = stored(&data);
+        intent.mode = mode;
+        assert!(matches!(service::reserve_ollama(&mut store, &intent),
+            Err(GenerationError::Preparation(PreparationError::Unsupported(reason))) if reason == "triggers"), "{patch}");
+        assert!(service::active_generations(&store).unwrap().is_empty(), "{patch}");
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision, "{patch}");
+    }
+
+    // The owner must also catch a sub-model summary enabled after the reservation.
+    summary["root"]["supaModelType"] = json!("none");
+    let (_directory, mut store, intent) = stored(&database(&summary));
+    let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
+    let crate::native_generation::operation::Start::Started { owner, .. } = store.generation_start(&ticket).unwrap()
+        else { panic!("reserved send did not start") };
+    store.generation_ensure_history_ids(&owner).unwrap();
+    store.commit(&WorkingSetCommit { expected_revision: store.revision().unwrap(),
+        root_mutations: Some(vec![RootMutation::Set { key: "supaModelType".into(), value: json!("subModel") }]),
+        ..Default::default() }).unwrap();
+    let current = store.generation_owned_preparation_snapshot(&owner).unwrap().unwrap();
+    assert_eq!(prepare_ollama(&current).unwrap_err(), PreparationError::Unsupported("triggers".into()));
 }
 
 #[test]
@@ -3565,6 +3639,8 @@ fn selected_unsupported_module_contributions_refuse_before_reservation_and_unsel
     for (contribution, reason) in [
         (json!({"lowLevelAccess":true,"trigger":[{"type":"start","effect":[
             {"type":"v2SetVar","var":"early","value":"bad","operator":"="},{"type":"v2RunLLM","value":"hi","valueType":"value","model":"submodel","outputVar":"llm"}]}]}), "cipherChat"),
+        // `mcp.startsWith` throws on a truthy URL that is not text.
+        (json!({"mcp":{"url":5}}), "modules"),
     ] {
         for selected in [false, true] {
             let mut module = contribution.clone();
