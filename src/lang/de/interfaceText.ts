@@ -97,6 +97,8 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "Nachrichten werden bis zum angegebenen Vielfachen der eingestellten maximalen Kontextgröße geladen. Bei HypaMemory werden noch nicht zusammengefasste Nachrichten immer geladen. Erhöhen Sie diesen Wert, wenn ein Modul oder Plugin mehr ältere Nachrichten benötigt.",
         pluginOutputCurrentChatOnly: "Nur den aktuellen Chat an Plugins übermitteln",
         pluginOutputCurrentChatOnlyHelp: "Beim Generieren einer Antwort erhalten Plugins nur den aktuellen Chat. Die übrigen Chats dieses Charakters werden ausgelassen, um Arbeitsspeicher zu sparen. Plugins, die andere Chats lesen, funktionieren möglicherweise nicht richtig.",
+        nativeOllamaGeneration: "Antworten in der App generieren",
+        nativeOllamaGenerationHelp: "Gilt für unterstützte Einstellungen bei Ollama, direkt verbundenem Claude und Custom API im OpenAI-kompatiblen oder Anthropic-Messages-Format.",
     },
     ui: {
         title: "Benutzeroberfläche",

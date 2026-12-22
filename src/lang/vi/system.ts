@@ -154,9 +154,31 @@ export const system = {
     },
     backgroundDataFailed: "Không thể hoàn tất một số thay đổi dữ liệu.",
     scriptTimeout: "Tập lệnh Lua đã bị dừng vì vượt quá thời gian thực thi.",
+    textServiceFailed: "Không thể xử lý văn bản.",
+    luaRequestError: "Đã xảy ra lỗi khi chạy listener editRequest của Lua.",
+    luaInputTriggerError: "Đã xảy ra lỗi khi chạy trigger onInput của Lua.",
+    luaInputError: "Đã xảy ra lỗi khi chạy listener editInput của Lua.",
+    luaOutputError: "Đã xảy ra lỗi khi chạy listener editOutput của Lua.",
+    luaOutputTriggerError: "Đã xảy ra lỗi khi chạy trigger onOutput của Lua.",
+    nativeGeneration: {
+        unsupported: "Không thể tạo phản hồi vì cuộc trò chuyện này có thiết lập hoặc nội dung không hỗ trợ tạo phản hồi trong ứng dụng. Hãy tắt “Tạo phản hồi trong ứng dụng” ở mục “Hiệu năng” trong cài đặt RisuNest rồi thử lại.",
+        requestHeader: "Không thể gửi tin nhắn vì tiêu đề yêu cầu có tên hoặc giá trị không thể gửi.",
+        interaction: "Không thể chạy trigger hoặc nút vì có thiết lập hoặc nội dung không hỗ trợ chạy trong ứng dụng. Hãy tắt “Tạo phản hồi trong ứng dụng” ở mục “Hiệu năng” trong cài đặt RisuNest rồi thử lại.",
+        receiveInterrupted: "Không thể gửi tin nhắn vì quá trình đồng bộ chưa hoàn tất. Hãy kết nối lại hoặc ngắt kết nối đồng bộ rồi thử lại.",
+    },
     displayRecovery: {
         notice: "Đã tắt “Sửa đổi hiển thị” và mở cuộc trò chuyện.",
         turnBackOn: "Bật lại",
+    },
+    receiveConflict: {
+        title: "Thay đổi cuộc trò chuyện chưa được lưu",
+        unsaved: "Các thay đổi của cuộc trò chuyện này chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
+        archived: "Nhân vật này đã được lưu trữ. Các thay đổi của cuộc trò chuyện đang mở chưa được lưu. Hãy chọn cách xử lý trước khi thoát ứng dụng.",
+        copyHelp: "Lưu cuộc trò chuyện chưa được lưu thành nhân vật và cuộc trò chuyện mới.",
+        saveCopy: "Lưu thành nhân vật mới",
+        discard: "Bỏ thay đổi",
+        discardConfirm: "Bỏ các thay đổi chưa lưu của cuộc trò chuyện và tải dữ liệu hiện tại?",
+        failed: "Không thể hoàn tất thao tác. Hãy chọn thao tác để thử lại.",
     },
     localSaveFailure: {
         failed: "Không thể lưu thay đổi. Hãy thử lưu lại trước khi thoát ứng dụng.",
@@ -199,8 +221,8 @@ export const system = {
         confirmApplicationHelp: "Ứng dụng tạm dừng chỉnh sửa vì tác vụ có thể vẫn đang chạy hoặc mới chỉ áp dụng một phần dữ liệu. Khi bạn kiểm tra lại, ứng dụng sẽ kiểm tra hoặc tiếp tục xử lý tác vụ đó.",
         confirmApplication: "Kiểm tra lại tác vụ này",
         confirmApplicationFailed: "Vẫn chưa thể xác nhận kết quả. Hãy kiểm tra kết nối và dung lượng lưu trữ rồi thử lại.",
-        refreshTitle: "Đã lưu, cần làm mới màn hình",
-        refreshHelp: "Đã lưu các thay đổi. Tính năng chỉnh sửa tạm dừng cho đến khi dữ liệu đã lưu được tải lại trên màn hình.",
+        refreshTitle: "Đã tạm dừng chỉnh sửa",
+        refreshHelp: "Tính năng chỉnh sửa đang tạm dừng. Hãy tải lại dữ liệu đã lưu để tiếp tục.",
         refresh: "Làm mới màn hình",
         refreshFailed: "Không thể hiển thị dữ liệu đã lưu. Hãy thử làm mới màn hình lần nữa hoặc khởi động lại ứng dụng.",
     },
@@ -333,55 +355,11 @@ export const system = {
         hypaClearConfirm: "Xóa bộ nhớ đệm embedding Hypa? Bộ nhớ đệm cũng sẽ bị xóa trên các thiết bị đã đồng bộ. Embedding sẽ được tạo lại khi cần.",
         hypaClearFailed: "Không thể xóa bộ nhớ đệm embedding Hypa.",
     },
-    pluginPermissions: {
-        title: "Yêu cầu quyền của plugin",
-        description: "Chọn các quyền bạn muốn cấp cho plugin sau. Các quyền không được cấp sẽ bị từ chối cho đến khi plugin chạy lại.",
-        denyAll: "Từ chối tất cả",
-        allowSelected: "Cho phép quyền đã chọn",
-        items: {
-            db: {
-                label: "Đọc toàn bộ cơ sở dữ liệu",
-                description: "Đọc tất cả dữ liệu, bao gồm nhân vật, cuộc trò chuyện và cài đặt. Thông tin nhạy cảm có thể bị lộ.",
-            },
-            dbWrite: {
-                label: "Sửa đổi cơ sở dữ liệu",
-                description: "Sửa đổi dữ liệu, bao gồm nhân vật, cuộc trò chuyện, mô-đun và cài đặt.",
-            },
-            mainDom: {
-                label: "Truy cập giao diện ứng dụng",
-                description: "Đọc và thay đổi DOM của giao diện ứng dụng. Thông tin nhạy cảm có thể bị lộ.",
-            },
-            replacer: {
-                label: "Thay thế nội dung trò chuyện",
-                description: "Thay đổi nội dung của cuộc trò chuyện và yêu cầu. Nội dung cuộc trò chuyện có thể bị làm sai lệch.",
-            },
-            provider: {
-                label: "Cung cấp mô hình",
-                description: "Xử lý yêu cầu gửi đến các mô hình do plugin thêm vào. Plugin có thể gọi API dù bạn không yêu cầu.",
-            },
-            sendChat: {
-                label: "Gửi tin nhắn trò chuyện",
-                description: "Gửi tin nhắn thay bạn. AI sẽ phản hồi các tin nhắn được gửi.",
-            },
-            inlay: {
-                label: "Truy cập Inlay",
-                description: "Đọc, tạo và sửa Inlay.",
-            },
-            hostTools: {
-                label: "Gọi công cụ",
-                description: "Gọi công cụ, bao gồm MCP. Plugin có thể đọc hoặc thay đổi dữ liệu.",
-            },
-            screenCapture: {
-                label: "Chụp màn hình ứng dụng",
-                description: "Chụp nội dung hiển thị trên màn hình, kể cả giao diện của các plugin khác và văn bản bạn đã nhập. Thông tin nhạy cảm có thể bị lộ.",
-            },
-            fetchLogs: {
-                label: "Đọc nhật ký",
-                description: "Đọc nhật ký yêu cầu và nhật ký ứng dụng. Thông tin nhạy cảm có thể bị lộ.",
-            },
-        },
-    },
     plugins: {
+        generationPromptResult: "Không thể sử dụng prompt do plugin trả về.",
+        generationTextResult: "Không thể sử dụng văn bản do plugin trả về.",
+        generationTooLarge: "Dữ liệu plugin vượt quá giới hạn kích thước.",
+        generationFailure: "Không thể gửi tin nhắn do lỗi plugin.",
         unsupportedApiVersionInstall: "Không hỗ trợ API plugin phiên bản {version}. Hãy cài đặt phiên bản plugin đã cập nhật lên API 3.0.",
         unsupportedApiVersionLoad: "Các plugin sau không chạy vì sử dụng phiên bản API plugin không được hỗ trợ. Hãy cài đặt phiên bản đã cập nhật lên API 3.0.\n\n{plugins}",
         installViaPlugin: "Plugin '{source}' muốn cài đặt plugin '{plugin}'. Bạn có muốn cài đặt không?",

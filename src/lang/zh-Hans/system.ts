@@ -154,9 +154,31 @@ export const system = {
     },
     backgroundDataFailed: "部分数据未能更改。",
     scriptTimeout: "Lua 脚本执行超时，已停止运行。",
+    textServiceFailed: "无法处理文本。",
+    luaRequestError: "运行 Lua editRequest 监听器时发生错误。",
+    luaInputTriggerError: "运行 Lua onInput 触发器时发生错误。",
+    luaInputError: "运行 Lua editInput 监听器时发生错误。",
+    luaOutputError: "运行 Lua editOutput 监听器时发生错误。",
+    luaOutputTriggerError: "运行 Lua onOutput 触发器时发生错误。",
+    nativeGeneration: {
+        unsupported: "此聊天包含不支持在应用中生成回复的设置或内容，因此无法生成回复。请在 RisuNest 设置的“性能”中关闭“在应用中生成回复”，然后重试。",
+        requestHeader: "请求头中包含无法发送的名称或值，因此无法发送消息。",
+        interaction: "触发器或按钮包含不支持在应用中运行的设置或内容，因此无法运行。请在 RisuNest 设置的“性能”中关闭“在应用中生成回复”，然后重试。",
+        receiveInterrupted: "同步未完成，因此无法发送消息。请重新连接或断开同步，然后重试。",
+    },
     displayRecovery: {
         notice: "已关闭“修改显示”并打开聊天。",
         turnBackOn: "重新开启",
+    },
+    receiveConflict: {
+        title: "未保存的聊天更改",
+        unsaved: "当前聊天的更改尚未保存。请在退出应用前选择处理方式。",
+        archived: "此角色已归档。打开的聊天中的更改尚未保存。请在退出应用前选择处理方式。",
+        copyHelp: "将未保存的聊天保存为新的角色和聊天。",
+        saveCopy: "另存为新角色",
+        discard: "放弃更改",
+        discardConfirm: "要放弃未保存的聊天更改并加载当前数据吗？",
+        failed: "操作未能完成。请选择要重试的操作。",
     },
     localSaveFailure: {
         failed: "无法保存更改。请在退出应用前重试保存。",
@@ -199,8 +221,8 @@ export const system = {
         confirmApplicationHelp: "操作可能仍在进行中，也可能仅应用了部分数据，现已暂停编辑。重新检查时，应用会检查或继续执行同一操作。",
         confirmApplication: "重新检查该操作",
         confirmApplicationFailed: "暂时无法确认结果。请检查连接和存储空间后重试。",
-        refreshTitle: "已保存，需要刷新界面",
-        refreshHelp: "更改已保存。重新加载已保存的数据并显示在界面上之前，编辑将暂停。",
+        refreshTitle: "编辑已暂停",
+        refreshHelp: "编辑已暂停。要继续，请重新加载已保存的数据。",
         refresh: "刷新界面",
         refreshFailed: "无法显示已保存的数据。请再次刷新或重启应用。",
     },
@@ -333,55 +355,11 @@ export const system = {
         hypaClearConfirm: "要删除 Hypa 嵌入向量缓存吗？已同步设备上的缓存也会被删除，需要时将重新生成嵌入向量。",
         hypaClearFailed: "无法删除 Hypa 嵌入向量缓存。",
     },
-    pluginPermissions: {
-        title: "插件权限请求",
-        description: "请选择允许以下插件使用的权限。未允许的权限在插件重新运行之前将一直被拒绝。",
-        denyAll: "全部拒绝",
-        allowSelected: "允许所选权限",
-        items: {
-            db: {
-                label: "读取整个数据库",
-                description: "读取所有数据，包括角色、聊天和设置。可能泄露敏感信息。",
-            },
-            dbWrite: {
-                label: "修改数据库",
-                description: "修改数据，包括角色、聊天、模块和设置。",
-            },
-            mainDom: {
-                label: "访问应用界面",
-                description: "读取并更改应用界面的 DOM。可能泄露敏感信息。",
-            },
-            replacer: {
-                label: "替换聊天内容",
-                description: "更改聊天和请求的内容。对话内容可能被篡改。",
-            },
-            provider: {
-                label: "提供模型",
-                description: "处理发往插件所添加模型的请求。可能会在你未发出请求的情况下调用 API。",
-            },
-            sendChat: {
-                label: "发送聊天消息",
-                description: "代你发送消息。AI 会回复这些消息。",
-            },
-            inlay: {
-                label: "访问内嵌内容",
-                description: "读取、创建和修改内嵌内容。",
-            },
-            hostTools: {
-                label: "调用工具",
-                description: "调用工具（包括 MCP）。可能会读取或更改数据。",
-            },
-            screenCapture: {
-                label: "截取应用画面",
-                description: "截取屏幕上可见的内容，包括其他插件的界面和你输入的文字。可能泄露敏感信息。",
-            },
-            fetchLogs: {
-                label: "读取日志",
-                description: "读取请求日志和应用日志。可能泄露敏感信息。",
-            },
-        },
-    },
     plugins: {
+        generationPromptResult: "无法使用插件返回的提示词。",
+        generationTextResult: "无法使用插件返回的文本。",
+        generationTooLarge: "插件数据超出大小限制。",
+        generationFailure: "由于插件错误，无法发送消息。",
         unsupportedApiVersionInstall: "不支持插件 API {version}。请安装已更新至 API 3.0 的插件版本。",
         unsupportedApiVersionLoad: "以下插件使用了不受支持的插件 API 版本，因此未运行。请安装已更新至 API 3.0 的插件版本。\n\n{plugins}",
         installViaPlugin: "插件“{source}”请求安装插件“{plugin}”。要安装吗？",

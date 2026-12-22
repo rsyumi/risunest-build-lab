@@ -154,9 +154,31 @@ export const system = {
     },
     backgroundDataFailed: "No se pudieron completar algunos cambios en los datos.",
     scriptTimeout: "Se detuvo un script de Lua porque superó el tiempo límite de ejecución.",
+    textServiceFailed: "No se pudo procesar el texto.",
+    luaRequestError: "Se produjo un error al ejecutar el listener editRequest de Lua.",
+    luaInputTriggerError: "Se produjo un error al ejecutar el activador onInput de Lua.",
+    luaInputError: "Se produjo un error al ejecutar el listener editInput de Lua.",
+    luaOutputError: "Se produjo un error al ejecutar el listener editOutput de Lua.",
+    luaOutputTriggerError: "Se produjo un error al ejecutar el activador onOutput de Lua.",
+    nativeGeneration: {
+        unsupported: "No se pudo generar la respuesta porque este chat usa ajustes o contenido no compatibles con la generación en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        requestHeader: "No se pudo enviar el mensaje porque un encabezado de la solicitud tiene un nombre o un valor que no se puede enviar.",
+        interaction: "No se pudo ejecutar el activador o el botón porque usa ajustes o contenido no compatibles con la ejecución en la aplicación. En los ajustes de RisuNest, desactiva «Generar respuestas en la aplicación» en «Rendimiento» y vuelve a intentarlo.",
+        receiveInterrupted: "No se pudo enviar el mensaje porque la sincronización no terminó. Vuelve a conectar la sincronización o desconéctala e inténtalo de nuevo.",
+    },
     displayRecovery: {
         notice: "Se abrió el chat con la opción «Modificar visualización» desactivada.",
         turnBackOn: "Volver a activar",
+    },
+    receiveConflict: {
+        title: "Cambios del chat sin guardar",
+        unsaved: "Los cambios de este chat no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        archived: "Este personaje está archivado. Los cambios del chat abierto no se han guardado. Elige qué hacer con ellos antes de cerrar la aplicación.",
+        copyHelp: "Guarda el chat sin guardar como un personaje y un chat nuevos.",
+        saveCopy: "Guardar como personaje nuevo",
+        discard: "Descartar cambios",
+        discardConfirm: "¿Quieres descartar los cambios del chat sin guardar y cargar los datos actuales?",
+        failed: "No se pudo completar la acción. Elige la acción que quieres volver a intentar.",
     },
     localSaveFailure: {
         failed: "No se pudieron guardar los cambios. Vuelve a intentar guardarlos antes de cerrar la aplicación.",
@@ -199,8 +221,8 @@ export const system = {
         confirmApplicationHelp: "La edición está en pausa porque la operación podría seguir en curso o haberse aplicado solo a parte de los datos. Al volver a comprobarla, se verificará o reanudará la misma operación.",
         confirmApplication: "Volver a comprobar la misma operación",
         confirmApplicationFailed: "Aún no se pudo confirmar el resultado. Comprueba la conexión y el espacio disponible y vuelve a intentarlo.",
-        refreshTitle: "Los cambios se guardaron y es necesario actualizar la pantalla",
-        refreshHelp: "Tus cambios están guardados. La edición se pausará hasta que los datos guardados vuelvan a cargarse en pantalla.",
+        refreshTitle: "Edición en pausa",
+        refreshHelp: "La edición está en pausa. Vuelve a cargar los datos guardados para continuar.",
         refresh: "Actualizar pantalla",
         refreshFailed: "No se pudieron mostrar los datos guardados. Vuelve a actualizar la pantalla o reinicia la aplicación.",
     },
@@ -333,55 +355,11 @@ export const system = {
         hypaClearConfirm: "¿Quieres borrar la caché de embeddings de Hypa? También se borrará en los dispositivos sincronizados. Los embeddings se volverán a generar cuando sean necesarios.",
         hypaClearFailed: "No se pudo borrar la caché de embeddings de Hypa.",
     },
-    pluginPermissions: {
-        title: "Permisos del plugin",
-        description: "Elige los permisos que quieres conceder al siguiente plugin. Los permisos que no concedas seguirán denegados hasta que el plugin se vuelva a ejecutar.",
-        denyAll: "Denegar todos",
-        allowSelected: "Permitir seleccionados",
-        items: {
-            db: {
-                label: "Leer toda la base de datos",
-                description: "Lee todos tus datos, incluidos los personajes, los chats y los ajustes. Podría quedar expuesta información confidencial.",
-            },
-            dbWrite: {
-                label: "Modificar la base de datos",
-                description: "Modifica tus datos, incluidos los personajes, los chats, los módulos y los ajustes.",
-            },
-            mainDom: {
-                label: "Acceder a la pantalla de la aplicación",
-                description: "Lee y modifica el DOM de la pantalla de la aplicación. Podría quedar expuesta información confidencial.",
-            },
-            replacer: {
-                label: "Reemplazar el contenido del chat",
-                description: "Modifica el contenido de los chats y las solicitudes. Podría manipular la conversación.",
-            },
-            provider: {
-                label: "Proporcionar modelos",
-                description: "Gestiona las solicitudes a los modelos que añade el plugin. Podría hacer llamadas a la API que no has solicitado.",
-            },
-            sendChat: {
-                label: "Enviar mensajes de chat",
-                description: "Envía mensajes en tu nombre. La IA responderá a los mensajes enviados.",
-            },
-            inlay: {
-                label: "Acceder a Inlay",
-                description: "Lee, crea y modifica entradas de Inlay.",
-            },
-            hostTools: {
-                label: "Invocar herramientas",
-                description: "Invoca herramientas, incluido MCP. Podría leer o modificar datos.",
-            },
-            screenCapture: {
-                label: "Capturar la pantalla de la aplicación",
-                description: "Captura todo lo visible, incluidas las pantallas de otros plugins y el texto que hayas escrito. Podría quedar expuesta información confidencial.",
-            },
-            fetchLogs: {
-                label: "Leer los registros",
-                description: "Lee los registros de solicitudes y de la aplicación. Podría quedar expuesta información confidencial.",
-            },
-        },
-    },
     plugins: {
+        generationPromptResult: "No se puede usar el prompt devuelto por el plugin.",
+        generationTextResult: "No se puede usar el texto devuelto por el plugin.",
+        generationTooLarge: "Los datos del plugin superan el límite de tamaño.",
+        generationFailure: "No se pudo enviar el mensaje por un error de un plugin.",
         unsupportedApiVersionInstall: "La versión {version} de la API de plugins no es compatible. Instala una versión del plugin actualizada para la API 3.0.",
         unsupportedApiVersionLoad: "Los siguientes plugins no se ejecutaron porque usan una versión de la API de plugins que no es compatible. Instala versiones actualizadas para la API 3.0.\n\n{plugins}",
         installViaPlugin: "El plugin «{source}» intenta instalar el plugin «{plugin}». ¿Quieres instalarlo?",

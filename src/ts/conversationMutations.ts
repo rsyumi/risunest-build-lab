@@ -88,6 +88,19 @@ export function refreshConversationMutationTarget(
     return captureConversationMutationTarget(character, conversation, candidateSession)
 }
 
+/** Rebinds a checked selection after a send has published a new complete working copy. */
+export function rebindConversationMutationTarget(
+    owner: { characterId: string, conversationId: string | undefined },
+    character: ConversationCharacter | undefined,
+    conversation: Chat | undefined,
+    candidateSession: ActiveConversationSession | null,
+): ConversationMutationTarget | null {
+    if (!character || !conversation || !owner.conversationId || character.chaId !== owner.characterId ||
+        conversation.id !== owner.conversationId) return null
+    const target = captureConversationMutationTarget(character, conversation, candidateSession)
+    return target.session ? target : null
+}
+
 export function appendConversationMessage(
     target: ConversationMutationTarget,
     message: Message,

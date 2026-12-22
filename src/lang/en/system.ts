@@ -154,9 +154,31 @@ export const system = {
     },
     backgroundDataFailed: "Some changes to the data could not be completed.",
     scriptTimeout: "A Lua script took too long and was stopped.",
+    textServiceFailed: "The text could not be processed.",
+    luaRequestError: "An error occurred while running the Lua editRequest listener.",
+    luaInputTriggerError: "An error occurred while running the Lua onInput trigger.",
+    luaInputError: "An error occurred while running the Lua editInput listener.",
+    luaOutputError: "An error occurred while running the Lua editOutput listener.",
+    luaOutputTriggerError: "An error occurred while running the Lua onOutput trigger.",
+    nativeGeneration: {
+        unsupported: "The reply could not be generated because this chat uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
+        requestHeader: "The message could not be sent because a request header has a name or value that cannot be sent.",
+        interaction: "The trigger or button could not run because it uses a setting or content that generating replies in the app does not support. Turn off 'Generate replies in the app' under Performance in RisuNest settings and try again.",
+        receiveInterrupted: "The message could not be sent because syncing did not finish. Reconnect or disconnect sync, then try again.",
+    },
     displayRecovery: {
         notice: "Opened this chat with Modify Display turned off.",
         turnBackOn: "Turn back on",
+    },
+    receiveConflict: {
+        title: "Unsaved chat changes",
+        unsaved: "Changes to this chat have not been saved. Choose how to handle them before closing the app.",
+        archived: "This character is archived. Changes to the open chat have not been saved. Choose how to handle them before closing the app.",
+        copyHelp: "Save the unsaved chat as a new character and chat.",
+        saveCopy: "Save as new character",
+        discard: "Discard unsaved changes",
+        discardConfirm: "Discard these unsaved chat changes and load the current data?",
+        failed: "The action could not finish. Choose an action to try again.",
     },
     localSaveFailure: {
         failed: "Changes could not be saved. Retry saving before closing the app.",
@@ -199,8 +221,8 @@ export const system = {
         confirmApplicationHelp: "The operation may still be running or may have applied only part of the data, so editing is paused. Checking again checks or resumes the same operation.",
         confirmApplication: "Check the same operation again",
         confirmApplicationFailed: "The result is still unconfirmed. Check your connection and available storage, then retry.",
-        refreshTitle: "Saved changes need a screen refresh",
-        refreshHelp: "Your changes are saved. Editing is paused until the saved data can be read back into the screen.",
+        refreshTitle: "Editing is paused",
+        refreshHelp: "Editing is paused. Reload the stored data to continue.",
         refresh: "Refresh screen",
         refreshFailed: "The saved data could not be displayed. You can retry refreshing or restart the app.",
     },
@@ -333,55 +355,11 @@ export const system = {
         hypaClearConfirm: "Delete the Hypa embedding cache? Synced devices will also delete these cached embeddings. Embeddings are computed again when needed.",
         hypaClearFailed: "Could not delete the Hypa embedding cache.",
     },
-    pluginPermissions: {
-        title: "Plugin Permissions",
-        description: "Choose what this plugin may do. Permissions you do not allow stay denied until the plugin runs again.",
-        denyAll: "Deny All",
-        allowSelected: "Allow Selected",
-        items: {
-            db: {
-                label: "Read the database",
-                description: "Reads all your data, including characters, chats and settings. This may expose sensitive information.",
-            },
-            dbWrite: {
-                label: "Modify the database",
-                description: "Changes your data, including characters, chats, modules and settings.",
-            },
-            mainDom: {
-                label: "Access the app screen",
-                description: "Reads and changes the app screen's DOM. This may expose sensitive information.",
-            },
-            replacer: {
-                label: "Replace chat content",
-                description: "Changes the content of chats and requests, which may be used to manipulate the conversation.",
-            },
-            provider: {
-                label: "Provide models",
-                description: "Handles requests to the models it adds, which may make API calls you did not ask for.",
-            },
-            sendChat: {
-                label: "Send chat messages",
-                description: "Sends messages on your behalf, which trigger AI responses.",
-            },
-            inlay: {
-                label: "Access inlays",
-                description: "Reads, creates and edits inlay content.",
-            },
-            hostTools: {
-                label: "Call tools",
-                description: "Calls tools, including MCPs, which may read or change your data.",
-            },
-            screenCapture: {
-                label: "Capture the app screen",
-                description: "Captures everything on the screen, including other plugins' windows and typed text. This may expose sensitive information.",
-            },
-            fetchLogs: {
-                label: "Read logs",
-                description: "Reads request and app logs. This may expose sensitive information.",
-            },
-        },
-    },
     plugins: {
+        generationPromptResult: "The prompt returned by a plugin could not be used.",
+        generationTextResult: "The text returned by a plugin could not be used.",
+        generationTooLarge: "The plugin data exceeds the size limit.",
+        generationFailure: "The message could not be sent because of a plugin error.",
         unsupportedApiVersionInstall: "Plugin API {version} is not supported. Install a version updated to API 3.0.",
         unsupportedApiVersionLoad: "These plugins use an unsupported Plugin API version and did not run. Install versions updated to API 3.0.\n\n{plugins}",
         installViaPlugin: "The plugin \"{source}\" is trying to install the plugin \"{plugin}\". Do you want to install it?",

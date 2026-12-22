@@ -154,9 +154,31 @@ export const system = {
     },
     backgroundDataFailed: "一部のデータの変更を完了できませんでした。",
     scriptTimeout: "Luaスクリプトの実行時間が上限を超えたため、処理を中断しました。",
+    textServiceFailed: "テキストを処理できませんでした。",
+    luaRequestError: "LuaのeditRequestリスナーの実行中にエラーが発生しました。",
+    luaInputTriggerError: "LuaのonInputトリガーの実行中にエラーが発生しました。",
+    luaInputError: "LuaのeditInputリスナーの実行中にエラーが発生しました。",
+    luaOutputError: "LuaのeditOutputリスナーの実行中にエラーが発生しました。",
+    luaOutputTriggerError: "LuaのonOutputトリガーの実行中にエラーが発生しました。",
+    nativeGeneration: {
+        unsupported: "アプリでの応答生成に対応していない設定や内容が含まれているため、応答を生成できませんでした。RisuNest設定の「パフォーマンス」で「応答をアプリで生成」をオフにして、もう一度お試しください。",
+        requestHeader: "リクエストヘッダーに送信できない名前または値があるため、メッセージを送信できませんでした。",
+        interaction: "アプリでの実行に対応していない設定や内容が含まれているため、トリガーまたはボタンを実行できませんでした。RisuNest設定の「パフォーマンス」で「応答をアプリで生成」をオフにして、もう一度お試しください。",
+        receiveInterrupted: "同期が完了しなかったため、メッセージを送信できませんでした。同期を再接続するか接続を解除してから、もう一度お試しください。",
+    },
     displayRecovery: {
         notice: "「表示を編集」をオフにしてチャットを開きました。",
         turnBackOn: "再度オンにする",
+    },
+    receiveConflict: {
+        title: "保存できなかったチャットの変更",
+        unsaved: "このチャットの変更は保存されていません。アプリを終了する前に、処理方法を選択してください。",
+        archived: "アーカイブ済みのキャラクターです。開いているチャットの変更は保存されていません。アプリを終了する前に、処理方法を選択してください。",
+        copyHelp: "保存できなかったチャットを、新しいキャラクターとチャットとして保存します。",
+        saveCopy: "新しいキャラクターとして保存",
+        discard: "変更を破棄",
+        discardConfirm: "保存できなかったチャットの変更を破棄して、現在のデータを読み込みますか？",
+        failed: "処理を完了できませんでした。もう一度実行する操作を選択してください。",
     },
     localSaveFailure: {
         failed: "変更を保存できませんでした。アプリを終了する前にもう一度保存してください。",
@@ -199,8 +221,8 @@ export const system = {
         confirmApplicationHelp: "処理が進行中か、一部のデータのみが適用された可能性があるため、編集を一時停止しました。再確認すると、同じ処理の状況を確認するか、処理を再開します。",
         confirmApplication: "同じ処理を再確認",
         confirmApplicationFailed: "まだ結果を確認できません。接続と空き容量を確認してから、もう一度お試しください。",
-        refreshTitle: "保存は完了しましたが、画面の再読み込みが必要です",
-        refreshHelp: "変更は保存されています。保存したデータを画面に再読み込みするまで、編集を一時停止します。",
+        refreshTitle: "編集を一時停止しました",
+        refreshHelp: "編集を一時停止しています。続けるには、保存されているデータを再読み込みしてください。",
         refresh: "画面を再読み込み",
         refreshFailed: "保存したデータを画面に表示できませんでした。もう一度再読み込みするか、アプリを再起動してください。",
     },
@@ -333,55 +355,11 @@ export const system = {
         hypaClearConfirm: "Hypa埋め込みキャッシュを削除しますか？同期済みのデバイスからもキャッシュが削除され、必要に応じて埋め込みが再生成されます。",
         hypaClearFailed: "Hypa埋め込みキャッシュを削除できませんでした。",
     },
-    pluginPermissions: {
-        title: "プラグインの権限リクエスト",
-        description: "次のプラグインに許可する権限を選択してください。許可しない権限は、プラグインが再度実行されるまで拒否されます。",
-        denyAll: "すべて拒否",
-        allowSelected: "選択した権限を許可",
-        items: {
-            db: {
-                label: "データベース全体の読み取り",
-                description: "キャラクター、チャット、設定を含むすべてのデータを読み取ります。機密情報が漏れるおそれがあります。",
-            },
-            dbWrite: {
-                label: "データベースの変更",
-                description: "キャラクター、チャット、モジュール、設定を含むデータを変更します。",
-            },
-            mainDom: {
-                label: "アプリ画面へのアクセス",
-                description: "アプリ画面のDOMを読み取り、変更します。機密情報が漏れるおそれがあります。",
-            },
-            replacer: {
-                label: "チャット内容の置き換え",
-                description: "チャットとリクエストの内容を変更します。会話の内容が改ざんされるおそれがあります。",
-            },
-            provider: {
-                label: "モデルの提供",
-                description: "プラグインが追加したモデルへのリクエストを処理します。ユーザーがリクエストしていないAPI呼び出しが行われる場合があります。",
-            },
-            sendChat: {
-                label: "チャットメッセージの送信",
-                description: "ユーザーに代わってメッセージを送信します。送信したメッセージにはAIが応答します。",
-            },
-            inlay: {
-                label: "インレイへのアクセス",
-                description: "インレイの読み取り、作成、変更を行います。",
-            },
-            hostTools: {
-                label: "ツールの呼び出し",
-                description: "MCPを含むツールを呼び出します。データを読み取ったり変更したりする場合があります。",
-            },
-            screenCapture: {
-                label: "アプリ画面のキャプチャ",
-                description: "他のプラグインの画面や入力したテキストを含め、画面に表示されている内容をキャプチャします。機密情報が漏れるおそれがあります。",
-            },
-            fetchLogs: {
-                label: "ログの読み取り",
-                description: "リクエストログとアプリのログを読み取ります。機密情報が漏れるおそれがあります。",
-            },
-        },
-    },
     plugins: {
+        generationPromptResult: "プラグインが返したプロンプトは使用できません。",
+        generationTextResult: "プラグインが返したテキストは使用できません。",
+        generationTooLarge: "プラグインのデータがサイズの上限を超えています。",
+        generationFailure: "プラグインのエラーにより、メッセージを送信できませんでした。",
         unsupportedApiVersionInstall: "プラグインAPI {version}には対応していません。API 3.0に対応したバージョンをインストールしてください。",
         unsupportedApiVersionLoad: "以下のプラグインは、サポート対象外のプラグインAPIバージョンを使用しているため実行されませんでした。API 3.0に対応したバージョンをインストールしてください。\n\n{plugins}",
         installViaPlugin: "プラグイン「{source}」がプラグイン「{plugin}」をインストールしようとしています。インストールしますか？",
