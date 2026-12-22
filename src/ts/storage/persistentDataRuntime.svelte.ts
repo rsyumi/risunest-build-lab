@@ -4,7 +4,6 @@ import { generatingConversations } from './generatingConversationRegistry'
 import type { NativeGenerationPort } from './nativeGenerationPort'
 import { flushPersistentIdentityEdits, derivePersistentIdentityMirrors } from './persistentIdentityHooks'
 import { applyReceivedDisplaySettings } from '../gui/receivedDisplaySettings'
-import { isConversationStreaming } from './streamingConversationRegistry'
 import { createPersistenceCanonicalCapture } from './reactivePersistenceCapture.svelte'
 import { isTauri } from '../platform'
 import { generationDiagnostics } from '../generationDiagnostics'
@@ -80,7 +79,7 @@ import type { OfficialRevisionPublisher } from './saveCoordinator'
 import type { PersistentPresetMutation } from './saveCoordinator'
 import type { PresetBodyScope } from './presetMutationScope'
 import type { PersistentReplacementOptions } from './saveCoordinator'
-import { workingSetResidency } from './workingSetResidency'
+import { holdsStreamingMessages, workingSetResidency } from './workingSetResidency'
 import { createPresetCatalogWorkingSetFromValues, carryCatalogCharacterMetadata, isArchivedCharacter, isWorkingSetCharacterStub, isCatalogPresetWorkingSet } from './workingSetCatalog'
 import {
     notifyPluginStorageAuthorityReplacement,
@@ -464,7 +463,7 @@ export function createProductionStateAdapter(options: {
         },
         canDeactivateCharacter(id) {
             const character = getDatabase().characters.find((candidate) => candidate.chaId === id)
-            return !character?.chats.some((chat) => chat.isStreaming || isConversationStreaming(chat.id))
+            return !character?.chats.some(holdsStreamingMessages)
         },
         releaseInactiveCharacter(id) {
             const database = getDatabase()

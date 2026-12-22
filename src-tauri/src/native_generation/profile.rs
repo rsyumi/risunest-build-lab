@@ -1233,7 +1233,7 @@ fn anthropic_projection(source: &dyn Source, mode: &'static str, budget: &Budget
 }
 
 /// The Messages request of a call in model mode `mode`, whose `aiModel` is the model the call targets.
-pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut SchemaDeferral>)
+pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, budget: &Budget, defer_schema: Option<&mut SchemaDeferral<'_>>)
     -> Result<AnthropicConfig, BuildError> {
     let projected = anthropic_projection(source, mode, budget)?;
     // Only preparation can lend a prompt processor to render a dynamic auxiliary extraction key.
@@ -1244,7 +1244,7 @@ pub(super) fn anthropic_config_in_mode(source: &dyn Source, mode: &'static str, 
         let units: Vec<_> = format.units().collect();
         if risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&units) {
             let Some(defer) = defer_schema else { return Err(BuildError::Unsupported("jsonSchema")); };
-            defer.defer();
+            defer.render(&format)?;
             None
         } else { Some(format) }
     } else { None };

@@ -324,7 +324,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
             language: getDatabase().language, browserLanguage: navigator.language }
         for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs: { ...cbs, triggerId: 'clicked-input' } } })
-        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390, localeFormats: host.cbs?.localeFormats })
+        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })

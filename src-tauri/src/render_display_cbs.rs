@@ -343,6 +343,8 @@ impl<R: Rng + Send> DisplayCbs<R> {
         let card = database.character.as_mut().ok_or(StageError::Invalid(Cow::Borrowed("character")))?;
         let character = &input.character;
         let conversation = &input.conversation;
+        card.global_lore = cbs_records::values(character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
+        card.chat.local_lore = cbs_records::values(conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
         if capture {
             // `snapshotChatScreenshotCharacter` and the context's chat variables, which include the defaults.
             database.template_default_variables = Vec::new();

@@ -1,8 +1,10 @@
 //! Request triggers see the formatted messages after the attempt's before-request replacers.
 
 use super::{cbs, inputs::PreparationSnapshot, modules::Evaluation, ollama_decode::Cancellation, prepare, rng::RunEntropy, triggers};
+use risunest_cbs_experimental::cbs::processor::Snapshot;
 use risunest_ir::stage::{StageError, Step, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
 use risunest_ir::{json::stringify, parse_json_text, rng::OsEntropy, Budget, Text, Value};
+use risunest_prompt::machine::PromptInput;
 use risunest_regex::engine::JsPatternEngine;
 use risunest_triggers::input::{RandomIds, TriggerInput};
 use risunest_triggers::runner::{self, TriggerRun};
@@ -17,8 +19,15 @@ fn request(display: Option<Text>) -> TriggerRequest {
         trigger_id: None, cbs_variables: TriggerCbsVariables::Conversation }
 }
 
-pub(super) fn admit(trigger: &TriggerInput, budget: &Budget) -> Result<(), StageError> {
-    runner::admit_request(trigger, &request(None), &mut JsPatternEngine::default(), budget).map(|_| ()).map_err(triggers::route_error)
+fn admit_sources(snapshot: &PreparationSnapshot, input: &PromptInput, trigger: &TriggerInput, budget: &Budget)
+    -> Result<Snapshot, StageError> {
+    cbs::admit_trigger_sources(input, snapshot.host.as_ref(), &trigger.lists, "request", budget).map_err(triggers::route_error)
+}
+
+pub(super) fn admit(snapshot: &PreparationSnapshot, input: &PromptInput, trigger: &TriggerInput, budget: &Budget)
+    -> Result<(), StageError> {
+    runner::admit_request(trigger, &request(None), &mut JsPatternEngine::default(), budget).map_err(triggers::route_error)?;
+    admit_sources(snapshot, input, trigger, budget).map(|_| ())
 }
 
 fn selected(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<Option<(Evaluation, TriggerInput)>, StageError> {
@@ -38,8 +47,8 @@ fn worker_error() -> StageError { StageError::Invalid(Cow::Borrowed("request-tri
 pub(super) fn admit_selected(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<(), StageError> {
     std::thread::scope(|scope| {
         worker().spawn_scoped(scope, || {
-            let Some((_, trigger)) = selected(snapshot, budget)? else { return Ok(()) };
-            admit(&trigger, budget)
+            let Some((evaluation, trigger)) = selected(snapshot, budget)? else { return Ok(()) };
+            admit(snapshot, &evaluation.input, &trigger, budget)
         }).map_err(|_| worker_error())?.join().map_err(|_| worker_error())?
     })
 }
@@ -65,7 +74,8 @@ pub(super) fn apply(snapshot: &PreparationSnapshot, raw: &mut Value, runtime: Ru
     let Some((evaluation, mut trigger)) = selected(snapshot, budget)? else { return Ok(()) };
     trigger.previous_trigger_id = snapshot.host.as_ref().and_then(|host| host.cbs.as_ref())
         .and_then(|cbs| cbs.trigger_id.as_deref()).map(|id| Text::from_str(id, budget)).transpose()?;
-    let text = cbs::scoped_processor(&evaluation.input, budget, runtime.rng.clone(), runtime.clock, snapshot.host.as_ref())?;
+    let admitted = admit_sources(snapshot, &evaluation.input, &trigger, budget)?;
+    let text = cbs::ScopedText::from_snapshot(admitted, runtime.rng.clone(), runtime.clock);
     drop(evaluation);
 
     // Keep the complete replacer array until the invocation succeeds. Temporary variables live only in this run.
