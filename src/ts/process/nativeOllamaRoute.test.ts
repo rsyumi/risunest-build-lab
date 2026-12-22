@@ -51,6 +51,9 @@ vi.mock('../generationDiagnostics', async (importOriginal) =>
         },
     ))
 
+/** Longer than a test runs, so that a close ends only when its sends have settled. */
+const CLOSE_BOUND = 60_000
+
 let app: Awaited<ReturnType<typeof bootChatInteractionApp>> | undefined
 let mounted: Record<string, any> | undefined
 let popupMounted: Record<string, any> | undefined
@@ -5069,7 +5072,7 @@ describe('ordinary native Send', () => {
         const h = await fixture()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         await h.pending()
-        const closing = h.runtime.closeNativeGenerations(2_000)
+        const closing = h.runtime.closeNativeGenerations(CLOSE_BOUND)
         await expect(sending).resolves.toBe(false)
         await expect(closing).resolves.toMatchObject({ fenced: [] })
         expect(h.cancelReasons).toEqual(['lifecycle'])
@@ -6919,7 +6922,7 @@ describe('ordinary native Send', () => {
     it('records a cancellation that lands before execution as aborted, though its status has no cancel reason either', async () => {
         const h = await fixture()
         h.options.cancelBeforeExecution = true
-        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(2_000) }
+        h.options.onExecute = () => { void h.runtime.closeNativeGenerations(CLOSE_BOUND) }
         await expect(h.sendChat({ nativeIntent: 'ordinary' })).resolves.toBe(false)
         expect(h.cancelReasons).toEqual(['lifecycle'])
         expect(h.status()).toMatchObject({ phase: 'cancelled', cancelDecision: null, dispatch: 'none', output: 'none', stopped: false })
@@ -7505,6 +7508,56 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         expect(await h.storedReply()).toBeUndefined()
     })
 
+    it.each(['replacer', 'provider', 'none'] as const)('serves the plugins of a native emotion view on its own port after adoption (%s)', async kind => {
+        const h = await fixture({ messageCount: 2, emotionImages: [['happy', 'assets/happy.png']] })
+        const name = 'synthetic-view'
+        const plugin = kind === 'none' ? undefined : await loadSendChatPlugin(kind)
+        const watcher = deferred<NativeHostExchange>()
+        const answered = deferred<unknown>()
+        const ports: unknown[] = []
+        if (kind === 'replacer') await plugin!.api.addRisuReplacer('beforeRequest', (input: OpenAIChat[]) => [...input, { role: 'user', content: 'added' }])
+        if (kind === 'provider') {
+            plugin!.api.addProvider(name, async () => ({ success: true, content: 'happy' }))
+            h.database.seperateModelsForAxModels = true
+            h.database.seperateModels = { memory: '', emotion: 'pluginmodel:::' + name, translate: '', otherAx: '' }
+        }
+        if (plugin) settlePlugin()
+        h.options.onEmotion = async () => {
+            if (plugin) await answered.promise
+            return { name: 'happy' }
+        }
+        h.options.onHostExchange = ({ emotion, preparation, serve, answer }) => {
+            if (!emotion) return serve ? { state: 'closed' } : watcher.promise
+            if (!serve) return watcher.promise
+            if (answer) {
+                answered.resolve(JSON.parse(answer.text))
+                return { state: 'closed' }
+            }
+            ports.push({ preparation, guards: h.runtime.getNativeGenerationGuards() })
+            return { state: 'call', id: '1', call: { followUp: true, ...(kind === 'replacer'
+                ? { kind: 'replacerBeforeRequest', mode: 'emotion', messages: [{ role: 'user', content: 'classify' }] }
+                : { kind: 'provider', name, argument: {
+                    prompt_chat: [], mode: 'emotion', max_tokens: 20, bias: [], temperature: 1, frequency_penalty: 0,
+                    presence_penalty: 0, min_p: 0, top_k: 0, top_p: 1, repetition_penalty: 1,
+                } }) } }
+        }
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        try {
+            await h.pending()
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            expect(ports).toEqual(plugin ? [{ preparation: false, guards: [] }] : [])
+            if (plugin) expect(await answered.promise).toEqual({ ok: true, value: kind === 'replacer'
+                ? [{ role: 'user', content: 'classify' }, { role: 'user', content: 'added' }] : { kind: 'success', value: 'happy' } })
+            expect(get(h.current.stores.CharEmotion)[characterId].at(-1)).toEqual(['happy', 'assets/happy.png', expect.any(Number)])
+        } finally {
+            answered.resolve(undefined)
+            watcher.resolve({ state: 'closed' })
+            await sending.catch(() => {})
+            await plugin?.unload()
+        }
+    })
+
     it('keeps a complete history edit between a V3 request patch commit and its acknowledgement', async () => {
         const h = await fixture({ messageCount: 3 })
         h.database.useStreaming = false
@@ -7537,7 +7590,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
-            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+            await h.whenSent('native_generation_cancel')
             await expect(sending).resolves.toBe(false)
             await h.runtime.flushPendingDataLocally('request-patch-edit')
             expect(h.cancelReasons).toEqual(['edit'])

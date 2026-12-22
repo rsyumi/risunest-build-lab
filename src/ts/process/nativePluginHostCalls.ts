@@ -162,11 +162,6 @@ export async function runDialog(call: Extract<NativeHostCall, { kind: 'dialog' }
             case 'error':
                 alertError(call.msg as string)
                 return '{"ok":true}'
-            case 'speak': {
-                const { sayTTS } = await import('./tts')
-                await sayTTS(null, call.msg as string)
-                return '{"ok":true}'
-            }
             case 'input': return replacerAnswer(await alertInput(call.msg as string))
             case 'select': return replacerAnswer(await alertSelect(call.msg as string[], call.display as string | undefined))
             case 'confirm': return replacerAnswer(await alertConfirm(call.msg as string))
@@ -251,6 +246,8 @@ type ProviderUnit = { kind: 'open' | 'end' } | { kind: 'success' | 'fail' | 'del
 async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffered: boolean,
     options?: NativePluginHostOptions, preview?: NativePreviewHost): AsyncGenerator<ProviderUnit> {
     const primary = !call.preparing && !preview ? options : undefined
+    // A request after the stored reply fails like the reply's own when its provider was replaced.
+    const pins = call.followUp ? primary?.preparingProviders : primary?.providerPins
     const provider = preview ? preview.summary?.providers.get(call.name)
         : call.preparing ? options?.preparingProviders?.get(call.name) : pluginV2.providers.get(call.name)
     // A V3 permission prompt can outlive the registration or the preview that requested it.
@@ -264,7 +261,7 @@ async function* providerAnswers(call: ProviderCall, signal: AbortSignal, buffere
         admitting = false
     } : undefined
     checkProvider?.()
-    if (!provider || call.argument === null || (primary?.providerPins && primary.providerPins.get(call.name) !== provider)) {
+    if (!provider || call.argument === null || (pins && pins.get(call.name) !== provider)) {
         yield { kind: 'fail', value: language.pluginProviderNotFound }
         return
     }
@@ -355,7 +352,7 @@ export async function previewProviderAnswer(call: ProviderCall, signal: AbortSig
 
 export async function serveProvider(id: NativeGenerationDecimal, call: ProviderCall, signal: AbortSignal, exchange: Exchange,
     buffered: boolean, options?: NativePluginHostOptions): Promise<NativeHostExchange> {
-    const onReply = !call.preparing ? options?.onProviderStart?.() : undefined
+    const onReply = !call.preparing && !call.followUp ? options?.onProviderStart?.() : undefined
     let index = 0
     for await (const unit of providerAnswers(call, signal, buffered, options)) {
         if (index === 0 && !signal.aborted) onReply?.(unit.kind === 'open')
@@ -567,6 +564,7 @@ export interface NativePluginHostOptions {
     requestPatch?: GeneratingConversation & { assertCurrent(): void; assertProjected(): void }
     outputTarget?: GeneratingConversation & { isCurrent(messageId: string, replaceTail?: true): boolean }
     avatarTarget?: { characterId: string; assertCurrent(preparing: boolean): void }
+    /** The wrappers of `preparing` and `followUp` calls. */
     preparingProviders?: typeof pluginV2.providers
     bufferedProviders?: true
     /** Serves the tools of `internal:risuai` to a request that no conversation owns. */

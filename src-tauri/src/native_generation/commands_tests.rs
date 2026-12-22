@@ -2289,8 +2289,10 @@ async fn the_reservation_host_carries_the_plugin_report() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let harness = setup(&server.origin, json!({ "plugins": [{ "name": "synthetic", "enabled": true, "version": "3.0" }] }), None);
     let mut host = json!({ "timeZone": { "transitions": [[0, 0]], "end": 8_640_000_000_000_000_i64 }, "regexExcluded": false });
-    let refusal = json!({ "unsupported": "plugins" });
-    assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), refusal);
+    let mut request = harness.reserve_request();
+    request["host"] = host.clone();
+    let error = harness.reserve_request_value(request).await.unwrap_err();
+    assert!(error.to_string().contains("invalid:plugins"), "{error}");
     host["plugins"] = json!({ "settled": false, "editProcess": 0, "editOutput": 1, "replacerBeforeRequest": 0,
         "replacerAfterRequest": 0, "chatOutput": 0, "bodyIntercepters": 0 });
     assert_eq!(serde_json::to_value(harness.reservation_with_host(host.clone()).await).unwrap(), json!({ "unsupported": "plugins.starting" }));
@@ -3307,7 +3309,6 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
     for (settings, host, reason) in [
         (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
         (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
-        (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
         let harness = setup_character(&server.origin, settings, None, card.clone());
         let revision = harness.revision();
@@ -3315,6 +3316,8 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert!(harness.active().await.is_empty());
         assert_eq!(harness.revision(), revision);
     }
+    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted"}), None, card.clone());
+    assert!(matches!(harness.reservation_with_host(plugins).await, Reservation::Ticket { page_calls: true, .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));

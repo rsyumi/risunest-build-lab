@@ -3,6 +3,8 @@
 use super::{
     aux_request::{self, AuxContext, AuxPlan, Overrides},
     cbs::{self, Draws},
+    emotion,
+    host_port::HostPort,
     inputs::{effective_settings, unsupported, PreparationError, PreparationSnapshot},
     ollama_decode::Cancellation,
     ollama_transport::TransportLimits,
@@ -17,6 +19,7 @@ use risunest_ir::{
     Budget, Text, Value as Ir,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 pub(super) fn enabled(root: &Value) -> bool {
     match &root["igpPrompt"] {
@@ -27,10 +30,7 @@ pub(super) fn enabled(root: &Value) -> bool {
 }
 
 fn resolve(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, user_agent: &str) -> Result<AuxPlan, PreparationError> {
-    aux_request::screen_request(snapshot, db, budget)?;
-    let plan = aux_request::resolve("emotion", Overrides::default(), snapshot, db, snapshot.host.as_ref(), user_agent)?;
-    if plan.needs_plugin_port() { return Err(unsupported("plugins")); }
-    Ok(plan)
+    emotion::request_plan("emotion", Overrides::default(), snapshot, db, user_agent, budget)
 }
 
 pub(super) fn admit(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), PreparationError> {
@@ -83,10 +83,12 @@ pub(super) fn prepare(snapshot: &PreparationSnapshot, budget: &Budget, draws: &D
 }
 
 impl Request {
-    pub(super) async fn send(mut self, limits: TransportLimits, budget: &Budget, cancel: &Cancellation) -> Option<String> {
-        let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false, plugin_port: None };
+    pub(super) async fn send(mut self, limits: TransportLimits, budget: &Budget, cancel: &Cancellation, port: Option<&HostPort>) -> Option<String> {
+        let context = AuxContext { limits, budget, user_name: &self.user_name, character_name: None, hypa_v3: false,
+            plugin_port: port.map(|port| Arc::new(port.follow_up())) };
         match aux_request::run(&mut self.plan, &self.request, context, cancel).await {
-            Ok(HostReply::Llm(Ok(output))) if !cancel.is_cancelled() => output.texts.first().map(saved_text).filter(|text| !text.is_empty()),
+            Ok(HostReply::Llm(Ok(output))) if !cancel.is_cancelled() =>
+                emotion::answer_text(&output).map(saved_text).filter(|text| !text.is_empty()),
             _ => None,
         }
     }

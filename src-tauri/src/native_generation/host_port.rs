@@ -17,6 +17,8 @@ const MAX_PART_UNITS: usize = 262_144;
 const MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
 // Keep retired document identities until settlement so none can take a later call on this ticket.
 const MAX_CONSUMERS: usize = 64;
+// A live page polls every held call. Three missed waits mean that it is gone.
+const PAGE_SILENCE: Duration = Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS * 3);
 // Questions the page keeps open at once. It shows only the latest.
 const MAX_DIALOGS: usize = 32;
 
@@ -200,6 +202,7 @@ pub(crate) struct HostPort {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     preparing: bool,
+    follow_up: bool,
     main_request: bool,
     renderer_reset: Option<Arc<AtomicBool>>,
 }
@@ -232,6 +235,12 @@ impl HostPort {
     /// Start images, trigger requests and summary callbacks run before the page can adopt a dispatch.
     pub(super) fn preparing(&self) -> Self {
         Self { preparing: true, mcp: false, ..self.clone() }
+    }
+
+    /// The emotion, image and IGP requests follow a stored reply. They stay with the document that sent it,
+    /// and a silent page ends them.
+    pub(super) fn follow_up(&self) -> Self {
+        Self { follow_up: true, preparing: false, main_request: false, mcp: false, ..self.clone() }
     }
 
     // Preview and nested requests can use the same replacers and mode as the issued request.
@@ -335,7 +344,7 @@ impl HostPort {
     async fn call_limited(&self, call: HostCall, cancel: &Cancellation, budget: &Budget, limit: usize,
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
-        let watch = matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
+        let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
             HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
@@ -374,7 +383,7 @@ impl HostPort {
                     Err(_) => HostAnswer::Lost,
                 }
             }
-            _ = self.watch_page(id, Duration::from_millis(super::commands::MAX_STATUS_WAIT_MS * 3)), if watch => HostAnswer::Lost,
+            _ = self.watch_page(id), if watch => HostAnswer::Lost,
         }
     }
 
@@ -404,17 +413,21 @@ impl HostPort {
         Ok(ProviderReply { port: self, id, first: Some(first), cancel, budget })
     }
 
-    async fn watch_page(&self, id: DecimalU64, silence: Duration) {
-        let mut deadline = Instant::now() + silence;
+    async fn watch_page(&self, id: DecimalU64) {
+        let mut deadline = Instant::now() + PAGE_SILENCE;
         loop {
             tokio::time::sleep_until(deadline).await;
-            let mut state = self.state();
-            let Some(call) = state.call.as_ref().filter(|call| call.id == id) else { return };
-            deadline = call.last_poll + silence;
-            if Instant::now() >= deadline {
-                state.cancel(id, &self.changed);
-                return;
+            {
+                let mut state = self.state();
+                if let Some(call) = state.call.as_ref().filter(|call| call.id == id) {
+                    deadline = call.last_poll + PAGE_SILENCE;
+                    if Instant::now() < deadline { continue; }
+                    state.cancel(id, &self.changed);
+                    return;
+                }
             }
+            // The answer already left the slot, so its receiver is ready.
+            std::future::pending::<()>().await;
         }
     }
 
@@ -510,7 +523,6 @@ impl HostPort {
                         display = Some(shown); // An undefined display is left out, as `JSON.stringify` leaves it.
                         Value::Array(items)
                     }
-                    PageCall::Speak(text) => Value::Text(text),
                     _ => return Err(HostAnswer::Invalid),
                 };
                 ("dialog", "type", alert, "msg", message)
@@ -521,6 +533,7 @@ impl HostPort {
         if !name.is_empty() { payload.define(Text::from_str(name, budget)?, value, budget)?; }
         if let Some(display) = display { payload.define(Text::from_str("display", budget)?, display, budget)?; }
         if self.preparing && kind != "dialog" { payload.define(Text::from_str("preparing", budget)?, Value::Bool(true), budget)?; }
+        if self.follow_up { payload.define(Text::from_str("followUp", budget)?, Value::Bool(true), budget)?; }
         if main_request { payload.define(Text::from_str("mainRequest", budget)?, Value::Bool(true), budget)?; }
         if deferred { payload.define(Text::from_str("deferred", budget)?, Value::Bool(true), budget)?; }
         if finish_on_stop { payload.define(Text::from_str("finishOnStop", budget)?, Value::Bool(true), budget)?; }
@@ -535,7 +548,8 @@ impl HostPort {
         let answer_limit = if matches!(call, HostCall::ReplacerBefore { .. } | HostCall::BodyIntercepter { .. } |
             HostCall::ToolRoundIntercepter { .. } | HostCall::InlayImage(_) | HostCall::AssetImage(_)) { limit } else { MAX_ANSWER_BYTES };
         let mcp = matches!(call, HostCall::Mcp { .. });
-        let bound = self.preparing || call.bound();
+        let nested = self.preparing || self.follow_up;
+        let bound = nested || call.bound();
         let provider = matches!(call, HostCall::Provider { .. });
         let inlay_ack = matches!(call, HostCall::InlayPublished { .. });
         let script = matches!(call, HostCall::Script { .. } | HostCall::Dialog(_) | HostCall::LuaAvatar { .. });
@@ -543,8 +557,8 @@ impl HostPort {
             HostCall::ReplacerBefore { mode, .. } | HostCall::ReplacerAfter { mode, .. } if mode.equals_ascii(b"model"));
         let (payload, variables) = self.wire_call(call, budget, limit, main_request, opened.is_some(), progress)?;
         let mut state = self.state();
-        // Preparation callbacks and MCP clients belong to the original document, even between calls.
-        if state.closed || (bound && self.document_lost()) || ((mcp || self.preparing) && !state.retired.is_empty()) { return Err(HostAnswer::Lost); }
+        // Callbacks outside the reply's own request and MCP clients belong to the original document, even between calls.
+        if state.closed || (bound && self.document_lost()) || ((mcp || nested) && !state.retired.is_empty()) { return Err(HostAnswer::Lost); }
         let nested = state.stream.is_some() && script;
         let busy = if nested { state.script.is_some() } else { state.call.is_some() || state.stream.is_some() };
         if busy { return Err(HostAnswer::Invalid); }
@@ -665,6 +679,7 @@ impl ProviderReply<'_> {
         let parts = tokio::select! { biased;
             _ = self.cancel.cancelled() => return Err(HostAnswer::Cancelled),
             received = answer => received.map_err(|_| HostAnswer::Lost)??,
+            _ = self.port.watch_page(self.id), if self.port.follow_up => return Err(HostAnswer::Lost),
         };
         let chunk = parts.chunk;
         if !chunk {
@@ -1225,6 +1240,42 @@ mod tests {
             }
             tokio::time::advance(PARK * 4).await;
             assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "silent page retained a host call");
+        }
+    }
+
+    // A main request can wait for its plugin for any time. After the stored reply only a live page keeps a hook open.
+    #[tokio::test(start_paused = true)]
+    async fn plugin_steps_after_the_reply_wait_for_a_live_page_and_end_with_a_silent_one() {
+        let cancel = Cancellation::new();
+        let budget = budget(&cancel);
+        let text = || Text::from_str("emotion", &budget).unwrap();
+        for after_reply in [true, false] {
+            for provider in [false, true] {
+                let main = HostPort::default().main_request();
+                let port = if after_reply { main.follow_up() } else { main };
+                let owner = async {
+                    if !provider { return port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await; }
+                    let mut reply = port.provider(text(), Value::Null, false, &cancel, &budget).ok().unwrap();
+                    reply.next_chunk().await.err().unwrap()
+                };
+                tokio::pin!(owner);
+                started(owner.as_mut());
+                let (id, call) = take(&port, DOCUMENT).await;
+                assert_eq!(call["call"].get("followUp"), after_reply.then_some(&json!(true)));
+                for _ in 0..5 {
+                    tokio::time::advance(PARK).await;
+                    started(owner.as_mut());
+                    assert!(matches!(step(&port, DOCUMENT, false, Some(id), None).await, HostExchange::Idle));
+                }
+                tokio::time::advance(PARK * 4).await;
+                if after_reply {
+                    assert!(matches!(timeout(TEST_DEADLINE, owner).await, Ok(HostAnswer::Lost)), "provider={provider}: silent page");
+                    // The hook belonged to that page, so a new document cannot run the next one.
+                    assert!(matches!(step(&port, RELOAD, true, None, None).await, HostExchange::Idle));
+                    let next = port.call(HostCall::ReplacerAfter { mode: text(), text: text() }, &cancel, &budget).await;
+                    assert!(matches!(next, HostAnswer::Lost), "provider={provider}: another document");
+                } else { started(owner.as_mut()); }
+            }
         }
     }
 

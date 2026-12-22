@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import 'fake-indexeddb/auto'
 import { get } from 'svelte/store'
-import { alertStore, loadedStore, selectedCharID } from '../stores.svelte'
+import { alertStore, loadedStore } from '../stores.svelte'
 import { language } from 'src/lang'
 import { executePluginV3, getV3PluginInstance, loadV3Plugins, type RisuaiAPIV3 } from '../plugins/apiV3/v3.svelte'
 import type { RisuPlugin } from '../plugins/plugins.svelte'
@@ -13,7 +13,10 @@ import { captureNativeHost, capturePreparingProviders, pinNativeProviders } from
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import type { NativeHostAnswerPart, NativeHostCall, NativeHostExchange } from '../storage/nativeGeneration'
 import { registerMCPModule, unregisterMCPModule } from './mcp/pluginmcp'
-import { captureNativePreviewHooks, handoffNativePluginHost, startNativeInferenceHost, startNativeInputHost, startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
+import {
+    captureNativePreviewHooks, handoffNativePluginHost, startNativeEmotionHost, startNativeInferenceHost, startNativeInputHost,
+    startNativeInteractionHost, startNativePluginHost,
+} from './nativePluginHost'
 
 const boundary = vi.hoisted(() => ({ native: false, invoke: vi.fn() }))
 vi.mock('../platform', async () => (await import('../platform.testSupport')).platformModule(() => ({
@@ -47,6 +50,7 @@ const closed = { state: 'closed' } satisfies NativeHostExchange
 type ExchangeArgs = {
     ticket: typeof ticket; consumer: string; serve: boolean; holding: string | null; answer: NativeHostAnswerPart | null; waitMs: number
     preparation?: true
+    emotion?: true
 }
 
 let api: RisuaiAPIV3
@@ -85,14 +89,15 @@ afterEach(async () => {
 })
 
 function serve(respond: (args: ExchangeArgs) => NativeHostExchange | Promise<NativeHostExchange>,
-    options?: Parameters<typeof startNativePluginHost>[2], owner: 'send' | 'input' | 'interaction' = 'send') {
+    options?: Parameters<typeof startNativePluginHost>[2], owner: 'send' | 'view' | 'input' | 'interaction' = 'send') {
     boundary.invoke.mockImplementation(async (command: string, args: ExchangeArgs) => {
-        if (command !== (owner === 'send' ? 'native_generation_host_exchange' : 'native_script_input_host_exchange')) {
+        if (command !== (owner === 'send' || owner === 'view' ? 'native_generation_host_exchange' : 'native_script_input_host_exchange')) {
             throw new Error(`Unexpected native command: ${command}`)
         }
         return respond(args)
     })
     return host = owner === 'send' ? startNativePluginHost(ticket, undefined, options)
+        : owner === 'view' ? startNativeEmotionHost(ticket, () => {}, options?.preparingProviders)
         : owner === 'input' ? startNativeInputHost('synthetic')
         : startNativeInteractionHost('synthetic', { target: { characterId: 'character', conversationId: 'conversation' },
             avatarTarget: { characterId: 'character', assertCurrent() {} }, preparingProviders: new Map() })
@@ -692,7 +697,46 @@ describe('native plugin host exchange', () => {
         expect(answers).toEqual(replaced ? [{ kind: 'fail', value: language.pluginProviderNotFound }] : [{ kind: 'open' }, { kind: 'end' }])
     })
 
-    it.each(['before dispatch', 'during permission review'])('withholds the fallback prompt if the provider is replaced %s', async timing => {
+    // The request of a view or of IGP, which follows the stored reply.
+    function followUp(exchange: NativeHostExchange): NativeHostExchange {
+        if (exchange.state !== 'call') throw new Error('Expected a call')
+        return { ...exchange, call: { ...exchange.call, followUp: true } }
+    }
+
+    it.each(['view', 'IGP'])('answers a provider stream of the %s request without reading it and serves the next hook', async request => {
+        const streamEvents: string[] = []
+        const stream = new ReadableStream<string>({
+            pull(controller) { streamEvents.push('read'); controller.close() },
+            cancel() { streamEvents.push('cancel') },
+        }, { highWaterMark: 0 })
+        api.addProvider('synthetic', async () => ({ success: true, content: stream }))
+        await api.addRisuReplacer('afterRequest', (text: string) => text + '!')
+        const answers: NativeHostAnswerPart[] = []
+        const lanes = new Set<unknown>()
+        const respond = ({ serve, answer, emotion }: ExchangeArgs) => {
+            lanes.add(emotion)
+            if (!serve) return observation.promise
+            if (!answer) return followUp(providerRequest())
+            answers.push(answer)
+            return answer.id === providerId ? followUp(afterRequest) : closed
+        }
+        const preparingProviders = prepareProviders()
+        const onProviderStart = vi.fn(() => () => {})
+        await serve(respond, { preparingProviders, onProviderStart }, request === 'IGP' ? 'send' : 'view').finished
+        expect(streamEvents).toEqual(['cancel'])
+        expect(answers.map(part => [part.chunk, JSON.parse(part.text)])).toEqual([
+            [undefined, { ok: true, value: { kind: 'open' } }], [undefined, { ok: true, value: 'Synthetic provider text.!' }],
+        ])
+        // The send reports the start of its own reply only.
+        expect(onProviderStart).not.toHaveBeenCalled()
+        expect([...lanes]).toEqual([request === 'IGP' ? undefined : true])
+    })
+
+    it.each([
+        ['fallback prompt', 'before dispatch'], ['fallback prompt', 'during permission review'],
+        ['request after the reply', 'before dispatch'], ['request after the reply', 'during permission review'],
+    ])('withholds the %s if the provider is replaced %s', async (request, timing) => {
+        const nested = request !== 'fallback prompt'
         const recipients: string[] = []
         function register(name: string) {
             api.addProvider('synthetic', async () => {
@@ -705,7 +749,8 @@ describe('native plugin host exchange', () => {
         const { fallbackModels } = db
         db.fallbackModels = { ...fallbackModels, model: ['ollama-hosted', 'pluginmodel:::synthetic'] }
         onTestFinished(() => { db.fallbackModels = fallbackModels })
-        const providerPins = pinNativeProviders(captureNativeHost(undefined, 'send').plugins)
+        const pins = nested ? { preparingProviders: prepareProviders() }
+            : { providerPins: pinNativeProviders(captureNativeHost(undefined, 'send').plugins) }
         if (timing === 'before dispatch') register('replacement')
         else {
             const permissions = getPluginPermissionStore()
@@ -717,10 +762,10 @@ describe('native plugin host exchange', () => {
         const answers: NativeHostAnswerPart[] = []
         await serve(({ serve, answer }) => {
             if (!serve) return observation.promise
-            if (!answer) return providerRequest()
+            if (!answer) return nested ? followUp(providerRequest()) : providerRequest()
             answers.push(answer)
             return closed
-        }, { providerPins }).finished
+        }, pins).finished
         expect(recipients).toEqual([])
         expect(answers.map(answer => JSON.parse(answer.text))).toEqual([
             { ok: true, value: { kind: 'fail', value: language.pluginProviderNotFound } },
@@ -1110,22 +1155,6 @@ describe('native trigger dialogs', () => {
             alertStore.set({ type: 'none', msg: '' })
             errors.mockRestore()
         }
-    })
-
-    it('speaks a command text with the voice of the selected character', async () => {
-        const spoken: string[] = []
-        vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(readonly text: string) {} })
-        vi.stubGlobal('speechSynthesis', { getVoices: () => [], speak: ({ text }: { text: string }) => { spoken.push(text) } })
-        onTestFinished(() => { vi.unstubAllGlobals() })
-        const database = getDatabase()
-        const { characters } = database
-        onTestFinished(() => { database.characters = characters; selectedCharID.set(-1) })
-        database.characters = [{ type: 'character', chaId: 'synthetic', ttsMode: 'webspeech', chats: [{ message: [] }], chatPage: 0 }] as never
-        selectedCharID.set(0)
-        const answers: NativeHostAnswerPart[] = []
-        await serveCalls([dialog('9007199254740997', { kind: 'dialog', type: 'speak', msg: 'Synthetic *speech*.' })], answers).finished
-        expect(spoken).toEqual(['Synthetic speech.'])
-        expect(answers.map(part => JSON.parse(part.text))).toEqual([{ ok: true }])
     })
 
     it.each(['send', 'input', 'interaction'] as const)('queues overlapping Lua questions once and sends their answers under the original ids (%s)', async owner => {

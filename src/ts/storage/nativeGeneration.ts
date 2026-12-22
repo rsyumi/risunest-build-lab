@@ -114,10 +114,14 @@ export interface NativePluginParticipation {
     fallbackProviders?: NativeProviderReference[]
     auxProviders?: NativeProviderReference[]
     scriptProviders?: NativeProviderReference[]
+    viewProviders?: NativeProviderReference[]
 }
 
-/** Triggers and summaries can invoke the same request callbacks as the main response, before adoption. */
-export type NativeHostCall = { preparing?: true } & (
+/**
+ * Triggers and summaries can invoke the same request callbacks as the main response, before adoption (`preparing`).
+ * So can the requests that follow a stored reply (`followUp`).
+ */
+export type NativeHostCall = { preparing?: true; followUp?: true } & (
     | { kind: 'mcp'; entry: string; action: 'initialize' | 'list'; finishOnStop?: true }
     | { kind: 'mcp'; entry: string; action: 'call'; name: string; arguments: unknown }
     | { kind: 'provider'; name: string; collectStream?: boolean; argument: (PluginV2ProviderArgument & { bias: number[] }) | null }
@@ -137,7 +141,7 @@ export type NativeHostCall = { preparing?: true } & (
     | { kind: 'assetImage'; path: string }
     | { kind: 'image'; prompt: string; negative: string; orientation?: 'portrait' | 'landscape'; v2: boolean
         character: { chaId: string; image?: string } }
-    | { kind: 'dialog'; type: 'normal' | 'error' | 'speak'; msg: unknown }
+    | { kind: 'dialog'; type: 'normal' | 'error'; msg: unknown }
     | { kind: 'dialog'; type: 'input' | 'confirm'; msg: unknown; deferred?: true }
     | { kind: 'dialog'; type: 'select'; msg: unknown[]; display?: unknown; deferred?: true }
 )

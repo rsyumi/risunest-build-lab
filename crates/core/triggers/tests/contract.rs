@@ -43,27 +43,26 @@ fn start(effects: &str, scriptstate: &str) -> Driven { run_effects(effects, scri
 fn kinds(driven: &Driven) -> Vec<&'static str> { driven.effects.iter().map(kind).collect() }
 
 const SET_A: &str = r#"{"type":"v2SetVar","operator":"=","var":"a","valueType":"value","value":"1","indent":0}"#;
-/// A command only the run can read. This crate declines the one the tests store in `n`.
-const PARSED_COMMAND: &str = r#"{"type":"v2Command","valueType":"value","value":"/{{getvar::n}}","indent":0}"#;
-const DECLINED_COMMAND: &str = r#"{"$n":"test_lorebook"}"#;
+const MAKE_PARSED: &str = r#"{"type":"v2MakeArrayVar","var":"{{getvar::n}}","indent":0}"#;
 const IMPERSONATE: &str = r#"{"type":"v2Impersonate","role":"user","valueType":"value","value":"hi","indent":0}"#;
 const SET_NOTE: &str = r#"{"type":"v2SetAuthorNote","valueType":"value","value":"new note","indent":0}"#;
 
 #[test]
 fn a_decline_the_run_itself_reaches_before_a_host_request_drops_its_effects() {
-    let state = DECLINED_COMMAND;
-    let declined = start(PARSED_COMMAND, state);
-    assert_eq!(declined.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
+    // `v2MakeArrayVar` returns from `runTrigger` when its parsed name is bracketed.
+    let state = r#"{"$n":"[x]"}"#;
+    let declined = start(MAKE_PARSED, state);
+    assert_eq!(declined.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-early-return")));
     assert!(declined.effects.is_empty() && declined.tokenizer.is_empty());
 
     let log = r#"{"type":"v2ConsoleLog","sourceType":"value","source":"x","indent":0}"#;
-    let after_effects = start(&format!("{SET_A},{IMPERSONATE},{SET_NOTE},{log},{PARSED_COMMAND}"), state);
-    assert_eq!(after_effects.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
+    let after_effects = start(&format!("{SET_A},{IMPERSONATE},{SET_NOTE},{log},{MAKE_PARSED}"), state);
+    assert_eq!(after_effects.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-early-return")));
     assert!(after_effects.effects.is_empty() && after_effects.tokenizer.is_empty() && after_effects.console.is_empty());
 }
 
 #[test]
-fn buffered_output_declines_only_a_literal_pattern_the_engine_lacks() {
+fn buffered_output_screens_patterns_inside_conditional_effects_before_the_request() {
     let branch = r#"{"type":"v2If","source":"enabled","condition":"=","targetType":"value","target":"1","indent":0}"#;
     let end = r#"{"type":"v2EndIndent","indent":1}"#;
     let extract = r#"{"type":"v2ExtractRegex","valueType":"var","value":"reply","regexType":"value","regex":"(","flagsType":"value","flags":"",
@@ -73,8 +72,8 @@ fn buffered_output_declines_only_a_literal_pattern_the_engine_lacks() {
     let replace = r#"{"type":"v2ReplaceString","sourceType":"var","source":"reply","regexType":"value","regex":"x","flagsType":"value",
         "flags":"{{getvar::flags}}","resultType":"value","result":"$&","replacementType":"value","replacement":"y","outputVar":"out","indent":1}"#;
     let unsupported = replace.replace("{{getvar::flags}}", "v");
-    let declined = Err(StageError::Unsupported(Cow::Borrowed("unicode_sets")));
-    for (effect, expected) in [(extract, Ok(false)), (dynamic, Ok(false)), (replace, Ok(false)), (unsupported.as_str(), declined)] {
+    let pattern = "trigger-buffered-output-pattern";
+    for (effect, reason) in [(extract, pattern), (dynamic, pattern), (replace, pattern), (unsupported.as_str(), "unicode_sets")] {
         let budget = budget();
         let card_trigger = trigger("output", "t", &format!("{branch},{effect},{end}"));
         let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{card_trigger}]}}}}"#), &budget);
@@ -82,7 +81,7 @@ fn buffered_output_declines_only_a_literal_pattern_the_engine_lacks() {
         let input = TriggerInput::from_card_records(&database, card, conversation(card, &budget), &budget).unwrap();
         let event = request(TriggerMode::Output, None, None, &budget);
         let result = admit_buffered_output(&input, &event, &mut JsPatternEngine::default(), false, false, &budget);
-        assert_eq!(result, expected, "{effect}");
+        assert_eq!(result, Err(StageError::Unsupported(Cow::Borrowed(reason))), "{effect}");
     }
 }
 
@@ -499,13 +498,13 @@ fn a_decline_after_a_tokenize_count_that_commits_fails_and_keeps_the_writes() {
     // and the writes the run made stay while its messages are dropped.
     let budget = budget();
     let tokenize = r#"{"type":"v2Tokenize","valueType":"value","value":"abcd","outputVar":"out","indent":0}"#;
-    let name = local("n", "test_lorebook", 0);
-    let mut run = bare_run(&format!("{SET_A},{tokenize},{IMPERSONATE},{SET_NOTE},{name},{PARSED_COMMAND}"), HttpTokenizer, &budget).with_page_calls();
+    let name = local("n", "[{{getvar::out}}]", 0);
+    let mut run = bare_run(&format!("{SET_A},{tokenize},{IMPERSONATE},{SET_NOTE},{name},{MAKE_PARSED}"), HttpTokenizer, &budget);
     let step = run.run(request(TriggerMode::Start, None, None, &budget), &budget).unwrap();
     assert!(matches!(step, Step::NeedsHost(HostRequest::Http(_))));
     assert_eq!(run.take_effects().iter().map(kind).collect::<Vec<_>>(), ["variable"]);
     let failed = run.resume(HostReply::Http { status: 200, body: Vec::new() }, &budget).unwrap_err();
-    assert_eq!(failed, StageError::Invalid(Cow::Borrowed("trigger-effect-v2Command")));
+    assert_eq!(failed, StageError::Invalid(Cow::Borrowed("trigger-early-return")));
     let kept = run.take_effects();
     assert_eq!(kept.iter().map(kind).collect::<Vec<_>>(), ["variable", "field"]);
     assert!(matches!(&kept[0], Effect::ChatVariable { name, value: Value::Text(count) } if string(name) == "out" && string(count) == "3"));
@@ -740,64 +739,36 @@ fn token_counts_are_reachable_through_the_program_admission_compiles() {
     assert_eq!(reaches(trigger("output", "o", tokenize), TriggerMode::Start), Ok(false));
     assert_eq!(reaches(trigger("output", "o", tokenize), TriggerMode::Output), Ok(true));
     // What the stored triggers alone decline is that decline.
-    assert_eq!(reaches(trigger("start", "t", r#"{"type":"v2Command","valueType":"value","value":"/?","indent":0}"#), TriggerMode::Start),
+    assert_eq!(reaches(trigger("start", "t", r#"{"type":"v2Command","indent":0}"#), TriggerMode::Start),
         Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command"))));
 }
 
 #[test]
-fn a_command_text_only_the_run_can_read_needs_a_page() {
+fn command_admission_follows_only_start_calls_with_static_pipelines() {
     let budget = budget();
-    let check = |triggers: String, mode, page| {
+    let check = |triggers: String, mode| {
         let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{triggers}]}}}}"#), &budget);
         let record = character(&database, &budget);
         let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-        admit(&input, &request(mode, None, None, &budget), Dependencies { page, ..Dependencies::default() }, &budget)
+        admit(&input, &request(mode, None, None, &budget), Dependencies::default(), &budget)
     };
-    let via = |effect: &str| format!("{},{}", trigger("start", "t", r#"{"type":"v2RunTrigger","target":"sub","indent":0}"#), trigger("manual", "sub", effect));
-    let command = |value: &str| format!(r#"{{"type":"v2Command","valueType":"value","value":"{value}","indent":0}}"#);
-    let declined = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
-    assert_eq!(check(via(&command("/pass text | /setvar key=answer")), TriggerMode::Start, false), Ok(()));
-    let variable = r#"{"type":"v2Command","valueType":"var","value":"script","indent":0}"#.to_owned();
-    for effect in [variable, command("/{{getvar::cmd}} arg"), command("/pass {{getvar::script}}"), command("/pass <ChAr>"), command(r"/pass {#if 1\ntext#}")] {
-        assert_eq!(check(via(&effect), TriggerMode::Start, false), declined, "{effect}");
-        assert_eq!(check(via(&effect), TriggerMode::Start, true), Ok(()), "{effect}");
+    let command = r#"{"type":"command","value":"/pass text | /setvar key=answer"}"#;
+    let decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-command")));
+    for (kind, mode) in [("input", TriggerMode::Input), ("output", TriggerMode::Output), ("manual", TriggerMode::Manual)] {
+        assert_eq!(check(trigger(kind, "t", command), mode), decline, "{kind} command must stay declined");
     }
-    assert_eq!(check(via(&command("/setvar key=x ok | /test_lorebook")), TriggerMode::Start, true), declined);
-    // A trigger a stored command calls is part of the run.
-    let called = |name: &str| format!("{},{}", trigger("start", "t", &command(&format!("/trigger {name}"))), trigger("manual", "sub", &command("/?")));
-    assert_eq!(check(called("sub"), TriggerMode::Start, true), declined);
-    assert_eq!(check(called("other"), TriggerMode::Start, true), Ok(()));
-}
-
-#[test]
-fn a_command_that_calls_a_trigger_admission_did_not_read_declines_the_run() {
-    let budget = budget();
-    let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{},{}]}},"chat":{{"scriptstate":{{"$name":"sub"}}}}}}"#,
-        trigger("start", "t", &format!(r#"{SET_A},{{"type":"v2Command","valueType":"value","value":"/trigger {{{{getvar::name}}}}","indent":0}}"#)),
-        trigger("manual", "sub", SET_A)), &budget);
-    let record = character(&database, &budget);
-    let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
-    let mut run = runner(&database, input, &SharedTape::new(Vec::new()), &budget);
-    let driven = drive(&mut run, request(TriggerMode::Start, None, None, &budget), &budget);
-    assert_eq!(driven.result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
-    assert!(driven.effects.is_empty());
-}
-
-#[test]
-fn a_command_edits_the_messages_the_later_effects_read() {
-    // TS writes a command's messages past the copy the trigger edits, so a later effect does not see them there.
-    let edits = concat!(r#"{"type":"v2ModifyChat","index":"0","indexType":"value","value":"edited","valueType":"value","indent":0},"#,
-        r#"{"type":"v2Command","valueType":"value","value":"/send sent | /comment noted","indent":0},"#,
-        r#"{"type":"v2GetLastMessage","outputVar":"last","indent":0},"#,
-        r#"{"type":"v2Command","valueType":"value","value":"/cut 1-9","indent":0},"#,
-        r#"{"type":"v2GetMessageCount","outputVar":"count","indent":0}"#);
-    let driven = start(edits, "{}");
-    driven.result.unwrap();
-    let variables: Vec<_> = driven.effects.iter().filter_map(|effect| match effect {
-        Effect::ChatVariable { name, value: Value::Text(value) } => Some((string(name), string(value))),
-        _ => None,
-    }).collect();
-    assert_eq!(variables, [("last".to_owned(), "sent\n\n<Comment>\nnoted\n</Comment>".to_owned()), ("count".to_owned(), "1".to_owned())]);
+    let call = r#"{"type":"v2RunTrigger","target":"sub","indent":0}"#;
+    let via = |kind: &str, effect: &str| format!("{},{}", trigger(kind, "t", call), trigger("manual", "sub", effect));
+    assert_eq!(check(via("start", command), TriggerMode::Start), Ok(()));
+    assert_eq!(check(via("output", command), TriggerMode::Output), decline);
+    let variable = r#"{"type":"v2Command","valueType":"var","value":"script","indent":0}"#;
+    let v2_decline = Err(StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
+    assert_eq!(check(via("start", variable), TriggerMode::Start), v2_decline);
+    for script in ["/setvar key=x ok | /input name", "/{{getvar::cmd}} arg", "/pass {{getvar::script}}",
+        "/pass <ChAr>", r"/pass {#if 1\ntext#}"] {
+        let effect = format!(r#"{{"type":"v2Command","valueType":"value","value":"{script}","indent":0}}"#);
+        assert_eq!(check(via("start", &effect), TriggerMode::Start), v2_decline, "{script}");
+    }
 }
 
 /// A run of a route contract case. With `off` the case's switches are off, as the route owner sets them; otherwise the
@@ -1212,10 +1183,11 @@ fn page_calls_decline_in_admission_exactly_where_they_are_reachable() {
 #[test]
 fn a_dialog_commits_the_run_and_a_wait_does_not() {
     let budget = budget();
+    let parsed_return = r#"{"$n":"[x]"}"#;
     let wait = r#"{"type":"v2Wait","valueType":"value","value":"0","indent":0}"#;
     let notice = r#"{"type":"v2ShowAlert","valueType":"value","value":"hi","indent":0}"#;
     let run = |effects: String| {
-        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}},"chat":{{"scriptstate":{DECLINED_COMMAND}}}}}"#,
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}},"chat":{{"scriptstate":{parsed_return}}}}}"#,
             trigger("start", "t", &effects)), &budget);
         let record = character(&database, &budget);
         let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
@@ -1223,8 +1195,8 @@ fn a_dialog_commits_the_run_and_a_wait_does_not() {
         drive_with(&mut run, request(TriggerMode::Start, None, None, &budget), &mut |_, _| HostReply::Value(Value::Undefined), &budget)
     };
     // A decline the run reaches after a wait still leaves the run to TS; after a shown notice it is a failure.
-    assert_eq!(run(format!("{SET_A},{wait},{PARSED_COMMAND}")).result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-effect-v2Command")));
-    assert_eq!(run(format!("{SET_A},{notice},{PARSED_COMMAND}")).result.unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-effect-v2Command")));
+    assert_eq!(run(format!("{SET_A},{wait},{MAKE_PARSED}")).result.unwrap_err(), StageError::Unsupported(Cow::Borrowed("trigger-early-return")));
+    assert_eq!(run(format!("{SET_A},{notice},{MAKE_PARSED}")).result.unwrap_err(), StageError::Invalid(Cow::Borrowed("trigger-early-return")));
 }
 
 #[test]

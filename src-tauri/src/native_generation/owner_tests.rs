@@ -5707,6 +5707,13 @@ fn restart_owner(store: &PersistentStore, ticket: &Ticket) {
     store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?1 WHERE key=?2", [stored.to_string().as_str(), JOURNAL_KEY]).unwrap();
 }
 
+// The process ends while its write still waits for the receive, which the next process finishes.
+fn restart_during_receive(store: &mut PersistentStore, ticket: &Ticket, receive: &receive_batches::Capability) {
+    restart_owner(store, ticket);
+    finish_receive(store, receive);
+    assert_eq!(store.generation_recover(ticket).unwrap().phase, Phase::Interrupted);
+}
+
 #[tokio::test]
 async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it_cannot() {
     for case in ["preparation", "ends", "outlives", "stop"] {
@@ -5756,10 +5763,10 @@ async fn a_send_waits_for_a_receive_before_its_request_and_sends_nothing_when_it
 
 #[tokio::test]
 async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends() {
-    // The receive ends within the wait, outlives it, or outlives the process that sent the request. Stop and a lost
-    // connection to the provider end the turn meanwhile.
-    for (streaming, case) in [(false, "ends"), (false, "outlives"), (false, "restart"), (false, "stop"),
-        (true, "ends"), (true, "outlives"), (true, "restart"), (true, "stop"), (true, "error"), (true, "error-restart")] {
+    // The receive ends within the wait, outlives it, or outlives the process that sent the request, which can also end
+    // during the wait. Stop and a lost connection to the provider end the turn meanwhile.
+    for (streaming, case) in [(false, "ends"), (false, "outlives"), (false, "restart"), (false, "killed"), (false, "stop"),
+        (true, "ends"), (true, "outlives"), (true, "restart"), (true, "killed"), (true, "stop"), (true, "error"), (true, "error-restart")] {
         let name = format!("{case}, streaming={streaming}");
         let release = Arc::new(Notify::new());
         let part = |content: &str, done: bool| stream_line(&json!({"model":"synthetic-model","created_at":"2026-10-25T00:00:00Z",
@@ -5784,17 +5791,19 @@ async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends()
         }
         let receive = begin_receive(&mut harness.store);
         // The response context is read first, then the reply is offered.
-        let waiting = after_segment(&harness, match case { "ends" | "stop" => 3, "error" | "error-restart" => 0, _ => 1 });
+        let waiting = after_segment(&harness, match case { "ends" | "killed" | "stop" => 3, "error" | "error-restart" => 0, _ => 1 });
         release.notify_one();
         waiting.await;
         assert_eq!(harness.messages().len(), harness.message_count, "{name}");
         if case == "stop" { service::cancel_generation(&mut harness.store, &ticket).unwrap(); }
         if case == "ends" { finish_receive(&harness.store, &receive); }
+        let expected = match case { "stop" => Phase::Cancelled, "error" | "error-restart" => Phase::Failed,
+            "restart" | "killed" => Phase::Interrupted, _ => Phase::Completed };
+        if case == "killed" { restart_during_receive(&mut harness.store, &ticket, &receive); }
         let execution = finish(task).await;
-        let expected = match case { "stop" => Phase::Cancelled, "error" | "error-restart" => Phase::Failed, "restart" => Phase::Interrupted, _ => Phase::Completed };
         if case == "ends" {
             assert_eq!(phase(&execution), expected, "{name}");
-        } else {
+        } else if case != "killed" {
             assert!(execution.result.is_err(), "{name}: {:?}", execution.result);
             assert!(service::resolve_owner(&mut harness.store, &ticket).is_err(), "{name}");
             assert_eq!((harness.store.generation_status(&ticket).unwrap().phase, harness.messages().len()),
@@ -5810,7 +5819,7 @@ async fn a_reply_that_arrives_during_a_receive_is_stored_once_the_receive_ends()
         assert_eq!(messages.len(), harness.message_count + 1, "{name}");
         assert_eq!(messages.last().unwrap()["data"], "Paid reply.", "{name}");
         // Only the saved text survives the process, and a stream carries no variable command here.
-        let counter = if streaming || case == "restart" { "0" } else { "1" };
+        let counter = if streaming || matches!(case, "restart" | "killed") { "0" } else { "1" };
         assert_eq!(harness.conversation()["scriptstate"]["$counter"], counter, "{name}");
         assert_eq!(server.requests().len(), 1, "{name}");
     }
@@ -6124,8 +6133,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
             assert_eq!(messages.last().unwrap()["data"], case["expectedOutput"], "{id}");
         }
         if id == "lua-edit-request-listener" || id.starts_with("lua-module-")
-            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline"
-                | "trigger-decline-command") {
+            || matches!(id, "trigger-decline-module-trigger" | "trigger-module-deselected" | "trigger-command-pipeline") {
             let requests = server.requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -6133,7 +6141,7 @@ async fn send_effects_and_output_metadata_match_the_typescript_oracle() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 43);
+    assert_eq!(compared, 39);
 }
 
 #[tokio::test]
@@ -6357,7 +6365,7 @@ fn response_fixture_sequence(id: &str) -> u64 {
     match id {
         "output-trigger-select-image" | "output-lua-trigger-order" | "output-lua-trigger-windowed-error-prefix"
         | "output-lua-module-listener-selected" | "output-lua-module-trigger-selected" | "output-lua-module-trigger-only"
-        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" | "output-trigger-nested-calls" => 2,
+        | "output-lua-module-deselected" | "output-records-order" | "output-records-failure-prefix" => 2,
         _ => 1,
     }
 }
@@ -6370,7 +6378,7 @@ async fn editoutput_scripts_store_the_real_typescript_fixture_text_and_receipt()
         (definition.oracle_scope == "owner-output").then(|| serde_json::from_str(raw.get()).unwrap())
     }).filter(|case: &Value| case["route"] == "success" && case.get("nativeUnsupported").is_none()
         && case.get("midflightVariables").is_none() && case.get("output").is_some()).collect();
-    assert_eq!(cases.len(), 33);
+    assert_eq!(cases.len(), 29);
     let mut module_only = cases.iter().find(|case| case["id"] == "output-lua-module-trigger-selected").unwrap().clone();
     module_only["id"] = json!("output-lua-module-trigger-only");
     module_only["character"]["triggerscript"] = json!([]);
@@ -6575,11 +6583,11 @@ async fn buffered_output_lua_keeps_record_writes_before_host_failure() {
     }
 }
 
-// Response revalidation keeps the same structural edit boundary as prompt admission.
+// Response revalidation keeps the same structural edit and triggercode boundaries as prompt admission.
 #[test]
-fn response_admission_refuses_structural_output_lua() {
+fn response_admission_refuses_triggercode_and_structural_output_lua() {
     super::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
-    for (first, code, refusal) in [("triggercode", "synthetic", None),
+    for (first, code, refusal) in [("triggercode", "synthetic", Some("triggers")),
         ("triggerlua", "function onStart(id) setChatVar(id, 'started', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatVar(id, 'output', 'yes') end", None),
         ("triggerlua", "function onOutput(id) setChatRole(id, 0, 'user') end", Some("lua-output"))] {
@@ -6726,7 +6734,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
     raw_definitions.push(serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/ollama-owner-presend-window.json")).unwrap());
     let definitions: Vec<ResponseCase> = raw_definitions.into_iter().map(|raw| serde_json::from_str(raw.get()).unwrap()).collect();
     let scoped: Vec<_> = definitions.iter().filter(|case| case.oracle_scope == "owner-output").map(|case| case.id.as_str()).collect();
-    assert_eq!(scoped.len(), 43);
+    assert_eq!(scoped.len(), 40);
     let recorded: Vec<Box<RawValue>> = serde_json::from_str(oracle["cases"].get()).unwrap();
     assert_eq!(recorded.len(), definitions.len());
     let mut ids = Vec::new();
@@ -6868,7 +6876,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
         compared += 1;
     }
     assert_eq!(ids, definitions.iter().map(|case| case.id.clone()).collect::<Vec<_>>());
-    assert_eq!(compared, 43);
+    assert_eq!(compared, 40);
 }
 
 #[test]
