@@ -41,8 +41,8 @@ async function exportDataset(){
         }
     }
 
-    if(await downloadFile(DATASET_EXPORT_FILE_NAME,Buffer.from(JSON.stringify(dataset, null,4), 'utf-8'))){
-        alertNormal(language.successExport)
-    }
+    await downloadFile(DATASET_EXPORT_FILE_NAME,Buffer.from(JSON.stringify(dataset, null,4), 'utf-8'))
+
+    alertNormal(language.successExport)
     
 }

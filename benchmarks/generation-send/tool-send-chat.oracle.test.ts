@@ -91,7 +91,7 @@ async function capture(entry: Case, fixture: Fixture) {
     const database = await storedRecords()
     const before = (await storedConversation()).message
     const controller = new AbortController()
-    // As on the chat screen, release the reservation even when Send throws.
+    // As on the chat screen, release the reservation even when listing throws out of Send.
     const reservation = reserveGeneration(() => controller.abort())
     if (!reservation) throw new Error(id + ' could not reserve a send')
     const random = vi.spyOn(Math, 'random')
@@ -151,10 +151,15 @@ async function capture(entry: Case, fixture: Fixture) {
         return { ...body, replacement: true }
     } })
     const alerts = observeAlerts()
-    let returned: boolean
+    let returned: boolean | null
+    let thrown: string | null = null
     try {
         resetScriptCache()
-        returned = await sendChat({ historyLimit: false, signal: controller.signal }, reservation)
+        returned = await sendChat({ historyLimit: false, signal: controller.signal }, reservation).catch(error => {
+            if (server !== 'bad-list' || !(error instanceof TypeError)) throw error
+            thrown = String(error)
+            return null
+        })
         reservation.release()
         await runtime.flushPendingDataLocally('tool-send-result-' + id)
         await alerts.drain()
@@ -185,9 +190,8 @@ async function capture(entry: Case, fixture: Fixture) {
     const text = saved.message.length > before.length ? saved.message.at(-1)!.data : null
     const toolCalls = saved.toolCalls ?? {}
     const messages = alerts.shown.map(alert => alert.msg)
-    const rowless = ['multigen', 'cancelled', 'failed'].includes(id)
+    const rowless = ['listing-error', 'multigen', 'cancelled', 'failed'].includes(id)
     expect(saved.message, id).toHaveLength(before.length + Number(!rowless))
-    if (id === 'listing-error') expect(requests[0], id).not.toHaveProperty('tools')
     if (id === 'multigen') expect(messages.join(' '), id).toContain('MultiGen mode cannot be used with tool calls.')
     if (id === 'partial' || id === 'stream-failed') expect(messages, id).toContain('Failed to fetch model response after tool execution')
     if (id === 'malformed') expect(requests[1].messages.at(-1).content, id).toBe('No tool found with name: lookup')
@@ -231,7 +235,7 @@ async function capture(entry: Case, fixture: Fixture) {
         }
     }
     return withoutOrigins(JSON.parse(JSON.stringify({ database, requests, replies: responses, remote, remoteMethods,
-        events, rounds, returned, toolCalls, text, alerts: messages,
+        events, rounds, returned, thrown, toolCalls, text, alerts: messages,
         ...(id === 'failed' && { httpError: language.errors.httpError }),
     })), fixture)
 }

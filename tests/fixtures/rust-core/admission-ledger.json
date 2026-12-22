@@ -4,6 +4,8 @@
   "refusals": {
     "generationJournalVersion": { "lane": "route", "reason": "The device holds a native generation journal written by a later build, which this build leaves intact." },
     "lua-host": { "lane": "L11", "reason": "After the reservation, a call the send has no service for, or a Lua host failure without a label of its own." },
-    "requestBuild": { "lane": "route", "reason": "The provider request fails to build before dispatch, including an auxiliary request with stale records or missing character or conversation data needed for a selected rule or schema." }
+    "requestBuild": { "lane": "route", "reason": "The provider request fails to build before dispatch, including an auxiliary request with stale records or missing character or conversation data needed for a selected rule or schema." },
+    "tools.internal": { "lane": "BR34 T3/T5", "reason": "A selected module MCP entry internal: with a name that has no client, which fails the TypeScript send." },
+    "tools.stdio": { "lane": "BR34 T6", "reason": "Android and iOS leave stdio commands and invalid stdio configurations to the page. A supplied HTTP URL still uses the native remote client." }
   }
 }

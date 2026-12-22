@@ -46,7 +46,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => schema.uses_variables(config.sends_schema(), preview),
             Self::Gemini(config) if !config.has_retry_request() => schema.uses_variables(true, preview),
-            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_variables(false, false),
+            Self::Anthropic(config) if !preview && !config.is_streaming() => schema.uses_anthropic_variables(),
             _ => false,
         }
     }
@@ -56,7 +56,10 @@ impl CompatibleProvider {
         let send_schema = match self {
             Self::OpenAiCompatible(config) => config.sends_schema(),
             Self::Gemini(config) if !config.has_retry_request() => true,
-            Self::Anthropic(config) if !preview && !config.is_streaming() => false,
+            Self::Anthropic(config) if !preview && !config.is_streaming() => {
+                config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
+                return Ok(());
+            }
             Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
@@ -64,7 +67,6 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => config.set_schema(schema, extract),
             Self::Gemini(config) => config.set_schema(schema, extract),
-            Self::Anthropic(config) => config.set_extract_json(extract),
             _ => unreachable!(),
         }
         Ok(())

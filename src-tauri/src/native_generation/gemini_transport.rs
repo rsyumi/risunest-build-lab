@@ -953,7 +953,7 @@ mod tests {
         let offered = body(config);
         assert_eq!(offered["contents"], serde_json::json!([
             {"role": "user", "parts": [{"text": "Find facts."}]},
-            {"role": "model", "parts": [{"text": "Looking."}, {"functionCall": {"name": "synthetic_lookup", "args": {"query": "cats"}}}]},
+            {"role": "model", "parts": [{"text": "Looking."}, {"functionCall": {"name": "synthetic_lookup", "args": "{\"query\":\"cats\"}"}}]},
             {"parts": [{"functionResponse": {"name": "synthetic_lookup", "response": {"data": ["Synthetic fact.", "Second line."]}}}]},
             {"role": "model", "parts": [{"text": "Middle.\n\nFound it."}]},
             {"role": "user", "parts": [{"text": "Second question."}]},

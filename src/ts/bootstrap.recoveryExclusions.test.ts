@@ -735,7 +735,7 @@ describe('startup language', () => {
             shown.push(LoadingStatusState.text)
             return { database: startup.database, revision: 1 }
         })
-        await changeLanguage('ko')
+        changeLanguage('ko')
 
         await loadData()
 

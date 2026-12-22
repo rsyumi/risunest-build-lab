@@ -1,7 +1,6 @@
-import type { Language } from 'src/lang'
 import type { Database } from 'src/ts/storage/database.svelte'
 
-export function templateCheck(db:Database, language: Language){
+export function templateCheck(db:Database){
 
     const temp = db.promptTemplate
     if(!temp){
@@ -47,35 +46,34 @@ export function templateCheck(db:Database, language: Language){
         }
     }
 
-    const warnings:string[] = []
-    const messages = language.editorOptions
+    let warnings:string[] = []
 
     let unresolvedRanges = startRanges.filter(x => !endRanges.includes(x)).concat(endRanges.filter(x => !startRanges.includes(x)))
 
     if(mainPrompts === 0){
-        warnings.push(messages.missingEntry.replace('{0}', language.mainPrompt))
+        warnings.push('No main prompt entry found')
     }
     if(mainPrompts > 1){
-        warnings.push(messages.multipleEntries.replace('{0}', language.mainPrompt))
+        warnings.push('Multiple main prompt entries found, this can result in unexpected behavior')
     }
     if(notePrompts === 0){
-        warnings.push(messages.missingEntry.replace('{0}', language.globalNote))
+        warnings.push('No global notes entry found')
     }
     if(notePrompts > 1){
-        warnings.push(messages.multipleEntries.replace('{0}', language.globalNote))
+        warnings.push('Multiple global notes entries found, this can result in unexpected behavior')
     }
     if(!hasDescription){
-        warnings.push(messages.missingEntry.replace('{0}', language.formating.description))
+        warnings.push('No description entry found')
     }
     if(!hasLorebook){
-        warnings.push(messages.missingEntry.replace('{0}', language.formating.lorebook))
+        warnings.push('No lorebook entry found')
     }
     if(!reachEnd){
-        warnings.push(messages.missingChatEnd.replace('{0}', language.untilChatEnd))
+        warnings.push('No chat entry found with range end set to "Until chat end"')
     }
 
     if(unresolvedRanges.length > 0){
-        warnings.push(messages.unmatchedRanges.replace('{0}', unresolvedRanges.join(', ')))
+        warnings.push(`Chat are not connected: [${unresolvedRanges.join(', ')}]`)
     }
 
     return warnings

@@ -8,7 +8,7 @@ use crate::common::js::{self, J};
 use crate::common::params;
 use crate::common::schema::simplify_schema;
 use crate::common::settings::SamplingSettings;
-use crate::common::tools::{arguments_object, tool_call_matches, DecodedToolCall, ToolResponsePart};
+use crate::common::tools::{tool_call_matches, DecodedToolCall, ToolResponsePart};
 use crate::common::{wire, BuildError};
 use risunest_ir::chat::{MultimodalData, MultimodalKind, Role};
 use risunest_ir::provider::{LlmFlag, LlmFormat, ProviderCall, ResponseKind};
@@ -113,7 +113,7 @@ fn vertex_global_only(id: &Text) -> bool {
 fn tool_chat(call: &DecodedToolCall, budget: &Budget) -> Result<(Chat, Chat), BuildError> {
     let mut function_call = js::new_object();
     js::set_str(&mut function_call, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut function_call, "args", arguments_object(&call.arg, budget)?, budget)?;
+    js::set_str(&mut function_call, "args", js::from_value(&call.arg, budget)?, budget)?;
     let mut call_part = js::new_object();
     js::set_str(&mut call_part, "functionCall", function_call, budget)?;
     let mut data = Vec::new();
