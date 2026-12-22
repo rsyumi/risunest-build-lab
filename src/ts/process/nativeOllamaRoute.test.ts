@@ -544,8 +544,8 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             await this.finish('checkpoint', true, content)
             publish()
         },
-        finishEmptyChoices(resendChat?: boolean, phase: 'completed' | 'stale' = 'completed') {
-            status = { ...status, phase, output: 'emptyChoices', checkpoint: '1', resendChat,
+        finishEmptyChoices(resendChat?: boolean) {
+            status = { ...status, phase: 'completed', output: 'emptyChoices', checkpoint: '1', resendChat,
                 ...(options.onEmotion && { emotionPending: true as const }) }
             publish()
         },
@@ -604,13 +604,6 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
                 conversations: [{ type: 'replace-range', characterId, conversationId,
                     start: rows.length - 1, deleteCount: 1, messages: [{ ...rows.at(-1)!, data }] }] })
             listenerEdited = true
-            status = { ...status, committedRevision: revision }
-        },
-        /** An output trigger's message after the reply. */
-        async appendRow(row: Message) {
-            const count = (await current.raw.readConversationMetadata(characterId, conversationId))!.value.totalMessages
-            const { revision } = await current.raw.commit({ expectedRevision: (await current.raw.readRoot()).revision,
-                conversations: [{ type: 'replace-range', characterId, conversationId, start: count, deleteCount: 0, messages: [row] }] })
             status = { ...status, committedRevision: revision }
         },
         async visibleTail() {
@@ -3662,9 +3655,10 @@ describe('ordinary native Send', () => {
                 screenWidth: window.innerWidth, screenHeight: window.innerHeight,
                 appVersion: h.current.database.appVer, language: h.database.language, browserLanguage: navigator.language,
                 triggerId: 'clicked-button',
+                localeFormats: { time: expect.any(Object), date: expect.any(Object) },
             },
             monthNames: expectedMonthNames(),
-            timeZone: localTimeZone(host.timeZone.end - 30 * 86_400_000),
+            timeZone: localTimeZone(),
             regexExcluded: false,
             hanuraiContextLimitError,
             httpErrorPrefix,
@@ -5073,11 +5067,9 @@ describe('ordinary native Send', () => {
     })
 
     it.each([
-        { phase: 'stale', result: false, message: 'generationConversationChanged', choices: true },
-        // The output trigger of a reply without choices removed the last message.
-        { phase: 'stale', result: false, message: null, choices: false },
-        { phase: 'interrupted', result: 'Native generation interrupted', message: null, choices: true },
-    ] as const)('shows a native run that ended $phase without sending again (choices=$choices)', async ({ phase, result, message, choices }) => {
+        { phase: 'stale', result: false, message: 'generationConversationChanged' },
+        { phase: 'interrupted', result: 'Native generation interrupted', message: null },
+    ] as const)('shows a native run that ended $phase without sending again', async ({ phase, result, message }) => {
         const h = await fixture()
         const { language } = await import('../../lang')
         const alerts = h.current.stores.alertStore
@@ -5085,8 +5077,7 @@ describe('ordinary native Send', () => {
         const provider = h.stubProvider()
         const sending = h.sendChat({ nativeIntent: 'ordinary' }).catch((error: Error) => error.message)
         await h.pending()
-        if (choices) await h.finish(phase, false)
-        else h.finishEmptyChoices(undefined, 'stale')
+        await h.finish(phase, false)
         // TS alerts a reply the conversation lost and returns false; an interrupted run has no TS counterpart.
         expect(await sending).toBe(result)
         expect(get(alerts)).toMatchObject(message ? { type: 'error', msg: language[message] } : { type: 'none' })
@@ -5514,26 +5505,6 @@ describe('ordinary native Send', () => {
             expect(provider).not.toHaveBeenCalled()
             expect(boundary.invoke.mock.calls.filter(([command]) => command === 'desktop_notify').map(([, args]) => args.body))
                 .toEqual(reason === 'settings' ? ['Synthetic unfinished reply'] : [])
-        } finally {
-            if (h.status().phase === 'running') await h.finish(true, false)
-            await sending.catch(() => {})
-        }
-    })
-
-    it('continues the message an output trigger left after the reply', async () => {
-        const h = await fixture({ messageCount: 2 })
-        h.database.autoContinueChat = true
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        try {
-            await h.pending()
-            await h.finish('checkpoint', true, 'Synthetic unfinished reply')
-            await h.appendRow({ chatId: 'trigger-row', role: 'char', data: 'Added by the trigger' })
-            await h.finish(false, false, undefined, { kind: 'continue', usedContinueTokens: 8, unfinished: true })
-            await Promise.race([h.pending(), sending])
-            expect(h.reserveRequests.map(request => request.intent)).toEqual([{ kind: 'ordinary' },
-                { kind: 'continue', usedContinueTokens: 8, parentTicket: { epoch: '1', sequence: '1' } }])
-            await h.finish(false, true, 'Added by the trigger and continued.')
-            await expect(sending).resolves.toBe(true)
         } finally {
             if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})

@@ -23,7 +23,6 @@ impl CheckpointSink {
             }
         }
         let (access, owner, budget) = (self.access.clone(), self.owner.clone(), self.budget.clone());
-        let output_id = self.stream.as_ref().and(self.continued_message_id.clone()).unwrap_or_else(|| response.message_id().to_owned());
         let prepared = self.response_worker(move || {
             let followed = response.followed_preset();
             let (mut current, _) = response_context(run_segment(&*access, |store|
@@ -34,9 +33,7 @@ impl CheckpointSink {
             }
             let Some(request) = super::igp::prepare(&current, &budget, &response.draws(), &response.user_agent)?
                 else { return Ok(None); };
-            // An output trigger can leave messages after the reply.
-            let primary = current.history.messages.iter_mut().rev().find(|row| row["chatId"].as_str() == Some(output_id.as_str()))
-                .and_then(|row| row.get_mut("data")).map(serde_json::Value::take);
+            let primary = current.history.messages.last_mut().and_then(|row| row.get_mut("data")).map(serde_json::Value::take);
             let Some(serde_json::Value::String(primary)) = primary else {
                 return Err(Refusal::Failed(descriptor("store", Some("missing-output"), Some("igp"))));
             };

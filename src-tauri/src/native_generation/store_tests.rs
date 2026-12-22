@@ -632,7 +632,7 @@ fn pending_window_normalization_rejects_an_assignment_into_the_prefix() {
         row.attempt = issued.then(|| Attempt {
             request_id: uuid::Uuid::new_v4().to_string(), expected_revision: store.revision().unwrap(),
             intent_digest: "0".repeat(64), kind: AttemptKind::HistoryIds, edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false,
-            records_written: Vec::new(), reply_place: None,
+            records_written: Vec::new(),
         });
         validate_protection_journal(&journal).unwrap();
         let Normalization::Pending { assignments: Some(assignments) } = &mut journal.records.get_mut(&ticket.sequence.0)
@@ -824,7 +824,7 @@ fn hypa_v3_summary_reopens_the_uncovered_tail_with_the_original_memos() {
         let (directory, mut store, intent) = hypa_v3_summary_store(&case);
         let rows = case["messages"].as_array().unwrap();
         let before = raw_window_prefix(&store, &intent.target, rows.len());
-        let preview = store.generation_preview_snapshot(&intent, false).unwrap();
+        let preview = store.generation_preview_snapshot(&intent).unwrap();
         assert!(preview.history.window.is_none() && preview.hypa_v3_window.is_none());
         assert_eq!(preview.history.messages, *rows);
         let (ticket, ..) = store.generation_reserve_ollama_limited(&intent, None, (rows.len() - start) as i64, MAX_HISTORY_BYTES).unwrap();
@@ -1708,7 +1708,7 @@ fn full_send_assigns_empty_ids_only_when_reached() {
 fn late_literals_fail_the_run() {
     // A macro the route declines, in the description or the greeting, is met by the run.
     let outcomes: Vec<_> = [json!({"preset":{"maxContext":1},"character":{"desc":"{{screenwidth}}"}}),
-        json!({"character":{"firstMessage":"{{metadata::version}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
+        json!({"character":{"firstMessage":"{{time}}"},"messages":[{"role":"user","data":"literal"}]})].iter().map(|patch| {
         let (_directory, mut store, intent) = super::preparation_tests::stored(&super::preparation_tests::database(patch));
         let ticket = service::reserve_ollama(&mut store, &intent).unwrap();
         match service::prepare_reserved_ollama(&mut store, &ticket).unwrap() {
@@ -1717,7 +1717,7 @@ fn late_literals_fail_the_run() {
         }
     }).collect();
     assert_eq!(outcomes, [Ok((PreparationError::Unsupported("cbs.screenwidth".into()), Phase::Failed)),
-        Ok((PreparationError::Unsupported("cbs.metadata".into()), Phase::Failed))]);
+        Ok((PreparationError::Unsupported("cbs.local-time".into()), Phase::Failed))]);
 }
 
 #[test]
@@ -4980,7 +4980,7 @@ fn streamed_closing_resolves_an_unsubmitted_terminal_attempt_before_saving() {
     let request_id = uuid::Uuid::new_v4().to_string();
     pending.attempt = Some(Attempt { request_id: request_id.clone(), intent_digest: text_hash("synthetic write"),
         expected_revision: revision, kind: AttemptKind::Output { sequence: 1, output_hash: text_hash("Never submitted."), tool_calls: false },
-        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new(), reply_place: None });
+        edited_count: None, settles_memory: false, supa_memory_written: false, hypa_v2_written: false, hypa_v3_written: false, records_written: Vec::new() });
     store.generation_replace_record(&owner.ticket, &previous, &pending).unwrap();
 
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),

@@ -1710,12 +1710,14 @@ pub(crate) mod tests {
             "lua-read-earlier-trigger-write", "lua-setchat", "lua-setchatrole", "lua-cutchat", "lua-addchat", "lua-insertchat", "lua-removechat",
             "lua-setfullchat", "lua-runtime-error", "lua-runtrigger-manual", "lua-low-level-on", "lua-low-level-off",
             "lua-edit-request-listener", "lua-module-trigger", "lua-module-edit-request", "lua-module-edit-request-deselected",
-            "trigger-module-deselected", "trigger-command-pipeline"];
+            "trigger-module-deselected", "trigger-command-pipeline", "cbs-triggers"];
         let triggered: Vec<_> = params.iter().filter(|params| matches!(get(params, "observeTriggers", &budget), Some(Value::Bool(true))))
             .map(|params| string(at(params, "id", &budget))).collect();
         // Trigger rows these literal stages cannot reproduce: a `Math.random()` draw the literal CBS does not take, a
-        // variable the lore stage writes, and a request trigger, which runs at the request this replay does not reach.
-        let unreplayed = ["trigger-random-cbs-order", "trigger-lore-then-trigger-var", "trigger-decline-request-type"];
+        // variable the lore stage writes, a request trigger, which runs at the request this replay does not reach, and
+        // the CBS of a trigger prompt or of a module's lorebook.
+        let unreplayed = ["trigger-random-cbs-order", "trigger-lore-then-trigger-var", "trigger-decline-request-type", "cbs-triggers",
+            "cbs-lorebook"];
         // This literal replay does not supply the application's captured modules or a Lua host. A selected module
         // declines before the start trigger. The deselected module leaves the recorded prompt unchanged.
         let trigger_declines = [("trigger-decline-lua", "trigger-effect-triggerlua"), ("trigger-decline-command", "trigger-effect-command"),
@@ -1734,7 +1736,7 @@ pub(crate) mod tests {
             // consumes all fixture rows. This literal-stage replay retains the original cases and decline controls.
             assert_eq!(composed, app_composition);
             assert_eq!(triggered, route_triggers);
-            assert_eq!(cases.len(), 53 + app_composition.len() + route_triggers.len());
+            assert_eq!(cases.len(), 57 + app_composition.len() + route_triggers.len());
         } else { assert!(composed.is_empty() && triggered.is_empty()); }
         let mut mismatches = Vec::new();
         let mut declined = 0;
@@ -1833,7 +1835,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (94, 51));
+        assert_eq!((cases, declined), (97, 54));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -2240,6 +2242,20 @@ pub(crate) mod tests {
             Ok(Step::NeedsHost(request)) => panic!("{request:?} before a decline"),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn inputs_the_machine_does_not_prepare_are_declined_before_any_host_request() {
+        // CBS that changes nothing, so only the admission checks decline.
+        let declined = |edit: &dyn Fn(&mut Replay, &Budget)| {
+            let (mut replay, budget) = base_replay(|_, _, _| {});
+            replay.stages.text = Box::new(Passthrough);
+            replay.stages.lore = Box::new(UnreachedLore);
+            edit(&mut replay, &budget);
+            declined_at_start(replay, &budget)
+        };
+        let character = |key: &'static str, json: &'static str| move |replay: &mut Replay, budget: &Budget| set(&mut replay.input.character, key, json, budget);
+        assert_eq!(declined(&character("type", "\"group\"")), "groupChat");
     }
 
     fn history_processor(rows: &Value, window_start: Option<usize>, budget: &Budget) -> Box<dyn TextProcessor + Send> {

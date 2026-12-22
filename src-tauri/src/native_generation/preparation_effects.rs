@@ -31,28 +31,6 @@ impl PreparedMessages {
     pub(crate) fn count(&self) -> usize { self.base_count - self.delete_count + self.rows.len() }
 }
 
-/// A row of the range an output trigger's message edits leave.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum EditedRow {
-    New(Value),
-    /// The row stored at this absolute index, with these fields set over it.
-    Stored { index: usize, changes: Map<String, Value> },
-    Reply,
-}
-
-/// The message edits an output trigger makes when it adds, removes, moves or relabels messages. `rows` replace
-/// `delete_count` rows at `start` of the `base_count` rows that hold the stored reply.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ReplyEdits {
-    pub base_count: usize,
-    pub start: usize,
-    pub delete_count: usize,
-    pub rows: Vec<EditedRow>,
-    /// Where the edits leave the reply, or the last message when the reply has no choices. `None` when they removed it.
-    pub reply: Option<usize>,
-    pub reply_role: Option<Value>,
-}
-
 /// The memory field preparation writes, including removal for `undefined`, and the value it read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreparedMemory {
@@ -118,8 +96,6 @@ pub(crate) struct PreparedVariablePlan {
     pub hypa_v3_data: Option<PreparedMemory>,
     /// The message edits, which TS stores with the variables (`ScriptConversationAccess.commit`).
     pub messages: Option<PreparedMessages>,
-    /// The message edits an output trigger adds to the stored reply, never together with `messages`.
-    pub reply_edits: Option<ReplyEdits>,
     /// Image keys returned to scripts during preparation, checked only against edited messages.
     pub prepared_inlays: Vec<String>,
     /// Absolute indices of acknowledged plugin edits in this response's replacement range.
@@ -139,7 +115,7 @@ impl PreparedVariablePlan {
     pub(crate) fn is_empty(&self) -> bool {
         self.assignments.is_empty() && self.note.is_none() && self.last_memory.is_none()
             && self.supa_memory_data.is_none() && self.hypa_v2_data.is_none() && self.hypa_v3_data.is_none()
-            && self.messages.is_none() && self.reply_edits.is_none() && self.records.is_empty()
+            && self.messages.is_none() && self.records.is_empty()
     }
 }
 
@@ -368,22 +344,7 @@ pub(super) struct SavedResponse {
     records: BTreeMap<RecordUnit, Option<Value>>,
     rows: BTreeMap<usize, String>,
     variables: BTreeMap<String, Option<Value>>,
-    note: Option<Value>,
     patched_rows: BTreeSet<usize>,
-    /// The `chatId` a replaced message list finds the reply by.
-    pub(super) reply_id: String,
-}
-
-/// A row while the edits of an output trigger are applied.
-#[derive(Clone, PartialEq)]
-struct Slot { origin: Origin, changes: Map<String, Value> }
-
-#[derive(Clone, Copy, PartialEq)]
-enum Origin { New, Stored(usize), Reply }
-
-/// Whether an output trigger's effects reach past the text of the stored messages.
-pub(super) fn edits_rows(effects: &[ResponseEffect]) -> bool {
-    effects.iter().any(|effect| matches!(effect, ResponseEffect::Conversation(Effect::Message(edit)) if !matches!(edit, MessageEdit::SetData { .. })))
 }
 
 #[derive(PartialEq)]
@@ -406,9 +367,6 @@ impl SavedResponse {
         for (name, value) in plan.assignments {
             self.variables.insert(format!("${name}"), (!plan.removed.contains(&name)).then_some(value));
         }
-        if let Some(note) = plan.note { self.note = Some(note.value); }
-        // Nothing edits another row after the output trigger.
-        if plan.reply_edits.is_some() { self.rows.clear(); }
         if let Some(messages) = plan.messages {
             let start = messages.start - snapshot.history.offset();
             for (index, mut row) in (start..).zip(messages.rows) {
@@ -433,7 +391,6 @@ impl SavedResponse {
     {
         let mut writes = Vec::new();
         let mut edited = BTreeMap::new();
-        let mut note = None;
         let mut primary = None;
         let stored = &snapshot.history.messages;
         let output = match write {
@@ -442,16 +399,11 @@ impl SavedResponse {
             ResponseWrite::Final(index) => index,
         };
         let invalid = || PreparationError::Invalid("effect.message".into());
-        let moved = matches!(write, ResponseWrite::Final(_)) && edits_rows(effects);
-        let mut edits = Vec::new();
         for effect in effects {
             match effect {
-                ResponseEffect::Conversation(Effect::Message(edit)) if moved => edits.push(edit),
                 ResponseEffect::Conversation(effect @ (Effect::ChatVariable { .. } | Effect::CharacterValue { .. }
                     | Effect::CharacterField { .. } | Effect::PersonaPrompt { .. })) => writes.push(effect),
                 ResponseEffect::Conversation(effect @ Effect::ChatField { field, .. }) if field.equals_ascii(b"localLore") => writes.push(effect),
-                // The reply is paid for, so its note is stored as TS's next save writes any text.
-                ResponseEffect::Conversation(Effect::ChatField { field, value }) if field.equals_ascii(b"note") => note = Some(value),
                 ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
                     // With no generated choice the old Continue tail is still an editable history row.
                     if output.is_some_and(|output| *index == output as f64) {
@@ -469,11 +421,6 @@ impl SavedResponse {
 
         let (mut plan, result) = converted(snapshot, writes);
         result?;
-        if let Some(value) = note {
-            let original = self.note.as_ref().or_else(|| snapshot.history.conversation.get("note")).cloned();
-            plan.selected_preset_id = snapshot.selected_preset_id.clone();
-            plan.note = Some(PreparedNote { value: self::stored(value).unwrap_or(Value::Null), original });
-        }
         plan.records.retain_mut(|record| {
             if let Some(saved) = self.records.get(&record.unit) {
                 if &record.value == saved { return false; }
@@ -497,7 +444,6 @@ impl SavedResponse {
             }
         }
 
-        if moved { plan.reply_edits = self.reply_edits(snapshot, &edits, output)?; }
         edited.retain(|index, data| {
             let current = self.rows.get(index).map(String::as_str).or_else(|| stored[*index]["data"].as_str());
             current != Some(data.as_str())
@@ -516,124 +462,6 @@ impl SavedResponse {
                 delete_count: rows.len(), rows });
         }
         Ok((plan, primary))
-    }
-
-    /// The edits of an output trigger as one range of the rows with the stored reply at `reply`, by the index rules of
-    /// `risunest_records::edits::edit_window_messages`. Nothing declines here, because the reply is paid for: a value the
-    /// store cannot hold is stored as TS's next save writes it.
-    fn reply_edits(&self, snapshot: &PreparationSnapshot, edits: &[&MessageEdit], reply: Option<usize>)
-        -> Result<Option<ReplyEdits>, PreparationError>
-    {
-        let invalid = || PreparationError::Invalid("effect.message".into());
-        let rows = &snapshot.history.messages;
-        let offset = snapshot.history.offset();
-        let plain = |origin| Slot { origin, changes: Map::new() };
-        let mut base: Vec<_> = (0..rows.len()).map(|index| plain(Origin::Stored(index))).collect();
-        if let Some(reply) = reply {
-            base.truncate(reply.checked_sub(offset).filter(|at| *at <= rows.len()).ok_or_else(invalid)?);
-            base.push(plain(Origin::Reply));
-        }
-        let object = |origin| match origin { Origin::Stored(index) => rows[index].is_object(), _ => true };
-        let value = |data: &Ir| stored(data).unwrap_or(Value::Null);
-        let added = |role: &MessageRole, data: &Ir, chat_id: &Text| {
-            let mut row = Map::new();
-            row.insert("role".into(), role_name(role).into());
-            row.insert("data".into(), value(data));
-            row.insert("chatId".into(), saved_text(chat_id).into());
-            Slot { origin: Origin::New, changes: row }
-        };
-        let mut slots = base.clone();
-        for edit in edits {
-            let length = slots.len();
-            let mut set = |index: f64, field: &str, value: Value| {
-                if let Some(slot) = window_at_index(index, offset, length).map(|at| &mut slots[at]).filter(|slot| object(slot.origin)) {
-                    slot.changes.insert(field.to_owned(), value);
-                }
-            };
-            match edit {
-                MessageEdit::SetData { index, data } => set(*index, "data", value(data)),
-                MessageEdit::SetId { index, chat_id } => set(*index, "chatId", saved_text(chat_id).into()),
-                MessageEdit::SetRole { index, role } => set(*index, "role", role_name(role).into()),
-                MessageEdit::Cut { start, end } => {
-                    let range = window_slice(*start, *end, offset, length);
-                    slots.truncate(range.end);
-                    slots.drain(..range.start);
-                }
-                MessageEdit::Remove { index } => {
-                    if let Some(at) = window_splice_index(*index, offset, length).filter(|at| *at < length) { slots.remove(at); }
-                }
-                MessageEdit::Append { role, data, chat_id } => slots.push(added(role, data, chat_id)),
-                MessageEdit::Insert { index, role, data, chat_id } => {
-                    if let Some(at) = window_splice_index(*index, offset, length) { slots.insert(at, added(role, data, chat_id)); }
-                }
-                MessageEdit::Replace { messages } =>
-                    slots = self.replaced_slots(&rows[..base.len() - usize::from(reply.is_some())], reply.is_some(), messages),
-                _ => return Err(PreparationError::Invalid("effect".into())),
-            }
-        }
-        for slot in &mut slots {
-            match slot.origin {
-                // The response stage holds the reply's text.
-                Origin::Reply => slot.changes.retain(|field, _| field == "role"),
-                // A plugin's own write of the row is not in the snapshot.
-                Origin::Stored(index) if !self.patched_rows.contains(&(offset + index)) => slot.changes.retain(|field, value| {
-                    if field == "data" {
-                        if let Some(saved) = self.rows.get(&index) { return value.as_str() != Some(saved.as_str()); }
-                    }
-                    rows[index].get(field.as_str()) != Some(&*value)
-                }),
-                _ => {}
-            }
-        }
-        // A reply without choices writes its timings on the last message, so the range takes in a message that has them.
-        let timed = rows.len().checked_sub(1).filter(|last| reply.is_none()
-            && rows[*last].pointer("/generationInfo/stageTiming").is_some_and(Value::is_object)).map(Origin::Stored);
-        let kept = |(before, after): &(&Slot, &Slot)| before == after && Some(before.origin) != timed;
-        let start = base.iter().zip(&slots).take_while(kept).count();
-        let end = base[start..].iter().rev().zip(slots[start..].iter().rev()).take_while(kept).count();
-        if start + end == base.len() && start + end == slots.len() { return Ok(None); }
-        let at = slots.iter().position(|slot| slot.origin == Origin::Reply);
-        let reply_role = at.and_then(|at| slots[at].changes.remove("role"));
-        let last = slots.len() - end;
-        Ok(Some(ReplyEdits { base_count: offset + base.len(), start: offset + start, delete_count: base.len() - start - end,
-            rows: slots.drain(start..last).map(|Slot { origin, changes }| match origin {
-                Origin::New => EditedRow::New(Value::Object(changes)),
-                Origin::Stored(index) => EditedRow::Stored { index: offset + index, changes },
-                Origin::Reply => EditedRow::Reply,
-            }).collect(), reply: at.map(|at| offset + at), reply_role }))
-    }
-
-    /// The rows of a replaced list. A stored message or the reply is found by its id, and a stored one keeps its row
-    /// when no more than its text and role changed. The others are stored whole.
-    fn replaced_slots(&self, rows: &[Value], mut reply: bool, messages: &Ir) -> Vec<Slot> {
-        let Some(Value::Array(replacement)) = stored(messages) else { return Vec::new() };
-        let mut ids: BTreeMap<&str, Option<usize>> = BTreeMap::new();
-        for (index, row) in rows.iter().enumerate() {
-            if let Some(id) = row["chatId"].as_str() { ids.entry(id).and_modify(|index| *index = None).or_insert(Some(index)); }
-        }
-        replacement.into_iter().map(|row| {
-            let Value::Object(mut row) = row else { return Slot { origin: Origin::New, changes: Map::new() } };
-            let id = row.get("chatId").and_then(Value::as_str).unwrap_or_default();
-            if std::mem::take(&mut reply) {
-                if id == self.reply_id {
-                    row.retain(|field, _| field == "role");
-                    return Slot { origin: Origin::Reply, changes: row };
-                }
-                reply = true;
-            }
-            let origin = ids.get_mut(id).and_then(Option::take).filter(|index| rows[*index].as_object().is_some_and(|stored| {
-                let fixed = |row: &Map<String, Value>| row.keys().filter(|field| !matches!(field.as_str(), "data" | "role")).count();
-                fixed(stored) == fixed(&row) && row.iter().all(|(field, value)|
-                    matches!(field.as_str(), "data" | "role") || stored.get(field) == Some(value))
-            }));
-            match origin {
-                Some(index) => {
-                    row.retain(|field, _| matches!(field.as_str(), "data" | "role"));
-                    Slot { origin: Origin::Stored(index), changes: row }
-                }
-                None => Slot { origin: Origin::New, changes: row },
-            }
-        }).collect()
     }
 }
 

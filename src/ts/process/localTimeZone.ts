@@ -1,19 +1,20 @@
 import type { NativeGenerationHost } from '../storage/nativeGeneration'
 
-const hour = 3_600_000
-const day = 24 * hour
+const day = 86_400_000
 
-/** Hourly offsets covering recent history and the start of last year. */
+let captured: { year: number, name: string, offsets: NativeGenerationHost['timeZone'] } | undefined
+
+/** The offsets from the Unix epoch, which explicit CBS timestamps can resolve near, through the next calendar year. */
 export function localTimeZone(now = Date.now()): NativeGenerationHost['timeZone'] {
-    return sampleZone(Date.UTC(new Date(now).getUTCFullYear() - 2, 11, 1), now + 30 * day, hour)
+    const year = new Date(now).getUTCFullYear()
+    const name = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (captured?.year !== year || captured.name !== name) {
+        captured = { year, name, offsets: sampleZone(Date.UTC(1969, 0, 1), Date.UTC(year + 2, 0, 1), day) }
+    }
+    return captured.offsets
 }
 
-/** Explicit CBS timestamps can resolve near the Unix epoch. Cover those and the next calendar year. */
-export function displayTimeZone(year: number): NativeGenerationHost['timeZone'] {
-    return sampleZone(Date.UTC(1969, 0, 1), Date.UTC(year + 2, 0, 1), day)
-}
-
-function sampleZone(start: number, end: number, step: number): NativeGenerationHost['timeZone'] {
+export function sampleZone(start: number, end: number, step: number): NativeGenerationHost['timeZone'] {
     const offset = (t: number) => {
         const date = new Date(t)
         return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(),

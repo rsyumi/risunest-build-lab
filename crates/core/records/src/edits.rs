@@ -8,7 +8,7 @@ use risunest_ir::{Budget, OwnedVec, Text, Value};
 use std::borrow::Cow;
 use std::ops::Range;
 
-fn invalid(name: &'static str) -> StageError { StageError::Invalid(Cow::Borrowed(name)) }
+fn unsupported(name: &'static str) -> StageError { StageError::Unsupported(Cow::Borrowed(name)) }
 
 /// `'user'` or `'char'`.
 pub fn role_text(role: MessageRole, budget: &Budget) -> Result<Text, StageError> {
@@ -153,7 +153,7 @@ pub fn edit_window_messages(stored: &mut Value, window_start: usize, edit: &Mess
             let message = edit_message(*role, data, chat_id, budget)?;
             rebuild(messages, 0..length, None, Some((at, message)), budget)
         }
-        _ => Err(invalid("message-edit")),
+        _ => Err(unsupported("message-edit")),
     }
 }
 
@@ -213,7 +213,7 @@ pub fn apply_window_conversation_effect(conversation: &mut Value, window_start: 
             define(conversation, "message", stored, budget)
         }
         Effect::CharacterField { .. } | Effect::CharacterValue { .. } | Effect::PersonaPrompt { .. } => Ok(()),
-        _ => Err(invalid("effect")),
+        _ => Err(unsupported("effect")),
     }
 }
 

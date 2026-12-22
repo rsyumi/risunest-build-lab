@@ -17,6 +17,8 @@ use risunest_records::settings::Settings;
 /// Refuses the inputs whose TS behavior this stage does not reproduce yet, from the stored records alone.
 pub(crate) fn admit_records(db: &Settings<'_>, character: Character<'_>, conversation: Conversation<'_>,
     modules: Option<&SelectedModules>, budget: &Budget) -> Result<bool, StageError> {
+    // `sendChat` prepares a group chat through its members.
+    if character.is_group(budget)? { return Err(unsupported("groupChat")); }
     let module_lua = match modules {
         Some(modules) => !admit_selected_modules(modules, budget)?.lua.as_slice().is_empty(),
         None if modules_active(db, character, conversation, budget)? => return Err(unsupported("modules")),

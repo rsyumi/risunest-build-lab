@@ -60,6 +60,7 @@ impl CompatibleProvider {
                 config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
                 return Ok(());
             }
+            Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
