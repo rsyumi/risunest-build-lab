@@ -20,6 +20,7 @@ import { setDatabaseLite, type Chat, type character } from 'src/ts/storage/datab
 import { hypaMemoryV2 } from './hypav2'
 
 const tokenizer = {
+    prefetch: async () => undefined,
     tokenizeChat: async (chat: { content: string }) => chat.content.length,
 } as Parameters<typeof hypaMemoryV2>[5]
 
