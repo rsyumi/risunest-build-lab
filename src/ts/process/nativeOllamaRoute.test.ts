@@ -6652,6 +6652,17 @@ describe('ordinary native Send', () => {
         expect(get(h.current.stores.alertStore).type).toBe('none')
     })
 
+    it('shows the error of a preview that fails', async () => {
+        const h = await fixture({ messageCount: 2 })
+        h.options.onPreview = async (): Promise<NativeGenerationPreview> => ({
+            failure: { category: 'sdk', stage: 'prepare', field: null, httpStatus: null, sdkMessage: 'Synthetic preview failure' },
+        })
+        const { showChatPreview } = await import('./chatPreview')
+        await showChatPreview()
+        expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'error', msg: expect.stringContaining('Synthetic preview failure') })
+        expect(get((await import('./index.svelte')).doingChat)).toBe(false)
+    })
+
     it('clears the preview dialog on target loss before publication', async () => {
         const h = await fixture({ messageCount: 2 })
         const send = await import('./index.svelte')

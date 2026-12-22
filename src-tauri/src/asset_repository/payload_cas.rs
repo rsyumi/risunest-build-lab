@@ -138,9 +138,6 @@ impl Drop for UploadLease {
 impl OwnedPayloadUpload {
     pub(crate) fn byte_size(&self) -> u64 { self.byte_size }
 
-    /// Inspect the same bytes that will be published, even if the picked source changes.
-    pub(super) fn reader(&self) -> impl Read + Seek + '_ { &self.file }
-
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path { &self.staging.path }
 
@@ -1692,7 +1689,7 @@ fn write_staging_bytes(file: &mut File, bytes: &[u8]) -> io::Result<()> {
 
 fn create_staging_file(path: &Path, parent: &Path) -> io::Result<(File, StagingFile)> {
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
+    options.write(true).create_new(true);
     #[cfg(windows)]
     options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE);
     let file = options.open(path)?;

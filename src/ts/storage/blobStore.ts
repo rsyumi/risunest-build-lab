@@ -87,15 +87,6 @@ export interface BlobListQuery {
 
 export type ConditionalBlobWrite = (data: Uint8Array, metadata: BlobWriteMetadata, sourceBytes: Uint8Array) => Promise<BlobMetadata | null>
 
-export interface SelectedAssetSource {
-    path: string
-    name: string
-    bytes?: number
-    image: boolean
-}
-
-export type DescribeSelectedAsset = (hash: string, imageExt: string | null) => Omit<AssetBlobMetadata, 'size'>
-
 export interface BlobImageSource {
     url: string
     metadata: BlobMetadata
@@ -114,7 +105,6 @@ export interface NewInlayImageInput {
 }
 
 export interface BlobStore {
-    putSelectedAsset?(source: SelectedAssetSource, describe: DescribeSelectedAsset, beforeActivate: () => void): Promise<BlobMetadata>
     imageGeometry?: ImageGeometryStore
     resolveImageSource?(key: string): Promise<BlobImageSource | null>
     captureConditionalWrite?(key: string): Promise<ConditionalBlobWrite | null>
