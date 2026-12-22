@@ -29917,6 +29917,12 @@
       "sha256": "8cf1e64e2be0d7113d498b49943117a2af9d46c32c0cd104c7d364dda799f48c"
     },
     {
+      "path": "tests/fixtures/rust-core/lua/syntax.expected.json",
+      "mode": "100644",
+      "bytes": 30944,
+      "sha256": "2a2a10d06cd9e929579baeb69bd5887c2f736ff15c61e3fe8a2c7702c4bfd2a0"
+    },
+    {
       "path": "tests/fixtures/rust-core/lua/trigger.cases.json",
       "mode": "100644",
       "bytes": 20264,
