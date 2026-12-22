@@ -1,16 +1,16 @@
 <script lang="ts">
     import TextAreaInput from "../UI/GUI/TextAreaInput.svelte";
-    import { evaluateText, latestEvaluation } from 'src/ts/text/textService';
+    import { risuChatParser } from 'src/ts/parser/parser.svelte';
     import { language } from 'src/lang';
     import { sleep } from 'src/ts/util';
     let input = $state("");
     let output = $state("");
-    const run = latestEvaluation()
     const onInput = async () => {
         try {
             await sleep(1)
-            const result = await run(() => evaluateText(input, { consistantChar: true }))
-            if (result !== undefined) output = result
+            output = risuChatParser(input, {
+                consistantChar: true,
+            })
         } catch (e) {
             output = `Error: ${e}`
         }

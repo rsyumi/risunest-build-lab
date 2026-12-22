@@ -3,10 +3,10 @@
     import { DBState, popUpEditorStore } from '../../ts/stores.svelte';
     import type MonacoEditorType from './MonacoEditor.svelte';
     import { language } from 'src/lang';
-    import { evaluateText, latestEvaluation } from "src/ts/text/textService";
+    import { ParseMarkdown, risuChatParser } from "src/ts/parser/parser.svelte";
     import { tokenize } from 'src/ts/tokenizer';
     import Toggles from '../SideBars/Toggles.svelte';
-    import { getCurrentChat } from 'src/ts/storage/database.svelte';
+    import { getCurrentCharacter } from 'src/ts/storage/database.svelte';
 
     let languageMode = $state(popUpEditorStore.language || 'markdown');
     let previewing = $state(false);
@@ -14,29 +14,17 @@
     let MonacoComponent: (typeof MonacoEditorType)|null = $state(null)
     let showToggles = $state(false)
 
-    let chatParserValue = $state('')
-    const runPreview = latestEvaluation()
-
-    $effect(() => {
+    let chatParserValue = $derived.by(() => {
         if(!previewing){
-            chatParserValue = ''
-            return
+            return ''
         }
 
         try {
             $state.snapshot(DBState.db.globalChatVariables)
-            $state.snapshot(getCurrentChat()?.GLGlobalVariables)
         } catch (error) {
             
         }
-        const value = popUpEditorStore.value
-        runPreview(() => evaluateText(value)).then((result) => {
-            if(result !== undefined && previewing){
-                chatParserValue = result
-            }
-        }).catch((error) => {
-            chatParserValue = `Error: ${error}`
-        })
+        return risuChatParser(popUpEditorStore.value)
     })
 
     $effect(() => {
