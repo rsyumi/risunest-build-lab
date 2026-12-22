@@ -6,6 +6,7 @@ import { language } from "src/lang";
 import { sleep } from "../util";
 import { runVITS } from "./transformers";
 import { holdModelCall } from "./generationBackground";
+import { nativeSpeech, nativeVoiceList } from "./nativeSpeech";
 import {
     getTTSPreprocessors,
     getTTSPostprocessors,
@@ -66,7 +67,7 @@ async function runPostprocessorPipeline(
     return { audio: currentAudio, mimeType: currentMime, skip: false };
 }
 
-async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: { ttsMode: string; characterId: string }): Promise<void> {
+async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: { ttsMode: string; characterId: string }, gain?: number): Promise<void> {
     const processed = await runPostprocessorPipeline(audio, mimeType, ctx);
     if (processed.skip) return;
 
@@ -74,7 +75,14 @@ async function playAudio(audio: ArrayBuffer, mimeType: string, ctx: { ttsMode: s
     const decoded = await audioContext.decodeAudioData(processed.audio);
     sourceNode = audioContext.createBufferSource();
     sourceNode.buffer = decoded;
-    sourceNode.connect(audioContext.destination);
+    if (gain !== undefined) {
+        const gainNode = audioContext.createGain();
+        gainNode.gain.value = gain;
+        sourceNode.connect(gainNode);
+        gainNode.connect(audioContext.destination);
+    } else {
+        sourceNode.connect(audioContext.destination);
+    }
     sourceNode.start();
 }
 
@@ -116,6 +124,9 @@ async function sayTTSUnderHold(character:character,text:string) {
         }
         text = beforeResult.ctx.text;
 
+        const speech = await nativeSpeech(character, db, text, playAudio)
+        if (speech.handled) return
+
         switch(character.ttsMode){
             case "webspeech":{
                 if(speechSynthesis && SpeechSynthesisUtterance){
@@ -155,7 +166,7 @@ async function sayTTSUnderHold(character:character,text:string) {
                 break
             }
             case "VOICEVOX": {
-                const jpText = await translateVox(text)
+                const jpText = speech.translated ?? await translateVox(text)
                 const query = await fetch(`${db.voicevoxUrl}/audio_query?text=${jpText}&speaker=${character.ttsSpeech}`, {
                     method: 'POST',
                     headers: { "Content-Type": "application/json"},
@@ -253,9 +264,11 @@ async function sayTTSUnderHold(character:character,text:string) {
                 break;
             }
             case 'huggingface': {
+                let translated = speech.translated
                 while(true){
                     if(character.hfTTS.language !== 'en'){
-                        text = await runTranslator(text, false, 'en', character.hfTTS.language)
+                        text = translated ?? await runTranslator(text, false, 'en', character.hfTTS.language)
+                        translated = undefined
                     }
                     const response = await fetch(`https://api-inference.huggingface.co/models/${character.hfTTS.model}`, {
                         method: 'POST',
@@ -355,26 +368,7 @@ async function sayTTSUnderHold(character:character,text:string) {
                     const mimeType = 'audio/wav'
                     const hookCtx = { ttsMode: character.ttsMode ?? '', characterId: character.chaId }
                     const volume = character.gptSoVitsConfig.volume
-                    if (volume !== undefined && volume !== 1.0) {
-                        // Volume != 1.0 requires a GainNode in the graph, so we can't
-                        // route through playAudio directly. Run the postprocessor
-                        // pipeline first to honor plugin hooks consistently, then
-                        // build the gain-enabled graph with the final bytes.
-                        const processed = await runPostprocessorPipeline(response.data.buffer, mimeType, hookCtx)
-                        if (!processed.skip) {
-                            const audioContext = new AudioContext();
-                            const decoded = await audioContext.decodeAudioData(processed.audio);
-                            sourceNode = audioContext.createBufferSource();
-                            sourceNode.buffer = decoded;
-                            const gainNode = audioContext.createGain();
-                            gainNode.gain.value = volume;
-                            sourceNode.connect(gainNode);
-                            gainNode.connect(audioContext.destination);
-                            sourceNode.start();
-                        }
-                    } else {
-                        await playAudio(response.data.buffer, mimeType, hookCtx)
-                    }
+                    await playAudio(response.data.buffer, mimeType, hookCtx, volume === 1 ? undefined : volume)
                 } else {
                     const textBuffer: Uint8Array = response.data.buffer
                     const text = Buffer.from(textBuffer).toString('utf-8')
@@ -449,6 +443,8 @@ export function getWebSpeechTTSVoices() {
 
 export async function getElevenTTSVoices() {
     let db = getDatabase()
+    const native = await nativeVoiceList('elevenlab', db)
+    if (native) return native.value
 
     const data = await fetch('https://api.elevenlabs.io/v1/voices', {
         headers: {
@@ -463,6 +459,8 @@ export async function getElevenTTSVoices() {
 
 export async function getVOICEVOXVoices() {
     const db = getDatabase();
+    const native = await nativeVoiceList('voicevox', db)
+    if (native) return native.value
     const speakerData = await fetch(`${db.voicevoxUrl}/speakers`)
     const speakerList = await speakerData.json()
     const speakersInfo = speakerList.map((speaker) => {
@@ -473,6 +471,26 @@ export async function getVOICEVOXVoices() {
     })
     speakersInfo.unshift({ name: "None", list: null})
     return speakersInfo;
+}
+
+export async function getFishSpeechModels(): Promise<{ _id: string, title: string, description: string }[]> {
+    try {
+        const db = getDatabase()
+        const native = await nativeVoiceList('fishspeech', db)
+        if (native) return native.value
+        const res = await fetch('https://api.fish.audio/model?self=true', {
+            headers: { 'Authorization': `Bearer ${db.fishSpeechKey}` }
+        })
+        const data = await res.json()
+        return Array.isArray(data.items) ? data.items.map((item) => ({
+            _id: item._id || '',
+            title: item.title || '',
+            description: item.description || ''
+        })) : []
+    } catch (error) {
+        console.error('Error fetching fish speech models:', error)
+        return []
+    }
 }
 
 export function getNovelAIVoices(){

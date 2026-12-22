@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Chat, Message } from '../storage/database.svelte'
 import { ActiveConversationSession } from '../storage/activeConversationSession'
+import { recoverRerollMessages } from '../responseVariants'
 import {
     captureGenerationConversationOperation,
     captureGenerationTailFallbackOperation,
@@ -110,6 +111,38 @@ describe('generation conversation operation', () => {
             { start: 1, deleteCount: 1 },
         ])
         recaptured?.release()
+    })
+
+    it.each([
+        { reason: 'the history window refuses a replacement', edited: false },
+        { reason: 'the previous reply was edited independently', edited: true },
+    ])('recovers the original reroll when $reason', ({ edited }) => {
+        const first = message('first round', 'first-id')
+        const predecessor = edited ? message('independent edit', 'first-id') : first
+        const independent = message('independent append', 'independent-id')
+        const original = message('original response', 'original-id')
+        const currentChat = chat([predecessor, independent])
+        currentChat.rerollRecovery = { attemptId: 'attempt', phase: 'generating', startIndex: 400,
+            original: [original], responseCount: 1, firstOutput: { id: first.chatId!, offset: 0 },
+            outputs: { [first.chatId!]: first }, followingIds: [independent.chatId!] }
+        const operation = captureGenerationConversationOperation({
+            session: null, getCurrentSession: () => null, chat: currentChat, getCurrentChat: () => currentChat,
+            messageId: first.chatId,
+            windowedController: {
+                chat: currentChat, absoluteStartIndex: 400, isCurrent: () => true,
+                applyRange(start, deleteCount, messages) {
+                    if (!edited) return false
+                    currentChat.message.splice(start, deleteCount, ...structuredClone(messages))
+                    return true
+                },
+                release: () => {},
+            },
+        })
+        try {
+            const committed = operation.commitMessage(message('continued', 'next-id'))
+            expect(recoverRerollMessages(currentChat)).toEqual([original, ...(edited ? [predecessor] : []), independent])
+            expect(committed).toBe(false)
+        } finally { operation.release() }
     })
 
     it('recaptures a message by ID through the conversation operation boundary', () => {

@@ -3,7 +3,6 @@
     import { alertNormal } from "src/ts/alert";
     import { realmHubURL, type hubType } from "src/ts/characterCards";
     import { DBState } from "src/ts/stores.svelte";
-    import { contentLanguage } from "src/lang/uiLanguages";
     import { parseMultilangString } from "src/ts/util";
 
     interface Props {
@@ -13,7 +12,6 @@
 
     let { onClick = () => {}, chara }: Props = $props();
 
-    const descriptions = $derived(parseMultilangString(chara.desc))
 </script>
 
 
@@ -28,7 +26,7 @@
     {/if}
     <div class="flex flex-col grow min-w-0">
         <span class="text-textcolor text-lg min-w-0 max-w-full text-ellipsis whitespace-nowrap overflow-hidden text-start">{chara.name}</span>
-        <span class="text-textcolor2 text-xs min-w-0 max-w-full text-ellipsis wrap-break-word max-h-8 whitespace-nowrap overflow-hidden text-start">{descriptions[contentLanguage(descriptions, DBState.db.language)]}</span>
+        <span class="text-textcolor2 text-xs min-w-0 max-w-full text-ellipsis wrap-break-word max-h-8 whitespace-nowrap overflow-hidden text-start">{parseMultilangString(chara.desc)[DBState.db.language] ?? parseMultilangString(chara.desc).en ?? parseMultilangString(chara.desc).xx}</span>
         <div class="flex flex-wrap">
             {#each chara.tags as tag, i}
                 {#if i < 4}
