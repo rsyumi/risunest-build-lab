@@ -3,12 +3,12 @@
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
   "fixtureSha256": "e886f17cc460a206daa3cd52d7227fb10cd30bd34f64fad191f5a5fddcfc7281",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "3e1f7e935f2a5ef19f5fcff2a470d3fc28e5a1be051a981f74bb3435a28ccef4",
-    "src/ts/process/request/shared.ts": "886da326d52400866db54da16ef203666892d8d5f68eba646bab86d12da640e1",
+    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "b7afab1fa2a40ef3b86550db13f4d234b588ea143e3f03503d66cb8722367ff1",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/process/request/anthropic.ts": "033ec8b0680438abed71430678f371954376ab9220ce66498dd02d843f04903f",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
     "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
   },

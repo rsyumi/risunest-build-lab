@@ -23,8 +23,6 @@ pub(crate) struct Request {
 #[serde(untagged)]
 pub(crate) enum Response {
     Unsupported { unsupported: String },
-    /// The settings, character or conversation the page asked with are not the stored ones. Nothing was sent.
-    Stale { stale: bool },
     Success {
         #[serde(rename = "type")]
         kind: &'static str,
@@ -65,13 +63,11 @@ impl Response {
         Self::Failure { kind: "fail", result: Value::String(result), thrown, server_error: None, no_retry: false, model: None }
     }
 
-    pub(super) const STALE: Self = Self::Stale { stale: true };
-
     pub(super) fn refused(error: PreparationError) -> Self {
         let unsupported = match error {
-            PreparationError::Unsupported(field) | PreparationError::Invalid(field) => field,
-            PreparationError::Tokenizer(_) => "tokenizer".into(),
-            _ => "request".into(),
+            PreparationError::Unsupported(field) => field,
+            PreparationError::Invalid(field) if field.starts_with("limit:") => field,
+            _ => "requestBuild".into(),
         };
         Self::Unsupported { unsupported }
     }
@@ -172,28 +168,21 @@ fn inline_media(item: &Value) -> Option<&str> {
         && content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))).then_some(mime)
 }
 
-// The page checks the same forms before it asks.
-fn invalid_request(field: &str) -> PreparationError { PreparationError::Invalid(field.into()) }
-
 impl Request {
     pub(super) fn screen_media(&self, budget: &Budget) -> Result<(), PreparationError> {
-        // Each item can fit where all of them do not, and such a body fails only after the page gave the request away.
+        // Each item can fit where all of them do not.
         let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
             .map(str::len).sum();
         let limit = budget.limits().max_json_bytes;
         if media > limit - limit / 16 { return Err(budget_error(Error::Limit("json-bytes"))); }
-        let Some(schema) = self.options.schema.as_deref() else {
-            let served = |item: &Value| matches!(item["type"].as_str(), Some("image" | "audio" | "video")) && inline_media(item).is_some();
-            if !self.messages.iter().all(|raw| array(&raw["multimodals"]).iter().all(served)) { return Err(invalid_request("multimodals")); }
-            return Ok(());
-        };
-        if !matches!(risunest_ir::parse_json(schema, budget), Ok(Ir::Object(_))) { return Err(invalid_request("jsonSchema")); }
+        let Some(schema) = self.options.schema.as_deref() else { return Ok(()) };
+        if !matches!(risunest_ir::parse_json(schema, budget), Ok(Ir::Object(_))) { return Err(unsupported("requestBuild")); }
         // Playground translation supplies a canvas data URL.
-        let [message] = self.messages.as_slice() else { return Err(invalid_request("messages")) };
-        let [image] = array(&message["multimodals"]) else { return Err(invalid_request("multimodals")) };
+        let [message] = self.messages.as_slice() else { return Err(unsupported("requestBuild")) };
+        let [image] = array(&message["multimodals"]) else { return Err(unsupported("requestBuild")) };
         if message["role"] != "user" || image["type"] != "image" || image.as_object().is_none_or(|item| item.len() != 2)
             || inline_media(image) != Some("image/png") {
-            return Err(invalid_request("multimodals"));
+            return Err(unsupported("requestBuild"));
         }
         Ok(())
     }
@@ -204,7 +193,7 @@ impl Request {
         else { self.options.risu_access || self.host.needs_aux_exchange() }
     }
 
-    fn read(&self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
+    fn read(&mut self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
         let root = store.generation_root_at_lease(self.host.plugins.is_none(), lease)?;
         let selected = match &self.effective_preset_id {
             Some(id) => Some(id.clone()),
@@ -214,14 +203,15 @@ impl Request {
         let Some(preset) = store.read_preset(id, Some(lease))? else { return Ok(None) };
         let mut character = serde_json::json!({});
         let mut conversation = serde_json::json!({});
-        if let Some(id) = self.character_id.as_ref() {
-            let Some(card) = store.read_character(id, Some(lease))? else { return Ok(None) };
-            character = card.value;
-            if let Some(chat) = self.conversation_id.as_ref() {
-                let Some(metadata) = store.read_conversation_metadata(id, chat, Some(lease))? else { return Ok(None) };
-                conversation = metadata.value.conversation;
-            }
-        }
+        // A character or chat that is not saved yet, or a chat of another character, counts as none.
+        let card = match &self.character_id { Some(id) => store.read_character(id, Some(lease))?, None => None };
+        let metadata = match (&card, &self.character_id, &self.conversation_id) {
+            (Some(_), Some(id), Some(chat)) => store.read_conversation_metadata(id, chat, Some(lease))?,
+            _ => None,
+        };
+        if metadata.is_none() { self.conversation_id = None; }
+        if let Some(card) = card { character = card.value; }
+        if let Some(metadata) = metadata { conversation = metadata.value.conversation; }
         let history = StoredHistory { revision: self.expected_revision, character, conversation, messages: Vec::new(), window: None };
         Ok(Some(PreparationSnapshot { root, preset: preset.value, history, host: Some(self.host.clone()), selected_preset_id: selected,
             hypa_v3_window: None, mode: Default::default(), streaming: None, defer_streaming_display: None, record_units: None }))
@@ -230,12 +220,12 @@ impl Request {
     pub(in crate::native_generation) fn capture(mut self, store: &mut PersistentStore, user_agent: &str) -> StoreResult<Result<Prepared, Response>> {
         let lease = match store.acquire_revision(self.expected_revision) {
             Ok(token) => token.lease,
-            Err(StoreError::RevisionConflict { .. }) => return Ok(Err(Response::STALE)),
+            Err(StoreError::RevisionConflict { .. }) => return Ok(Err(Response::refused(unsupported("requestBuild")))),
             Err(error) => return Err(error),
         };
         let snapshot = self.read(store, &lease);
         store.release_revision(&lease)?;
-        let Some(mut snapshot) = snapshot? else { return Ok(Err(Response::STALE)) };
+        let Some(mut snapshot) = snapshot? else { return Ok(Err(Response::refused(unsupported("requestBuild")))) };
         let mut prepared = match self.prepare(&snapshot, user_agent) {
             Ok(prepared) => prepared,
             Err(refusal) => return Ok(Err(refusal)),
@@ -268,7 +258,12 @@ impl Request {
         let mut messages = Vec::new();
         for raw in std::mem::take(&mut self.messages) {
             let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_error)?;
-            messages.push(PromptMessage::from_value(value, &budget).map_err(|_| invalid_request("messages"))?);
+            let message = PromptMessage::from_request_value(value, &budget).map_err(|_| unsupported("requestBuild"))?;
+            // Every request but a plugin's own unescapes the text of each message first.
+            if !self.options.direct && message.own_content().is_some() {
+                return Err(Response::fail("Message content must be text".into(), true));
+            }
+            messages.push(message);
         }
         let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_error)?, messages, options: Ir::Undefined,
             collect_plugin_stream: self.options.accept_stream };

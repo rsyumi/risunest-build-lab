@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/openai-compatible')
 const out = process.argv[2] ?? defaultOut
@@ -307,6 +308,7 @@ function writeRequests() {
   params('proxy-params-list-named-keys', [['stop', 'json::["a","b"]'], ['stop.name', '1'], ['stop.01', 'x'], ['stop.extra.inner', '2'], ['stop.4294967295', 'y'], ['stop.__proto__', 'z']])
   params('proxy-params-list-length', [['stop', 'json::["a","b","c"]'], ['stop.length', '1'], ['groups', 'json::[1]'], ['groups.length', '3']])
 
+  for (const [id, messages] of Object.entries(foreignMessages)) add(id, { model: 'gpt4o', messages })
   const file = { schema: 1, baseDb, cases }
   writeFileSync(`${out}/requests.cases.json`, JSON.stringify(file, (k, v) => (v === undefined ? undefined : v), 2) + '\n')
     return baseDb

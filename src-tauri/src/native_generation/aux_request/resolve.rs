@@ -268,9 +268,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
             Ok(Target { deferred_schema: defer.used, ..Target::new(Attempt::Compatible(provider), first_system) })
         }
-        Err(BuildError::Fail(message) | BuildError::Thrown(message)) =>
-            Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
+        Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
         Err(BuildError::Unsupported(name)) => Err(unsupported(name)),
+        Err(BuildError::Fail(_)) => Err(unsupported("requestBuild")),
         Err(BuildError::Budget(error)) => Err(budget_error(error)),
     }
 }

@@ -394,7 +394,7 @@ impl AuxPlan {
                 Attempt::Compatible(CompatibleProvider::Echo(config)) => size_of_val(config.as_ref()) + config.retained_name_bytes(),
                 Attempt::Compatible(CompatibleProvider::Cohere(config)) => size_of_val(config.as_ref()),
                 Attempt::Compatible(CompatibleProvider::Plugin(config)) => size_of_val(config.as_ref()) + config.retained_bytes(),
-                Attempt::BlockedPlugin(_) | Attempt::Compatible(CompatibleProvider::BlockedPlugin(_) | CompatibleProvider::Unbuilt(_)) => 0,
+                Attempt::BlockedPlugin(_) | Attempt::Compatible(CompatibleProvider::BlockedPlugin(_)) => 0,
                 Attempt::Thrown(message) => message.len() * size_of::<u16>(),
             };
             size_of::<Target>() + target.explicit.as_ref().map_or(0, String::len) + bytes

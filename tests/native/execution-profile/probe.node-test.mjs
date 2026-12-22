@@ -18,17 +18,13 @@ function strict() { 'use strict'; return this }
 class Tokenizer { prefix = 'count:'; work(value: string) { return this.prefix + value } }
 class Other { work(value: string) { return value } }
 function* sequence() { yield 'first'; return 'last' }
-function trigger(mode: string) { return mode }
-function script(mode: string) { if (mode === 'editdisplay') trigger('display'); return mode }
-globalThis.subject = { sendChat, work, fail, strict, Tokenizer, Other, sequence, script, trigger }
+globalThis.subject = { sendChat, work, fail, strict, Tokenizer, Other, sequence }
 `
 const rule = (id, symbol, extra = {}) => ({ id, module: fixtureModule, kind: 'function', symbol, class: 'must-be-native', ...extra })
 const fixtureLedger = {
     schema: defaultLedger.schema, scenario: 'observer-contract',
     entries: [rule('send.entry', 'sendChat', { class: 'allowed-webview' }), rule('work', 'work'), rule('fail', 'fail'),
-        rule('strict', 'strict'), rule('method', 'work', { kind: 'method', owner: 'Tokenizer' }), rule('generator', 'sequence'),
-        { ...defaultLedger.entries.find(entry => entry.id === 'scripts.mode'), id: 'script', module: fixtureModule, symbol: 'script' },
-        { ...defaultLedger.entries.find(entry => entry.id === 'triggers.mode'), id: 'trigger', module: fixtureModule, symbol: 'trigger' }],
+        rule('strict', 'strict'), rule('method', 'work', { kind: 'method', owner: 'Tokenizer' }), rule('generator', 'sequence')],
 }
 const fixtureManifest = () => createManifest(fixtureLedger, { [fixtureModule]: fixtureSource })
 function runtime({ bootstrap = true, identity } = {}) {
@@ -43,7 +39,6 @@ function runtime({ bootstrap = true, identity } = {}) {
     return { manifest, observer, subject: context.subject }
 }
 
-// The ledger names production definitions, including the owning tokenizer class.
 test('every first-route ledger target transforms actual product source with frozen fingerprints', () => {
     const modules = [...new Set(defaultLedger.entries.map(entry => entry.module))]
     const sources = Object.fromEntries(modules.map(module => [module, readFileSync(resolve(repositoryRoot, module), 'utf8')]))
@@ -59,7 +54,6 @@ test('every first-route ledger target transforms actual product source with froz
     }
     assert.equal(entries, defaultLedger.entries.length)
     assert.notEqual(createManifest({ ...defaultLedger, scenario: 'another-scenario' }, sources).identity, manifest.identity)
-    assert.equal(defaultLedger.entries.filter(entry => entry.kind === 'method').every(entry => entry.owner === 'ChatTokenizer'), true)
 })
 
 test('counts async entry before its suspended body returns and preserves its result', async () => {
@@ -88,37 +82,6 @@ test('preserves directive prologues, throw identity, method receivers and genera
     assert.equal(sequence.next().value, 'first')
     assert.equal(observer.snapshot(manifest.identity).counts.generator['must-be-native'], 1)
     assert.equal(sequence.next().value, 'last')
-})
-
-test('allows input and display work while recording processing modes as JS engine execution', () => {
-    const { subject, observer, manifest } = runtime()
-    subject.sendChat(true)
-    assert.equal(subject.script('editinput'), 'editinput')
-    assert.equal(subject.script('editdisplay'), 'editdisplay')
-    assert.equal(subject.trigger('input'), 'input')
-    const allowed = observer.end(manifest.identity)
-    assert.equal(allowed.counts.script['allowed-webview'], 2)
-    assert.equal(allowed.counts.trigger['allowed-webview'], 2)
-    assert.equal(assertNoJsProcessing(allowed, manifest), allowed)
-    // A scenario whose input stage runs natively requires the allowed input modes to stay unused.
-    assert.deepEqual(structuredClone(allowed.modes), { script: { editinput: 1, editdisplay: 1 }, trigger: { input: 1, display: 1 } })
-    assert.throws(() => assertNoJsProcessing(allowed, manifest, { nativeModes: ['editinput', 'input'] }), /js-processing:script:editinput/)
-    const displayOnly = structuredClone(allowed)
-    displayOnly.modes = { script: { editdisplay: 1 }, trigger: { display: 1 } }
-    assert.equal(assertNoJsProcessing(displayOnly, manifest, { nativeModes: ['editinput', 'input'] }), displayOnly)
-    assert.throws(() => assertNoJsProcessing({ ...displayOnly, modes: undefined }, manifest, { nativeModes: ['input'] }), /mode-counts/)
-    observer.begin(manifest.identity)
-    subject.sendChat(true)
-    subject.script('editprocess')
-    subject.script('editoutput')
-    assert.equal(observer.snapshot(manifest.identity).counts.script['must-be-native'], 2)
-    assert.throws(() => assertNoJsProcessing(observer.end(manifest.identity), manifest), /js-processing:script/)
-    observer.begin(manifest.identity)
-    subject.sendChat(true)
-    subject.trigger('start')
-    subject.trigger('output')
-    assert.equal(observer.snapshot(manifest.identity).counts.trigger['must-be-native'], 2)
-    assert.throws(() => assertNoJsProcessing(observer.end(manifest.identity), manifest), /js-processing:trigger/)
 })
 
 test('missing observers and mismatched ledger identities fail at an instrumented entry', () => {
@@ -157,8 +120,6 @@ test('refuses missing, duplicate and wrongly scoped target definitions', () => {
     assert.throws(() => instrumentSource(duplicate, fixtureModule, createManifest(fixtureLedger, { [fixtureModule]: duplicate })), /target-count:send.entry:2/)
     const wrongOwner = { ...fixtureLedger, entries: [rule('method', 'work', { kind: 'method', owner: 'Missing' })] }
     assert.throws(() => instrumentSource(fixtureSource, fixtureModule, createManifest(wrongOwner, { [fixtureModule]: fixtureSource })), /target-count:method:0/)
-    const wrongMode = { ...fixtureLedger, entries: [rule('mode', 'script', { modeParameter: 'absent', allowedModes: [] })] }
-    assert.throws(() => instrumentSource(fixtureSource, fixtureModule, createManifest(wrongMode, { [fixtureModule]: fixtureSource })), /mode-parameter/)
     assert.throws(() => createManifest({ ...fixtureLedger, entries: [fixtureLedger.entries[0], fixtureLedger.entries[0]] }, { [fixtureModule]: fixtureSource }), /invalid-entry/)
 })
 

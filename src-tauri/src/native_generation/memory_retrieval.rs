@@ -8,7 +8,7 @@ use super::{
     tools::ToolsError,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use risunest_ir::{chat::{PromptMessage, Role}, Budget, Charge, OwnedVec, Text, Value};
+use risunest_ir::{chat::PromptMessage, Budget, Charge, OwnedVec, Text, Value};
 use risunest_ir::stage::{EmbedRequest, HostReply, HostRequest, StageError, Step};
 use risunest_memory::{hanurai::{Retrieval, RetrievalOutput, ScoredDocument}, hypa_v1::{EmbeddingBatch,
     EmbeddingInput, EmbeddingPurpose, EmbeddingRequest, EmbeddingService, EmbeddingTarget, EmbeddingVector,
@@ -314,9 +314,8 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
     let Some(port) = port else { return failed("Error: Local summary host is unavailable."); };
     let mut rows = OwnedVec::new(budget)?;
     for message in messages {
-        let role = match message.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" };
         let mut row = Value::Object(OwnedVec::new(budget)?);
-        row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(role, budget)?), budget)?;
+        row.define(Text::from_str("role", budget)?, Value::Text(Text::from_str(message.role.name(), budget)?), budget)?;
         row.define(Text::from_str("content", budget)?, Value::Text(message.content), budget)?;
         rows.push(row)?;
     }
@@ -346,11 +345,10 @@ pub(super) async fn local_chat(model: Text, messages: Vec<PromptMessage>, port: 
 pub(super) async fn graphmem_embed(db: &serde_json::Value, purpose: EmbedPurpose, input: EmbedInput, port: Option<&HostPort>,
     transport: TransportLimits, budget: &Budget, hard_cancel: &Cancellation) -> Result<Reply, ToolsError> {
     if hard_cancel.is_cancelled() { return Err(embedding_error(StageError::Cancelled)); }
-    let local = memory::remote_embedding(db).is_none();
-    // A stored model that the app does not have asks nothing, and reading its missing answer throws.
-    if local && memory::local_model(db).is_none() {
-        return Ok(Reply::EmbedFailed(Some(Text::from_str("Cannot read properties of null (reading 'data')", budget)?)));
+    if !memory::graphmem_supported(db, true) {
+        return Ok(Reply::EmbedFailed(Some(Text::from_str("Unsupported embedding model.", budget)?)));
     }
+    let local = memory::remote_embedding(db).is_none();
     let purpose = match purpose {
         EmbedPurpose::Document => EmbeddingPurpose::Document,
         EmbedPurpose::Query => EmbeddingPurpose::Query,

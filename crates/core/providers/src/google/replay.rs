@@ -189,7 +189,7 @@ fn assert_request(id: &str, which: &str, spec: &HttpRequestSpec, want: &Jv) {
     assert_eq!(text_of(&spec.body), want.need("body").string(), "{id}: {which} body");
 }
 
-const REQUEST_CASES: usize = 188;
+const REQUEST_CASES: usize = 194;
 const REQUEST_DECLINED: [&str; 4] = [
     "token-key-not-base64-declines",
     "token-key-bad-length-declines", "token-key-not-der-declines", "token-reply-number-token-declines",

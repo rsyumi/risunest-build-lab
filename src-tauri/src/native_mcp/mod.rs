@@ -276,21 +276,6 @@ impl McpOwner {
         if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
     }
 
-    /// The native owner may have opened this entry for Send without the page holding an instance.
-    #[cfg(desktop)]
-    fn close_stdio(&self, entry: &str) {
-        if stdio_config(entry).is_none() { return; }
-        let mut registry = self.registry();
-        registry.order.retain(|selected| selected != entry);
-        let instance = if let Some(pending) = registry.starting.remove(entry) {
-            self.page.cancel_approval(pending.approval);
-            pending.instance
-        } else if let Some(&instance) = registry.live.get(entry) {
-            instance
-        } else { return };
-        if let Some(closed) = forget(&mut registry, instance) { closed.close(); }
-    }
-
     /// The order of the selected entries: each where it was first selected, an entry that left the selection dropped
     /// (with its client), and the call-only entries last.
     pub(crate) fn order(&self, selected: &[String], call_only: &[String]) -> Vec<String> {
@@ -682,13 +667,8 @@ pub(crate) async fn native_mcp_call_tool(owner: State<'_, McpOwner>, instance: u
 }
 
 #[tauri::command]
-pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: Option<u64>, entry: Option<String>) {
-    match (instance, entry) {
-        (Some(instance), None) => owner.close(instance),
-        #[cfg(desktop)]
-        (None, Some(entry)) => owner.close_stdio(&entry),
-        _ => {}
-    }
+pub(crate) fn native_mcp_close(owner: State<'_, McpOwner>, instance: u64) {
+    owner.close(instance)
 }
 
 #[tauri::command]

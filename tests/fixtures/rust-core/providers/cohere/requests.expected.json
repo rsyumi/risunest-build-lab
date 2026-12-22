@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-cohere.oracle.test.ts",
-  "fixtureSha256": "2d9712ccc7372dc196fcec3e27fe8f4fe13c51dfa39ea146c694c5fa4f8f22e6",
+  "fixtureSha256": "680cc6214d3ef5df797aa7428b1c68ef24116774cc515440e09f467dfb908e79",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "b5575467b5cb4e1f8bb1ac0ab330859ec758785fbee0e2e97dfaa9ff57711e1c",
-    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
+    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
+    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf"
   },
   "node": "v24.12.0",
@@ -3400,6 +3400,300 @@
         ],
         "outcome": {
           "type": "fail"
+        }
+      }
+    },
+    {
+      "id": "foreign-roles",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"Again\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"Again\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "foreign-role-first",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"Hi\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"Hi\",\"chat_history\":[{\"role\":\"USER\",\"message\":\" \"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "foreign-role-last",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"system: Be brief.\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "content-lists",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":[{\"type\":\"text\",\"text\":\"And?\"}],\"chat_history\":[{\"role\":\"USER\",\"message\":[{\"type\":\"text\",\"text\":\"Look.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},{\"role\":\"CHATBOT\",\"message\":\"Hey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":[{\"type\":\"text\",\"text\":\"And?\"}],\"chat_history\":[{\"role\":\"USER\",\"message\":[{\"type\":\"text\",\"text\":\"Look.\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}]},{\"role\":\"CHATBOT\",\"message\":\"Hey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "content-lists-merged",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"system: [object Object],[object Object]\\nAgain\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\\n[object Object],[object Object]\"},{\"role\":\"CHATBOT\",\"message\":\"[object Object],[object Object]\\nHey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"system: [object Object],[object Object]\\nAgain\",\"chat_history\":[{\"role\":\"USER\",\"message\":\"Hi\\n[object Object],[object Object]\"},{\"role\":\"CHATBOT\",\"message\":\"[object Object],[object Object]\\nHey.\"}],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\",\"preamble\":\"Be brief.\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
+        }
+      }
+    },
+    {
+      "id": "content-list-first",
+      "result": {
+        "model": {
+          "id": "cohere-command-r",
+          "internalID": "command-r",
+          "format": 8,
+          "flags": [
+            "hasFirstSystemPrompt",
+            "requiresAlternateRole",
+            "mustStartWithUserInput"
+          ],
+          "parameters": [
+            "temperature",
+            "top_k",
+            "top_p",
+            "presence_penalty",
+            "frequency_penalty"
+          ],
+          "endpoint": null,
+          "keyIdentifier": null,
+          "provider": 7
+        },
+        "preview": {
+          "type": "success",
+          "result": "{\"url\":\"https://api.cohere.com/v1/chat\",\"body\":{\"message\":\"system: [object Object],[object Object]\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"},\"headers\":{\"Authorization\":\"Bearer sk-synthetic-cohere\",\"Content-Type\":\"application/json\"}}"
+        },
+        "requests": [
+          {
+            "url": "https://api.cohere.com/v1/chat",
+            "method": "POST",
+            "headers": [
+              [
+                "Content-Type",
+                "application/json"
+              ],
+              [
+                "Authorization",
+                "Bearer sk-synthetic-cohere"
+              ]
+            ],
+            "body": "{\"message\":\"system: [object Object],[object Object]\",\"chat_history\":[],\"temperature\":0.8,\"k\":40,\"p\":0.9,\"presence_penalty\":0.3,\"frequency_penalty\":0.2,\"safety_mode\":\"NONE\"}"
+          }
+        ],
+        "outcome": {
+          "type": "success"
         }
       }
     }

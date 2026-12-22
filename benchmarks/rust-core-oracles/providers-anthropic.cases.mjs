@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/anthropic')
 const out = process.argv[2] ?? defaultOut
@@ -236,6 +237,7 @@ function writeRequests() {
 
     // Variants the native path hands back to TS.
 
+    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     writeFileSync(`${out}/requests.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }
 

@@ -11,7 +11,6 @@ use crate::render_display_cbs::DisplayReadError;
 use crate::script_records;
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{HostReply, InjectOperation, LoreOutput, LoreSelector, StageError, Step, TokenCounter, TokenInput};
-use risunest_ir::chat::Role;
 use risunest_ir::{Budget, OwnedVec, Text, Value};
 use risunest_lorebook::selector::{LoreInput, LorePolicy, LoreSelection};
 use risunest_records::{preset::Preset, root::{copy, Root}, settings::Settings};
@@ -148,7 +147,7 @@ pub(super) fn run<R: Rng + Send>(stored: &mut impl Stored, request: &TextLoreReq
 fn reply(revision: i64, output: &LoreOutput, budget: &Budget) -> Result<TextLoreReply, StageError> {
     let actives = output.fragments.iter().map(|active| ActiveLore {
         depth: active.depth, pos: WireText::of(&active.position), prompt: WireText::of(&active.prompt),
-        role: match active.role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" },
+        role: active.role.name(),
         order: active.order, tokens: active.tokens, priority: active.priority, source: WireText::of(&active.source),
         inject: active.inject.as_ref().map(|inject| InjectLore {
             operation: match inject.operation {

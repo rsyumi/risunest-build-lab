@@ -993,8 +993,7 @@ async fn drive(mut work: Work, mut resources: Resources) -> Completion {
                         Ok(reply) => work = Work::Resume { core, reply },
                         Err(error) => return Completion::failed(error, FailureState::Core(core), resources),
                     },
-                    // The machine ends with the name and keeps what it changed before.
-                    request => work = Work::Resume { core, reply: HostReply::Unsupported(prepare::unanswered_name(&request)) },
+                    request => return Completion::failed(prepare::unanswered(&request).into(), FailureState::Core(core), resources),
                 }
             }
         }
