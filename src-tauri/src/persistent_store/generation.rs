@@ -627,24 +627,10 @@ struct StreamPartial<'a> {
     prepared_inlays: Option<Cow<'a, [String]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     graph: Option<StreamGraph<'a>>,
-    // Only a complete buffered reply has them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    choices: Option<SavedChoices<'a>>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedChoices<'a> {
-    role: MessageRole,
-    #[serde(default)]
-    variants: Cow<'a, [String]>,
 }
 
 impl StreamPartial<'_> {
     fn validate(&self) -> StoreResult<()> {
-        if self.choices.as_ref().is_some_and(|choices| choices.variants.len() == 1
-            || choices.variants.iter().any(|text| text.len() > MAX_OUTPUT_BYTES)) {
-            return Err(invalid("stream-partial-limit"));
-        }
         if let Some(graph) = &self.graph {
             if graph.value.len() > MAX_STREAM_GRAPH_UNITS && graph.value.encode_utf16().count() > MAX_STREAM_GRAPH_UNITS {
                 return Err(invalid("stream-partial-limit"));
@@ -1729,11 +1715,6 @@ fn pending_dispatch(record: &Record) -> Option<&Execution> {
 // A Stop, a failure or a refused output write can already be recorded.
 fn rowless_dispatch(record: &Record) -> Option<&Execution> {
     record.execution.as_ref().filter(|execution| record.phase == Phase::Running && record.checkpoint == 0 && execution.dispatch_id.is_some())
-}
-
-// A complete reply can also wait to join its stored first choice.
-fn awaits_choices(record: &Record) -> bool {
-    record.phase == Phase::Running && record.staged_choices && record.checkpoint == 1
 }
 
 fn stream_partial_execution(record: &Record) -> Option<&Execution> {
@@ -4292,25 +4273,22 @@ impl PersistentStore {
     }
 
     pub(crate) fn generation_begin_batch_stream(&mut self, owner: &Owner, lifecycle_id: &str, info: &OutputInfo) -> StoreResult<bool> {
-        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(""), info: Cow::Borrowed(info), prepared_inlays: None, graph: None,
-            choices: None };
+        let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(""), info: Cow::Borrowed(info), prepared_inlays: None, graph: None };
         self.generation_store_partial(owner, lifecycle_id, partial, None, Some(now_millis()?), false)
     }
 
     pub(crate) fn generation_save_stream_partial(&mut self, owner: &Owner, lifecycle_id: &str, sequence: u64,
         output: &ClosingOutput, variables: Option<&PreparedVariablePlan>) -> StoreResult<bool> {
         let partial = StreamPartial { sequence, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
-            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None, choices: None };
+            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None };
         self.generation_store_partial(owner, lifecycle_id, partial, variables, None, false)
     }
 
-    /// Saves the last text of a reply while its commit is still refused, for a process that ends first. A buffered
-    /// reply adds its role and response variants.
+    /// Saves the last text of a reply while its commit is still refused, for a process that ends first.
     pub(crate) fn generation_save_reply(&mut self, owner: &Owner, lifecycle_id: &str, output: &ClosingOutput,
-        variables: Option<&PreparedVariablePlan>, choices: Option<(MessageRole, &[String])>) -> StoreResult<bool> {
+        variables: Option<&PreparedVariablePlan>) -> StoreResult<bool> {
         let partial = StreamPartial { sequence: 1, text: Cow::Borrowed(&output.text), info: Cow::Borrowed(&output.info),
-            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None,
-            choices: choices.map(|(role, variants)| SavedChoices { role, variants: Cow::Borrowed(variants) }) };
+            prepared_inlays: output.prepared_inlays.as_deref().map(Cow::Borrowed), graph: None };
         self.generation_store_partial(owner, lifecycle_id, partial, variables, None, true)
     }
 
@@ -4327,8 +4305,7 @@ impl PersistentStore {
         let Some(mut journal) = read_journal(&tx)? else { return Ok(false) };
         if ticket.epoch != journal.epoch { return Ok(false); }
         let Some(record) = journal.records.get(&ticket.sequence.0) else { return Ok(false) };
-        let execution = if partial.choices.is_some() && awaits_choices(record) { record.execution.as_ref() }
-            else if complete { rowless_dispatch(record) } else { stream_partial_execution(record) };
+        let execution = if complete { rowless_dispatch(record) } else { stream_partial_execution(record) };
         if require_owner(record, owner).is_err()
             || created_at.is_some() && continues(record)
             || !execution.is_some_and(|execution| execution.lifecycle_id == lifecycle_id)
@@ -4697,13 +4674,10 @@ impl PersistentStore {
                 return self.checkpoint_stale(owner, &previous, closing);
             }
             // Retry from the displayed text so a Gallery edit can remove or restore a marker between attempts.
-            let (mut text, mut variants) = (Cow::Borrowed(checkpoint.text.as_str()), Cow::Borrowed(variants));
+            let mut text = Cow::Borrowed(checkpoint.text.as_str());
             if let CheckpointWrite::Partial { prepared_inlays, .. } = write {
                 self.missing_generation_markers(prepared_inlays, |marker| {
                     if text.contains(marker) { text = Cow::Owned(text.replace(marker, "")); }
-                    if variants.iter().any(|text| text.contains(marker)) {
-                        for text in variants.to_mut() { *text = text.replace(marker, ""); }
-                    }
                     Ok(())
                 })?;
             }
@@ -5209,7 +5183,7 @@ impl PersistentStore {
             return Ok(status(ticket, &self.generation_finish_preparing_record(ticket, &previous, true)?));
         }
         if previous.phase == Phase::Running && previous.execution.is_some() {
-            if foreign && (rowless_dispatch(&previous).is_some() || awaits_choices(&previous)) {
+            if foreign && rowless_dispatch(&previous).is_some() {
                 previous = self.generation_recover_stream_partial(ticket, previous, &[], None)?;
             }
             return Ok(status(ticket, &self.generation_finalize_execution(ticket, &previous, Settlement::Recovery { foreign })?));
@@ -5228,9 +5202,7 @@ impl PersistentStore {
     // A recorded end closed this output before its text could be written.
     fn generation_recover_stream_partial(&mut self, ticket: &Ticket, previous: Record, records: &[(String, Value)],
         variables: Option<&PreparedVariablePlan>) -> StoreResult<Record> {
-        let first = previous.execution.as_ref().filter(|_| awaits_choices(&previous)).and_then(|run| run.output_receipt.clone());
-        let Some(mut partial) = read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))?
-            .filter(|partial| previous.checkpoint == 0 || first.is_some() && partial.choices.is_some()) else {
+        let Some(mut partial) = read_stream_partial(self.device_store()?.connection(), &stream_partial_key(ticket))? else {
             return Ok(previous);
         };
         let owner = Owner { ticket: ticket.clone(),
@@ -5239,19 +5211,13 @@ impl PersistentStore {
         };
         if !records.is_empty() { partial.info.to_mut().tool_calls = records.to_vec(); }
         let saved = partial.graph.map(StreamGraph::into_plan);
-        let (role, variants) = partial.choices.map_or((MessageRole::Char, Vec::new()), |choices| (choices.role, choices.variants.into_owned()));
-        let stored = first.is_some();
-        let rows = match first {
-            Some(first) => CheckpointRows::FinalChoices { first, role, variants },
-            None => CheckpointRows::Reply { role, variants },
-        };
-        let checkpoint = Checkpoint { sequence: previous.checkpoint + 1, text: partial.text.into_owned() };
+        let checkpoint = Checkpoint { sequence: 1, text: partial.text.into_owned() };
         let closing = previous.execution.as_ref().is_some_and(|run| run.cancel.is_some() || run.terminal.is_some());
         // An end before any text stores no row, as it does in the process that sent the request.
         if closing && checkpoint.text.is_empty() { return Ok(previous); }
-        match self.generation_write_checkpoint_with_variants(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
-            rows, CheckpointWrite::Partial { closing, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() }) {
-            Err(StoreError::Validation { .. }) if closing || stored => {}
+        match self.generation_write_checkpoint_held(&owner, previous, &checkpoint, variables.or(saved.as_ref()), Some(partial.info.as_ref()),
+            CheckpointWrite::Partial { closing, prepared_inlays: partial.prepared_inlays.as_deref().unwrap_or_default() }) {
+            Err(StoreError::Validation { .. }) if closing => {}
             written => { written?; }
         }
         self.generation_record(ticket)

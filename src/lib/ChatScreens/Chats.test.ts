@@ -357,7 +357,6 @@ function residentRowParserResolver(
         runtime: {
             store: { readConversationWindow: async () => { throw new Error('All test rows are resident') } } as any,
             captureSelectedConversationTarget: () => ({ ...selection, storeRevision: source.snapshot().storeRevision }) as any,
-            getActiveConversationSession: () => null, peekDisplayRecordRevision: () => null, flushPendingDataLocally: async () => {},
             captureSelectedConversationAuthority: () => ({ ...selection, storeRevision: source.snapshot().storeRevision, totalMessages: messages.length,
                 sessionToken: 'session', sessionVersion: 0, persistedSessionVersion: 0 }) as any,
             getActiveConversationViewportSource: () => source,

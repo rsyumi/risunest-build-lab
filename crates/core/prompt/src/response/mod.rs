@@ -526,27 +526,6 @@ impl ResponseStage {
         }
     }
 
-    /// The stored text and response variants of a buffered reply that has to be kept at this wait, `None` for no
-    /// outputs. `input` is the text the waiting script got. Outputs that have not run yet stay as received.
-    pub fn buffered_progress(&self, input: Option<&Text>, budget: &Budget) -> Result<Option<(Text, Vec<Text>)>, StageError> {
-        let mut texts = Vec::with_capacity(self.outputs.len());
-        for index in 0..self.outputs.len() {
-            texts.push(match (&self.phase, input) {
-                _ if index < self.variants.len() => self.variants[index].copy(budget)?,
-                // The first run of a Continue sees only the new text.
-                (Phase::Script { output, second }, Some(input)) if *output == index && (*second || !self.continues(index)) => input.copy(budget)?,
-                (Phase::Inline { target: InlayTarget::Candidate(waiting), images }, _) if *waiting == index => images.partial(budget)?,
-                _ => self.received(index, budget)?,
-            });
-        }
-        let Some(first) = texts.first() else { return Ok(None) };
-        // Listeners can have edited the stored first output.
-        let stored = if self.variants.is_empty() || !self.owned(budget)? { None } else { self.target_message(budget)?.get(b"data", budget)? };
-        let text = match stored { Some(Value::Text(stored)) => stored.copy(budget)?, _ => first.copy(budget)? };
-        if texts.len() == 1 { texts.clear(); }
-        Ok(Some((text, texts)))
-    }
-
     /// The parsed reply is available even if the trigger failed before its first host request.
     pub fn output_trigger_started(&self) -> bool { self.trigger.is_some() }
 
@@ -819,22 +798,16 @@ impl ResponseStage {
         }
     }
 
-    fn continues(&self, output: usize) -> bool { output == 0 && self.continue_generation }
-
-    /// An output before its scripts, with the text it continues.
-    fn received(&self, output: usize, budget: &Budget) -> Result<Text, StageError> {
-        let raw = &self.outputs[output].1;
-        Ok(match self.base.as_ref().filter(|_| self.continues(output)) {
-            Some(base) => concat(base, raw, budget)?.trim(budget)?,
-            None => raw.trim(budget)?,
-        })
-    }
-
     fn commit_fallback(&mut self, output: usize, budget: &Budget) -> Result<(), StageError> {
         // Never replace a paid primary with the raw text of a later, failed candidate.
         if output > 0 && self.image_started { return self.commit_variants(budget); }
-        let fallback = self.received(output, budget)?;
-        if self.continues(output) {
+        let continuing = output == 0 && self.continue_generation;
+        let raw = &self.outputs[output].1;
+        let fallback = match (continuing, self.base.as_ref()) {
+            (true, Some(base)) => concat(base, raw, budget)?.trim(budget)?,
+            _ => raw.trim(budget)?,
+        };
+        if continuing {
             if self.owned(budget)? {
                 let message = self.commit_fields().continued(self.target_message(budget)?, &fallback, budget)?;
                 self.commit_target(message, budget)?;

@@ -1,0 +1,933 @@
+{
+  "schema": 1,
+  "generator": "benchmarks/rust-core-oracles/lua-syntax.oracle.test.ts",
+  "fixtureSha256": "8cf1e64e2be0d7113d498b49943117a2af9d46c32c0cd104c7d364dda799f48c",
+  "tsSourceSha256": {
+    "src/ts/plugins/risunestLuaSyntaxCheck.ts": "fe23827080baa332ffc9936a571f96d3ea6daac7bccc4725acf2359bbf51bf07",
+    "src/ts/process/luaScriptLines.ts": "200aad67acf8a6e062b843dbd101497be87e01602592aff9f922f530d8dd90cf",
+    "src/ts/process/luaCodeWrapper.ts": "22c8f2a12159181924c5c6cf0417ea30a94e75fa01648bb29595e6aeaf1db567",
+    "src/ts/process/luaRuntime.ts": "173941a00c6e7ca1987457a0f820d805054277ec17843994dae3e408a159809e"
+  },
+  "node": "v24.12.0",
+  "unicode": "16.0",
+  "vitest": "4.1.11",
+  "cases": [
+    {
+      "id": "empty",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "assignment",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "endless-loop",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "attributes",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "return-ends-script",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "unexpected-symbol",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: unexpected symbol near '='",
+        "line": 3
+      }
+    },
+    {
+      "id": "unexpected-word",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: syntax error near <eof>",
+        "line": 1
+      }
+    },
+    {
+      "id": "after-return",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: <eof> expected near 'x'",
+        "line": 2
+      }
+    },
+    {
+      "id": "unfinished-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: unfinished string near '\"abc'",
+        "line": 2
+      }
+    },
+    {
+      "id": "unfinished-string-at-end",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unfinished string near '\"abc'",
+        "line": 1
+      }
+    },
+    {
+      "id": "unfinished-comment",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:4: unfinished long comment (starting at line 2) near <eof>",
+        "line": 3
+      }
+    },
+    {
+      "id": "unfinished-comment-level",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: unfinished long comment (starting at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "unfinished-long-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: unfinished long string (starting at line 2) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "invalid-long-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: invalid long string delimiter near '[=='",
+        "line": 1
+      }
+    },
+    {
+      "id": "missing-end",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: 'end' expected (to close 'function' at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "missing-end-after-newline",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: 'end' expected (to close 'function' at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "missing-end-cr",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: 'end' expected (to close 'if' at line 1) near <eof>",
+        "line": 3
+      }
+    },
+    {
+      "id": "missing-end-lfcr",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:4: 'end' expected (to close 'if' at line 1) near <eof>",
+        "line": 3
+      }
+    },
+    {
+      "id": "missing-end-blank-lines",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:5: 'end' expected (to close 'if' at line 1) near <eof>",
+        "line": 4
+      }
+    },
+    {
+      "id": "missing-until",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: 'until' expected (to close 'repeat' at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "missing-parenthesis",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: ')' expected (to close '(' at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "missing-brace",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: '}' expected (to close '{' at line 1) near <eof>",
+        "line": 2
+      }
+    },
+    {
+      "id": "extra-end",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: <eof> expected near 'end'",
+        "line": 2
+      }
+    },
+    {
+      "id": "two-extra-ends",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: <eof> expected near 'end'",
+        "line": 1
+      }
+    },
+    {
+      "id": "extra-brace",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '}'",
+        "line": 1
+      }
+    },
+    {
+      "id": "closes-a-long-bracket",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near ']'",
+        "line": 1
+      }
+    },
+    {
+      "id": "break-outside-loop",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: break outside loop at line 2",
+        "line": 2
+      }
+    },
+    {
+      "id": "break-in-nested-function",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: break outside loop at line 2",
+        "line": 2
+      }
+    },
+    {
+      "id": "goto-without-label",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: no visible label 'nowhere' for <goto> at line 1",
+        "line": 2
+      }
+    },
+    {
+      "id": "goto-into-scope",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:4: <goto skip> at line 1 jumps into the scope of local 'x'",
+        "line": 4
+      }
+    },
+    {
+      "id": "label-twice",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: label 'a' already defined on line 2",
+        "line": 2
+      }
+    },
+    {
+      "id": "assign-constant",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: attempt to assign to const variable 'x'",
+        "line": 2
+      }
+    },
+    {
+      "id": "unknown-attribute",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unknown attribute 'other'",
+        "line": 1
+      }
+    },
+    {
+      "id": "two-close-variables",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: multiple to-be-closed variables in local list",
+        "line": 1
+      }
+    },
+    {
+      "id": "vararg-outside",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: cannot use '...' outside a vararg function near '...'",
+        "line": 2
+      }
+    },
+    {
+      "id": "malformed-number",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: malformed number near '1e'",
+        "line": 1
+      }
+    },
+    {
+      "id": "malformed-hex-number",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: malformed number near '0xg'",
+        "line": 1
+      }
+    },
+    {
+      "id": "malformed-range",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: malformed number near '3..2'",
+        "line": 1
+      }
+    },
+    {
+      "id": "invalid-escape",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: invalid escape sequence near '\"a\\q'",
+        "line": 1
+      }
+    },
+    {
+      "id": "decimal-escape-too-large",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: decimal escape too large near '\"\\300\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "hexadecimal-escape",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: hexadecimal digit expected near '\"\\xZ'",
+        "line": 1
+      }
+    },
+    {
+      "id": "utf8-escape-too-large",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: UTF-8 value too large near '\"\\u{110000000'",
+        "line": 1
+      }
+    },
+    {
+      "id": "utf8-escape-brace",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: missing '}' near '\"\\u{41\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "too-many-locals-in-function",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:203: too many local variables (limit is 200) in function at line 1 near 'end'",
+        "line": 203
+      }
+    },
+    {
+      "id": "too-many-registers",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: function or expression needs too many registers near '250'",
+        "line": 1
+      }
+    },
+    {
+      "id": "too-many-upvalues",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:200: too many local variables (limit is 200) in main function near 'local'",
+        "line": 200
+      }
+    },
+    {
+      "id": "upvalue-limit",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:304: function or expression needs too many registers near 'b127'",
+        "line": 304
+      }
+    },
+    {
+      "id": "top-level-locals-1",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-100",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-150",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-180",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-190",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-200",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:197: too many local variables (limit is 200) in main function near '='",
+        "line": 197
+      }
+    },
+    {
+      "id": "top-level-locals-191",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-192",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-193",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-194",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-195",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-196",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "top-level-locals-197",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:198: too many local variables (limit is 200) in main function near <eof>",
+        "line": 197
+      }
+    },
+    {
+      "id": "top-level-locals-198",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:198: too many local variables (limit is 200) in main function near 'local'",
+        "line": 198
+      }
+    },
+    {
+      "id": "top-level-locals-199",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:198: too many local variables (limit is 200) in main function near 'local'",
+        "line": 198
+      }
+    },
+    {
+      "id": "quoted-position",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:96: x]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-position-small",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:3: x]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-position-padded",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[[string \"...\"]:96]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-label",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-label-large",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 9007199254740788]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-label-huge",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 1e+26]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-label-non-ascii-digits",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line ١٢٣٤]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-break",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[break outside loop at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-goto",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[<goto skip> at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-goto-literal",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[for <goto> at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-goto-empty",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[<goto > at line 500]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-limit",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[(limit is 5) in function at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-long-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long string (starting at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-long-comment",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[unfinished long comment (starting at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-close",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[ expected (to close 'end' at line 296]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-close-empty",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[ expected (to close '' at line 500]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-several",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296 break outside loop at line 297 at line 502]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-adjacent",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line 296already defined on line 297]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-no-digits",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '[==[already defined on line x]==]'",
+        "line": 1
+      }
+    },
+    {
+      "id": "quoted-across-lines",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:3: unexpected symbol near '[==[ expected (to close 'a\nb' at line 500 <goto a\nb> at line 501]==]'",
+        "line": 3
+      }
+    },
+    {
+      "id": "long-token",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '\"abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "long-non-ascii-token",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '\"가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀가😀\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "nul-between-statements",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol",
+        "line": 1
+      }
+    },
+    {
+      "id": "nul-in-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: unexpected symbol near '='",
+        "line": 2
+      }
+    },
+    {
+      "id": "nul-in-unfinished-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unfinished string near '\"a'",
+        "line": 1
+      }
+    },
+    {
+      "id": "nul-in-comment",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "control-character",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\1>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "delete-character",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\127>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "hash-line",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '#'",
+        "line": 1
+      }
+    },
+    {
+      "id": "byte-order-mark",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\239>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "binary-chunk",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\27>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "binary-signature-after-line",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: unexpected symbol near '<\\27>'",
+        "line": 2
+      }
+    },
+    {
+      "id": "korean-string",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "korean-name",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\237>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "korean-unfinished-string",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unfinished string near '\"가나다'",
+        "line": 1
+      }
+    },
+    {
+      "id": "korean-token",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '\"가나다\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "emoji-token",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '\"😀\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "no-break-space",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: syntax error near '<\\194>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "line-separator",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '<\\226>'",
+        "line": 1
+      }
+    },
+    {
+      "id": "isolated-lead-at-end",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unfinished string near <eof>",
+        "line": 1
+      }
+    },
+    {
+      "id": "isolated-lead-takes-the-quote",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unfinished string near '\"𐀢'",
+        "line": 1
+      }
+    },
+    {
+      "id": "isolated-trail",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1: unexpected symbol near '\"a𐁢\"'",
+        "line": 1
+      }
+    },
+    {
+      "id": "isolated-lead-takes-a-newline",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:2: unexpected symbol near '='",
+        "line": 2
+      }
+    },
+    {
+      "id": "nest-parentheses",
+      "result": {
+        "deepest": 197,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-tables",
+      "result": {
+        "deepest": 198,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-unary",
+      "result": {
+        "deepest": 197,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-concat",
+      "result": {
+        "deepest": 197,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-calls",
+      "result": {
+        "deepest": 198,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-functions",
+      "result": {
+        "deepest": 149,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-blocks",
+      "result": {
+        "deepest": 199,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "nest-loops",
+      "result": {
+        "deepest": 197,
+        "beyond": {
+          "ok": false,
+          "message": "C stack overflow"
+        }
+      }
+    },
+    {
+      "id": "far-too-deep",
+      "result": {
+        "ok": false,
+        "message": "C stack overflow"
+      }
+    },
+    {
+      "id": "longest",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "longest-three-byte",
+      "result": {
+        "ok": true
+      }
+    },
+    {
+      "id": "longest-lines",
+      "result": {
+        "ok": false,
+        "message": "[string \"...\"]:1000000: unexpected symbol near '='",
+        "line": 1000000
+      }
+    },
+    {
+      "id": "many-functions",
+      "result": {
+        "ok": true
+      }
+    }
+  ]
+}

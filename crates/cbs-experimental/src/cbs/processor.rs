@@ -11,7 +11,7 @@ use super::parser::{self, ArgState, Options};
 use super::{families, host, Budget, Context, Units};
 use risunest_ir::clock::{Clock, System};
 use risunest_ir::rng::Rng;
-use risunest_ir::stage::{Chara, Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
+use risunest_ir::stage::{Effect, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{Budget as StageBudget, Text, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -458,10 +458,6 @@ impl<R: Rng + Send> Processor<R> {
                 first_message: context.conditions.first_message == Some(true),
                 role: context.role.as_ref().map(text_units),
                 chat_role: context.conditions.chat_role.as_ref().map(text_units),
-                chara_name: match &context.chara {
-                    Chara::Name(name) if name.len_units() != 0 => Some(text_units(name)),
-                    _ => None,
-                },
                 ..std::mem::take(&mut host.flags)
             };
         }

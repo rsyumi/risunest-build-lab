@@ -3148,17 +3148,12 @@ fn automatic_continue_replaces_the_tracked_reroll_candidate_through_stop_and_los
 }
 
 // A buffered output with response variants stores each as a copy of its row before the stage times, as TS precomputes
-// them, and they survive a reopen. A single variant is not a variant set. A reply that was only saved stores the same
-// row in the next process, without the images deleted meanwhile.
+// them, and they survive a reopen. A single variant is not a variant set.
 #[test]
 fn output_commit_stores_response_variants_that_survive_a_reopen() {
-    for saved in [false, true] { assert_response_variants(saved); }
-}
-
-fn assert_response_variants(saved: bool) {
     let database = super::preparation_tests::database(&json!({"root":{"useStreaming":false}}));
     let (directory, mut store, intent) = super::preparation_tests::stored(&database);
-    let (owner, lifecycle) = issued(&mut store, &intent);
+    let (owner, _) = issued(&mut store, &intent);
     let info = OutputInfo { model: "Synthetic model".into(), input_tokens: 3.into(), output_tokens: 2.into(),
         max_context: 200.into(), stage3: 17, stage4_started: None, prompt_info: Some(json!({"synthetic":true})), tool_calls: Vec::new() };
     let output = checkpoint(1, "First choice.");
@@ -3166,26 +3161,12 @@ fn assert_response_variants(saved: bool) {
     let variants = ["First choice.".to_owned(), "Second choice.".to_owned()];
     let reply = |variants| CheckpointRows::Reply { role: MessageRole::User, variants };
     assert!(store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants[..1].to_vec())).is_err());
-    let committed = if saved {
-        let variants = variants.iter().map(|text| format!("{text}{{{{inlayeddata::deleted}}}}")).collect::<Vec<_>>();
-        let closing = ClosingOutput { text: variants[0].as_str().into(), info: info.clone(), prepared_inlays: Some(["deleted".to_string()].into()) };
-        assert!(store.generation_save_reply(&owner, &lifecycle, &closing, None, Some((MessageRole::User, &variants))).unwrap());
-        let mut journal: Value = serde_json::from_str(&journal_body(&store).unwrap()).unwrap();
-        journal["journal"]["records"][owner.ticket.sequence.0.to_string()]["session"] = json!(uuid::Uuid::new_v4().to_string());
-        store.device_store().unwrap().connection().execute("UPDATE device_settings SET value=?2 WHERE key=?1",
-            params![JOURNAL_KEY, journal.to_string()]).unwrap();
-        let recovered = store.generation_recover(&owner.ticket).unwrap();
-        assert_eq!((recovered.phase.clone(), recovered.checkpoint.0), (Phase::Interrupted, 1));
-        recovered
-    } else {
-        let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants.to_vec())).unwrap();
-        let committed = with_lagging_journal(&mut store, &owner, commit);
-        assert_eq!(store.generation_recover(&owner.ticket).unwrap(), committed);
-        assert_eq!(commit(&mut store), committed);
-        assert_eq!(committed.checkpoint.0, 1);
-        assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
-        committed
-    };
+    let commit = |store: &mut PersistentStore| store.generation_output_commit_with_variants(&owner, &output, &plan, &info, reply(variants.to_vec())).unwrap();
+    let committed = with_lagging_journal(&mut store, &owner, commit);
+    assert_eq!(store.generation_recover(&owner.ticket).unwrap(), committed);
+    assert_eq!(commit(&mut store), committed);
+    assert_eq!(committed.checkpoint.0, 1);
+    assert_eq!(store.generation_settle_owned(&owner, normal(1, &output.text)).unwrap().phase, Phase::Completed);
     drop(store);
     let reopened = PersistentStore::open(directory.path()).unwrap();
     let row = stored_rows(&reopened).last().unwrap().clone();
