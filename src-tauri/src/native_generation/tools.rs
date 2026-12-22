@@ -141,6 +141,8 @@ impl Tools {
     #[cfg(test)]
     pub(super) fn empty_for_tests() -> Self { Self::with_executors(McpOwner::default(), Vec::new(), Vec::new()) }
 
+    pub(super) fn has_entries(&self) -> bool { !self.slots.is_empty() }
+
     pub(super) fn has_selected_entries(&self) -> bool {
         self.slots.iter().any(|slot| !self.call_only.contains(&slot.key))
     }
