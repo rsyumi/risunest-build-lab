@@ -365,7 +365,6 @@ fn effect_keys() -> Vec<String> {
     vec![r#"["root","statics"]"#.into(), r#"["character","character","lastInteraction"]"#.into(),
         r#"["conversation","character","conversation","scriptstate"]"#.into(),
         r#"["conversation","character","conversation","note"]"#.into(),
-        r#"["conversation","character","conversation","authorNotePreset"]"#.into(),
         r#"["conversation","character","conversation","lastMemory"]"#.into()]
 }
 
@@ -5615,8 +5614,7 @@ async fn variable_receipts_reach_issued_failed_and_cancelled_command_proofs() {
     use risunest_ir::{stage::Effect, Budget, Limits, Text, Value as Ir};
     // A variable receipt names the variables and session metadata units it may have written.
     let variable_keys = [r#"["conversation","character","conversation","scriptstate"]"#,
-        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","authorNotePreset"]"#,
-        r#"["conversation","character","conversation","lastMemory"]"#];
+        r#"["conversation","character","conversation","note"]"#, r#"["conversation","character","conversation","lastMemory"]"#];
     for written in [false, true] {
         for (disposition, memory) in [("issued", Some("Synthetic proof memory.")), ("issued", None),
             ("failed", None), ("cancelled", Some("Synthetic proof memory."))] {

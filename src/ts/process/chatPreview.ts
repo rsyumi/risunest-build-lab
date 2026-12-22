@@ -7,7 +7,7 @@ import { PersistentMutationFencedError } from '../storage/saveCoordinator'
 import { DBState, selectedCharID } from '../stores.svelte'
 import { doingChat, previewBody, previewFormated, sendChat, type OpenAIChat } from './index.svelte'
 
-export async function showChatPreview(formatPrompt?: (messages: OpenAIChat[]) => string | Promise<string>) {
+export async function showChatPreview(formatPrompt?: (messages: OpenAIChat[]) => string) {
     if (get(doingChat)) return
     const selected = DBState.db?.characters?.[get(selectedCharID)]
     const conversation = selected?.chats?.[selected.chatPage]
@@ -21,8 +21,7 @@ export async function showChatPreview(formatPrompt?: (messages: OpenAIChat[]) =>
         const current = DBState.db.characters[get(selectedCharID)]
         if (current?.chaId !== selected.chaId || current?.chats[current.chatPage]?.id !== conversation.id) return
         if (formatPrompt) {
-            const formatted = await formatPrompt(safeStructuredClone(previewFormated))
-            if (navigation === getPersistentNavigationGeneration()) alertMd(formatted)
+            alertMd(formatPrompt(safeStructuredClone(previewFormated)))
         } else {
             let format = ''
             let body = current.escapeOutput ? risuUnescape(previewBody) : previewBody

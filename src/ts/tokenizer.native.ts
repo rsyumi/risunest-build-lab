@@ -1,11 +1,7 @@
-import type { CbsHistoryAccess } from './cbsHistoryAccess'
 import { getModelInfo, LLMTokenizer } from './model/modellist'
-import { hasCbsSyntax, unescapeBiasText } from './parser/cbsSyntax'
 import { pluginV2 } from './plugins/plugins.svelte'
 import { tokenizeTransformers } from './process/transformers'
 import { type character, type Chat, type Database, getCurrentCharacter, getDatabase } from './storage/database.svelte'
-import { expandTexts } from './text/expandTexts'
-import { selectedTextTarget, TextServiceError, type TextOptions, type TextTarget } from './text/textService'
 import { isNativeModelTokenizerId } from './tokenizer/nativeTokenizer'
 import { nativeTokenizerCounts, nativeTokenizerIds } from './tokenizer/nativeTokenizerCoalescer'
 import { resolveProductionNativeTokenizerId, type ProductionNativeTokenizerId } from './tokenizer/nativeTokenizerProduction'
@@ -113,33 +109,6 @@ async function countWithGoogle(text: string, db: Database): Promise<number | nul
 /** `db` picks the tokenizer; the settings window passes the preset it edits. */
 export async function tokenize(data: string, db: Database = getDatabase()): Promise<number> {
     return (await counts([data], db))[0]
-}
-
-export async function tokenizeAccurate(data: string, consistantChar?: boolean, db?: Database, historyAccess?: CbsHistoryAccess): Promise<number> {
-    return (await tokenizeAccurateList([data], consistantChar, db, historyAccess))[0]
-}
-
-/** Counts each text after its CBS. The core reads the messages itself, so a history the caller prepared is not used. */
-export async function tokenizeAccurateList(texts: string[], consistantChar?: boolean, db: Database = getDatabase(), _historyAccess?: CbsHistoryAccess): Promise<number[]> {
-    const sources = texts.map(text => text.replace('{{slot}}', ''))
-    return await counts(await expandForCount(sources, selectedTextTarget(db), { tokenizeAccurate: true, consistantChar }), db)
-}
-
-/** The parser of the web build always answers, so a text the core cannot evaluate counts as it is written. */
-async function expandForCount(texts: string[], target: TextTarget, options: TextOptions): Promise<string[]> {
-    try {
-        return await expandTexts(texts, target, options)
-    } catch (error) {
-        if (!(error instanceof TextServiceError) || error.code === 'failed') throw error
-        if (texts.length === 1) return texts
-        return (await Promise.all(texts.map(text => expandForCount([text], target, options)))).flat()
-    }
-}
-
-/** Removes the result an earlier version stored for a ban. The core computes the tokens of a ban on every send. */
-export function forgetStrongBan(text: string): void {
-    const data = unescapeBiasText(text)
-    if (!hasCbsSyntax(data)) localStorage.removeItem('strongBan_' + data)
 }
 
 /** Runs independent counts using the tokenizer selected by db. Native counts start together and go out in one request. */
