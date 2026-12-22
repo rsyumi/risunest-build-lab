@@ -457,7 +457,7 @@ impl PersistentStore {
             }
             // Only the mutations left after checking originals need adoption. Reroll and tool calls are added below.
             let records_written = units.iter().flatten().map(UnitMutation::key)
-                .filter(|key| ![&keys.variables, &keys.note].contains(key)).map(|key| key.as_str().to_owned()).collect();
+                .filter(|key| ![&keys.variables, &keys.note, &keys.note_preset].contains(key)).map(|key| key.as_str().to_owned()).collect();
             if !empty_choices && previous.preparation.as_ref().is_some_and(|preparation| preparation.reroll_attempt.is_some()) {
                 units.get_or_insert_with(Vec::new).push(reroll_mutation(&mut snapshot.conversation, &keys, &mut message, index, predecessor.as_deref())?);
             }

@@ -32,10 +32,9 @@
 //! request or effect, which becomes `Invalid("<name>-after-host")`. Cancellation and adapter misuse have no fallback.
 //! For a streamed script failure the owner retains its last processed publication.
 //!
-//! Declines, checked over the stored data before the first host request and the first effect: `groupChat`,
-//! `chatOutput` (registered `pluginV2.chatOutput` listeners, which run after the output trigger),
-//! and `outputTrigger` (a character or module trigger that runs in output mode, without [`OutputTriggers`]), plus the
-//! declines of [`OutputScripts`] runs and of [`OutputTriggers::admit`].
+//! The declines are those of [`OutputScripts`] runs and of [`OutputTriggers::admit`], checked over the stored data
+//! before the first host request and the first effect. Registered `pluginV2.chatOutput` listeners are the owner's: they
+//! run after this stage.
 
 mod conversation;
 mod inline;
@@ -47,7 +46,7 @@ use conversation::tracked_reroll;
 use inline::InlineImages;
 pub use text::{auto_continue_tokens, inlay_emotion, risu_escape, trim_until_punctuation};
 
-use crate::machine::{apply_character_effect, invalid, unsupported};
+use crate::machine::{apply_character_effect, invalid};
 use conversation::{message_id, messages, Commit};
 use risunest_ir::budget::Charge;
 use risunest_ir::chat::MessageRole;
@@ -78,14 +77,10 @@ pub enum Reply {
     EmptyStream,
 }
 
-/// What the stage reads from the settings and the plugin registry.
+/// What the stage reads from the settings.
 #[derive(Debug, Default)]
 pub struct ResponseSettings {
     pub remove_incomplete_response: bool,
-    /// `pluginV2.chatOutput.size`.
-    pub output_listeners: usize,
-    /// The send's chatroom is a group (`nowChatroom.type === 'group'`), whose speaking member CBS cannot name.
-    pub group_chat: bool,
 }
 
 #[derive(Debug)]
@@ -237,6 +232,7 @@ pub struct ResponseStages {
     /// make, as `Effect::ChatVariable` and `MessageEdit::{SetData, SetRole, Append}` (and the edits of the scripts).
     pub text: Box<dyn TextProcessor + Send>,
     pub scripts: Box<dyn OutputScripts + Send>,
+    /// `None` runs no output trigger, for a send whose card and modules have none.
     pub triggers: Option<Box<dyn OutputTriggers + Send>>,
     /// `Date.now()` for each commit's `time`.
     pub clock: Box<dyn Clock + Send>,
@@ -574,16 +570,12 @@ impl ResponseStage {
     fn admit(&mut self, budget: &Budget) -> Result<(), StageError> {
         if !matches!(self.character, Value::Object(_)) { return Err(invalid("character")); }
         let length = messages(&self.conversation, budget)?.len();
-        if self.settings.group_chat { return Err(unsupported("groupChat")); }
-        // A multiline reply with no results commits nothing, so neither the listeners nor the inlay run.
-        let outputs = self.streamed || !self.outputs.is_empty();
-        if outputs && self.settings.output_listeners > 0 { return Err(unsupported("chatOutput")); }
         if self.output_trigger(budget)? {
-            match self.stages.triggers.as_mut() {
-                None => return Err(unsupported("outputTrigger")),
-                Some(triggers) => triggers.admit(&self.character, &self.conversation, &self.module_triggers, budget)?,
+            if let Some(triggers) = self.stages.triggers.as_mut() {
+                triggers.admit(&self.character, &self.conversation, &self.module_triggers, budget)?;
             }
         }
+        let outputs = self.streamed || !self.outputs.is_empty();
         // Streams capture the target before the first read, buffered replies only on the first output.
         if self.continue_generation && length == 0 && outputs { return Err(invalid("continue-empty-conversation")); }
         Ok(())
@@ -866,7 +858,7 @@ impl ResponseStage {
         // `getOutputTarget()?.refresh()`: the fallback target is found again after the pass, whose writes stay.
         if self.fallback.is_some() && !self.fallback_owned(budget)? { return Ok(Event::Stale); }
         if !self.output_trigger(budget)? { return Ok(Event::Finish); }
-        let Some(triggers) = self.stages.triggers.as_mut() else { return Err(unsupported("outputTrigger")) };
+        let Some(triggers) = self.stages.triggers.as_mut() else { return Ok(Event::Finish) };
         let mut runner = triggers.runner(&self.conversation, budget)?;
         self.phase = Phase::Trigger;
         let step = runner.run(TriggerRequest { mode: TriggerMode::Output, display: None, manual_name: None, display_mode: false,

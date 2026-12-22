@@ -1,0 +1,89 @@
+// Writes tests/fixtures/rust-core/reply-edits/send.cases.json, sends whose output trigger changes other messages than
+// the reply (`reply-edits.oracle.test.ts`). Each case overrides the Ollama baseline
+// (`tests/fixtures/native-generation/ollama-text.json`): `root`, `preset`, `character` and `conversation` are merged into
+// it and `messages` replaces its messages. `effects` are the effects of one output trigger, `lua` the code of one more.
+// `replies` are the synthetic provider's answers in request order: `{ content }` from Ollama, `{ stream }` as Ollama
+// content chunks with streaming on, or `{ multiline }` as OpenAI choices. Add cases here, run
+// `node benchmarks/rust-core-oracles/reply-edits.cases.mjs`, then regenerate the expected file with RUST_CORE_ORACLE_WRITE=1.
+import { writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+const cases = []
+const add = (id, values) => cases.push({ id, messages: history, ...values })
+const history = [
+    { role: 'user', data: 'First question.', chatId: 'message-a', time: 100, syntheticField: { kept: [1, 'two'] } },
+    { role: 'char', data: 'First answer.', chatId: 'message-b', saying: 'character', time: 200 },
+    { role: 'user', data: 'Second question.', chatId: 'message-c', time: 300 },
+]
+const continued = [...history, { role: 'char', data: 'Unfinished', chatId: 'message-d', saying: 'character', time: 400 }]
+const reply = { content: 'Synthetic reply.' }
+const value = (key, text) => ({ [key]: text, [`${key}Type`]: 'value' })
+const cut = (start, end) => ({ type: 'v2CutChat', ...value('start', start), ...value('end', end), indent: 0 })
+const say = (role, text) => ({ type: 'v2Impersonate', role, ...value('value', text), indent: 0 })
+const modify = (index, text) => ({ type: 'v2ModifyChat', ...value('index', index), ...value('value', text), indent: 0 })
+const note = (text) => ({ type: 'v2SetAuthorNote', ...value('value', text), indent: 0 })
+const set = (name, text) => ({ type: 'v2SetVar', var: name, operator: '=', ...value('value', text), indent: 0 })
+const count = (name) => ({ type: 'v2GetMessageCount', outputVar: name, indent: 0 })
+const last = (name) => ({ type: 'v2GetLastMessage', outputVar: name, indent: 0 })
+const fail = { type: 'extractRegex', value: 'Synthetic', regex: '^matches nothing$', flags: '', result: '$0', inputVar: 'never' }
+
+add('note', { effects: [note('A note from the reply.'), { type: 'v2GetAuthorNote', outputVar: 'read', indent: 0 }], replies: [reply] })
+add('note-twice', { effects: [note('First note.'), note('Second note, {{user}}.')], replies: [reply] })
+add('note-then-error', { character: { lowLevelAccess: true }, effects: [note('Kept note.'), set('kept', 'yes'), fail], replies: [reply] })
+add('cut-before', { effects: [cut('1', '4'), count('rows')], replies: [reply] })
+add('cut-before-relative', { effects: [cut('-2', 'null')], replies: [reply] })
+add('cut-reply', { effects: [cut('0', '3'), last('seen')], replies: [reply] })
+add('cut-everything', { effects: [cut('0', '0')], replies: [reply] })
+add('append-user', { effects: [say('user', 'Appended question.')], replies: [reply] })
+add('append-char', { effects: [say('char', 'Appended answer.'), last('seen')], replies: [reply] })
+add('append-then-cut', { effects: [say('user', 'Appended question.'), cut('2', '5'), set('moved', 'yes'), note('Moved note.')], replies: [reply] })
+add('append-twice-cut-reply', { effects: [say('user', 'One.'), say('char', 'Two.'), cut('4', '6')], replies: [reply] })
+add('modify-around-cut', { effects: [modify('0', 'Edited first.'), modify('3', 'Edited reply.'), cut('1', '4'), modify('0', 'Edited answer.')], replies: [reply] })
+add('v1-cut-impersonate', { character: { triggerscript: [{ comment: '', type: 'output', conditions: [], effect: [
+    { type: 'impersonate', role: 'char', value: 'Old effect.' }, { type: 'cutchat', start: '1', end: '5' }] }] }, replies: [reply] })
+add('append-then-error', { character: { lowLevelAccess: true }, effects: [say('user', 'Dropped.'), cut('2', '5'), set('kept', 'yes'), fail], replies: [reply] })
+add('append-resend', { character: { lowLevelAccess: true }, effects: [
+    { type: 'v2If', source: 'asked', condition: '=', targetType: 'value', target: 'null', indent: 0 },
+    { ...set('asked', 'yes'), indent: 1 }, { ...say('user', 'Asked by the trigger.'), indent: 1 },
+    { type: 'v2SendAIprompt', indent: 1 }, { type: 'v2EndIndent', indent: 1, endOfLoop: false }],
+replies: [reply, { content: 'Second reply.' }] })
+add('igp-after-append', { root: { igpPrompt: '<|im_start|>user\nSummarize {{lastmessage}}<|im_end|>' }, preset: { subModel: 'ollama-hosted' }, effects: [say('user', 'Appended question.')], replies: [reply, { content: ' <status>' }] })
+add('auto-continue-after-append', { root: { autoContinueChat: true }, effects: [
+    { type: 'v2If', source: 'asked', condition: '=', targetType: 'value', target: 'null', indent: 0 },
+    { ...set('asked', 'yes'), indent: 1 }, { ...say('char', 'Appended answer'), indent: 1 }, { type: 'v2EndIndent', indent: 1, endOfLoop: false }],
+replies: [{ content: 'Unfinished reply' }, { content: ' and its end.' }] })
+add('auto-continue-after-cut', { root: { autoContinueChat: true }, effects: [
+    { type: 'v2If', source: 'asked', condition: '=', targetType: 'value', target: 'null', indent: 0 },
+    { ...set('asked', 'yes'), indent: 1 }, { ...cut('1', '4'), indent: 1 }, { type: 'v2EndIndent', indent: 1, endOfLoop: false }],
+replies: [{ content: 'Unfinished reply' }, { content: ' and its end.' }] })
+
+add('continue-cut-before', { continue: true, messages: continued, effects: [cut('2', '4')], replies: [{ content: ' answer.' }] })
+add('continue-append', { continue: true, messages: continued, effects: [say('user', 'Appended question.')], replies: [{ content: ' answer.' }] })
+add('continue-cut-reply', { continue: true, messages: continued, effects: [cut('0', '3')], replies: [{ content: ' answer.' }] })
+
+add('choices-append-cut', { effects: [say('user', 'Appended question.'), cut('1', '5')], replies: [{ multiline: ['First choice.', 'Second choice.'] }] })
+add('no-choices-append', { effects: [say('char', 'Appended answer.')], replies: [{ multiline: [] }] })
+add('no-choices-cut-before', { effects: [cut('1', '3')], replies: [{ multiline: [] }] })
+add('no-choices-cut-tail', { effects: [cut('0', '2')], replies: [{ multiline: [] }] })
+
+add('stream-append-cut', { effects: [say('user', 'Appended question.'), cut('1', '5')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
+add('stream-cut-reply', { effects: [cut('0', '3')], replies: [{ stream: ['Synthetic ', 'reply.'] }] })
+add('stream-continue-cut', { continue: true, messages: continued, effects: [cut('1', '4')], replies: [{ stream: [' answer', '.'] }] })
+add('stream-continue-append', { continue: true, messages: continued, effects: [say('user', 'Appended question.')], replies: [{ stream: [' answer', '.'] }] })
+
+const lua = (body) => `onOutput = async(function(id)\n${body}\nend)`
+add('lua-role', { lua: lua("setChatRole(id, 0, 'char') setChatRole(id, -1, 'user')"), replies: [reply] })
+add('lua-add-remove', { lua: lua("addChat(id, 'user', 'Added.') removeChat(id, 1)"), replies: [reply] })
+add('lua-insert-before', { lua: lua("insertChat(id, 1, 'char', 'Inserted.') setChat(id, 0, 'Edited.')"), replies: [reply] })
+add('lua-insert-tail', { lua: lua("insertChat(id, 3, 'user', 'Before the reply.') setChatVar(id, 'length', tostring(getChatLength(id)))"), replies: [reply] })
+add('lua-cut', { lua: lua("cutChat(id, 2, 4)"), replies: [reply] })
+add('lua-remove-reply', { lua: lua("removeChat(id, 3) setChatVar(id, 'removed', 'yes')"), replies: [reply] })
+add('lua-reorder', { lua: lua("local chat = getFullChat(id) setFullChat(id, { chat[4], { role = 'user', data = 'New row.' }, chat[1] })"), replies: [reply] })
+add('lua-full-chat-edit', { lua: lua("local chat = getFullChat(id) chat[1].data = 'Edited.' chat[4].data = chat[4].data .. ' More.' setFullChat(id, chat)"), replies: [reply] })
+add('lua-full-chat-drops-reply', { lua: lua("local chat = getFullChat(id) setFullChat(id, { chat[1], chat[2] })"), replies: [reply] })
+add('lua-append-then-error', { lua: lua("addChat(id, 'user', 'Added.') error('Synthetic failure')"), replies: [reply] })
+add('lua-continue-insert', { continue: true, messages: continued, lua: lua("insertChat(id, 0, 'user', 'First row.')"), replies: [{ content: ' answer.' }] })
+add('lua-then-effects', { lua: lua("addChat(id, 'user', 'Added.')"), effects: [cut('1', '5'), count('rows')], replies: [reply] })
+
+const file = fileURLToPath(new URL('../../tests/fixtures/rust-core/reply-edits/send.cases.json', import.meta.url))
+writeFileSync(file, `{"schema":1,"cases":[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]}\n`)

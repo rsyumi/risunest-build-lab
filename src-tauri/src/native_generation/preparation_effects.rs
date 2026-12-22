@@ -344,6 +344,7 @@ pub(super) struct SavedResponse {
     records: BTreeMap<RecordUnit, Option<Value>>,
     rows: BTreeMap<usize, String>,
     variables: BTreeMap<String, Option<Value>>,
+    note: Option<Value>,
     patched_rows: BTreeSet<usize>,
 }
 
@@ -367,6 +368,7 @@ impl SavedResponse {
         for (name, value) in plan.assignments {
             self.variables.insert(format!("${name}"), (!plan.removed.contains(&name)).then_some(value));
         }
+        if let Some(note) = plan.note { self.note = Some(note.value); }
         if let Some(messages) = plan.messages {
             let start = messages.start - snapshot.history.offset();
             for (index, mut row) in (start..).zip(messages.rows) {
@@ -391,6 +393,7 @@ impl SavedResponse {
     {
         let mut writes = Vec::new();
         let mut edited = BTreeMap::new();
+        let mut note = None;
         let mut primary = None;
         let stored = &snapshot.history.messages;
         let output = match write {
@@ -404,6 +407,8 @@ impl SavedResponse {
                 ResponseEffect::Conversation(effect @ (Effect::ChatVariable { .. } | Effect::CharacterValue { .. }
                     | Effect::CharacterField { .. } | Effect::PersonaPrompt { .. })) => writes.push(effect),
                 ResponseEffect::Conversation(effect @ Effect::ChatField { field, .. }) if field.equals_ascii(b"localLore") => writes.push(effect),
+                // The reply is paid for, so its note is stored as TS's next save writes any text.
+                ResponseEffect::Conversation(Effect::ChatField { field, value }) if field.equals_ascii(b"note") => note = Some(value),
                 ResponseEffect::Conversation(Effect::Message(MessageEdit::SetData { index, data: Ir::Text(data) })) => {
                     // With no generated choice the old Continue tail is still an editable history row.
                     if output.is_some_and(|output| *index == output as f64) {
@@ -421,6 +426,11 @@ impl SavedResponse {
 
         let (mut plan, result) = converted(snapshot, writes);
         result?;
+        if let Some(value) = note {
+            let original = self.note.as_ref().or_else(|| snapshot.history.conversation.get("note")).cloned();
+            plan.selected_preset_id = snapshot.selected_preset_id.clone();
+            plan.note = Some(PreparedNote { value: self::stored(value).unwrap_or(Value::Null), original });
+        }
         plan.records.retain_mut(|record| {
             if let Some(saved) = self.records.get(&record.unit) {
                 if &record.value == saved { return false; }

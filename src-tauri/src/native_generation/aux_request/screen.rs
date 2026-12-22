@@ -56,17 +56,17 @@ pub(super) fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget
         return Err(unsupported("tools"));
     }
     let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
-    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_error)?;
-    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_error)?;
-    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_error)?;
+    let source = profile::provider_record(db, false, &["modules", "moduleIntergration", "enabledModules"], budget).map_err(budget_refusal)?;
+    let character = prepare::ir_value(&snapshot.history.character["modules"], 0, budget).map_err(budget_refusal)?;
+    let chat = prepare::ir_value(&snapshot.history.conversation["modules"], 0, budget).map_err(budget_refusal)?;
     let (_, bound) = super::inputs::selected_persona(db, &snapshot.history.conversation);
-    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_error)?;
+    let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_refusal)?;
     let sources = ModuleSources { root: &source, character_modules: Some(&character), chat_modules: Some(&chat), bound_persona: bound.as_ref() };
-    for module in select_conversation_modules(&sources, budget).map_err(budget_error)? {
-        if let Some(mcp) = module.get(b"mcp", budget).map_err(budget_error)?.filter(|_| !standalone) {
-            if mcp.get(b"url", budget).map_err(budget_error)?.is_some_and(Ir::truthy) { return Err(unsupported("tools")); }
+    for module in select_conversation_modules(&sources, budget).map_err(budget_refusal)? {
+        if let Some(mcp) = module.get(b"mcp", budget).map_err(budget_refusal)?.filter(|_| !standalone) {
+            if mcp.get(b"url", budget).map_err(budget_refusal)?.is_some_and(Ir::truthy) { return Err(unsupported("tools")); }
         }
-        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_error)?.and_then(stored) {
+        if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
             edits |= screen_triggers(array(&triggers), standalone)?;
         }
     }

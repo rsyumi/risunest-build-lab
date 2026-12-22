@@ -657,7 +657,6 @@ impl Response {
             prompt_info: Value::Undefined,
             settings: ResponseSettings {
                 remove_incomplete_response: super::inputs::truth(&snapshot.root["removeIncompleteResponse"]),
-                ..ResponseSettings::default()
             },
         }, ResponseStages {
             pass: PassPolicy::Defer,
