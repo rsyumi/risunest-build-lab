@@ -15165,8 +15165,8 @@
     {
       "path": "src-tauri/src/native_generation/send_errors_tests.rs",
       "mode": "100644",
-      "bytes": 1750,
-      "sha256": "0c50f2bb29366b2284e01a88b020dd3f9111450b5a0c435c8d96f6f2d8f0a7f6"
+      "bytes": 2595,
+      "sha256": "71d13a754cce3323e76c1b204c4a27f07fb4ef3f6252cedd9f34d7784539e763"
     },
     {
       "path": "src-tauri/src/native_generation/send_mode.rs",
@@ -18657,8 +18657,8 @@
     {
       "path": "src/lib/ChatScreens/chatInteractionApp.testSupport.ts",
       "mode": "100644",
-      "bytes": 8974,
-      "sha256": "e21061cdc4b7604af9608a760f66d7cc7757d604837641c27d24ce5734cf6eea"
+      "bytes": 10471,
+      "sha256": "b148360d106aa1fcf4c3696411e073bee5d88857f7ec51bb62d4ea8ac6f17f40"
     },
     {
       "path": "src/lib/ChatScreens/chatMountProbe.testSupport.ts",

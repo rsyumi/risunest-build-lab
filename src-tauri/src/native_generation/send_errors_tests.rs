@@ -1,5 +1,6 @@
 //! Errors a send reports.
 use super::{finish, output_harness, phase, serve, Phase, Reply};
+use crate::native_generation::{commands::{self, Preview}, preview_tests::{case_records, setup}};
 use serde_json::json;
 
 // The models are asked one after the other, so the address of a fallback counts only once the send gets to it.
@@ -26,4 +27,16 @@ async fn an_ollama_fallback_without_a_usable_address_fails_only_the_send_that_re
         assert_eq!(harness.messages(), before, "{address}");
         assert_eq!(String::from_utf16_lossy(execution.diagnostic.unwrap().message.as_deref().unwrap()), "Invalid URL", "{address}");
     }
+}
+
+// Only the request body needs the separator, so the prompt is still shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_preview_names_the_setting_no_request_can_be_built_with() {
+    let (root, mut preset, character) = case_records("novelai");
+    preset["NAISettings"]["seperator"] = json!(5);
+    let harness = setup(&root, &preset, &character);
+    let preview = |kind| commands::preview(harness.handle(), harness.request(kind, None));
+    assert!(matches!(preview("prompt").await.unwrap(), Preview::Prompt { .. }));
+    let Preview::Failure { failure, .. } = preview("body").await.unwrap() else { panic!("a body was built") };
+    assert_eq!(serde_json::to_value(failure).unwrap()["field"], "novelAiFormat");
 }
