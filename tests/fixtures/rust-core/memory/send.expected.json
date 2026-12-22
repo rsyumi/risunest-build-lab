@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "generator": "benchmarks/generation-send/ollama-memory-send.oracle.test.ts",
-  "fixtureSha256": "01ae9ee2899bd909dae48e13714e5e463af6a6e3d3b7aa86235413753db23b35",
+  "fixtureSha256": "00f935ed1610651b7fe9813f1bd87cdf95dd0b85f962254bbaf0757935bc9b3b",
   "tsSourceSha256": {
-    "src/ts/process/index.svelte.ts": "20f81579a9c996ce0cf18c7ddceddea7d3dd83f8198b82e2f92476870f6b0b28",
+    "src/ts/process/index.svelte.ts": "ab0ce3e2ecb3fa265ee366cc15bfd54e898651c907fa71350ebf999739e385b4",
     "src/ts/process/memory/supaMemory.ts": "6bb15d32e97c79bd61358143453702a058192685337baf32ea8d91bbd7329c5d",
     "src/ts/process/memory/hypav3.ts": "b5166ebd919729c021dd27c678006f6cd90292edefbb3eb07d92f6e741afc083",
     "src/ts/process/memory/hypamemoryv2.ts": "65a631ee9aced61c14dac939ac205b455eee108296fa30de56177c688c8924d4",
@@ -23,16 +23,16 @@
     "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
     "src/ts/cbs.ts": "62c99c2a199b046f66147fe5db2e6e3e5835ac5d672919c3940158e9c408b612",
     "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
-    "src/ts/process/generationState.ts": "9e042c241a1afe4e16041aeb615959d42e9a1791d0434352fbc54049d7ad119b",
+    "src/ts/process/generationState.ts": "7b1d4cbc89596b6c6c3d6cc9d099ea3dcb84cf9f45f20f4769760a7ec85212db",
     "src/ts/tokenizer.ts": "fa5312595090067a8dab61b73b621a7c2f82fb6503b932ea84f6766ac3f99bf0",
     "src/ts/storage/database.svelte.ts": "5b84609183591a6a2fe58710f95912b43695f6b5fa64f484401245ca8b30ed1b",
     "src/ts/storage/effectiveIdentityState.ts": "3149b72b30e2720c7fa264b67c8284dfad8d04e8f975662e19a012128c6b745a",
     "src/ts/storage/persistentDataRuntime.svelte.ts": "b906d9931eafa4701fcb6796b9fe3f81e72ff7757361082fdb867cbc7a91fafc",
-    "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b",
+    "src/ts/model/modellist.ts": "64215d3c3f00ae95939487e9067e0599f66b852f81445d3b1745ced4e9916028",
     "src/ts/plugins/apiV3/v3.svelte.ts": "dc39d4c582e146b9acb4a61e654d94268f5b4b99c017c7735aa87c3425eab4ba",
-    "src/ts/plugins/plugins.svelte.ts": "8395f941007a18e8ed7f81e257a6ca151a230f7ee71aa50c1a4371a0bf1837b7",
-    "benchmarks/generation-send/pluginOracleSupport.ts": "18c668e1e2441907ea0d50a685f87d29f2ac34b7b78affeefd7402e385458dc7",
-    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "c7b88e84f13102c11edc43eddf3ccdf2e6a3285ebaaf8d21c6952ab853cfd77f"
+    "src/ts/plugins/plugins.svelte.ts": "53497209abf7c7547b50f7d5eddce2407708cae0b05e6271c8b974a3d836c997",
+    "benchmarks/generation-send/pluginOracleSupport.ts": "b3a4bc1ac5b3cc2a921a666a83496330fbcad5943dbec31ad06e72e63b0a35e8",
+    "benchmarks/generation-send/ollama-memory-send.oracle.test.ts": "534636823d16edc89c95f106d60a5a3a93a8ecec9895ba9d701cc057ee4c8fce"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -5897,6 +5897,537 @@
                   "isImportant": false,
                   "tags": [],
                   "text": "Synthetic summary A."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "violations": []
+      }
+    },
+    {
+      "id": "hypav3-experimental-concurrent-summaries",
+      "result": {
+        "id": "hypav3-experimental-concurrent-summaries",
+        "trace": [
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"user: Turn 1. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"assistant: Turn 2. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"user: Turn 3. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "summary",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"user\",\"content\":\"assistant: Turn 4. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"system\",\"content\":\"Summarize the synthetic history.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": false
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          },
+          {
+            "phase": "main",
+            "body": "{\"model\":\"synthetic-memory-model\",\"messages\":[{\"role\":\"system\",\"content\":\"<Previous Conversation><Past Events Summary>\\nSynthetic summary A.\\n\\nSynthetic summary B.\\n\\nSynthetic summary C.\\n\\nSynthetic summary D.\\n</Past Events Summary></Previous Conversation>\"},{\"role\":\"user\",\"content\":\"Turn 5. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 6. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"user\",\"content\":\"Turn 7. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"},{\"role\":\"assistant\",\"content\":\"Turn 8. A synthetic traveller finds a quiet river beside the ancient forest and returns to the village with a silver lantern.\"}],\"stream\":false}",
+            "liveMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Synthetic summary A.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "js": "undefined"
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary B.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "js": "undefined"
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary C.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "js": "undefined"
+                      },
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary D.",
+                      "chatMemos": [
+                        "memory-message-4"
+                      ],
+                      "isImportant": false,
+                      "categoryId": {
+                        "js": "undefined"
+                      },
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      3,
+                      2,
+                      1,
+                      0
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            },
+            "jsonMemory": {
+              "supaMemoryData": {
+                "present": false
+              },
+              "hypaV2Data": {
+                "present": false
+              },
+              "hypaV3Data": {
+                "present": true,
+                "value": {
+                  "summaries": [
+                    {
+                      "text": "Synthetic summary A.",
+                      "chatMemos": [
+                        "memory-message-1"
+                      ],
+                      "isImportant": false,
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary B.",
+                      "chatMemos": [
+                        "memory-message-2"
+                      ],
+                      "isImportant": false,
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary C.",
+                      "chatMemos": [
+                        "memory-message-3"
+                      ],
+                      "isImportant": false,
+                      "tags": []
+                    },
+                    {
+                      "text": "Synthetic summary D.",
+                      "chatMemos": [
+                        "memory-message-4"
+                      ],
+                      "isImportant": false,
+                      "tags": []
+                    }
+                  ],
+                  "metrics": {
+                    "lastImportantSummaries": [],
+                    "lastRecentSummaries": [
+                      3,
+                      2,
+                      1,
+                      0
+                    ],
+                    "lastSimilarSummaries": [],
+                    "lastRandomSummaries": []
+                  }
+                }
+              },
+              "lastMemory": {
+                "present": true,
+                "value": "prior-memory-marker"
+              }
+            }
+          }
+        ],
+        "before": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": false
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "historyTextTokens": [
+          {
+            "id": "memory-message-1",
+            "count": 25
+          },
+          {
+            "id": "memory-message-2",
+            "count": 25
+          },
+          {
+            "id": "memory-message-3",
+            "count": 25
+          },
+          {
+            "id": "memory-message-4",
+            "count": 25
+          },
+          {
+            "id": "memory-message-5",
+            "count": 25
+          },
+          {
+            "id": "memory-message-6",
+            "count": 25
+          },
+          {
+            "id": "memory-message-7",
+            "count": 25
+          },
+          {
+            "id": "memory-message-8",
+            "count": 25
+          }
+        ],
+        "outcome": {
+          "kind": "returned",
+          "value": true
+        },
+        "alerts": [],
+        "afterFlush": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [
+                  3,
+                  2,
+                  1,
+                  0
+                ],
+                "lastSimilarSummaries": []
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary A."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary B."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary C."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-4"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary D."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "output": {
+          "role": "char",
+          "data": "Synthetic final response.",
+          "inputTokens": 151,
+          "outputTokens": 8
+        },
+        "afterReload": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [
+                  3,
+                  2,
+                  1,
+                  0
+                ],
+                "lastSimilarSummaries": []
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary A."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary B."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary C."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-4"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary D."
+                }
+              ]
+            }
+          },
+          "lastMemory": {
+            "present": true,
+            "value": "prior-memory-marker"
+          }
+        },
+        "afterReloadStored": {
+          "supaMemoryData": {
+            "present": false
+          },
+          "hypaV2Data": {
+            "present": false
+          },
+          "hypaV3Data": {
+            "present": true,
+            "value": {
+              "metrics": {
+                "lastImportantSummaries": [],
+                "lastRandomSummaries": [],
+                "lastRecentSummaries": [
+                  3,
+                  2,
+                  1,
+                  0
+                ],
+                "lastSimilarSummaries": []
+              },
+              "summaries": [
+                {
+                  "chatMemos": [
+                    "memory-message-1"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary A."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-2"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary B."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-3"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary C."
+                },
+                {
+                  "chatMemos": [
+                    "memory-message-4"
+                  ],
+                  "isImportant": false,
+                  "tags": [],
+                  "text": "Synthetic summary D."
                 }
               ]
             }

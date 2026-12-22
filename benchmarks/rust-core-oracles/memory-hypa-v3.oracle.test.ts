@@ -42,9 +42,9 @@ import type { OpenAIChat } from '../../src/ts/process/index.svelte'
 
 type Encoded = null | boolean | number | string | Encoded[] | { [key: string]: Encoded }
 type Failure = { name: string; message: string }
-// `abort` aborts the signal the case passes while that request is pending.
-type Request = { reply: { type: 'success' | 'fail'; result: string } | { type: 'streaming' } | { type: 'multiline'; result: ['user' | 'char', string][] } }
-    | { throw: string } | { abort: true }
+// `abort` aborts the signal the case passes while that request is pending. `after` answers once that request was answered.
+type Request = { after?: number } & ({ reply: { type: 'success' | 'fail'; result: string } | { type: 'streaming' } | { type: 'multiline'; result: ['user' | 'char', string][] } }
+    | { throw: string } | { abort: true })
 type Invocation = { currentTokens: Encoded; maxContextTokens: Encoded; persistPrevious?: true }
 type Entry = { id: string; input: {
     settings: Partial<HypaV3Settings>; maxResponse: number; chats: Encoded[]; room: Encoded; prepared?: Encoded
@@ -196,24 +196,37 @@ it('records actual HypaV3 summaries, selection, retrieval and stored data over c
         let requestIndex = 0
         // Only a case that plans an abort passes a signal, as the send does.
         const controller = input.summaries.some(request => 'abort' in request) ? new AbortController() : undefined
+        const answered = input.summaries.map(() => Promise.withResolvers<void>())
+        const inTurn = async <T>(index: number, answer: () => T) => {
+            const { after } = input.summaries[index]
+            if (after !== undefined) {
+                await answered[after].promise
+                // HypaV3 takes that answer first.
+                await new Promise(resolve => setTimeout(resolve))
+            }
+            try { return answer() } finally { answered[index].resolve() }
+        }
         boundary.request = (async (arg, model, signal) => {
-            const next = input.summaries[requestIndex++]
+            const index = requestIndex++
+            const next = input.summaries[index]
             if (!next) reject(`Unplanned summary request in ${entry.id}`)
             const event: Record<string, unknown> = { kind: 'summary', formated: arg.formated.map(chat => ({ ...chat })), model,
                 options: { bias: arg.bias, useStreaming: arg.useStreaming, noMultiGen: arg.noMultiGen }, signal: signal === undefined ? 'absent' : 'present' }
             events.push(event)
-            if ('throw' in next) { event.failure = { name: 'Error', message: next.throw }; throw new Error(next.throw) }
-            if ('abort' in next) {
-                if (!controller) return reject(`No signal to abort in ${entry.id}`)
-                // `requestChatData` answers an aborted request as a failure; HypaV3 then throws the signal's reason.
-                controller.abort()
-                event.aborted = true
-                event.reply = { type: 'fail', result: 'Aborted' }
-                return { type: 'fail', result: 'Aborted' }
-            }
-            event.reply = next.reply
-            // A stream cannot travel through the fixture; HypaV3 only checks the result type.
-            return next.reply.type === 'streaming' ? { type: 'streaming', result: new ReadableStream() } : { ...next.reply }
+            return inTurn(index, () => {
+                if ('throw' in next) { event.failure = { name: 'Error', message: next.throw }; throw new Error(next.throw) }
+                if ('abort' in next) {
+                    if (!controller) return reject(`No signal to abort in ${entry.id}`)
+                    // `requestChatData` answers an aborted request as a failure; HypaV3 then throws the signal's reason.
+                    controller.abort()
+                    event.aborted = true
+                    event.reply = { type: 'fail', result: 'Aborted' }
+                    return { type: 'fail', result: 'Aborted' }
+                }
+                event.reply = next.reply
+                // A stream cannot travel through the fixture; HypaV3 only checks the result type.
+                return next.reply.type === 'streaming' ? { type: 'streaming', result: new ReadableStream() } : { ...next.reply }
+            })
         }) satisfies typeof import('../../src/ts/process/request/request')['requestChatData']
         const local = input.settings.summarizationModel !== undefined && input.settings.summarizationModel !== 'subModel'
         boundary.chat = (async (messages, model, config) => {

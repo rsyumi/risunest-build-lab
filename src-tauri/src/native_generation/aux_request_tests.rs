@@ -683,7 +683,7 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("before", json!({}), json!({}), json!({"replacerBeforeRequest":1}), json!({}), ""),
         ("after", json!({}), json!({}), json!({"replacerAfterRequest":1}), json!({}), ""),
         ("interceptor", json!({}), json!({}), json!({"bodyIntercepters":1}), json!({}), ""),
-        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "requestBuild"),
+        ("starting", json!({}), json!({}), json!({"settled":false,"replacerBeforeRequest":1}), json!({}), "plugins.starting"),
         ("plugin MCP", json!({}), json!({}), json!({"mcpIds":["plugin:aux"]}), json!({}), ""),
         ("newer direct model", json!({"subModel":"hf:::synthetic/page-model"}), json!({"direct":true,"expectedModel":"gpt4o"}),
             json!({}), json!({}), ""),
@@ -884,6 +884,8 @@ fn plugin_primary_summaries_use_the_selected_cloud_format() {
 fn memory_summary_plans_refuse_what_the_native_requests_do_not_reproduce() {
     let (openai, anthropic) = (fixture("openai"), fixture("anthropic"));
     let cases = [
+        ("invalid Cloud credential", &openai, json!({"subModel":"ollama-cloud","ollamaRequestFormat":15,
+            "ollamaApiKey":"synthetic\ninvalid"}), "ollamaApiKey"),
         ("cipher chat", &openai, json!({"cipherChat":true}), "cipherChat"),
     ];
     for (label, fixture, patch, expected) in cases {

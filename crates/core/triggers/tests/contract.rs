@@ -781,12 +781,10 @@ fn a_command_calls_the_trigger_a_computed_name_gives() {
 #[test]
 fn a_multisend_adds_its_messages_in_a_send_and_goes_to_the_owner_of_a_run_before_one() {
     let budget = budget();
-    // A bar outside quotes ends a command, and the quotes stay in the text.
-    let effects = r#"{"type":"v2Command","valueType":"value","value":"/pass a | /multisend \"{{pipe}}|||b\" | /setvar key=left [{{pipe}}]","indent":0},
-        {"type":"command","value":"/getvar key=list | /multisend"}"#;
+    let effects = r#"{"type":"v2Command","valueType":"value","value":"/pass a | /multisend {{pipe}}|||b | /setvar key=left [{{pipe}}]","indent":0},
+        {"type":"command","value":"/multisend clear|||c"}"#;
     for (mode, kind_name, manual) in [(TriggerMode::Start, "start", None), (TriggerMode::Manual, "start", Some("t")), (TriggerMode::Input, "input", None)] {
-        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}},"chat":{{"scriptstate":{{"$list":"clear|||c"}}}}}}"#,
-            trigger(kind_name, "t", effects)), &budget);
+        let database = case_database(&format!(r#"{{"character":{{"triggerscript":[{}]}}}}"#, trigger(kind_name, "t", effects)), &budget);
         let record = character(&database, &budget);
         let input = TriggerInput::from_records(&database, record, conversation(record, &budget), &budget).unwrap();
         let apart = mode != TriggerMode::Start;
@@ -802,7 +800,7 @@ fn a_multisend_adds_its_messages_in_a_send_and_goes_to_the_owner_of_a_run_before
         });
         assert_eq!(left.as_deref(), Some("[]"));
         if apart {
-            assert_eq!((sends, kinds), (vec!["\"a|||b\"".to_owned(), "clear|||c".to_owned()], vec!["variable"]));
+            assert_eq!((sends, kinds), (vec!["a|||b".to_owned(), "clear|||c".to_owned()], vec!["variable"]));
         } else {
             assert_eq!((sends.len(), kinds.len()), (0, 5), "{kinds:?}");
         }

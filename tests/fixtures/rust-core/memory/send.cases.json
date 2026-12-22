@@ -1119,6 +1119,67 @@
       "alert": "Synthetic second summary failure."
     },
     {
+      "id": "hypav3-experimental-concurrent-summaries",
+      "mode": "hypav3",
+      "nativeDecline": null,
+      "root": {
+        "hypaV3": true,
+        "hypaV3PresetId": 0,
+        "hypaV3Presets": [
+          {
+            "name": "Synthetic memory",
+            "settings": {
+              "summarizationModel": "subModel",
+              "summarizationPrompt": "Summarize the synthetic history.",
+              "memoryTokensRatio": 0.2,
+              "recentMemoryRatio": 1,
+              "similarMemoryRatio": 0,
+              "enableSimilarityCorrection": false,
+              "useExperimentalImpl": true,
+              "maxChatsPerSummary": 1,
+              "queryChatCount": 4,
+              "extraSummarizationRatio": 0.9,
+              "summarizationRequestsPerMinute": 20,
+              "summarizationMaxConcurrent": 2
+            }
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 280
+      },
+      "steps": [
+        {
+          "phase": "summary",
+          "content": "Synthetic summary A."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary B."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary C."
+        },
+        {
+          "phase": "summary",
+          "content": "Synthetic summary D."
+        },
+        {
+          "phase": "main",
+          "content": "Synthetic final response."
+        }
+      ],
+      "expected": "success",
+      "summaryCount": 4,
+      "summaryMemos": [
+        "memory-message-1",
+        "memory-message-2",
+        "memory-message-3",
+        "memory-message-4"
+      ]
+    },
+    {
       "id": "decline-memory-card-draws",
       "mode": "supa",
       "nativeDecline": null,

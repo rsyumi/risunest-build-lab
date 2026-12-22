@@ -3866,12 +3866,15 @@ async fn a_request_the_provider_cannot_build_fails_at_dispatch_without_a_request
     invalid_schema["botPresets"][0]["jsonSchema"] = json!("{");
     let cases = [
         ("invalid schema", invalid_schema, failure("type", Some("json-schema"), Some("request"))),
-        ("openai receiver", openai(json!([["model.x","true"]])), failure("type", Some("openai-request"), Some("request"))),
-        ("custom receiver", custom(json!([["model.label","true"]]), &fixture), failure("type", Some("anthropic-request"), Some("request"))),
-        ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), failure("type", Some("header-name"), Some("request"))),
+        ("openai prototype key", openai(json!([["constructor.x","true"]])), unsupported("additional-parameter-prototype-key")),
+        ("openai receiver", openai(json!([["model.x","true"]])), unsupported("additional-parameter-receiver")),
+        ("custom prototype key", custom(json!([["constructor.flag","true"]]), &fixture), unsupported("additional-parameter-prototype-key")),
+        ("custom receiver", custom(json!([["model.label","true"]]), &fixture), unsupported("additional-parameter-receiver")),
+        ("custom header name", custom(json!([["header::x-\u{e9}","text"]]), &fixture), unsupported("header-name-non-ascii")),
         ("custom header token", custom(json!([["header::x invalid","text"]]), &fixture), failure("type", Some("header-name"), Some("request"))),
         ("custom header value", custom(json!([["header::x-trace","first\nsecond"]]), &fixture), failure("type", Some("header-value"), Some("request"))),
         ("custom header size", custom(json!([["header::x-trace", "a".repeat(64 * 1024)]]), &fixture), failure("limit", Some("request-header-bytes"), None)),
+        ("custom max tokens", custom(json!([["max_tokens", "json::{}"]]), &fixture), unsupported("max-tokens-form")),
         ("custom streaming", custom(json!([["stream","true"]]), &fixture), failure("type", Some("anthropic-request"), Some("request"))),
         ("custom url", custom(json!([]), &format!("{userinfo}/")), failure("network", None, Some("request"))),
     ];
@@ -6847,9 +6850,7 @@ async fn editoutput_owner_matches_fresh_typescript_response_oracle() {
             assert_eq!(after["authorNotePreset"], before["authorNotePreset"]);
         }
         // Each page call stores the variables released before it. The first choice keeps its sequence through these commits.
-        // So does each of the two `sleep` calls of the nested scripts, after the row and before the final text.
-        let sleeps = if case.id == "output-trigger-nested-calls" { 2 } else { 0 };
-        let commits = observed["outputHosts"].as_array().map_or(sequence as i64 + sleeps, |hosts| hosts.len() as i64 + 1);
+        let commits = observed["outputHosts"].as_array().map_or(sequence as i64, |hosts| hosts.len() as i64 + 1);
         let final_revision = revision + commits;
         assert_eq!(harness.store.revision().unwrap(), final_revision, "{}", case.id);
         assert_eq!(execution.output.as_ref().unwrap().receipt_revision, final_revision, "{}", case.id);
@@ -7253,8 +7254,7 @@ async fn response_rechecks_follow_up_settings_changed_after_dispatch() {
             assert_eq!(service::resolve_owner(&mut harness.store, &ticket).unwrap().phase, Phase::Failed);
         } else {
             assert_eq!(phase(&execution), Phase::Completed, "{path:?}");
-            // The reply is stored once more after its handler.
-            assert_output_row_at(&harness, &ticket, &execution, "{reply} (escaped)", if model.is_some() { 2 } else { 1 });
+            assert_output_row(&harness, &ticket, &execution, "{reply} (escaped)");
             let follow_up = if path == ["root", "autoContinueMinTokens"] {
                 let count = crate::native_tokenizer::count_generation_text(
                     risunest_tokenizer::tiktoken::Encoding::Cl100kBase, "{reply} (escaped)").unwrap();

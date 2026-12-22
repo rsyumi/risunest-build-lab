@@ -78,6 +78,9 @@ impl NovelListConfig {
         Ok(Built { request, formated: call.messages, char_name, user_name })
     }
 
+    // Validate stored additional parameters against the request fields before reservation.
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> { self.request(Vec::new(), budget).map(drop) }
+
     pub(super) fn preview(&self, messages: Vec<PromptMessage>, budget: &Budget) -> Result<Text, Failure> {
         self.built(messages, budget).and_then(|built| built.request.preview(budget)).map_err(build_failure)
     }
@@ -86,8 +89,7 @@ impl NovelListConfig {
 fn build_failure(error: BuildError) -> Failure {
     match error {
         BuildError::Unsupported(name) => http::diagnostic("unsupported", Stage::Request, Some(name), None, None),
-        BuildError::Thrown(message) => http::diagnostic("type", Stage::Request, Some("thrown"), None, Some(message.units().collect())),
-        BuildError::Fail(_) => Failure::Type { stage: Stage::Request, operation: "novellist-request" },
+        BuildError::Fail(_) | BuildError::Thrown(_) => Failure::Type { stage: Stage::Request, operation: "novellist-request" },
         BuildError::Budget(error) => transport::at(Stage::Request, error),
     }
 }

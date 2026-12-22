@@ -6,11 +6,9 @@ import { getCurrentCharacter, getCurrentChat, getDatabase } from '../../storage/
 import { getNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { peekEffectivePresetId } from '../../storage/effectiveIdentityState'
 import { capturePluginParticipation } from '../../plugins/plugins.svelte'
-import { pluginStartupGate } from '../../plugins/pluginStartupGate'
-import { waitForPluginStart } from '../../plugins/pluginStartWait'
 import { nativeGenerationHostInit } from '../../storage/nativeGeneration'
 import { getPersistentDataStore } from '../../storage/persistentDataStoreFactory'
-import { captureStartedHost, selectsImageModel, templateMonthNames } from '../nativeHostCapture'
+import { captureNativeHost, selectsImageModel, templateMonthNames } from '../nativeHostCapture'
 import type { MultiModal, OpenAIChat } from '../index.svelte'
 import { startNativeAuxHost } from '../nativePluginHost'
 import { selectRequestModel, type requestChatData, type requestDataResponse, type StreamResponseChunk } from './request'
@@ -186,8 +184,6 @@ async function sendNativeAux(
         const store = getPersistentDataStore()
         if (!store.readRevision) return declined('revision')
         await nativeGenerationHostInit(navigator.userAgent)
-        // A plugin that asks for a request does not wait for itself.
-        if (!direct) await waitForPluginStart(signal ?? undefined)
         // Rust checks this revision when reading settings. Never flush a queued write held by a running Send.
         const expectedRevision = await store.readRevision()
         if (cancelled) return aborted
@@ -204,7 +200,6 @@ async function sendNativeAux(
             }).subscribe(changed => { if (changed) cancel() })
         }
         if (cancelled) return aborted
-        if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
         const db = getDatabase()
         let nOverrides: string[] | undefined
         if (direct) {
@@ -234,13 +229,13 @@ async function sendNativeAux(
                 ...(imageSchema && { schema: imageSchema }),
                 hasCurrentChar: !!arg.currentChar, banCharacterset,
             },
-            host: { ...captureStartedHost(undefined, direct ? undefined : mode, false, selected),
-                ...(pluginModel && { plugins: { ...capturePluginParticipation(undefined, selected), settled: true } }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
+            host: { ...captureNativeHost(undefined, direct ? undefined : mode, false, selected),
+                ...(pluginModel && { plugins: capturePluginParticipation(undefined, selected) }), monthNames: templateMonthNames(), httpErrorPrefix: language.errors.httpError },
         }
         const plugins = request.host.plugins
         // runLLMModel calls the provider directly, bypassing requestChatData's replacers and fallback list.
         const needsRequestHooks = !direct && (plugins?.replacerBeforeRequest || plugins?.replacerAfterRequest || plugins?.auxProviders?.length)
-        const needsHost = arg.risuAccess || storesImages || plugins?.bodyIntercepters || needsRequestHooks || pluginModel
+        const needsHost = arg.risuAccess || storesImages || (plugins?.settled && (plugins.bodyIntercepters || needsRequestHooks || pluginModel))
         const progress = onText && new Channel<string>(text => { if (!cancelled) onText(text) })
         let reply: Reply
         for (let tries = 0; ; tries++) {

@@ -7724,41 +7724,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         }
     })
 
-    it('waits for a starting plugin and then uses what it registered', async () => {
-        const h = await fixture({ messageCount: 2 })
-        const plugin = await loadSendChatPlugin('replacerOnly')
-        const { doingChat } = await import('./generationState')
-        const captured = () => [...h.reserveRequests, ...h.previewRequests].map(request => request.host.plugins)
-        const started = expect.objectContaining({ settled: true, replacerAfterRequest: 1 })
-        try {
-            const preview = h.sendChat({ preview: true })
-            await new Promise(resolve => setTimeout(resolve, 80))
-            expect(captured()).toEqual([])
-            await plugin.api.addRisuReplacer('afterRequest', (text: string) => text)
-            settlePlugin()
-            await expect(preview).resolves.toBe(true)
-            expect(captured()).toEqual([started])
-
-            // Another script starts while the first keeps its handlers. Stop ends the wait of a send.
-            await plugin.load('synthetic-second-plugin')
-            const stop = new AbortController()
-            const stopped = h.sendChat({ nativeIntent: 'ordinary', signal: stop.signal })
-            await new Promise(resolve => setTimeout(resolve, 80))
-            stop.abort()
-            await stopped
-            expect(captured()).toEqual([started])
-            document.querySelectorAll<HTMLIFrameElement>('iframe[data-risu-plugin-frame]').forEach(frame => settlePlugin(frame))
-            const sending = h.sendChat({ nativeIntent: 'ordinary' })
-            await h.pending()
-            expect(captured()).toEqual([started, started])
-            await h.finish()
-            await expect(sending).resolves.toBe(true)
-        } finally {
-            await plugin.unload()
-            await vi.waitFor(() => expect(get(doingChat)).toBe(false))
-        }
-    })
-
     it('preview summary saves an after-only Prompt patch', async () => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin('replacer')
@@ -8228,7 +8193,6 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
     it('sends a plugin message natively from the revision that holds its row', async () => {
         const h = await fixture({ messageCount: 2 })
         const plugin = await loadSendChatPlugin()
-        settlePlugin()
         const end = await import('./generationEnd')
         const records: GenerationEndRecord[] = []
         const stop = end.subscribeGenerationEnd(record => { records.push(record) })

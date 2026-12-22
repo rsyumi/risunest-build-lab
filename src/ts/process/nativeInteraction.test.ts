@@ -13,8 +13,6 @@ vi.mock('@tauri-apps/api/core', async original => ({
     ...await original<typeof import('@tauri-apps/api/core')>(), invoke: boundary.invoke,
 }))
 import { language } from '../../lang'
-import { configurePluginStartup, pluginStartupState } from '../plugins/pluginStartupGate'
-import { configurePluginStartWait } from '../plugins/pluginStartWait'
 import { alertStore, CurrentTriggerIdStore, ReloadChatPointer, ScriptDisplayRebuildPointer, selectedCharID } from '../stores.svelte'
 import { createSelectedConversationOperations } from '../selectedConversationOperations'
 import { getDatabase, normalizeDatabaseDefaults, setDatabase, type Database, type Message } from '../storage/database.svelte'
@@ -207,29 +205,6 @@ describe('runChatInteraction', () => {
         expect(starts[0]).toMatchObject({ ...TARGET, expectedRevision: before.revision, step: {
             action: press, effectivePresetId: 'preset', host: { pageCalls: true, localMiniLM: true, cbs: { triggerId: 'row-1' } } } })
         expect(run.steps()).toEqual(lose ? ['start', 'start', 1, 1, 2, 2] : ['start', 1, 2])
-    })
-
-    it('waits for starting plugins, and runs while plugins wait for the first sync', async () => {
-        const run = native([[{ end: {} }], [{ end: {} }]])
-        let starting = true
-        configurePluginStartWait(() => starting)
-        const settled = () => run.requests.map(request => (request.step.host as { plugins: { settled: boolean } }).plugins.settled)
-        try {
-            const pressed = runChatInteraction(press, () => 0, operations())
-            await new Promise(resolve => setTimeout(resolve, 80))
-            expect(run.requests).toEqual([])
-            starting = false
-            await pressed
-            expect(settled()).toEqual([true])
-            configurePluginStartup(() => true, async () => {})
-            pluginStartupState.set({ phase: 'waiting', since: Date.now() })
-            await runChatInteraction(press, () => 0, operations())
-            expect(settled()).toEqual([true, false])
-        } finally {
-            configurePluginStartWait(() => false)
-            configurePluginStartup(() => false, async () => {})
-            pluginStartupState.set({ phase: 'released', since: 0 })
-        }
     })
 
     it('sends a Lua form its data as TypeScript hands it over', async () => {

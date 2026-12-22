@@ -129,6 +129,16 @@ impl TextTemplateConfig {
         }
     }
 
+    /// The request with an empty prompt, which reaches every refusal of the stored settings before a send starts.
+    pub(super) fn check(&self, budget: &Budget) -> Result<(), BuildError> {
+        if let Family::Page(projected) = &self.family { return self.page_settings(projected, budget).map(drop); }
+        let prompt = Text::from_str("", budget)?;
+        match self.mancer_stream() {
+            Some(projected) => legacy::build_stream_request(&projected.inputs(&prompt), budget).map(drop),
+            None => self.request(&prompt, budget).map(drop),
+        }
+    }
+
     fn page_settings(&self, projected: &PageProjected, budget: &Budget) -> Result<Text, BuildError> {
         projected.generation_config(self.options.temperature, self.options.max_tokens, budget)
     }

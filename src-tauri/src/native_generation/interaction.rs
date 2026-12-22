@@ -30,11 +30,10 @@ use crate::native_script::input::failure_name;
 use crate::native_script::input_host::{self, Finish};
 use crate::native_script::lua_thread::{HostAnswer, HostCall, RequestListenerNotice, RequestListenerNoticeSink};
 use crate::persistent_store::commands::hypa::native_cache::NativeCache;
-use crate::persistent_store::generation::{self, MAX_HISTORY_BYTES};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{error, ExistenceFence, FrozenAttempt, MessageFence, RecoveryIssue, Resolution, ScriptVariable,
     Splice, Target};
-use crate::persistent_store::{PersistentStore, PersistentStoreState, StoreError, StoreResult};
+use crate::persistent_store::{ConversationWindowQuery, PersistentStore, PersistentStoreState, StoreError, StoreResult};
 use risunest_ir::rng::OsEntropy;
 use risunest_ir::stage::{Effect, HostReply, HostRequest, LuaCall, LuaDeadline, LuaMode, LuaReply, LuaTrigger, LuaView, PageCall,
     ScriptMode, StageError, Step, SubRequest, TokenCounter, TokenInput, TriggerCbsVariables, TriggerMode, TriggerRequest, TriggerRunner};
@@ -52,6 +51,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio::sync::Notify;
 
+/// The complete history a run reads. TypeScript loads the whole conversation too, whatever its length.
+const MAX_BYTES: usize = 32 << 20;
 /// The runs a later call can still find.
 const RETAINED: usize = 32;
 /// The page holds its own writes back during the start call, so a longer run is followed through the status command.
@@ -512,13 +513,25 @@ fn follow(started: &[Value], result: &[Value], current: &[Value]) -> Option<(BTr
     Some((edits, splices.into_iter().collect()))
 }
 
-/// The complete rows at a leased revision, or the name of the limit they exceed. TypeScript loads the whole conversation
-/// too, whatever its length.
+/// The complete rows at a leased revision, or the name of the limit they exceed.
 fn read_rows(store: &PersistentStore, target: &Target, total: usize, lease: &str) -> StoreResult<Result<Vec<Value>, &'static str>> {
-    match store.generation_message_range(&target.character_id, &target.conversation_id, lease, 0..total, MAX_HISTORY_BYTES) {
-        Err(failure) if failure == generation::invalid("history-limit") => Ok(Err("history-limit")),
-        rows => rows.map(Ok),
+    let mut rows = Vec::with_capacity(total);
+    let mut bytes = 0usize;
+    while rows.len() < total {
+        let count = (total - rows.len()).min(128);
+        let page = store.read_conversation_window(&ConversationWindowQuery {
+            character_id: target.character_id.clone(), conversation_id: target.conversation_id.clone(),
+            start_index: Some(rows.len() as i64), limit: Some(count as i64), anchor_message_id: None, anchor_occurrence: None,
+            before: None, after: None, skip_parser_work: None,
+        }, Some(lease))?.ok_or_else(|| error("missing-conversation"))?.value;
+        if page.start_index != rows.len() as i64 || page.messages.len() != count { return Err(error("history-gap")); }
+        for row in page.messages {
+            bytes = bytes.saturating_add(serde_json::to_vec(&row).map_err(StoreError::from)?.len());
+            if bytes > MAX_BYTES { return Ok(Err("history-limit")); }
+            rows.push(row);
+        }
     }
+    Ok(Ok(rows))
 }
 
 // ---- The run's thread ----

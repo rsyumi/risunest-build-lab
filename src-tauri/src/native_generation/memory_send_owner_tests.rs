@@ -246,7 +246,7 @@ async fn supa_memory_completion_success_keeps_the_credential_out_of_storage_and_
     }
 }
 
-fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
+pub(super) fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs::PluginCapture) -> Ticket {
     let mut host = output_host(false);
     host.plugins = Some(capture);
     harness.intent.host = Some(host);
@@ -255,7 +255,7 @@ fn reserve_plugins(harness: &mut Harness, capture: crate::native_generation::cbs
     ticket
 }
 
-fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
+pub(super) fn preparing_plugins(harness: &Harness, ticket: &Ticket, port: &Arc<HostPort>)
     -> tokio::task::JoinHandle<service::PreparationServiceResult<ReadyPreparation>> {
     tokio::spawn(service::prepare_ready_ollama_async(ticket.clone(), harness.host.clone(), harness.access.clone(),
         Arc::default(), None, Some(port.clone())))
@@ -924,13 +924,14 @@ async fn memory_send_owner_matches_real_typescript_and_refuses_deferred_rows_bef
     let (cases, expected) = buffered_oracle(CASES, CAPTURE);
     let entries = cases["cases"].as_array().unwrap();
     let observations = expected["cases"].as_array().unwrap();
-    assert_eq!(entries.len(), 37);
+    assert_eq!(entries.len(), 38);
     assert_eq!(observations.len(), entries.len());
-    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 36);
+    assert_eq!(entries.iter().filter(|entry| entry["nativeDecline"].is_null()).count(), 37);
     for (entry, observation) in entries.iter().zip(observations) {
         assert_eq!(entry["id"], observation["id"]);
-        // The remote searches of the experimental mode have their own replay.
-        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-") { continue; }
+        // The remote searches and the concurrent summaries of the experimental mode have their own replays.
+        if entry["id"].as_str().unwrap().starts_with("hypav3-experimental-remote-")
+            || entry["id"] == "hypav3-experimental-concurrent-summaries" { continue; }
         if entry["id"] == "hypav3-experimental-local-ranked" {
             Box::pin(compare_experimental_local(&cases["base"], entry, &observation["result"], &[LocalRun::Cold, LocalRun::Warm])).await;
         } else if matches!(entry["id"].as_str(), Some("hypav3-experimental-local-window-continue" | "hypav3-experimental-local-after-summary")) {

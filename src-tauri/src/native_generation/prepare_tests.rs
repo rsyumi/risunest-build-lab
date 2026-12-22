@@ -425,6 +425,9 @@ fn response_features_decline_before_the_reservation() {
         "regexExcluded":false,"pageCalls":true,"emotionMiniLM":true});
     let image_host = merge(&legacy, &json!({"imageView":true}));
     for (patch, name) in [
+        (json!({"root":{"useStreaming":true},"character":{"triggerscript":[{"type":"manual","conditions":[],"effect":[
+            {"type":"triggerlua","code":"listenEdit('editOutput', function(id, text) return text .. alertInput(id, 'suffix'):await() end)"}
+        ]}]}}), "lua-host:alertInput"),
         (json!({"root":{"autoContinueMinTokens":1,"useStreaming":true},"conversation":{"rerollRecovery":{
             "phase":"generating","attemptId":"synthetic-reroll","startIndex":2,"responseCount":1,
             "original":[{"role":"char","data":"Synthetic original reply.","chatId":"original"}],
@@ -1445,7 +1448,7 @@ fn plugin_participation_uses_the_reservation_capture() {
         ("no plugin report", true, Some(None), Some(PreparationError::Invalid("plugins".into()))),
         ("empty report", true, Some(Some(empty.clone())), None),
         ("still starting", false, Some(Some(PluginCapture { settled: false, ..empty.clone() })),
-            Some(PreparationError::Invalid("plugins".into()))),
+            Some(PreparationError::Unsupported("plugins.starting".into()))),
         ("editprocess", false, Some(Some(PluginCapture { edit_process: 1, ..empty.clone() })), None),
         ("editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
         ("streamed editoutput", false, Some(Some(PluginCapture { edit_output: 1, ..empty.clone() })), None),
@@ -1667,9 +1670,9 @@ fn every_admission_refusal_is_in_the_ledger() {
     // `lua-host` stands for the `lua-host:<name>` declines of the Lua screen and for the Lua host's failures without a
     // label of their own.
     // The provider projectors and request builds also forward reachable core errors for authorization and parameter overrides.
-    const BUILT: [&str; 7] = [
+    const BUILT: [&str; 9] = [
         "lua", "hostRequest", "regex-pattern-units", "regex-alternation-depth",
-        "regex-compiled-bytes", "regex_nesting_depth", "lua-host"];
+        "regex-compiled-bytes", "regex_nesting_depth", "lua-host", "header-name-non-ascii", "max-tokens-form"];
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let ledger: Value = serde_json::from_slice(&std::fs::read(manifest.join("../tests/fixtures/rust-core/admission-ledger.json")).unwrap()).unwrap();
     let listed: BTreeSet<String> = ledger["refusals"].as_object().unwrap().keys().cloned().collect();
@@ -3499,28 +3502,28 @@ fn selected_declarative_start_triggers_use_card_and_module_order_and_permissions
     assert!(turn.messages.iter().any(|row| row.content == expected));
 }
 
-// Neither the calling module nor the card lends a module's script its low-level access.
 #[test]
-fn a_module_manual_target_runs_with_the_lua_callees_permissions() {
-    use crate::native_generation::prepare::{admit_ollama, prepare_ollama_owned};
+fn a_module_manual_target_is_screened_with_the_lua_callees_permissions_before_reservation() {
+    use crate::native_generation::service::{self, GenerationError};
     crate::native_generation::commands::host_init("Mozilla/5.0 (Synthetic) RisuNest-command-test").unwrap();
     for permitted in [false, true] {
         let case = json!({"root":{"enabledModules":["caller","lua"],"modules":[
-            {"id":"caller","lowLevelAccess":!permitted,"trigger":[
-                {"type":"start","effect":[{"type":"v2RunTrigger","target":"paint","indent":0}]}]},
+            {"id":"caller","trigger":[{"type":"start","effect":[{"type":"v2RunTrigger","target":"generateImage","indent":0}]}]},
             {"id":"lua","lowLevelAccess":permitted,"trigger":[{"type":"start","effect":[
-                {"type":"triggerlua","code":"function paint(id) generateImage(id, 'sky', '') setChatVar(id, 'after', 'yes') end"}]}]}
-        ]},"character":{"lowLevelAccess":!permitted}});
+                {"type":"triggerlua","code":"function onStart(id) end"}]}]}
+        ]},"character":{"lowLevelAccess":true}});
         let (_directory, mut store, mut intent) = stored(&database(&case));
         intent.host = Some(lore_host());
         let snapshot = store.generation_preparation_snapshot(&intent).unwrap();
-        // The send asks its page to serve only the permitted call.
-        assert_eq!(admit_ollama(&snapshot).unwrap().page_calls, permitted);
-        let attempt = prepare_ollama_owned(&snapshot);
-        // No page serves this run, so a call that leaves the script ends it.
-        assert_eq!(attempt.result.is_err(), permitted, "{:?}", attempt.result.err());
-        let state = stored_after(&snapshot.history.conversation, &attempt.variables).0;
-        assert_eq!(state.get("$after"), (!permitted).then_some(&json!("yes")));
+        if permitted {
+            let refusal = PreparationError::Unsupported("lua-host:generateImage".into());
+            assert_eq!(admitted(&snapshot), Err(refusal.clone()));
+            assert!(matches!(service::reserve_ollama(&mut store, &intent), Err(GenerationError::Preparation(error)) if error == refusal));
+            assert!(service::active_generations(&store).unwrap().is_empty());
+        } else {
+            assert!(service::reserve_ollama(&mut store, &intent).is_ok());
+        }
+        assert_eq!(store.revision().unwrap(), intent.target.expected_revision);
     }
 }
 

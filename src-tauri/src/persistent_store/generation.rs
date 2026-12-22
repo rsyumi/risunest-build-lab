@@ -110,7 +110,7 @@ fn scoped_waiting_hook_restores_after_unwind_and_allows_callback_reentry() {
     assert!(called.get());
 }
 
-pub(crate) fn invalid(code: &str) -> StoreError {
+fn invalid(code: &str) -> StoreError {
     StoreError::Validation { message: format!("native-generation:{code}") }
 }
 

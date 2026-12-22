@@ -138,38 +138,20 @@ fn input_items(
     Ok(items)
 }
 
-/// The `tool_calls` a plugin put on an assistant message.
-fn message_tool_calls(message: &PromptMessage, budget: &Budget) -> Result<Vec<J>, BuildError> {
-    let Some((_, calls)) = message.extra.iter().find(|(key, _)| key.equals_ascii(b"tool_calls")) else { return Ok(Vec::new()) };
-    let calls = js::from_value(calls, budget)?;
-    if !js::truthy(&calls) { return Ok(Vec::new()); }
-    let J::Arr(calls) = calls else { return Err(BuildError::Thrown(js::text("content.tool_calls is not iterable", budget)?)) };
-    let member = |value: &J, name: &str| js::get(value, name).map_or(Ok(J::Undefined), |value| js::clone_j(value, budget));
-    calls.iter().map(|call| {
-        let Some(function) = js::get(call, "function").filter(|value| !nullish(Some(value))) else {
-            return Err(BuildError::Thrown(js::text("Cannot read properties of undefined (reading 'name')", budget)?));
-        };
-        Ok(object(vec![
-            ("type", s("function_call", budget)?), ("call_id", member(call, "id")?), ("name", member(function, "name")?),
-            ("arguments", member(function, "arguments")?), ("status", s("completed", budget)?),
-        ], budget)?)
-    }).collect()
-}
-
 fn message_items(
     message: &PromptMessage, developer: bool, settings: &ResponsesSettings,
     decode: &mut dyn FnMut(&Text) -> Result<Option<DecodedToolCall>, Error>, items: &mut Vec<J>, budget: &Budget,
 ) -> Result<(), BuildError> {
+    if message.extra.iter().any(|(key, _)| key.equals_ascii(b"tool_calls") || key.equals_ascii(b"tool_call_id")) { return Err(BuildError::Unsupported("message-tool-fields")); }
     match message.role {
         Role::Function => {}
         Role::Assistant => {
             if js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some() {
                 items.extend(decode_remembered(&message.content, decode, budget)?);
+            } else if message.content.len_units() != 0 {
+                items.push(output_message(&message.content, budget)?);
             } else {
-                items.push(if message.content.len_units() != 0 { output_message(&message.content, budget)? } else {
-                    object(vec![("content", J::Arr(Vec::new())), ("role", s("assistant", budget)?), ("status", s("completed", budget)?), ("type", s("message", budget)?)], budget)?
-                });
-                items.extend(message_tool_calls(message, budget)?);
+                items.push(object(vec![("content", J::Arr(Vec::new())), ("role", s("assistant", budget)?), ("status", s("completed", budget)?), ("type", s("message", budget)?)], budget)?);
             }
         }
         Role::User | Role::System => {
@@ -314,6 +296,10 @@ pub fn build_request(
     if call.model.format != LlmFormat::OpenAIResponseAPI { return Err(BuildError::Unsupported("format")); }
     if ai_model.equals_ascii(b"nanogpt") { return Err(BuildError::Unsupported("nanogpt")); }
     let reverse_proxy = ai_model.equals_ascii(b"reverse_proxy");
+    for (key, _) in &settings.additional_params {
+        let first = js::units(key).split(|&unit| unit == 46).next().map(<[u16]>::to_vec).unwrap_or_default();
+        if first == js::utf16("input") || first == js::utf16("__lastOutput") { return Err(BuildError::Unsupported("additional-parameter-input")); }
+    }
     if (settings.json_schema_enabled || call.schema.is_some()) && call.schema.is_none() { return Err(BuildError::Unsupported("schema-from-database")); }
 
     // Body.

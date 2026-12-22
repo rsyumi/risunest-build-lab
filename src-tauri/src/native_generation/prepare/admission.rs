@@ -20,8 +20,7 @@ pub(crate) struct Admission {
 
 pub(in crate::native_generation) fn plugin_participation(db: &Value, host: Option<&HostCapture>) -> Result<(), PreparationError> {
     match host.and_then(|host| host.plugins.as_ref()) {
-        // The page waits for its plugins before it captures the host.
-        Some(report) if !report.settled => Err(PreparationError::Invalid("plugins".into())),
+        Some(report) if !report.settled => Err(unsupported("plugins.starting")),
         // The page always samples its plugins. Without a report their hooks would be skipped silently.
         None if array(&db["plugins"]).iter().any(|plugin| truth(&plugin["enabled"]) && plugin["version"] == "3.0") =>
             Err(PreparationError::Invalid("plugins".into())),

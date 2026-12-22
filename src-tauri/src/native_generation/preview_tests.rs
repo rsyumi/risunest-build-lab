@@ -653,8 +653,7 @@ async fn previews_answer_start_trigger_page_calls_without_native_writes() {
                 if label == "drawn" { request["key"] = json!("drawn"); }
                 assert_eq!(request, calls[label], "{label} {kind}");
                 served += 1;
-                // The page answers a stored image without a value.
-                Some(if label == "drawn" { json!({"ok":true}) } else { json!({"ok":true,"value":answer}) })
+                Some(json!({"ok":true,"value":answer}))
             }).await.unwrap();
             assert_eq!(served, 1, "{label} {kind}");
             let text = match preview {

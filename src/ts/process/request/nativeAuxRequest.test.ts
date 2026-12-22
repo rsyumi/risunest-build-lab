@@ -376,42 +376,21 @@ it.each(['default', 'web', 'disabled', 'isolated surrogate'])('keeps %s requests
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_request')
 })
 
-async function startGuest() {
+async function modelGuest() {
     await executePluginV3({
         name: 'model-guest', script: '', version: '3.0', arguments: {}, realArg: {}, customLink: [], argMeta: {},
     })
     const source = document.querySelector<HTMLIFrameElement>('iframe[data-risu-plugin-frame]')!.contentWindow!
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { source, data }))
-    const run = (options: Record<string, unknown>) => new Promise<{ result?: unknown, error?: string }>(resolve => {
+    send({ type: 'SCRIPT_SETTLED' })
+    return (options: Record<string, unknown>) => new Promise<{ result?: unknown, error?: string }>(resolve => {
         const reqId = crypto.randomUUID()
         vi.spyOn(source, 'postMessage').mockImplementation(reply => {
             if (reply.reqId === reqId) resolve(reply)
         })
         send({ type: 'CALL_ROOT', reqId, method: 'runLLMModel', args: [options] })
     })
-    return { run, settle: () => send({ type: 'SCRIPT_SETTLED' }) }
 }
-
-async function modelGuest() {
-    const { run, settle } = await startGuest()
-    settle()
-    return run
-}
-
-it('waits for a starting plugin, except for a request of a plugin', async () => {
-    const { run, settle } = await startGuest()
-    const requests: Record<string, any>[] = []
-    bridge(request => {
-        requests.push(request)
-        return success
-    })
-    const translated = requestChatData(input(), 'submodel')
-    await expect(run({ mode: 'model', messages: input().formated, staticModel: 'echo_model' })).resolves.toMatchObject({ result: { result: 'native reply' } })
-    expect(requests.map(request => !!request.options.direct)).toEqual([true])
-    settle()
-    await expect(translated).resolves.toEqual(success)
-    expect(requests.map(request => [!!request.options.direct, request.host.plugins.settled])).toEqual([[true, true], [false, true]])
-})
 
 it('sends a direct V3 request with the effective model, original prompt and provider policy', async () => {
     const run = await modelGuest()
