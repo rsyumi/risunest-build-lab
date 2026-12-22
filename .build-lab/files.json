@@ -14211,8 +14211,8 @@
     {
       "path": "src-tauri/src/native_generation/aux_context.rs",
       "mode": "100644",
-      "bytes": 4618,
-      "sha256": "d6131436992ef1aab2f02cd468ef176e871859a189332ab6f4f6a4a9f3569544"
+      "bytes": 4998,
+      "sha256": "c5d206555db51692c6b930339cf1c8f1fa3632d5002a36f85141fa02254706be"
     },
     {
       "path": "src-tauri/src/native_generation/aux_forms_tests.rs",
@@ -15123,8 +15123,8 @@
     {
       "path": "src-tauri/src/native_generation/trigger_modules_tests.rs",
       "mode": "100644",
-      "bytes": 2032,
-      "sha256": "3f21a28cf1579010983c4ca6a41c925ed36daf00ad717b7d838211ebb0eb404f"
+      "bytes": 2062,
+      "sha256": "aba0e5c0c77afd80765a6d4fe899a87d8be5d3dd55660d91a19fa11a6e98c7e1"
     },
     {
       "path": "src-tauri/src/native_generation/trigger_similarity.rs",
