@@ -219,7 +219,7 @@ pub(crate) struct DisplayRow<'a> {
 }
 
 /// The live database supplies custom flags and models to getModelInfo. A bounded capture omits both.
-pub(crate) fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plugin: Option<&serde_json::Value>, budget: &Budget)
+fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plugin: Option<&serde_json::Value>, budget: &Budget)
     -> Result<Option<Value>, StageError> {
     struct Flags<'a> {
         settings: Option<&'a risunest_records::settings::EffectiveSettings>,
