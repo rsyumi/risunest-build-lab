@@ -3,7 +3,7 @@ use super::{
     cbs::{uses_unavailable_registration, HostCapture, PluginProvider},
     chat_template::{self, ChatTemplate},
     gemini_transport::GeminiConfig,
-    host_port::HostPort,
+    host_port::{HostCall, HostPort},
     inputs::{array, effective_settings, truth, unsupported, PreparationError, PreparationSnapshot, SendMode},
     memory,
     mistral_transport::MistralConfig,
@@ -12,20 +12,23 @@ use super::{
         TransportContext, TransportLimits},
     openai_transport,
     operation::StoredHistory,
-    owner::{CompatibleProvider, OwnerLimits},
+    owner::{self, CompatibleProvider, OwnerLimits},
     plugin_transport::{self, PluginConfig},
     preparation_effects::{saved_text, stored},
     prepare::{self, PREPARATION_LIMITS},
     profile::{self, Profile, ProviderSource, TextModel},
     sub_request::{self, MemoryRequestConfig},
+    tool_driver::{FollowUps, ToolLoopSettings, ToolSession},
+    tool_entries::{Entry, Internal, Kind, ToolSelection, RISU_ACCESS},
     tool_records::ToolRecords,
+    tools,
 };
 use crate::persistent_store::{PersistentStore, StoreError, StoreResult};
 use async_trait::async_trait;
 use risunest_ir::{
     chat::{MessageRole, PromptMessage, Role},
     provider::{FailureCategory, OutputShape, ProviderFailure, ProviderOutput},
-    stage::{HostReply, StageError, SubRequest},
+    stage::{HostReply, PageCall, StageError, SubRequest},
     Budget, Error, Text, Value as Ir,
 };
 use risunest_providers::{
@@ -131,9 +134,13 @@ pub(super) struct Overrides {
     pub(super) block_plugins: bool,
     pub(super) use_streaming: bool,
     pub(super) force_streaming: bool,
+    /// A page caller that also takes a streamed reply, and a plugin provider's stream.
+    pub(super) accept_stream: bool,
     pub(super) has_current_char: bool,
     pub(super) ban_characterset: Vec<String>,
     pub(super) has_tools: bool,
+    /// Offers the tools of `internal:risuai`, which the page lists and runs.
+    pub(super) risu_access: bool,
     pub(super) has_schema: bool,
     pub(super) schema: Option<String>,
 }
@@ -198,9 +205,14 @@ async fn check_attempt(guard: Option<&AttemptGuard>, cancel: &Cancellation) -> R
     Ok(())
 }
 
+/// Receives the text so far of a streamed reply.
+pub(super) type Progress = Arc<dyn Fn(String) + Send + Sync>;
+
 /// One sub-request's model and provider settings, read from the reserved records.
 pub(super) struct AuxPlan {
     pub(super) guard: Option<AttemptGuard>,
+    progress: Option<Progress>,
+    risu_access: bool,
     mode: &'static str,
     direct: bool,
     http_error_prefix: String,
@@ -310,7 +322,7 @@ impl AuxPlan {
     }
 
     pub(super) fn needs_plugin_port(&self) -> bool {
-        self.before_request || self.after_request || self.body_intercepters
+        self.before_request || self.after_request || self.body_intercepters || self.risu_access
             || self.targets.iter().any(|target| matches!(target.attempt, Attempt::Compatible(CompatibleProvider::Plugin(_))))
     }
 
@@ -347,7 +359,7 @@ impl AuxPlan {
     pub(super) fn ollama(host: &str, model: &str, user_agent: &str) -> Self {
         let attempt = Attempt::Ollama(OllamaTarget { host: host.into(), model: model.into(), streaming: false, think: None,
             user_agent: user_agent.into(), cloud: None, additional: None, format: None });
-        Self { guard: None, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
+        Self { guard: None, progress: None, risu_access: false, mode: "memory", direct: false, http_error_prefix: DEFAULT_HTTP_ERROR_PREFIX.into(), targets: vec![Target::new(attempt, false)],
             blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters: false }
     }
 
@@ -457,7 +469,7 @@ fn resolve_targets(mode: &'static str, overrides: &Overrides, snapshot: &Prepara
     let blank_fallback = single.is_none() && !fallback.is_empty() && truth(&db["fallbackWhenBlankResponse"]);
     let after_request = host.is_some_and(|host| host.has_after_request(false)) && targets.iter().any(|target| target.attempt.can_replace_after());
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && targets.iter().any(|target| target.attempt.intercepts_body());
-    Ok(AuxPlan { guard: None, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
+    Ok(AuxPlan { guard: None, progress: None, risu_access: overrides.risu_access, mode, direct: false, http_error_prefix, targets, blank_fallback, banned,
         before_request: host.is_some_and(HostCapture::has_before_request), after_request, body_intercepters })
 }
 
@@ -686,6 +698,9 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                 }
                 if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
             }
+            if overrides.risu_access {
+                provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            }
             Ok(Target::new(Attempt::Compatible(provider), first_system))
         }
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
@@ -750,6 +765,25 @@ fn replacer_error(error: super::owner::ReplacerFailure, budget: &Budget) -> Resu
     }.map(Answer::terminal)
 }
 
+// The follow-up requests of a page's own request have no journal.
+struct Unclaimed;
+
+impl FollowUps for Unclaimed {
+    fn claim(&mut self) -> tools::Pending<'_, Result<bool, Failure>> { Box::pin(async { Ok(true) }) }
+}
+
+/// One listing serves every target, as `requestChatData` passes the same `tools` to each of them.
+async fn risu_access(port: Option<Arc<HostPort>>, context: &TransportContext) -> Result<ToolSession, Failure> {
+    let entries = vec![Entry { key: RISU_ACCESS.into(), kind: Kind::Internal(Internal::RisuAi) }];
+    let selection = ToolSelection { selected: vec![RISU_ACCESS.into()], call_only: Vec::new(), entries };
+    let send_tools = owner::SendTools { registry: Default::default(), rng: Box::new(risunest_ir::rng::OsEntropy), alerts: None };
+    let (mut tools, offered) = Box::pin(owner::list_tools(send_tools, selection, port, None, context)).await?;
+    tools.begin_calls(&context.cancel);
+    let mut session = ToolSession::new(tools, Box::new(Unclaimed), Arc::default());
+    session.offered = offered;
+    Ok(session)
+}
+
 async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxContext<'_>, cancel: &Cancellation,
     mut updates: Option<BanUpdates>, mut schema: Option<&mut prepare::RequestSchema>, mut edits: Option<Box<PreparationSnapshot>>)
     -> Result<Answer, StageError> {
@@ -765,11 +799,19 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
         return Ok(Answer::terminal(HostReply::Failed { message: Text::from_str("Plugin sandbox terminated", budget)? }));
     }
     let transport = TransportContext { budget: budget.clone(), cancel: cancel.clone(), interceptors };
+    let mut session = match plan.risu_access {
+        true => match risu_access(context.plugin_port.clone(), &transport).await {
+            Ok(session) => Some(session),
+            Err(failure) => return failed(failure, &plan.http_error_prefix, budget).map(Answer::terminal),
+        },
+        false => None,
+    };
     let edit_request = plan.before_request || edits.is_some();
     let count = plan.targets.len();
     for (index, target) in plan.targets.iter_mut().enumerate() {
         let mut attempts = match &mut target.attempt {
             Attempt::Compatible(provider) => {
+                if let Some(session) = &mut session { provider.offer_tools(session); }
                 if let CompatibleProvider::Gemini(config) = provider { config.clear_retry_request(); }
                 provider.attempts()
             }
@@ -835,7 +877,7 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                             think: target.think, additional: target.additional.as_ref(), browser_user_agent: &target.user_agent },
                     };
                     if target.streaming {
-                        Box::pin(stream_ollama(request, &config, context.limits, &transport)).await?
+                        Box::pin(stream_ollama(request, &config, context.limits, &transport, plan.progress.as_ref())).await?
                     } else {
                         sub_request::execute(request, &config, context.limits, &transport, context.hypa_v3).await?
                     }
@@ -850,8 +892,8 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                         sdk_message: Some(Text::from_str(BLOCKED_PLUGIN_MESSAGE, budget)?), body_failure: None }))
                 }
                 Attempt::Thrown(message) => HostReply::Failed { message: Text::from_units(message, budget)? },
-                Attempt::Compatible(provider) => match send(provider, prompt, &context, &plan.http_error_prefix, &transport,
-                    &mut attempts, &mut flags, plan.direct, request.collect_plugin_stream,
+                Attempt::Compatible(provider) => match send(provider, prompt, session.as_mut(), &context, &plan.http_error_prefix, &transport,
+                    &mut attempts, &mut flags, plan.direct, request.collect_plugin_stream, plan.progress.as_ref(),
                     schema.as_deref_mut().filter(|_| target.deferred_schema)).await? {
                     Dispatch::Retry => continue,
                     Dispatch::Done(reply) => reply,
@@ -920,7 +962,9 @@ async fn run_targets(plan: &mut AuxPlan, request: &SubRequest, context: AuxConte
                     && failure.category != FailureCategory::Cancelled,
                 _ => false,
             };
-            if advance && index + 1 < count {
+            // A tool can have changed the library. Its request never moves on to another model.
+            if advance && index + 1 < count && !session.as_ref().is_some_and(ToolSession::tools_ran) {
+                if let (Attempt::Compatible(provider), Some(session)) = (&mut target.attempt, &mut session) { provider.return_tools(session); }
                 let delay = attempts.fallback_wait_ms(flags.server_error == Some(true));
                 if delay != 0 && wait(cancel, delay).await.is_err() {
                     return Ok(Answer { reply: aborted(budget)?, model: None, flags: FailureFlags::default() });
@@ -939,24 +983,38 @@ fn aborted(budget: &Budget) -> Result<HostReply, StageError> {
     Ok(sub_request::returned_cancelled(Text::from_str("Aborted", budget)?))
 }
 
-// The script sees the terminal snapshot only. Defer intermediate delivery until the provider finishes.
-struct Accept;
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-#[async_trait]
-impl OutputSink for Accept {
-    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { Some(tokio::time::Instant::now()) }
-    fn stream_ready(&self) -> Option<ollama_transport::StreamReady> { None }
-    async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
-    async fn offer(&mut self, _: Arc<Snapshot>) -> OfferResult { OfferResult::Accepted }
+// The caller reads the terminal snapshot. Without a progress view, defer intermediate delivery until the provider finishes.
+struct Accept<'a> { progress: Option<&'a Progress>, ready_at: tokio::time::Instant }
+
+impl<'a> Accept<'a> {
+    fn new(progress: Option<&'a Progress>) -> Self { Self { progress, ready_at: tokio::time::Instant::now() } }
 }
 
-async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits, transport: &TransportContext)
-    -> Result<HostReply, StageError> {
+#[async_trait]
+impl OutputSink for Accept<'_> {
+    fn stream_ready_at(&self) -> Option<tokio::time::Instant> { Some(self.ready_at) }
+    fn stream_ready(&self) -> Option<ollama_transport::StreamReady> {
+        self.progress.map(|_| Box::pin(tokio::time::sleep_until(self.ready_at)) as ollama_transport::StreamReady)
+    }
+    async fn credit(&mut self) -> Result<(), ConsumerStop> { Ok(()) }
+    async fn offer(&mut self, snapshot: Arc<Snapshot>) -> OfferResult {
+        if let (Some(progress), false, Ir::Text(text)) = (self.progress, snapshot.terminal, &snapshot.value) {
+            progress(saved_text(text));
+            self.ready_at = tokio::time::Instant::now() + PROGRESS_INTERVAL;
+        }
+        OfferResult::Accepted
+    }
+}
+
+async fn stream_ollama(request: &SubRequest, config: &MemoryRequestConfig<'_>, limits: TransportLimits, transport: &TransportContext,
+    progress: Option<&Progress>) -> Result<HostReply, StageError> {
     let budget = &transport.budget;
     let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget); }
     let body = sub_request::body(request, config, true, budget)?;
-    let mut sink = Accept;
+    let mut sink = Accept::new(progress);
     let mut delivery = Delivery::new(transport, &mut sink);
     let result = ollama_transport::streamed_sub_request(&body, &config.ollama, config.cloud, limits, &mut delivery, transport).await;
     match result {
@@ -997,13 +1055,13 @@ async fn wait(cancel: &Cancellation, wait_ms: u32) -> Result<(), Failure> {
 
 enum Dispatch { Retry, Done(HostReply) }
 
-async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, context: &AuxContext<'_>, http_error_prefix: &str,
+async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, mut session: Option<&mut ToolSession>, context: &AuxContext<'_>, http_error_prefix: &str,
     transport: &TransportContext, attempts: &mut BufferedAttempts, flags: &mut FailureFlags, direct: bool,
-    collect_plugin_stream: bool, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
+    collect_plugin_stream: bool, progress: Option<&Progress>, schema: Option<&mut prepare::RequestSchema>) -> Result<Dispatch, StageError> {
     let budget = context.budget;
     let cancel = &transport.cancel;
     if cancel.is_cancelled() { return aborted(budget).map(Dispatch::Done); }
-    let mut sink = Accept;
+    let mut sink = Accept::new(progress);
     let mut speakers = None;
     let (outcome, overloaded, allow_retry) = if let CompatibleProvider::NovelList(config) = provider {
         let (outcome, roles) = Box::pin(super::novellist_transport::generate_direct(prompt, config, context.limits, transport, &mut sink)).await;
@@ -1037,8 +1095,14 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, con
             }
         }
     } else {
-        provider.generate(prompt, schema, context.limits, transport, &mut sink).await
+        let tools = provider.attempt_tools(session.as_deref_mut());
+        provider.generate_with_tools(prompt, tools, schema, context.limits, transport, &mut sink).await
     };
+    if let (Some(session), Some(port)) = (session.as_deref_mut(), &context.plugin_port) {
+        for alert in session.take_alerts() {
+            port.call(HostCall::Dialog(PageCall::Error(Ir::Text(Text::from_str(&alert, budget)?))), cancel, budget).await;
+        }
+    }
     if !allow_retry {
         // Kobold failures and Horde poll failures return noRetry. A failed Horde fetch throws instead.
         if let (CompatibleProvider::TextTemplate(config), Settlement::Failed(Failure::Provider { category, .. })) =
@@ -1054,7 +1118,8 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, con
                 && matches!(outcome.settlement, Settlement::Failed(Failure::Provider { category: "http", .. })) { Some(false) }
             else { None };
         // Direct calls skip the outer retry policy. Google can repeat its own wire request.
-        let retry = !direct || matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request());
+        let retry = !(direct || session.as_deref().is_some_and(ToolSession::tools_ran))
+            || matches!(provider, CompatibleProvider::Gemini(config) if config.has_retry_request());
         if let (true, Settlement::Failed(failure)) = (retry, &outcome.settlement) {
             let offered = outcome.last_accepted.is_some() || outcome.in_flight.is_some();
             // requestChatData waits after a server error even if the failure exhausts the retry count.
@@ -1073,7 +1138,7 @@ async fn send(provider: &mut CompatibleProvider, prompt: Vec<PromptMessage>, con
         Settlement::Cancelled(_) if gemini => Ok(HostReply::Failed { message: Text::from_str(THROWN_ABORT, budget)? }),
         Settlement::Cancelled(_) => aborted(budget),
         Settlement::ConsumerCancelled => Err(invalid("aux-delivery")),
-        Settlement::Failed(Failure::Provider { category: "type", detail: Some("cohere-request" | "chat-template" | "json-schema" | "thrown"), message: Some(message), .. }) =>
+        Settlement::Failed(Failure::Provider { category: "type", detail: Some("cohere-request" | "chat-template" | "json-schema" | "thrown" | "tool-loop"), message: Some(message), .. }) =>
             Ok(HostReply::Failed { message: Text::from_units(&message, budget)? }),
         Settlement::Failed(Failure::Provider { detail: Some("unsupported-reply"), .. }) if matches!(provider,
             CompatibleProvider::TextTemplate(_) | CompatibleProvider::NovelAi(_) | CompatibleProvider::NovelList(_)
@@ -1138,6 +1203,8 @@ pub(crate) struct Request {
     conversation_id: Option<String>,
     effective_preset_id: Option<String>,
     host: HostCapture,
+    #[serde(skip)]
+    pub(super) progress: Option<Progress>,
 }
 
 #[derive(Serialize)]
@@ -1218,7 +1285,7 @@ impl Registration {
             requests.early.remove(index);
             cancel.cancel();
         }
-        let plugin_port = needs_host.then(Arc::default);
+        let plugin_port = needs_host.then(|| Arc::new(HostPort::default().with_mcp()));
         requests.running.insert(id.into(), (cancel.clone(), plugin_port.clone()));
         Ok(Self { id: id.into(), cancel, plugin_port })
     }
@@ -1272,7 +1339,8 @@ pub(super) fn screen_request(snapshot: &PreparationSnapshot, db: &Value, budget:
 
 fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, standalone: bool) -> Result<bool, PreparationError> {
     prepare::plugin_participation(db, snapshot.host.as_ref(), false, false)?;
-    if snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
+    // A page request states its tools itself and is never offered those of the conversation's MCP modules.
+    if !standalone && snapshot.host.as_ref().and_then(|host| host.plugins.as_ref()).is_some_and(|p| !p.mcp_ids.is_empty()) {
         return Err(unsupported("tools"));
     }
     let mut edits = screen_triggers(array(&snapshot.history.character["triggerscript"]), standalone)?;
@@ -1283,7 +1351,7 @@ fn screen_selected(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget, 
     let bound = bound.map(|persona| prepare::ir_value(persona, 0, budget)).transpose().map_err(budget_refusal)?;
     let sources = ModuleSources { root: &source, character_modules: Some(&character), chat_modules: Some(&chat), bound_persona: bound.as_ref() };
     for module in select_conversation_modules(&sources, budget).map_err(budget_refusal)? {
-        if let Some(mcp) = module.get(b"mcp", budget).map_err(budget_refusal)? {
+        if let Some(mcp) = module.get(b"mcp", budget).map_err(budget_refusal)?.filter(|_| !standalone) {
             if mcp.get(b"url", budget).map_err(budget_refusal)?.is_some_and(Ir::truthy) { return Err(unsupported("tools")); }
         }
         if let Some(triggers) = module.get(b"trigger", budget).map_err(budget_refusal)?.and_then(stored) {
@@ -1311,10 +1379,10 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     if options.block_plugins && id.starts_with("pluginmodel:::") {
         return Err(Response::fail(BLOCKED_PLUGIN_MESSAGE.into(), false));
     }
-    // The page owns the provider permission check and can transfer a live stream back to the caller.
-    if id == "custom" || id.starts_with("pluginmodel:::") { return Err(model_refusal(mode).into()); }
+    // The page captures the provider of the model it selected. It still checks the plugin's permission when it is called.
+    let providers = host.and_then(|host| host.provider_for(id, &snapshot.preset, &snapshot.root)).map(std::slice::from_ref).unwrap_or_default();
     let mut defer = SchemaDeferral::new(snapshot);
-    let mut target = resolve_attempt(mode, id, options, snapshot, db, &[], user_agent, Some(&mut defer))?;
+    let mut target = resolve_attempt(mode, id, options, snapshot, db, providers, user_agent, Some(&mut defer))?;
     target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
         // A pending settings save must not change how many choices the caller pays for.
@@ -1327,7 +1395,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     }
     let http_error_prefix = host.and_then(HostCapture::http_error_prefix).unwrap_or(DEFAULT_HTTP_ERROR_PREFIX).into();
     let body_intercepters = host.is_some_and(HostCapture::has_body_intercepters) && target.attempt.intercepts_body();
-    Ok(AuxPlan { guard: None, mode, direct: true, http_error_prefix, targets: vec![target],
+    Ok(AuxPlan { guard: None, progress: None, risu_access: false, mode, direct: true, http_error_prefix, targets: vec![target],
         blank_fallback: false, banned: BannedScripts::default(), before_request: false, after_request: false, body_intercepters })
 }
 
@@ -1341,29 +1409,41 @@ pub(super) struct Prepared {
     edits: Option<Box<PreparationSnapshot>>,
 }
 
+// The media type of an inline attachment. No asset lookup or remote fetch is needed for one.
+fn inline_media(item: &Value) -> Option<&str> {
+    let (mime, data) = item["base64"].as_str()?.strip_prefix("data:")?.split_once(";base64,")?;
+    let content = data.trim_end_matches('=');
+    (mime.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b',' | b';'))
+        && !data.is_empty() && data.len().is_multiple_of(4) && data.len() - content.len() <= 2
+        && content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))).then_some(mime)
+}
+
 impl Request {
     fn screen_media(&self, budget: &Budget) -> Result<(), PreparationError> {
+        // Each item can fit where all of them do not, and such a body fails only after the page gave the request away.
+        let media: usize = self.messages.iter().flat_map(|raw| array(&raw["multimodals"])).filter_map(|item| item["base64"].as_str())
+            .map(str::len).sum();
+        let limit = budget.limits().max_json_bytes;
+        if media > limit - limit / 16 { return Err(unsupported("requestBudget")); }
         let Some(schema) = self.options.schema.as_deref() else {
-            if self.messages.iter().any(|raw| !array(&raw["multimodals"]).is_empty()) { return Err(unsupported("requestBuild")); }
+            let served = |item: &Value| matches!(item["type"].as_str(), Some("image" | "audio" | "video")) && inline_media(item).is_some();
+            if !self.messages.iter().all(|raw| array(&raw["multimodals"]).iter().all(served)) { return Err(unsupported("requestBuild")); }
             return Ok(());
         };
         if !matches!(risunest_ir::parse_json(schema, budget), Ok(Ir::Object(_))) { return Err(unsupported("jsonSchema")); }
-        // Playground translation supplies a canvas data URL. No asset lookup or remote fetch is needed.
+        // Playground translation supplies a canvas data URL.
         let [message] = self.messages.as_slice() else { return Err(unsupported("requestBuild")) };
         let [image] = array(&message["multimodals"]) else { return Err(unsupported("requestBuild")) };
-        let data = image["base64"].as_str().and_then(|url| url.strip_prefix("data:image/png;base64,"));
         if message["role"] != "user" || image["type"] != "image" || image.as_object().is_none_or(|item| item.len() != 2)
-            || !data.is_some_and(|s| !s.is_empty() && s.len().is_multiple_of(4) && {
-                let content = s.trim_end_matches('=');
-                s.len() - content.len() <= 2 && content.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
-            }) {
+            || inline_media(image) != Some("image/png") {
             return Err(unsupported("requestBuild"));
         }
         Ok(())
     }
 
     pub(super) fn needs_host(&self) -> bool {
-        if self.options.direct { self.host.has_body_intercepters() } else { self.host.needs_aux_exchange() }
+        if self.options.direct { self.host.has_body_intercepters() || self.host.has_request_provider() }
+        else { self.options.risu_access || self.host.needs_aux_exchange() }
     }
 
     fn read(&self, store: &PersistentStore, lease: &str) -> StoreResult<Option<PreparationSnapshot>> {
@@ -1434,7 +1514,7 @@ impl Request {
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
-        let (plan, edits) = if self.options.direct {
+        let (mut plan, edits) = if self.options.direct {
             (direct_plan(mode, &self.options, snapshot, &db, user_agent)?, false)
         } else {
             let edits = screen_selected(snapshot, &db, &budget, true)?;
@@ -1442,15 +1522,17 @@ impl Request {
             if array(&db["banCharacterset"]).iter().map(Value::as_str).ne(self.options.ban_characterset.iter().map(|s| Some(s.as_str()))) {
                 return Err(unsupported("banCharacterset").into());
             }
-            if self.options.streaming(&db) { return Err(unsupported("useStreaming").into()); }
+            if self.options.streaming(&db) && !self.options.accept_stream { return Err(unsupported("useStreaming").into()); }
             (resolve_targets(mode, &self.options, snapshot, &db, snapshot.host.as_ref(), user_agent, Caller::Standalone)?, edits)
         };
+        plan.progress = self.progress.take();
         let mut messages = Vec::new();
         for raw in std::mem::take(&mut self.messages) {
             let value = prepare::ir_value(&raw, 0, &budget).map_err(budget_refusal)?;
             messages.push(PromptMessage::from_value(value, &budget).map_err(|_| unsupported("requestBuild"))?);
         }
-        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined, collect_plugin_stream: false };
+        let request = SubRequest { mode: Text::from_str(mode, &budget).map_err(budget_refusal)?, messages, options: Ir::Undefined,
+            collect_plugin_stream: self.options.accept_stream };
         let names = prepare::names(snapshot, &db, &budget)?;
         let user_name = Text::from_str(&names.user_name, &budget).map_err(budget_refusal)?;
         let character_name = has_current_char.then(|| Text::from_str(&names.character_name, &budget)).transpose().map_err(budget_refusal)?;
@@ -1468,6 +1550,9 @@ impl Prepared {
         match answer {
             Ok(Answer { reply: HostReply::Llm(Ok(output)), model, .. }) => match (output.shape, output.texts.as_slice()) {
                 (OutputShape::Text, [text]) => Response::Success { kind: "success", result: saved_text(text), model },
+                // The progress view may have shown part of this text. The reply always carries all of it.
+                (OutputShape::Streamed, [text]) if self.request.collect_plugin_stream =>
+                    Response::Success { kind: "streaming", result: saved_text(text), model },
                 (OutputShape::Multiline(roles), texts) if self.plan.direct && roles.len() == texts.len() =>
                     Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model },
                 _ => Response::fail("Unexpected response type".into(), false),

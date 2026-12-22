@@ -121,8 +121,6 @@ export interface ActiveWorkingSetDependencies {
     coordinator: WorkingSetCoordinator
     getSelectedCharacterId(): string | null | undefined
     getResidentCharacter?(id: string): CompleteCharacter | null
-    /** The changes that publishing makes in place, applied to values compared with the published page. */
-    prepareResidentCharacter?(character: Pick<CompleteCharacter, 'globalLore' | 'chats'>): void
     publishCharacter(character: CompleteCharacter): void
     publishConversation(
         characterId: string,
@@ -1817,7 +1815,6 @@ export class ActiveWorkingSet {
         const afterDetail = captureCharacterDetail(normalized)
         const beforeMetadata = captureConversationMetadata(hydrated.selectedMetadata.conversation as Chat) as Omit<Chat, 'message'>
         const afterMetadata = captureConversationMetadata(selectedConversation) as Omit<Chat, 'message'>
-        this.dependencies.prepareResidentCharacter?.({ globalLore: [], chats: [beforeMetadata as Chat, afterMetadata as Chat] })
         const activationChange: WindowedConversationActivationChange = {}
         if (!isEqual({ ...beforeDetail, chatFolders: beforeDetail.chatFolders ?? [] }, afterDetail)) {
             activationChange.character = {
@@ -2072,11 +2069,11 @@ export class ActiveWorkingSet {
             characterId,
             id,
             revision,
+            retainedCatalogSummary ?? undefined,
         )
-        const retainedSummary = retainedCatalogSummary
-            // Another writer can add messages to a chat that is not open.
-            ? { ...retainedCatalogSummary, messageCount: metadata.totalMessages }
-            : (previousState?.kind === 'windowed' &&
+        const retainedSummary =
+            retainedCatalogSummary ??
+            (previousState?.kind === 'windowed' &&
             previousState.conversation === currentTarget
                 ? createConversationSummaryFromMetadata(
                       characterId,
@@ -2141,7 +2138,6 @@ export class ActiveWorkingSet {
         } as CompleteCharacter
         const beforeDetail = captureCharacterDetail(resident)
         const afterDetail = captureCharacterDetail(nextCharacter)
-        for (const { globalLore } of [beforeDetail, afterDetail]) this.dependencies.prepareResidentCharacter?.({ globalLore, chats: [] })
         const activation: WindowedConversationActivationChange | undefined =
             isEqual(beforeDetail, afterDetail)
                 ? undefined

@@ -195,6 +195,40 @@ describe('native generation guard', () => {
         expect(cancels).toEqual([[ticket('1'), 'edit']])
     })
 
+    it('lets writes of the chat variables alone pass while the ticket runs', async () => {
+        const { guard, cancels } = createGuard()
+        guard.install(ticket('1'), target)
+        const variables = { key: key('conversation', 'char-a', 'chat-a', 'scriptstate') }
+        const recorded = { type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a', variablesOnly: true }
+        const saved = { type: 'replace-range', characterId: 'char-a', conversationId: 'chat-a', start: 0, deleteCount: 0, messages: [],
+            patch: { set: [], delete: [], scriptstate: { set: [['$mood', 'calm']], delete: ['$old'] } } }
+        expect(guard.holdWrite({ unitMutations: [variables], conversations: [recorded, saved] }, 'plugin')).toBeNull()
+        expect(guard.holdWrite({ conversations: [{ ...saved, patch: { set: [['scriptstate', {}]], delete: [] } }] })).toBeNull()
+        expect(cancels).toEqual([])
+        // The reply being adopted replaces the map that write was made against.
+        const settled = guard.settle(status('1', 'completed', 'committed'))
+        expect(guard.holdWrite({ unitMutations: [variables] })).not.toBeNull()
+        expect(guard.holdWrite({ conversations: [recorded] })).not.toBeNull()
+        expect(guard.holdWrite({ conversations: [saved] })).not.toBeNull()
+        await settled
+
+        guard.install(ticket('2'), target)
+        expect(guard.holdWrite({ unitMutations: [variables, { key: key('conversation', 'char-a', 'chat-a', 'note') }] })).not.toBeNull()
+        guard.install(ticket('3'), { characterId: 'char-a', conversationId: 'chat-c' })
+        expect(guard.holdWrite({ conversations: [recorded, { ...recorded, conversationId: 'chat-c', variablesOnly: false }] })?.tickets).toEqual([ticket('3')])
+        expect(cancels).toEqual([[ticket('2'), 'edit'], [ticket('3'), 'edit']])
+
+        const edits = [
+            { patch: { ...saved.patch, set: [['note', 'changed']] } }, { patch: { ...saved.patch, delete: ['note'] } },
+            { messages: [{}] }, { deleteCount: 1 }, { conversation: {} }, { type: 'delete' },
+        ] as const
+        edits.forEach((edit, index) => {
+            const sequence = String(index + 4)
+            guard.install(ticket(sequence), { characterId: 'char-a', conversationId: `edited-${index}` })
+            expect(guard.holdWrite({ conversations: [{ ...saved, conversationId: `edited-${index}`, ...edit }] })?.tickets).toEqual([ticket(sequence)])
+        })
+    })
+
     it('adopts terminal preparation without output and keeps holding while its commit is unresolved', async () => {
         const { guard, adoptions } = createGuard()
         const phases = ['cancelled', 'failed', 'interrupted', 'stale'] as const

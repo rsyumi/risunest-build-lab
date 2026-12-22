@@ -4,6 +4,7 @@ import { createRequestAbortScope } from '../../network/requestAbortScope';
 import { language } from "../../../lang";
 import { fetchNative, globalFetch } from "../../globalApi.svelte";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
+import { isTauri } from "../../platform";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
 import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character } from "../../storage/database.svelte";
@@ -41,7 +42,8 @@ export interface OutputPluginDispatch {
 }
 
 interface requestDataArgument{
-    nativeAux?: boolean
+    /** The native engine may answer on its builds. `'stream'` is for a caller that also reads a streamed reply. */
+    nativeAux?: boolean | 'stream'
     formated: OpenAIChat[]
     bias: {[key:number]:number}
     biasString?: [string,number][]
@@ -63,6 +65,8 @@ interface requestDataArgument{
     staticModel?: string
     escape?:boolean
     tools?: MCPTool[]
+    /** `tools` are those of `RisuAccessClient`, which the native engine lists and calls through the page. */
+    risuAccess?: true
     rememberToolUsage?: boolean
     toolCallTarget?: ToolCallTarget
     blockPlugins?:boolean
@@ -224,7 +228,7 @@ export async function requestChatData(
 ):Promise<requestDataResponse> {
     return holdModelCall(signal => boundary
         ? runOutputPluginRequest(boundary, signal, (requestSignal, beforePlugin) =>
-            requestChatDataUnderHold({ ...arg, pluginDispatch: { signal: requestSignal, beforePlugin } }, model, requestSignal), collect)
+            requestChatDataUnderHold({ ...arg, nativeAux: false, pluginDispatch: { signal: requestSignal, beforePlugin } }, model, requestSignal), collect)
         : requestChatDataUnderHold(arg, model, signal ?? null), abortSignal ?? boundary?.signal ?? arg.pluginDispatch?.signal)
 }
 
@@ -489,6 +493,20 @@ export function selectRequestModel(mode: ModelModeExtended, staticModel?: string
     const db = getDatabase()
     return staticModel || (db.seperateModelsForAxModels && db.seperateModels[mode])
         || (mode === 'model' ? db.aiModel : db.subModel)
+}
+
+/** One provider call for a plugin's `runLLMModel`, without replacers, triggers, outer retries or fallback models. */
+export async function requestPluginModel(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {
+    return holdModelCall(async signal => {
+        if (isTauri) {
+            if (pluginStartupGate.refuse()) return { type: 'fail', result: language.risuNest.pluginStartup.requestRefused }
+            const { requestNativeAux } = await import('./nativeAuxRequest')
+            const response = await requestNativeAux(arg, model, signal ?? null, 'plugin')
+            if (response) return response
+            if (signal?.aborted) return { type: 'fail', result: 'Aborted' }
+        }
+        return requestChatDataMain(arg, model, signal)
+    }, abortSignal)
 }
 
 export async function requestChatDataMain(arg:requestDataArgument, model:ModelModeExtended, abortSignal:AbortSignal=null):Promise<requestDataResponse> {

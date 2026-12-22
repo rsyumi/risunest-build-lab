@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { get } from 'svelte/store'
+import { get, type Readable } from 'svelte/store'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
@@ -187,6 +187,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     const rerollKey = JSON.stringify(['conversation', characterId, conversationId, 'rerollRecovery'])
     let projected: NativeGenerationFinishRerollResult | undefined
     const commands: string[] = []
+    const sent = new Map<string, () => void>()
     const cancelReasons: string[] = []
     const reserveRequests: Record<string, any>[] = []
     const previewRequests: Record<string, any>[] = []
@@ -239,6 +240,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
     }
     let reportActive = false
     const mcpAnswers: { id: number; answer: string }[] = []
+    const mcpAnswered = deferred<void>()
     const closeMcp = deferred<void>()
     let mcpPromptSent = false
     let observedToolAlerts: number | undefined
@@ -255,6 +257,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         // The MCP registry orders the entries a TypeScript request selects.
         if (command === 'native_mcp_order') return args.selected
         commands.push(command)
+        sent.get(command)?.()
         switch (command) {
             case 'desktop_notify': return undefined
             case 'native_mcp_page_next':
@@ -265,6 +268,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
             case 'native_mcp_page_answer':
                 mcpAnswers.push({ id: args.id, answer: args.answer })
                 if (mcpAnswers.length <= 3) throw new Error('Synthetic lost MCP answer acknowledgement')
+                mcpAnswered.resolve()
                 return
             case 'pds_rebase_conversation_history': {
                 const request = args.request
@@ -496,7 +500,7 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         current, runtime, database, sendChat, commands, cancelReasons, reserveRequests, previewRequests, previewPorts, options, ticket,
         executionFinished: () => executionFinished,
         status: () => status, refreshStatus: publish,
-        mcpAnswers, closeMcp,
+        mcpAnswers, mcpAnswered: mcpAnswered.promise, closeMcp,
         observedToolAlerts: () => observedToolAlerts,
         setStreamEmotions(streamEmotions: NativeGenerationStatus['streamEmotions']) {
             status = { ...status, streamEmotions }
@@ -613,9 +617,21 @@ async function fixture(seed: Parameters<typeof bootChatInteractionApp>[0] = {}) 
         },
         /** Answers a JS send with one Ollama reply. */
         stubProvider(content = 'Synthetic TS reply') {
-            return vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
-                JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content } }) + '\n',
-                { status: 200, headers: { 'Content-Type': 'application/json' } }))
+            const asked = deferred<void>()
+            const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+                asked.resolve()
+                return new Response(
+                    JSON.stringify({ model: 'synthetic-model', done: true, message: { role: 'assistant', content } }) + '\n',
+                    { status: 200, headers: { 'Content-Type': 'application/json' } })
+            })
+            return Object.assign(provider, { asked: asked.promise })
+        },
+        /** Resolves when the page sends the command, or at once when it already did. */
+        whenSent(command: string) {
+            return new Promise<void>(resolve => {
+                if (commands.includes(command)) resolve()
+                else sent.set(command, resolve)
+            })
         },
         async lastStoredMessage() {
             await runtime.flushPendingDataLocally('native-route-last-message')
@@ -649,15 +665,35 @@ function holdIgp(h: Awaited<ReturnType<typeof fixture>>, waitForAnswer = true) {
     }
 }
 
+/** Resolves with what `find` returns, now or after a later change below the target. */
+function whenRendered<T>(target: HTMLElement, find: () => T | undefined): Promise<T> {
+    return new Promise(resolve => {
+        const settle = () => {
+            const found = find()
+            if (found === undefined) return
+            observer.disconnect()
+            resolve(found)
+        }
+        const observer = new MutationObserver(settle)
+        observer.observe(target, { subtree: true, childList: true, attributes: true, characterData: true })
+        settle()
+    })
+}
+
+/** Resolves once the store holds a value that passes. */
+function whenStore<T>(store: Readable<T>, passes: (value: T) => boolean): Promise<void> {
+    const reached = deferred<void>()
+    const stop = store.subscribe(value => { if (passes(value)) reached.resolve() })
+    return reached.promise.finally(stop)
+}
+
 async function clickContinue(target: HTMLElement) {
     const { language } = await import('../../lang')
     const menu = target.querySelector('.button-icon-send')!.nextElementSibling as HTMLButtonElement
     menu.click()
-    const action = await vi.waitFor(() => {
-        const label = [...target.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)
-        expect(label?.parentElement).toBeDefined()
-        expect(label!.parentElement!.classList.contains('text-textcolor2')).toBe(false)
-        return label!.parentElement!
+    const action = await whenRendered(target, () => {
+        const item = [...target.querySelectorAll('span')].find(span => span.textContent === language.continueResponse)?.parentElement
+        return item && !item.classList.contains('text-textcolor2') ? item : undefined
     })
     action.click()
 }
@@ -667,7 +703,8 @@ function countedTokenTexts(): string[] {
         command === 'tokenize_batch' && args.request.mode === 'count' ? args.request.texts : [])
 }
 
-async function openMessageEditor(h: Awaited<ReturnType<typeof fixture>>, popup = false, beforeOpen?: () => void, index = 4999) {
+async function openMessageEditor(h: Awaited<ReturnType<typeof fixture>>, popup = false, beforeOpen?: () => void) {
+    const index = 4999
     const { current, runtime } = h
     current.database.getDatabase().risunestChatEditPopup = popup
     const { createSelectedConversationOperations } = await import('../selectedConversationOperations')
@@ -1910,37 +1947,14 @@ describe('ordinary native Send', () => {
         await expect(getNativeOllamaSendRoute({ nativeIntent: 'ordinary', historyLimit: true }, chat))
             .resolves.toBe('unavailable')
     })
-    it('saves the screen message editor during native generation started by its Send button', async () => {
+    it('refuses the screen message editor while the native Send its button started runs, then saves the draft', async () => {
         const h = await fixture({ realChat: true })
-        h.options.holdCancellation = true
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
         const generation = await import('./generationState')
+        const { language } = await import('../../lang')
         const target = document.createElement('div')
         document.body.append(target)
         mounted = h.current.svelte.mount(DefaultChatScreen, { target })
-        let stage = 'composer'
-        let cancelOwnedGeneration: (() => void) | null = null
-        const failures: unknown[] = []
-        const failureStates: unknown[] = []
-        const captureFailureState = () => {
-            try {
-                const status = h.status()
-                const guards = h.runtime.getNativeGenerationGuards()
-                return {
-                    stage, phase: status.phase, dispatch: status.dispatch, pendingCommit: status.pendingCommit,
-                    cancelReasons: h.cancelReasons.slice(-8), omittedCancelReasons: Math.max(0, h.cancelReasons.length - 8),
-                    commands: h.commands.slice(-32), omittedCommands: Math.max(0, h.commands.length - 32),
-                    busy: get(generation.doingChat), cancellationAvailable: get(generation.generationCancellation) !== null,
-                    cancelButtons: target.querySelectorAll('button[aria-labelledby="cancel"]').length,
-                    rows: target.querySelectorAll('[data-chat-id="interaction-4999"]').length,
-                    editors: target.querySelectorAll('[data-chat-id="interaction-4999"] textarea').length,
-                    guards: guards.slice(0, 8).map(guard => ({ state: guard.state, cancelled: guard.cancelled })),
-                    omittedGuards: Math.max(0, guards.length - 8),
-                }
-            } catch {
-                return { stage, diagnosticCaptureFailed: true }
-            }
-        }
         try {
             const input = await vi.waitFor(() => {
                 const element = target.querySelector<HTMLTextAreaElement>('textarea.input-text')
@@ -1950,120 +1964,70 @@ describe('ordinary native Send', () => {
             input.value = 'Synthetic screen Send question'
             input.dispatchEvent(new Event('input', { bubbles: true }))
             await h.current.svelte.tick()
-            stage = 'native-pending'
             target.querySelector<HTMLButtonElement>('.button-icon-send')!.click()
-            cancelOwnedGeneration = get(generation.generationCancellation)
             await vi.waitFor(() => expect(h.executionFinished()).toBe(true), { timeout: 10_000 })
             await h.pending()
-            stage = 'message-row'
             const row = await vi.waitFor(() => {
                 const element = target.querySelector<HTMLElement>('[data-chat-id="interaction-4999"]')
                 expect(element).not.toBeNull()
                 return element!
             })
-            stage = 'open-editor'
-            row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+            const edit = () => row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
+            edit()
             const editor = await vi.waitFor(() => {
                 const element = row.querySelector<HTMLTextAreaElement>('textarea')
                 expect(element).not.toBeNull()
                 return element!
             })
-            stage = 'save-editor'
             editor.value = 'Edited after the screen Send action'
             editor.dispatchEvent(new Event('input', { bubbles: true }))
-            row.querySelector<HTMLButtonElement>('.button-icon-edit')!.click()
-            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
+            edit()
+            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
+            expect(editor.value).toBe('Edited after the screen Send action')
+            await h.runtime.flushPendingDataLocally('refused-screen-editor-save')
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-            stage = 'settlement'
-            const flushing = h.runtime.flushPendingDataLocally('screen-native-editor-save')
-            h.releaseCancellation()
+            expect(h.cancelReasons).toEqual([])
+            await h.finish()
             await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false), { timeout: 10_000 })
-            await flushing
+            expect(await h.storedReply()).toBe('Synthetic native reply')
+            edit()
+            await vi.waitFor(() => expect(editor.isConnected).toBe(false))
+            await h.runtime.flushPendingDataLocally('screen-editor-save')
             expect(await storedEditedRow(h)).toBe('Edited after the screen Send action')
-            expect(await h.storedReply()).toBeUndefined()
-            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-            boundary.native = false
-            const { createPersistentDataStore } = await import('../storage/persistentDataStoreFactory')
-            const reopened = createPersistentDataStore()
-            boundary.native = true
-            await reopened.open()
-            stage = 'durable-reload'
-            const persisted = await reopened.readConversationWindow({ characterId, conversationId, startIndex: 4999, limit: 2 })
-            expect(persisted!.value.messages.map(message => message.data)).toEqual([
-                'Edited after the screen Send action', 'Synthetic screen Send question',
-            ])
-            expect((await reopened.readConversationMetadata(characterId, conversationId))!.value.totalMessages).toBe(5001)
-        } catch (error) {
-            failures.push(error)
-            failureStates.push(captureFailureState())
+            expect(await h.storedReply()).toBe('Synthetic native reply')
         } finally {
-            // Cleanup cancellation never contributes to the Save acceptance assertions.
-            h.options.holdCancellation = false
-            try {
-                if (get(generation.doingChat)) {
-                    target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')?.click()
-                    if (get(generation.doingChat)) cancelOwnedGeneration?.()
-                }
-            } catch (error) {
-                failures.push(error)
-                failureStates.push({ cleanup: true, ...captureFailureState() })
-            } finally {
-                h.releaseCancellation()
-            }
-            try {
-                await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
-            } catch (error) {
-                failures.push(error)
-                failureStates.push({ cleanup: true, ...captureFailureState() })
-            }
+            if (h.status().phase === 'running') await h.finish(true, false)
+            await vi.waitFor(() => expect(get(generation.doingChat)).toBe(false))
         }
-        if (failures.length) throw new AggregateError([
-            ...failures,
-            new Error('Screen Send/editor diagnostic: ' + JSON.stringify(failureStates)),
-        ], 'Screen Send/editor failed')
     }, 30_000)
 
-    it.each([false, true])('saves the actual windowed editor through edit cancellation, held settlement, and durable reload (popup=%s)', async popup => {
+    it.each([false, true])('refuses to save an older message while a native Send runs, then saves the kept draft (popup=%s)', async popup => {
         const h = await fixture({ realChat: true })
-        h.options.holdCancellation = true
         h.database.risunestChatEditPopup = popup
         await h.runtime.flushPendingDataLocally('editor-mode')
-        const controller = new AbortController()
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
+        const { language } = await import('../../lang')
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
             await h.pending()
-            const generation = await import('./generationState')
-            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).not.toBeNull()
             const editor = await openMessageEditor(h, popup)
             editor.input('Edited through the native Save action')
             editor.save()
-            await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
-            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
-            expect(generation.isNativeGenerationNavigationAllowed()).toBe(true)
+            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
+            await h.runtime.flushPendingDataLocally('refused-editor-save')
+            expect(h.cancelReasons).toEqual([])
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-            const flushing = h.runtime.flushPendingDataLocally('native-editor-save')
-            h.releaseCancellation()
-            await expect(sending).resolves.toBe(false)
-            await flushing
-            expect(generation.isNativeGenerationNavigationAllowed()).toBe(false)
-            expect(await storedEditedRow(h)).toBe('Edited through the native Save action')
-            expect(await h.storedReply()).toBeUndefined()
-            expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-            expect(h.current.completeLeases).not.toHaveBeenCalled()
+            expect(editor.target.querySelector('textarea')?.value).toBe('Edited through the native Save action')
+            await h.finish()
+            await expect(sending).resolves.toBe(true)
+            editor.save()
+            await vi.waitFor(async () => {
+                await h.runtime.flushPendingDataLocally('editor-save')
+                expect(await storedEditedRow(h)).toBe('Edited through the native Save action')
+            })
+            expect(await h.storedReply()).toBe('Synthetic native reply')
             expect(h.runtime.getSelectedConversationMode()).toBe('windowed')
-            boundary.native = false
-            const { createPersistentDataStore } = await import('../storage/persistentDataStoreFactory')
-            const reopened = createPersistentDataStore()
-            boundary.native = true
-            await reopened.open()
-            expect((await reopened.readConversationWindow({ characterId, conversationId, startIndex: 4999, limit: 1 }))!.value.messages[0].data)
-                .toBe('Edited through the native Save action')
-            expect((await reopened.readConversationMetadata(characterId, conversationId))!.value.totalMessages).toBe(5000)
         } finally {
-            // Failure cleanup also drains the old-blocker witness, whose Save never cancelled.
-            h.options.holdCancellation = false
-            controller.abort()
-            h.releaseCancellation()
+            if (h.status().phase === 'running') await h.finish(true, false)
             await sending.catch(() => {})
         }
     })
@@ -2072,8 +2036,6 @@ describe('ordinary native Send', () => {
         const h = await fixture({ realChat: true })
         h.database.risunestChatEditPopup = popup
         await h.runtime.flushPendingDataLocally('editor-mode')
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
         const acquisition = holdEditorRevision(h)
         const editor = await openMessageEditor(h, popup, acquisition.hold)
         editor.input('Earlier draft')
@@ -2084,108 +2046,38 @@ describe('ordinary native Send', () => {
         const { language } = await import('../../lang')
         await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
         expect(editor.target.querySelector('textarea')?.value).toBe('Newer draft stays open')
-        expect(h.cancelReasons).toEqual([])
         expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
         await h.current.svelte.tick()
         editor.save()
-        await expect(sending).resolves.toBe(false)
-        await h.runtime.flushPendingDataLocally('newer-native-editor-draft')
-        expect(h.cancelReasons).toEqual(['edit'])
-        expect(await storedEditedRow(h)).toBe('Newer draft stays open')
+        await vi.waitFor(async () => {
+            await h.runtime.flushPendingDataLocally('newer-editor-draft')
+            expect(await storedEditedRow(h)).toBe('Newer draft stays open')
+        })
     })
 
-    it.each(['cancel', 'reroll'] as const)('refuses Save when %s invalidates its admission during real storage acquisition', async invalidation => {
+    it.each(['generation', 'reroll'] as const)('refuses Save when a %s starts during real storage acquisition', async started => {
         const h = await fixture({ realChat: true })
-        const controller = new AbortController()
-        h.options.holdCancellation = true
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
-        await h.pending()
         const acquisition = holdEditorRevision(h)
         const editor = await openMessageEditor(h, false, acquisition.hold)
         const { activeRerollConversations } = await import('../durableReroll')
-        const generation = await import('./generationState')
-        const capability = generation.captureNativeGenerationMessageEdit({ characterId, conversationId })!
-        expect(capability).not.toBeNull()
-        editor.input('Retained draft after admission expires')
+        const { reserveGeneration } = await import('./generationState')
+        const { language } = await import('../../lang')
+        let reservation: ReturnType<typeof reserveGeneration> = null
+        editor.input('Retained draft after generation starts')
         try {
             editor.save()
             await acquisition.entered
-            if (invalidation === 'cancel') {
-                controller.abort()
-                expect(capability.isCurrent({ characterId, conversationId })).toBe(false)
-            } else {
-                activeRerollConversations.set([conversationId])
-                await h.current.svelte.tick()
-            }
+            if (started === 'generation') reservation = reserveGeneration()
+            else activeRerollConversations.set([conversationId])
             acquisition.resume()
-            const { language } = await import('../../lang')
-            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
-            expect(editor.target.querySelector('textarea')?.value).toBe('Retained draft after admission expires')
+            await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
+            expect(editor.target.querySelector('textarea')?.value).toBe('Retained draft after generation starts')
+            await h.runtime.flushPendingDataLocally('refused-editor-save')
             expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-            expect(h.cancelReasons).toEqual(invalidation === 'cancel' ? ['user'] : [])
-            expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'holding', cancelled: false }])
-            if (invalidation === 'reroll') {
-                h.current.stores.alertStore.set({ type: 'none', msg: '' })
-                editor.save()
-                await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
-                expect(h.cancelReasons).toEqual([])
-            }
         } finally {
             activeRerollConversations.set([])
+            reservation?.release()
             acquisition.resume()
-            h.options.holdCancellation = false
-            controller.abort()
-            h.releaseCancellation()
-            await sending
-        }
-    })
-
-    it('does not admit an editor while its real native guard is adopting or fenced', async () => {
-        const h = await fixture({ realChat: true })
-        const generation = await import('./generationState')
-        const reservation = generation.reserveGeneration()!
-        const sending = h.sendChat({ nativeIntent: 'ordinary' }, reservation)
-        const failed = expect(sending).rejects.toThrow('requires recovery')
-        let adoptingReached = false
-        let releaseProof!: () => void
-        const proofWait = new Promise<void>(resolve => { releaseProof = resolve })
-        try {
-            await h.pending()
-            const preparedStatus = h.status()
-            const editor = await openMessageEditor(h)
-            editor.input('Draft retained during adoption')
-            h.options.onProof = () => proofWait
-            h.options.proofFailure = true
-            await h.finish()
-            await vi.waitFor(() => expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state: 'adopting' }]))
-            adoptingReached = true
-            expect(generation.isNativeGenerationNavigationAllowed()).toBe(true)
-            const { language } = await import('../../lang')
-            for (const state of ['adopting', 'fenced'] as const) {
-                expect(h.runtime.getNativeGenerationGuards()).toMatchObject([{ state }])
-                const release = generation.allowNativeGenerationMessageEdit(reservation, {
-                    runtime: h.runtime, ticket: h.ticket, status: preparedStatus, target: { characterId, conversationId },
-                    authorityEpoch: h.runtime.getStorageAuthorityEpoch(),
-                })
-                expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
-                release()
-                h.current.stores.alertStore.set({ type: 'none', msg: '' })
-                editor.save()
-                await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.navigationBlockedWhileGenerating }))
-                expect(editor.target.querySelector('textarea')?.value).toBe('Draft retained during adoption')
-                expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-                expect(h.cancelReasons).toEqual([])
-                if (state === 'adopting') {
-                    releaseProof()
-                    await failed
-                }
-            }
-        } finally {
-            releaseProof()
-            if (adoptingReached) await failed.catch(() => {})
-            reservation.release()
-            h.options.proofFailure = false
-            await h.runtime.retryCommittedWorkingSetRefresh()
         }
     })
 
@@ -2205,10 +2097,8 @@ describe('ordinary native Send', () => {
         } finally { reservation.release() }
     })
 
-    it('rejects a retained editor after selection changes away from the native owner', async () => {
+    it('rejects a retained editor after selection changes away from its owner', async () => {
         const h = await fixture({ realChat: true, extraCharacters: [{ characterId: 'other-editor-owner', conversationId: 'other-editor-chat' }] })
-        const sending = h.sendChat({ nativeIntent: 'ordinary' })
-        await h.pending()
         const editor = await openMessageEditor(h)
         editor.input('Draft for the original owner')
         await h.current.characters.changeChar(1)
@@ -2217,78 +2107,6 @@ describe('ordinary native Send', () => {
         await vi.waitFor(() => expect(get(h.current.stores.alertStore)).toMatchObject({ type: 'toast', msg: language.chatMessageActionFailed }))
         expect(editor.target.querySelector('textarea')?.value).toBe('Draft for the original owner')
         expect(await storedEditedRow(h)).toBe('Synthetic interaction row 4999')
-        expect(h.cancelReasons).toEqual([])
-        const failed = expect(sending).rejects.toThrow('without an attached output')
-        await h.finish(false, false)
-        await failed
-    })
-
-    it('scopes message editing to the current reservation, prepared status, live guard and authority', async () => {
-        const h = await fixture()
-        const generation = await import('./generationState')
-        const reservation = generation.reserveGeneration()!
-        const target = { characterId, conversationId }
-        const capture = () => generation.captureNativeGenerationMessageEdit(target)
-        const controller = new AbortController()
-        h.options.onReserve = () => { expect(capture()).toBeNull() }
-        h.options.onExecute = () => expect(capture()).toBeNull()
-        const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal }, reservation)
-        try {
-            await h.pending()
-            const first = capture()!
-            expect(first).not.toBeNull()
-            expect(generation.captureNativeGenerationMessageEdit({ ...target, characterId: 'wrong-character' })).toBeNull()
-            expect(generation.captureNativeGenerationMessageEdit({ ...target, conversationId: 'wrong-conversation' })).toBeNull()
-            const options = { runtime: h.runtime, ticket: h.ticket, status: h.status(), target,
-                authorityEpoch: h.runtime.getStorageAuthorityEpoch(), signal: controller.signal }
-            const staleRelease = generation.allowNativeGenerationMessageEdit(reservation, options)
-            const release = generation.allowNativeGenerationMessageEdit(reservation, options)
-            const current = capture()!
-            staleRelease()
-            expect(capture()).toBe(current)
-            expect(first.isCurrent(target)).toBe(false)
-            release()
-            expect(current.isCurrent(target)).toBe(false)
-            const invalidStatuses: Partial<NativeGenerationStatus>[] = [
-                { phase: 'reserved' }, { phase: 'completed' }, { phase: 'cancelled' }, { phase: 'failed' },
-                { phase: 'stale' }, { phase: 'interrupted' }, { dispatch: 'none' }, { dispatch: 'uncertain' },
-                { pendingCommit: true }, { preparationReady: false }, { cancelDecision: 'user' },
-                { ticket: { epoch: 'wrong', sequence: '1' } }, { characterId: 'wrong' }, { conversationId: 'wrong' },
-            ]
-            for (const status of invalidStatuses) {
-                const releaseInvalid = generation.allowNativeGenerationMessageEdit(reservation, { ...options, status: { ...options.status, ...status } })
-                expect(capture()).toBeNull()
-                releaseInvalid()
-            }
-            generation.allowNativeGenerationMessageEdit(reservation, { ...options, authorityEpoch: options.authorityEpoch + 1 })
-            expect(capture()).toBeNull()
-            generation.allowNativeGenerationMessageEdit({ ...reservation }, options)
-            expect(capture()).toBeNull()
-            const mismatchedTicket = { epoch: 'other-guard', sequence: '1' }
-            generation.allowNativeGenerationMessageEdit(reservation, {
-                ...options, ticket: mismatchedTicket, status: { ...options.status, ticket: mismatchedTicket },
-            })
-            expect(capture()).toBeNull()
-            generation.allowNativeGenerationMessageEdit(reservation, options)
-            const beforeAbort = capture()!
-            controller.abort()
-            expect(beforeAbort.isCurrent(target)).toBe(false)
-            await expect(sending).resolves.toBe(false)
-            expect(capture()).toBeNull()
-            // A released guard cannot be recreated as a local edit permission from old status.
-            generation.allowNativeGenerationMessageEdit(reservation, { ...options, signal: undefined })
-            expect(capture()).toBeNull()
-            reservation.release()
-            const next = generation.reserveGeneration()!
-            try {
-                generation.allowNativeGenerationMessageEdit(reservation, { ...options, signal: undefined })
-                expect(capture()).toBeNull()
-                staleRelease()
-            } finally { next.release() }
-        } finally {
-            controller.abort()
-            reservation.release()
-        }
     })
 
     it.each(['windowed', 'complete'] as const)('collects native witness rows from malformed legacy history (%s)', async mode => {
@@ -3238,11 +3056,10 @@ describe('ordinary native Send', () => {
         expect(h.cancelReasons).toEqual(['authority'])
     })
 
-    it('keeps editing and Stop available when a ban changes after reply acceptance', async () => {
+    it('keeps Stop available when a ban changes after reply acceptance', async () => {
         const h = await fixture({ messageCount: 2 })
         h.database.banCharacterset = ['Hang']
         h.options.banCharacterset = ['Hang']
-        const generation = await import('./generationState')
         const controller = new AbortController()
         const sending = h.sendChat({ nativeIntent: 'ordinary', signal: controller.signal })
         try {
@@ -3252,7 +3069,6 @@ describe('ordinary native Send', () => {
             await h.current.svelte.tick()
             expect(h.cancelReasons).toEqual(['user'])
             expect(h.status().phase).toBe('running')
-            expect(generation.captureNativeGenerationMessageEdit({ characterId, conversationId })).not.toBeNull()
             controller.abort()
             await vi.waitFor(() => expect(h.cancelReasons).toEqual(['user', 'user']))
             expect(h.status().phase).toBe('cancelled')
@@ -3479,7 +3295,7 @@ describe('ordinary native Send', () => {
 
     it.each(['complete', 'stop', 'throw', 'enable', 'igp-resend', 'save-checkpoint', 'save-speech'] as const)('shows the first buffered choice during the next V3 editoutput call (%s)', async outcome => {
         const saving = outcome === 'save-checkpoint' || outcome === 'save-speech'
-        const h = await fixture({ messageCount: 1, realChat: saving })
+        const h = await fixture({ messageCount: 1 })
         Object.assign(h.database, { aiModel: 'gpt-5.5', useStreaming: false, genTime: 2, notification: true, ttsAutoSpeech: outcome !== 'enable' })
         const joined = outcome === 'igp-resend'
         const primary = 'Trigger edited A!'
@@ -3561,9 +3377,8 @@ describe('ordinary native Send', () => {
                 const { startNativePluginHost } = await import('./nativePluginHost')
                 // Join the existing host so the cancel acknowledgement cannot end its wait early.
                 const host = startNativePluginHost(h.ticket)
-                const editor = await openMessageEditor(h, false, undefined, 0)
-                editor.input('Edited during choice processing')
-                editor.save()
+                const session = h.runtime.getActiveConversationSession()!
+                session.edit(session.locate(0), { ...h.current.selected().chats[0].message[0], data: 'Edited during choice processing' })
                 await vi.waitFor(() => expect(h.cancelReasons).toEqual(['edit']))
                 resume.resolve()
                 await Promise.race([host.finished, entered.promise])
@@ -4491,7 +4306,7 @@ describe('ordinary native Send', () => {
     })
 
     it.each<{ name: string; failure?: Pick<NativeGenerationFailure, 'category' | 'stage' | 'field'>; reservation?: string
-        ran?: boolean; message?: 'toomuchtoken' | 'requestHeader' }>([
+        ran?: boolean; interrupted?: boolean; message?: 'toomuchtoken' | 'requestHeader' | 'receiveInterrupted' }>([
         { name: 'an unsupported preparation', failure: { category: 'unsupported', stage: 'preparation', field: 'lua-host:synthetic' } },
         { name: 'an invalid preparation', failure: { category: 'invalid', stage: 'preparation', field: 'effect' } },
         { name: 'a tokenizer preparation', failure: { category: 'tokenizer', stage: 'preparation', field: 'tokenizer' } },
@@ -4501,18 +4316,22 @@ describe('ordinary native Send', () => {
         { name: 'a request header name', failure: { category: 'type', stage: 'request', field: 'header-name' }, ran: true, message: 'requestHeader' },
         { name: 'an unsupported output', failure: { category: 'unsupported-output', stage: 'output', field: 'modules-changed' }, ran: true },
         { name: 'an invalid output', failure: { category: 'invalid', stage: 'output', field: 'output-effects' }, ran: true },
+        { name: 'a receive that outlasts the wait', failure: { category: 'interrupted', stage: 'dispatch', field: 'receive-pending' }, ran: true, message: 'receiveInterrupted' },
         { name: 'an invalid reservation', reservation: 'invalid:effect' },
         { name: 'a tokenizer reservation', reservation: 'tokenizer:tokenizer' },
         { name: 'a context limit at reservation', reservation: 'context-limit', message: 'toomuchtoken' },
-    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, message }) => {
+        { name: 'an interrupted receive at reservation', reservation: 'receive-pending', message: 'receiveInterrupted' },
+        { name: 'an interrupted receive', interrupted: true, message: 'receiveInterrupted' },
+    ])('presents $name in the app language without sending again', async ({ failure, reservation, ran, interrupted, message }) => {
         const h = await fixture({ messageCount: 2 })
         const { language } = await import('../../lang')
         const expected = message === 'toomuchtoken' ? language.errors.toomuchtoken
-            : message === 'requestHeader' ? language.risuNest.nativeGeneration.requestHeader
+            : message ? language.risuNest.nativeGeneration[message]
             : language.risuNest.nativeGeneration.unsupported
         if (reservation) h.options.onReserve = () => { throw { code: 'validation', message: `native-generation:${reservation}` } }
         if (failure) h.options.failure = { ...failure, httpStatus: null, sdkMessage: null }
         h.options.preparationFailure = !!failure && !ran
+        if (interrupted) vi.spyOn(h.runtime, 'receiveInterrupted').mockResolvedValue(true)
         const provider = h.stubProvider()
 
         const alerts = h.current.stores.alertStore
@@ -4527,12 +4346,12 @@ describe('ordinary native Send', () => {
             expect(await sending).toBe(false)
             expect(get(alerts)).toMatchObject({ type: 'error', msg: expected })
         } else expect(await sending).toMatchObject({ message: expected })
-        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(reservation ? 0 : 1)
+        expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(failure ? 1 : 0)
         expect(provider).not.toHaveBeenCalled()
         expect(await h.storedReply()).toBeUndefined()
         // The send reports the failure after the failed attempt is adopted and settled.
         expect(h.runtime.getNativeGenerationGuards()).toEqual([])
-        if (!reservation) expect(h.current.database.getDatabase().statics.messages).toBe(73)
+        if (failure) expect(h.current.database.getDatabase().statics.messages).toBe(73)
     })
 
     it.each([false, true])('distinguishes the MultiGen tool conflict from a thrown listing error (conflict=%s)', async conflict => {
@@ -4546,6 +4365,21 @@ describe('ordinary native Send', () => {
         await h.finish(true, false)
         expect(await sending).toEqual(conflict ? { sent: false } : { thrown: message })
         expect((await h.lastStoredMessage()).data).toBe('Synthetic interaction row 1' + (conflict ? '\n```risuerror\n' + message + '\n```' : ''))
+    })
+
+    it('keeps a completed send when the receives deferred for it cannot be applied', async () => {
+        const h = await fixture()
+        const events = await observeChatOutput()
+        const reported = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const failure = new Error('Synthetic deferred receive failure')
+        vi.spyOn(h.runtime, 'drainLwwDeferred').mockRejectedValue(failure)
+        const sending = h.sendChat({ nativeIntent: 'ordinary' })
+        await h.pending()
+        await h.finish()
+        await expect(sending).resolves.toBe(true)
+        expect(events).toHaveLength(1)
+        expect(await h.visibleReply()).toBe('Synthetic native reply')
+        expect(reported).toHaveBeenCalledWith(failure)
     })
 
     it.each([false, true])('reports native failure and retains a committed fallback row (with output=%s)', async withOutput => {
@@ -4562,7 +4396,7 @@ describe('ordinary native Send', () => {
         expect(events).toEqual([])
     })
 
-    it('shares streamed emotion history across unchanged text, checkpoint and terminal status', async () => {
+    it.each([false, true])('shares streamed emotion history across unchanged text, checkpoint and terminal status (first record fails=%s)', async failing => {
         const { h, history } = await processEmotionFixture()
         const { acknowledgeNativeLiveReply, getNativeLiveReply, watchNativeLiveReplyTarget } = await import('./nativeLiveReply.svelte')
         const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -4573,6 +4407,9 @@ describe('ordinary native Send', () => {
         const seen: (number | undefined)[] = []
         h.options.onStream = async (_, seenEmotions) => {
             seen.push(seenEmotions)
+            if (failing && seen.length === 1) vi.spyOn(h.current.stores.CharEmotion, 'set').mockImplementationOnce(() => {
+                throw new Error('Synthetic emotion display failure')
+            })
             if (seen.length === 1) return { sequence: '1', keep: 0, append: 'A', closed: false, streamEmotions: first }
             return { sequence: '1', keep: 1, append: '', closed: seen.length >= 3, streamEmotions: third }
         }
@@ -4580,6 +4417,7 @@ describe('ordinary native Send', () => {
         try {
             await h.pending()
             await vi.waitFor(() => expect(getNativeLiveReply(characterId, conversationId)?.text).toBe('A'))
+            expect(seen).toEqual([0])
             expect(history()).toEqual(['Happy', 'Happy', 'Sad'])
             acknowledgeNativeLiveReply(characterId, conversationId, h.ticket, '1')
             await vi.waitFor(() => expect(seen).toEqual([0, 1, 3]))
@@ -4888,7 +4726,8 @@ describe('ordinary native Send', () => {
             alertStore.set({ type: 'none', msg: 'Synthetic code' })
             expect(h.commands.indexOf('native_mcp_page_next')).toBeLessThan(h.commands.indexOf('native_generation_execute'))
             const answer = { id: 1, answer: JSON.stringify('Synthetic code') }
-            await vi.waitFor(() => expect(h.mcpAnswers).toEqual([answer, answer, answer, answer]))
+            await h.mcpAnswered
+            expect(h.mcpAnswers).toEqual([answer, answer, answer, answer])
             await h.finish()
             await expect(sending).resolves.toBe(true)
             expect(h.commands.filter(command => command === 'native_generation_execute')).toHaveLength(1)
@@ -5779,8 +5618,9 @@ describe('ordinary native Send', () => {
             input.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, bubbles: true }))
         }
 
-        await vi.waitFor(() => expect(provider).toHaveBeenCalledTimes(1))
-        await vi.waitFor(() => expect(get(doingChat)).toBe(false))
+        await provider.asked
+        await whenStore(doingChat, busy => !busy)
+        expect(provider).toHaveBeenCalledTimes(1)
         expect(h.reserveRequests.map(request => JSON.parse(JSON.stringify(request.intent)))).toEqual([
             { kind: mode === 'continue' ? 'continue' : 'ordinary' },
         ])
@@ -5819,10 +5659,12 @@ describe('ordinary native Send', () => {
         const first = deferred<NativeGenerationStreamUpdate>()
         const closed = { sequence: '0', keep: 0, append: '', closed: true } satisfies NativeGenerationStreamUpdate
         let acknowledged: string | undefined | null = null
+        const acknowledgedAll = deferred<string>()
         const read = async (have: string | undefined): Promise<NativeGenerationStreamUpdate> => {
             acknowledged = have
             if (!have) return first.promise
             if (have === '1') return { sequence: '2', keep: 0, append: base.data + ' again', closed: false }
+            acknowledgedAll.resolve(have)
             return closed
         }
         let release: (() => void) | undefined
@@ -5861,7 +5703,7 @@ describe('ordinary native Send', () => {
             editor.dispatchEvent(new Event('input', { bubbles: true }))
             if (frames === true) {
                 first.resolve({ sequence: '1', keep: 0, append: base.data + ' continued', closed: false })
-                await vi.waitFor(() => expect(acknowledged).toBe('2'))
+                expect(await acknowledgedAll.promise).toBe('2')
             }
             expect(editor.isConnected).toBe(true)
             expect(editor.value).toBe('Draft typed before the first frame')
@@ -6055,7 +5897,8 @@ describe('ordinary native Send', () => {
             close.resolve({ sequence: '0', keep: 0, append: '', closed: true })
             await vi.waitFor(() => expect(get(doingChat)).toBe(false))
             expect(h.cancelReasons).toEqual(['user'])
-            expect(target.querySelector('[data-native-live-reply]')).toBeNull()
+            // The live row stays on the screen until its stored row is drawn.
+            await vi.waitFor(() => expect(target.querySelector('[data-native-live-reply]')).toBeNull())
             await displayed(partial)
             expect(await h.lastStoredMessage()).toMatchObject({ chatId: base.chatId, role: 'user', data: raw })
             expect(provider).not.toHaveBeenCalled()
@@ -6082,7 +5925,7 @@ describe('ordinary native Send', () => {
         const device = await import('../storage/deviceSettings')
         device.updateDeviceSettings({ generationHistoryLimitEnabled: historyLimit, generationHistoryLimitMultiplier: 1.5 })
         const { default: DefaultChatScreen } = await import('../../lib/ChatScreens/DefaultChatScreen.svelte')
-        const { captureNativeGenerationMessageEdit, doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
+        const { doingChat, isNativeGenerationNavigationAllowed } = await import('./generationState')
         const { subscribeGenerationEnd } = await import('./generationEnd')
         const provider = h.stubProvider()
         const alerts = h.current.stores.alertStore
@@ -6113,7 +5956,6 @@ describe('ordinary native Send', () => {
             if (!fast) {
                 await h.pending()
                 expect(isNativeGenerationNavigationAllowed()).toBe(false)
-                expect(captureNativeGenerationMessageEdit({ characterId, conversationId })).toBeNull()
                 const poll = boundary.invoke.mock.calls.findLast(([command]) => command === 'native_generation_status')
                 expect(poll?.[1]?.after?.continuedMessageId).toBe(originalTail.chatId)
                 if (outcome === 'aborted') {
@@ -6219,7 +6061,11 @@ describe('ordinary native Send', () => {
         const { language } = await import('../../lang')
         const alerts = h.current.stores.alertStore
         const records: GenerationEndRecord[] = []
-        const stop = subscribeGenerationEnd(record => { records.push(record) })
+        const ended = deferred<void>()
+        const stop = subscribeGenerationEnd(record => {
+            records.push(record)
+            ended.resolve()
+        })
         const target = document.createElement('div')
         const clickStop = () => {
             const button = target.querySelector<HTMLButtonElement>('button[aria-labelledby="cancel"]')
@@ -6400,10 +6246,11 @@ describe('ordinary native Send', () => {
                 } else await h.finish(outcome === 'failed', true, generated)
             }
             if (stopInListener) {
-                await vi.waitFor(() => expect(h.commands).toContain('native_generation_finish_reroll'))
+                await h.whenSent('native_generation_finish_reroll')
                 resumeListener.resolve()
             }
-            await vi.waitFor(() => expect(records).toHaveLength(1))
+            await ended.promise
+            expect(records).toHaveLength(1)
             expect(records[0]).toMatchObject({ status: success ? 'completed' : outcome === 'failed' || hideBeforeTerminal ? 'failed' : 'aborted', reroll: true })
             expect(get(doingChat)).toBe(false)
             expect(provider).toHaveBeenCalledTimes(tsChild ? 1 : 0)
@@ -6984,6 +6831,13 @@ describe('ordinary native Send', () => {
         const otherCharacter = 'synthetic-navigation-owner'
         const h = await fixture({ messageCount: 4, extraCharacters: [{ characterId: otherCharacter, conversationId: 'synthetic-navigation-chat' }] })
         const navigation = await import('../globalApi.svelte')
+        const lease = await h.runtime.acquireCompleteConversation('test-duplicate-id')
+        try {
+            lease.session.replaceRange(lease.session.positionAt(0), 1, [
+                { role: 'user', data: 'Earlier message.', chatId: 'native-answer' },
+            ])
+            await h.runtime.flushPendingDataLocally('test-duplicate-id')
+        } finally { lease.release() }
         await expect(h.current.characters.addNewChat(h.current.selected())).resolves.toBe(true)
         const otherConversation = h.runtime.captureSelectedConversationTarget()!.conversationId
         await expect(navigation.changeChatTo(conversationId)).resolves.toBe(true)
@@ -7003,8 +6857,11 @@ describe('ordinary native Send', () => {
         const selected = h.runtime.captureSelectedConversationTarget()
         expect(full).toEqual([])
         expect(current).toEqual([])
+        const wholeReads = vi.spyOn(h.runtime.store, 'readConversation').mockClear()
         await h.finish()
         await expect(sending).resolves.toBe(true)
+        // The event pages the history in itself, so the send must not hold another whole copy.
+        expect(wholeReads).not.toHaveBeenCalled()
         expect(h.runtime.captureSelectedConversationTarget()).toMatchObject({ characterId: selected!.characterId, conversationId: selected!.conversationId })
         expect(h.reserveRequests[0].host.plugins.chatOutput).toBe(2)
         expect(h.reserveRequests[0].historyWindow !== undefined).toBe(windowed)
@@ -7188,6 +7045,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
 
     function streamOutputCalls(h: Harness, onAnswer?: () => void, continued?: Message) {
         const answers: unknown[] = []
+        const closed = deferred<void>()
         const prefix = continued?.data ?? ''
         const transient = continued
             ? { index: 2, chatId: continued.chatId!, saying: characterId, time: 123, replaceTail: true as const }
@@ -7207,9 +7065,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 kind: 'script', mode: 'editoutput', text: 'stale',
                 transient: { ...transient, chatId: 'stale-id', data: result.value },
             } }
+            closed.resolve()
             return { state: 'closed' }
         }
-        return answers
+        return { answers, closed: closed.promise }
     }
 
     it.each([
@@ -7251,7 +7110,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             return text + '!'
         }
         const published: unknown[] = []
-        const answers = streamOutputCalls(h, () => published.push({ ...h.current.selected().chats[0].scriptstate }))
+        const { answers, closed } = streamOutputCalls(h, () => published.push({ ...h.current.selected().chats[0].scriptstate }))
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
@@ -7260,7 +7119,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await vi.waitFor(() => expect(get(alertStore).type).toBe('ask'))
             expect(answers).toEqual([])
             alertStore.set({ type: 'none', msg: grant ? 'yes' : 'no' })
-            await vi.waitFor(() => expect(answers).toHaveLength(2))
+            await closed
             expect(answers).toEqual([{ ok: true, value: 'A!' }, { ok: true, value: 'AB!' }])
             expect(outcomes).toEqual(grant ? ['applied', 'already-applied', 'busy', 'busy', 'busy'] : [expect.stringContaining('dbWrite')])
             const variables = grant ? { $bridge: 'on' } : {}
@@ -7350,14 +7209,14 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 await plugin.api.parseRisuChat('{{setvar::counter::99}}', { runVar: true }).then(() => 'allowed', () => 'blocked')])
             return text
         }
-        const answers = streamOutputCalls(h)
+        const { answers, closed } = streamOutputCalls(h)
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         await second.addRisuScriptHandler('editoutput', nextHandler)
         document.querySelectorAll<HTMLIFrameElement>('iframe[data-risu-plugin-frame]').forEach(frame => settlePlugin(frame))
         const sending = h.sendChat({ nativeIntent: 'ordinary' })
         try {
             await h.pending()
-            await vi.waitFor(() => expect(answers).toHaveLength(2))
+            await closed
             expect(answers).toEqual([{ ok: true, value: 'A!' }, { ok: true, value: 'AB!' }])
             expect(reads).toEqual([
                 ['3', '||', original.data, '2', 'PluginParserTargetChangedError'],
@@ -7419,13 +7278,13 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             await parse('{{setvar::seen::{{lastmessage}}}}', { runVar: true })
             return text + '!'
         }
-        const answers = streamOutputCalls(h, undefined, original)
+        const { answers, closed } = streamOutputCalls(h, undefined, original)
         await plugin.api.addRisuScriptHandler('editoutput', handler)
         settlePlugin()
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: true })
         try {
             await h.pending()
-            await vi.waitFor(() => expect(answers).toHaveLength(3))
+            await closed
             const first = original.data + 'A!'
             const final = original.data + 'AB!'
             expect(answers).toEqual([{ ok: true, value: first }, { ok: true, value: final }, { ok: true, value: 'blocked' }])
@@ -7530,10 +7389,10 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         } else pluginV2.editoutput.add(handler)
         const sending = h.sendChat({ nativeIntent: 'ordinary', continue: !!continued, signal: controller.signal })
         try {
-            if (continued) await vi.waitFor(() => expect(h.current.selected().chats[0].scriptstate?.$chunk).toBe(chunk))
-            await vi.waitFor(() => expect(pending).toBeDefined())
             await acquisition.entered
+            expect(pending).toBeDefined()
             if (continued) {
+                expect(h.current.selected().chats[0].scriptstate?.$chunk).toBe(chunk)
                 expect(h.status()).toMatchObject({ streaming: false, messageId: 'native-answer', continuedMessageId: continued.chatId })
                 expect(answers.map(answer => JSON.parse(answer.text))).toEqual([{ ok: true, value: chunk }])
             }
@@ -7722,6 +7581,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
         const patch = translationPatch()
         const messages = [{ role: 'user' as const, content: original.data }]
         const answers: unknown[] = []
+        const closed = deferred<void>()
         const outcomes: string[] = []
         let beforeTail: Message | undefined
         let sameRevision = false
@@ -7735,6 +7595,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
             variablesAtAnswer.push({ ...h.current.selected().chats[0].scriptstate })
             if (answer.id === '1' && !streaming) return { state: 'call', id: '2',
                 call: { kind: 'replacerAfterRequest', mainRequest: true, mode: 'model', text: reply } }
+            closed.resolve()
             return { state: 'closed' }
         }
         await plugin.api.addRisuReplacer('beforeRequest', async (input: OpenAIChat[]) => {
@@ -7777,7 +7638,7 @@ describe('native Send from the plugin API and the DevTool autopilot', () => {
                 if (grant === 'after pagehide') window.dispatchEvent(new Event('pagehide'))
                 alertStore.set({ type: 'none', msg: grant ? 'yes' : 'no' })
             }
-            await vi.waitFor(() => expect(answers).toHaveLength(streaming ? 1 : 2))
+            await closed.promise
             expect(answers).toEqual([{ ok: true, value: messages }, ...(streaming ? [] : [{ ok: true, value: reply }])])
             const applied = grant === true
             const denied = grant === 'after pagehide' ? 'PersistentMutationFencedError' : 'dbWrite'

@@ -13,6 +13,7 @@ import { fillLorebookText } from './lorebookText'
 import { derived, get, readonly, writable } from 'svelte/store'
 import { doingChat, isNativeGenerationNavigationAllowed } from '../process/generationState'
 import { startNativeLiveReply } from '../process/nativeLiveReply.svelte'
+import { restoreGeneration } from '../process/restoredGeneration'
 import { requestScriptDisplayRefresh } from '../process/scriptDisplayRefresh'
 import { ReloadGUIPointer, selectedCharID, selIdState } from '../stores.svelte'
 import type { ActiveConversationSession } from './activeConversationSession'
@@ -25,7 +26,7 @@ import type {
     WindowedConversationMutationController,
 } from './activeWorkingSet.svelte'
 import type { ConversationViewportSource } from '../conversationViewportSource'
-import type { Chat, Database, character } from './database.svelte'
+import type { Chat, Database, character, loreBook } from './database.svelte'
 import { carryPresetBinding, carryPresetOverride, deriveEffectivePersonaMirrors, deriveEffectivePresetMirrors, fillRootFieldDefaults, getDatabase, restoreSelectedConversationPresetBinding, setDatabase, type PresetSource } from './database.svelte'
 import { getEffectivePresetBinding, getEffectivePresetOverride, isLoadedPresetRecord, peekEffectivePresetId } from './effectiveIdentityState'
 import { canonicalJson } from './saveCoordinatorHelpers'
@@ -114,7 +115,7 @@ type CompleteCharacter = character
 
 /// Every character the runtime installs takes its streaming state from this
 /// document's generations, and lorebook text in the shape its readers expect.
-function prepareResidentCharacter(character: Pick<CompleteCharacter, 'globalLore' | 'chats'>): void {
+function prepareResidentCharacter(character: { globalLore?: loreBook[], chats: Chat[] }): void {
     fillLorebookText(character.globalLore)
     for (const chat of character.chats) {
         restoreStreamingConversationState(chat)
@@ -327,7 +328,6 @@ export function createProductionStateAdapter(options: {
                 (index) => selectedCharID.set(index),
             )
         },
-        prepareResidentCharacter,
         publishCharacter(character) {
             const database = getDatabase()
             const index = database.characters.findIndex((candidate) => candidate.chaId === character.chaId)
@@ -533,6 +533,7 @@ export function getPersistentDataRuntime(): PersistentDataRuntime {
                 (error) => productionConfiguration.onBackgroundError?.(error)),
             startNativeLiveReply: (status, read, onEmotions) =>
                 startNativeLiveReply(status, getDatabase().streamingDisplayOptimizationMode ?? 'off', read, onEmotions),
+            restoreGeneration: (stop) => restoreGeneration(store, stop),
             onLocalSaveFailure: (error) => localSaveFailure.set(error),
             onWorkingSetRefreshRequired: (revision) => workingSetRefreshRevision.set(revision),
             onReceiveConflictChanged: (conflict) => receiveConflict.set(conflict),

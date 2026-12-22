@@ -2,7 +2,7 @@ import { ConversationJournalConflictError, rebaseConversationJournal } from './c
 import type { WindowedConversationOverlay } from './windowedConversationOverlay'
 import type { PluginStorageWriteCheck } from '../plugins/pluginStorageProtection'
 import type { ConversationRowsRewrite } from '../conversationViewportSource'
-import { conversationPatch, captureMaterializedCharacter, captureMaterializedConversation, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
+import { conversationPatch, captureMaterializedCharacter, diffMaterializedCharacter, diffFields } from './persistentUnitCapture'
 import { isTauri } from '../platform'
 import { Mutex } from '../mutex'
 import { diffRootMutations } from './rootMutation'
@@ -53,9 +53,7 @@ import { replaceArrayRange } from '../arrayRange'
 import { appendCharacterIdToOrder, removeCharacterIdFromOrder } from './characterOrderMutation'
 import {
     reconcileConversationSummaries,
-    createConversationSummaryStub,
     createConversationSummaryStubFromChat,
-    getConversationSummaryStub,
     isConversationSummaryStub,
 } from './conversationResidency'
 import { isCatalogCharacterStub, patchCatalogCharacterField, readPinnedConversationSummaries } from './workingSetCatalog'
@@ -385,6 +383,9 @@ function foldConversationMutation(
         event.conversationId !== next.conversationId ||
         event.sessionToken !== next.sessionToken ||
         next.previousVersion !== event.sessionVersion ||
+        // Variable writes that share no marker keep their own entries, which still say so.
+        (recordedConversationWrite(event).variablesOnly && recordedConversationWrite(next).variablesOnly &&
+            !(event.variableUpdate && next.variableUpdate) && !(event.displayVariableUpdate && next.displayVariableUpdate)) ||
         range.completeOwner ||
         event.mutations.some((mutation) => mutation.completeOwner) ||
         range.deleteCount !== range.messages.length ||
@@ -413,6 +414,19 @@ function foldConversationMutation(
     }
     for (const version of versions) target.versions.push(version)
     return true
+}
+
+/** Whether a recorded edit leaves the conversation's messages as they are. */
+function sharesMessages(event: ActiveConversationMutationEvent): boolean {
+    return event.mutations.every((range) => !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0)
+}
+
+/** The native generation guard's view of a recorded edit. */
+export function recordedConversationWrite(event: ActiveConversationMutationEvent) {
+    return {
+        type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId,
+        variablesOnly: (event.displayVariableUpdate || event.variableUpdate !== undefined) && sharesMessages(event),
+    }
 }
 
 function releaseConversationMutationCaptures(held: PendingConversationMutation[]): void {
@@ -3655,8 +3669,7 @@ export class SaveCoordinator {
             const pendingConversationMutations = [...this.pendingConversationMutations]
             // A guarded target's journal edits wait before their window is read again.
             if (pendingConversationMutations.length > 0) {
-                this.holdNativeGenerationWrite({ conversations: pendingConversationMutations.map(({ event }) =>
-                    ({ type: 'replace-range', characterId: event.characterId, conversationId: event.conversationId })) }, 'edit')
+                this.holdNativeGenerationWrite({ conversations: pendingConversationMutations.map(({ event }) => recordedConversationWrite(event)) }, 'edit')
             }
             for (const pending of pendingConversationMutations) {
                 pending.captures += 1
@@ -4622,7 +4635,8 @@ export class SaveCoordinator {
         const localMetadata = journalMetadata ? selected : withBoundChatFields(selected, expectedMetadata)
         const metadataChanged = conversationPatch(expectedMetadata, localMetadata)
         if (authority.sessionVersion === authority.persistedSessionVersion && !metadataChanged) return false
-        this.holdNativeGenerationWrite({ conversations: [{ type: 'replace-range', characterId: authority.characterId, conversationId: authority.conversationId }] }, 'edit')
+        this.holdNativeGenerationWrite({ conversations: [{ type: 'replace-range', characterId: authority.characterId,
+            conversationId: authority.conversationId, ...(!overlay.dirty && { deleteCount: 0, messages: [], patch: metadataChanged }) }] }, 'edit')
         const prefix = overlay.freeze()
         let acknowledged = false
         try {
@@ -5124,16 +5138,13 @@ export class SaveCoordinator {
             if (activationCharacter) activationCharacter.lastInteraction = recency.after
             else unitMutations.push({ key: JSON.stringify(['character', authority.characterId, 'lastInteraction']), type: 'set', value: recency.after })
         }
-        // Only the changed fields are written, so a field another writer stored meanwhile stays.
-        if (activationCharacter && activationCharacter.chaId === baseline.shell.chaId &&
-            activationCharacter.type === baseline.shell.type) {
+        // Paged chat creation publishes the character last; asset tuple edits also need
+        // the complete detail for owner validation and retained manifests.
+        if (activationCharacter && !chatList && activationCharacter.chaId === baseline.shell.chaId &&
+            activationCharacter.type === baseline.shell.type &&
+            canonicalValuesEqual(activationCharacter.additionalAssets, baseline.shell.additionalAssets)) {
             unitMutations.push(...diffFields(['character', authority.characterId], baseline.shell, activationCharacter,
-                new Set(['chats', 'chaId', 'type', 'chatFolders'])))
-            const folders = activationCharacter.chatFolders ?? []
-            if (!canonicalValuesEqual(baseline.shell.chatFolders ?? [], folders)) unitMutations.push({
-                key: JSON.stringify(['order', 'conversations', authority.characterId]), type: 'set',
-                value: canonicalClone({ ids: projectedShell.chats.map((chat) => chat.id), folders }),
-            })
+                new Set(['chats', 'chaId', 'type'])))
             activationCharacter = undefined
         }
         if (relevantPending.length === 0) {
@@ -5405,12 +5416,11 @@ export class SaveCoordinator {
             if (!Array.isArray(baselineConversation.message)) continue
             // Metadata-only events leave the baseline's messages as they are, so the projection
             // shares that array; when the capture holds the same array, only metadata is compared.
-            const sharesMessages = conversationPending.every(({ event }) => event.mutations.every((range) =>
-                !range.completeOwner && range.deleteCount === 0 && range.messages.length === 0))
+            const metadataOnly = conversationPending.every(({ event }) => sharesMessages(event))
             // The projection owns its array and metadata; unchanged messages stay the baseline's
             // values, so comparing them with a capture that shares them is a reference check.
             const conversation = cloneConversationSharingMessages(baselineConversation)
-            if (!sharesMessages) conversation.message = conversation.message.slice()
+            if (!metadataOnly) conversation.message = conversation.message.slice()
 
             let previousEvent: ActiveConversationMutationEvent | undefined
             const conversationMutations: (ConversationMutation & { type: 'replace-range' })[][] = []
@@ -5441,7 +5451,7 @@ export class SaveCoordinator {
                         break
                     }
                     const messages = safeStructuredClone(range.messages)
-                    if (!sharesMessages) {
+                    if (!metadataOnly) {
                         replaceArrayRange(conversation.message, range.start, deleteCount, messages)
                     }
                     eventMutations.push({
@@ -5472,7 +5482,7 @@ export class SaveCoordinator {
             for (let count = conversationMutations.length; count > 0; count--) {
                 const candidate = count === conversationMutations.length
                     ? conversation
-                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), sharesMessages, conversationPending[count - 1].event.conversation)
+                    : replayConversationPrefix(baselineConversation, conversationMutations.slice(0, count), metadataOnly, conversationPending[count - 1].event.conversation)
                 if (conversationMatchesAfterIdNormalization(candidate, capturedMatches[0])) {
                     coveredCount = count
                     coveredConversation = candidate
@@ -5841,14 +5851,7 @@ export class SaveCoordinator {
                     const stored = Object.hasOwn(chat, 'message')
                         ? await this.dependencies.store.readConversation(value.chaId, chat.id)
                         : await this.dependencies.store.readConversationMetadata(value.chaId, chat.id)
-                    if (!stored) continue
-                    const conversation = ('conversation' in stored.value ? stored.value.conversation : stored.value) as Chat
-                    const summary = getConversationSummaryStub(value.chats.find((candidate) => candidate.id === chat.id) ?? chat)
-                    // A summary lacks the chat's own content, so only the fields it shows can have changed.
-                    previous.chats.push(summary ? captureMaterializedConversation(createConversationSummaryStub({
-                        ...summary, name: conversation.name, folderId: conversation.folderId,
-                        bindedPersona: conversation.bindedPersona, fmIndex: conversation.fmIndex,
-                    })) : conversation)
+                    if (stored) previous.chats.push('conversation' in stored.value ? stored.value.conversation as Chat : stored.value as Chat)
                 }
             }
             const changes = diffMaterializedCharacter(previous, current)
@@ -6560,6 +6563,17 @@ export class SaveCoordinator {
                 this.pendingWindowedActivationChange = rebasedActivation
                 this.pendingCharacterRecency = rebasedRecency
             },
+        }
+    }
+
+    /** Recorded edits carry the conversation's metadata, which adopted native changes were just merged into. */
+    refreshPendingConversationMetadata(characterId: string, conversationId: string): void {
+        const pending = this.pendingConversationMutations.filter(({ event }) =>
+            event.characterId === characterId && event.conversationId === conversationId)
+        const live = pending.length ? this.dependencies.captureCharacter(characterId)?.chats.find((chat) => chat.id === conversationId) : undefined
+        if (!live || isConversationSummaryStub(live)) return
+        for (const entry of pending) {
+            entry.event = { ...entry.event, conversation: cloneOwnPropertiesExcept(live as unknown as Record<string, unknown>, 'message') as ActiveConversationMutationEvent['conversation'] }
         }
     }
 
