@@ -52,7 +52,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, LazyLock, Mutex},
     time::Duration,
 };
-use super::{inputs, lua_admission, novellist_transport, provider_http, request_triggers, service, tool_entries};
+use super::{inputs, novellist_transport, provider_http, request_triggers, service};
 
 mod resolve;
 mod screen;

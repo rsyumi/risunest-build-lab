@@ -132,15 +132,9 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     if options.has_schema || options.schema.is_some() { return Err(unsupported("jsonSchema").into()); }
     let host = snapshot.host.as_ref();
     prepare::plugin_participation(db, host)?;
-    let id = match options.static_model.as_deref().filter(|id| !id.is_empty()) {
-        Some(id) => id,
-        None => {
-            let id = model_id(mode, snapshot, db).as_str().ok_or_else(|| model_refusal(mode))?;
-            // The current page may have selected a different provider since the last save.
-            if options.expected_model.as_deref() != Some(id) { return Err(model_refusal(mode).into()); }
-            id
-        }
-    };
+    // The page may have selected another model since the last save, which the request then goes to.
+    let id = [&options.static_model, &options.expected_model].into_iter().find_map(|id| id.as_deref().filter(|id| !id.is_empty()))
+        .or_else(|| model_id(mode, snapshot, db).as_str()).unwrap_or_default();
     if options.block_plugins && id.starts_with("pluginmodel:::") {
         return Err(Response::fail(BLOCKED_PLUGIN_MESSAGE.into(), false));
     }
@@ -151,7 +145,7 @@ fn direct_plan(mode: &'static str, options: &Overrides, snapshot: &PreparationSn
     target.deferred_schema = defer.used;
     if let Some(config) = target.attempt.openai() {
         // A pending settings save must not change how many choices the caller pays for.
-        let gpt_chat = id.starts_with("gpt") && catalog::is_direct_openai_chat(id);
+        let gpt_chat = id.starts_with("gpt") && !config.is_responses();
         let expected = options.expected_gen_time.filter(|&n| n > 1.0 && !options.no_multi_gen && gpt_chat);
         if config.multi_gen_count() != expected || (expected.is_some() && config.is_streaming())
             || !config.matches_n_overrides(&options.expected_n_overrides) {
@@ -273,9 +267,8 @@ impl Request {
     }
 
     fn prepare(&mut self, snapshot: &PreparationSnapshot, user_agent: &str) -> Result<(Prepared, bool), Response> {
-        let mode = ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
-            .find(|mode| *mode == self.mode).ok_or_else(|| unsupported("model"))?;
         let budget = Budget::new(OwnerLimits::production().compat, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
+        let mode = request_mode(&Text::from_str(&self.mode, &budget).map_err(budget_refusal)?);
         let db = effective_settings(snapshot)?;
         self.screen_media(&budget)?;
         let has_current_char = self.options.has_current_char;
@@ -318,7 +311,7 @@ impl Prepared {
                 // The progress view may have shown part of this text. The reply always carries all of it.
                 (OutputShape::Streamed, [text]) if self.request.collect_plugin_stream =>
                     Response::Success { kind: "streaming", result: saved_text(text), model },
-                (OutputShape::Multiline(roles), texts) if self.plan.direct && roles.len() == texts.len() =>
+                (OutputShape::Multiline(roles), texts) if roles.len() == texts.len() =>
                     Response::Multiline { kind: "multiline", result: roles.into_iter().zip(texts.iter().map(saved_text)).collect(), model },
                 _ => Response::fail("Unexpected response type".into(), false),
             },
