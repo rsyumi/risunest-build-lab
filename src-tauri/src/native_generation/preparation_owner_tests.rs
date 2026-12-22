@@ -348,7 +348,6 @@ async fn whole_core_hanurai_stalled_http_releases_store_and_hard_stop_keeps_unre
     let server = serve(|_, _| vec![Reply::HoldHeaders]).await;
     let (operation, slots, weak) = operation_fixture();
     let snapshot = memory_snapshot(true);
-    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-local-embedding".into()));
     let core = hanurai_core(&snapshot, state.clone(), Arc::new(|| {}), &server.origin, &operation);
     let resources = Resources::new(operation.clone(), limits(), OwnerLimits::production().transport, None, None).unwrap();
     let mut owner = Box::pin(run_core(core, resources));
@@ -390,14 +389,13 @@ async fn whole_core_hanurai_stalled_http_releases_store_and_hard_stop_keeps_unre
 }
 
 #[tokio::test]
-async fn whole_core_hanurai_real_http_completes_without_enabling_app_memory() {
-    if isolate_loopback(concat!(module_path!(), "::whole_core_hanurai_real_http_completes_without_enabling_app_memory")) { return; }
+async fn whole_core_hanurai_real_http_completes() {
+    if isolate_loopback(concat!(module_path!(), "::whole_core_hanurai_real_http_completes")) { return; }
     let directory = tempfile::tempdir().unwrap();
     let state = Arc::new(PersistentStoreState::with_test_store(PersistentStore::open(directory.path()).unwrap()));
     let server = serve(|_, _| (0..8).map(|_| embedding_reply()).collect()).await;
     let (operation, slots, weak) = operation_fixture();
     let snapshot = memory_snapshot(true);
-    assert_eq!(prepare::admit_ollama(&snapshot).unwrap_err(), PreparationError::Unsupported("memory-local-embedding".into()));
     let core = hanurai_core(&snapshot, state, Arc::new(|| {}), &server.origin, &operation);
     let completion = run_core(core, Resources::new(operation.clone(), limits(), OwnerLimits::production().transport, None, None).unwrap()).await;
     let CompletionValue::Raw(raw) = &completion.value else { panic!("whole lower core failed") };
