@@ -65,28 +65,15 @@ pub(crate) fn pds_lww_stage_receive(
     state: State<'_, PersistentStoreState>,
     request: lww::StageReceive,
 ) -> Result<(), StoreError> {
-    logged("pds_lww_stage_receive", with_store_mut(state, |store| store.lww_stage_receive(&request)))
-}
-#[tauri::command(async)]
-pub(crate) fn pds_lww_apply_receive(
-    state: State<'_, PersistentStoreState>,
-    request: lww::ApplyReceive,
-) -> Result<lww::ApplyResult, StoreError> {
-    logged("pds_lww_apply_receive", with_store_mut(state, |store| store.lww_apply_receive(&request)))
+    logged("pds_lww_stage_receive", with_store_mut(state, |store| store.lww_stage_receive_source(&request).map(drop)))
 }
 #[tauri::command(async)]
 pub(crate) fn pds_lww_finish_receive(
     state: State<'_, PersistentStoreState>,
     request: Header,
+    capability: super::receive_batches::Capability,
 ) -> Result<(), StoreError> {
-    logged("pds_lww_finish_receive", with_store_mut(state, |store| store.lww_finish_receive(&request)))
-}
-#[tauri::command(async)]
-pub(crate) fn pds_lww_drain_deferred(
-    state: State<'_, PersistentStoreState>,
-    request: lww::ApplyReceive,
-) -> Result<lww::ApplyResult, StoreError> {
-    logged("pds_lww_drain_deferred", with_store_mut(state, |store| store.lww_drain_deferred(&request)))
+    logged("pds_lww_finish_receive", with_store_mut(state, |store| store.lww_finish_native_receive(&request, &capability)))
 }
 #[tauri::command(async)]
 pub(crate) fn pds_lww_commit_replacement(
