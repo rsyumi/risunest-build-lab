@@ -108,7 +108,6 @@ export function alertModule(overrides: Overrides<typeof import('src/ts/alert')> 
         alertConfirm: vi.fn(async () => true),
         alertError: vi.fn(),
         alertNormal: vi.fn(),
-        alertPluginPermissions: vi.fn(async ({ permissions }) => permissions.map(() => true)),
     } satisfies Partial<typeof import('src/ts/alert')>
     return { ...module, ...overrides }
 }
@@ -138,7 +137,7 @@ export function colorschemeModule() {
 
 export function pluginMcpModule() {
     return {
-        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(),
+        registerMCPModule: vi.fn(), unregisterMCPModule: vi.fn(), registeredCustomPluginMCPs: new Map(),
     } satisfies Partial<typeof import('src/ts/process/mcp/pluginmcp')>
 }
 
@@ -167,7 +166,7 @@ export function modellistModule() {
 }
 
 export function requestModule() {
-    return { requestChatDataMain: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
+    return { requestPluginModel: vi.fn() } satisfies Partial<typeof import('src/ts/process/request/request')>
 }
 
 export function modulesModule() {

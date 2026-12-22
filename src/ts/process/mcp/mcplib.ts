@@ -77,28 +77,13 @@ export abstract class MCPToolHandler {
     abstract handle(toolName: string, args: any): Promise<RPCToolCallContent[] | null>;
 }
 
-export class MCPLoginRequiredError extends Error {
-    constructor() { super('The MCP server requires a login') }
-}
-
-/** Logins ask for a code, so one follows another. */
-let lastLogin: Promise<unknown> = Promise.resolve()
-
 export class MCPClient{
     mcpClientObjectId:string = v4()
     sessionId:string|null = null
     initialized:boolean = false
     url:string
     sseEndpoint:string
-    /** Resolves when the event stream that carries the answers of `sseEndpoint` ends. */
-    sseEndpointClosed: Promise<void>|null = null
     accessToken:string|null = null
-    /** Whether connecting may ask the user to log in. */
-    mayLogin:boolean = false
-    /** The handshake that runs. Two at once would use a refresh token twice. */
-    private connecting: Promise<MCPClient['serverInfo']>|null = null
-    private destroyed:boolean = false
-    private openRequests:Set<AbortController> = new Set()
     sseResponses:Record<string, JsonRPC> = {}
     sseIdDone:Set<string|number> = new Set()
     protocolVersion:'2025-03-26' | '2024-11-05' = '2025-03-26'
@@ -168,7 +153,7 @@ export class MCPClient{
             const {done, value} = await reader.read()
             if(done) break
 
-            buffer = (buffer + decoder.decode(value, {stream: true})).replace(/\r\n/g, "\n")
+            buffer += decoder.decode(value, {stream: true})
 
             let parts = buffer.split("\n\n")
             buffer = parts.pop() || ""
@@ -241,37 +226,16 @@ export class MCPClient{
         }        
     }
 
-    /** Waits for the answer to a request on the event streams, until the stream that carries it ends. */
-    private sseAnswer(id:string|number, closed:Promise<void>, http:RPCRequestResult['http']){
-        return new Promise<RPCRequestResult>((resolve) => {
-            const settle = (rpc:JsonRPC) => {
-                document.removeEventListener("mcp-sse", sseListener)
-                resolve({ rpc, http })
-            }
-            const sseListener = (event:CustomEvent<SseEventDetail>) => {
-                if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
-                if(event.detail.data.id === id) settle(event.detail.data)
-            }
-            document.addEventListener("mcp-sse", sseListener)
-            void closed.then(() => settle({
-                jsonrpc: "2.0",
-                id,
-                error: { code: -32000, message: "Connection closed" }
-            }))
-        })
-    }
-
     async request(method:string, params?:any, options:{
         notifications?:boolean,
         initMethod?:'init' | 'none',
-        id?: string|number,
-        reconnected?: boolean
+        id?: string|number
     } = {}):Promise<RPCRequestResult>{
         options ??= {}
         const initMethod = options.initMethod || 'none'
         let httpStatus = 500
         const url = this.sseEndpoint ?? this.url
-        const { sessionId, accessToken, sseEndpoint } = this
+
 
         const body = method === 'response' ? {
             jsonrpc: "2.0",
@@ -297,10 +261,13 @@ export class MCPClient{
 
         if(this.customTransport){
             const { signal } = this.customTransport
-            if(signal?.aborted) throw new Error('MCP client stopped')
-            if(options.notifications){
-                // A notification has no answer to wait for.
-                await this.customTransport.send(body as JsonRPC)
+            if (signal?.aborted) throw new Error('MCP client stopped')
+            if(method !== 'response' && options.notifications){
+                try {
+                    await this.customTransport.send(body as JsonRPC)
+                } catch {
+                    throw new Error('Failed to send stdio MCP notification')
+                }
                 return {
                     rpc: { jsonrpc: "2.0", id: body.id, result: null },
                     http: { status: 200, headers: {} }
@@ -329,16 +296,14 @@ export class MCPClient{
                 }
                 signal?.addEventListener('abort', stopped, { once: true })
                 Promise.resolve(this.customTransport.addListener(func))
-                    .then(() => this.customTransport.send(body as JsonRPC))
-                    .catch((error) => {
+                    .then(() => { if (!signal?.aborted) return this.customTransport.send(body as JsonRPC) })
+                    .catch(() => {
                         detach()
-                        reject(new Error(`Failed to send stdio MCP request: ${error}`, { cause: error }))
+                        reject(new Error('Failed to send stdio MCP request'))
                     })
             })
         }
 
-        const abortController = new AbortController()
-        this.openRequests.add(abortController)
         try {
 
             const headers:Record<string, string> = !this.sseEndpoint ? {
@@ -357,6 +322,7 @@ export class MCPClient{
                 headers['Authorization'] = `Bearer ${this.accessToken}`
             }
 
+            const abortController = new AbortController()
             const requestParams = {
                 body: JSON.stringify(body),
                 method:  "POST",
@@ -375,9 +341,22 @@ export class MCPClient{
 
             let responsePromise:Promise<RPCRequestResult> | null = null
             if(this.sseEndpoint && !options.notifications){
-                responsePromise = this.sseAnswer(body.id, this.sseEndpointClosed ?? new Promise(() => {}), {
-                    status: 200,
-                    headers: {}
+                responsePromise = new Promise<RPCRequestResult>((resolve) => {
+                    const sseListener = (event:CustomEvent<SseEventDetail>) => {
+                        if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
+                        const data = event.detail.data
+                        if(data.id === body.id){
+                            document.removeEventListener("mcp-sse", sseListener)
+                            resolve({
+                                rpc: data,
+                                http: {
+                                    status: 200,
+                                    headers: {}
+                                }
+                            })
+                        }
+                    }
+                    document.addEventListener("mcp-sse", sseListener)
                 })
             }
 
@@ -421,32 +400,44 @@ export class MCPClient{
             }
 
 
-            const refused = ((sessionId || sseEndpoint) && response.status === 404) || (accessToken && response.status === 401)
-            if(refused && !options.reconnected && !(sseEndpoint && initMethod !== 'none')){
-                // Another request may already have started over.
-                if(this.sessionId === sessionId && this.accessToken === accessToken && this.sseEndpoint === sseEndpoint) this.reset()
-                // A new session or access token comes from a new handshake.
-                if(initMethod === 'none' && !options.notifications) await this.checkHandshake()
-                return await this.request(method, params, { ...options, reconnected: true })
-            }
-
             if(responsePromise){
                 return responsePromise
             }
-
-            const contentType = response.headers.get('Content-Type') || ''
-
-            if(response.headers.has('Mcp-Session-Id') && initMethod !== 'none'){
-                this.sessionId = response.headers.get('Mcp-Session-Id')
+            
+            if(
+                (this.sessionId && response.status === 404) ||
+                (this.accessToken && response.status === 401)
+            ){
+                this.destroy()
+                return this.request(method, params, options)
             }
 
+            const contentType = response.headers.get('Content-Type') || ''
+        
+
             if(contentType.includes('text/event-stream')){
-                const closed = this.connectSSE(response.body, abortController)
-                    .catch((error) => console.error("MCP event stream failed", error))
-                return this.sseAnswer(body.id, closed, {
-                    status: response.status,
-                    headers: Object.fromEntries(response.headers.entries())
+
+                this.connectSSE(response.body, abortController)
+
+
+                const v = new Promise<RPCRequestResult>((resolve) => {
+                    const sseListener = (event:CustomEvent<SseEventDetail>) => {
+                        if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
+                        const data = event.detail.data
+                        if(data.id === body.id){
+                            document.removeEventListener("mcp-sse", sseListener)
+                            resolve({
+                                rpc: data,
+                                http: {
+                                    status: response.status,
+                                    headers: Object.fromEntries(response.headers.entries())
+                                }
+                            })
+                        }
+                    }
+                    document.addEventListener("mcp-sse", sseListener)
                 })
+                return v
             }
 
             if(!contentType.includes('application/json')){
@@ -469,6 +460,9 @@ export class MCPClient{
                 }
             }
 
+            if(response.headers.has('Mcp-Session-Id') && initMethod !== 'none'){
+                this.sessionId = response.headers.get('Mcp-Session-Id')
+            }
             return {
                 rpc: await response.json(),
                 http: {
@@ -491,8 +485,6 @@ export class MCPClient{
                     headers: {}
                 }
             }
-        } finally {
-            this.openRequests.delete(abortController)
         }
     }
     
@@ -517,15 +509,13 @@ export class MCPClient{
             return this.serverInfo
         }
         else{
-            return this.connecting ??= this.handshake().finally(() => { this.connecting = null })
+            return this.handshake()
         }
     }
     
-    /** `refreshed` tells that the access token in use came from the stored refresh token. */
-    async handshake(refreshed = false){
+    async handshake(){
 
-        if(this.destroyed) throw new Error('MCP client stopped')
-        console.log("MCP Handshake", this.url, this.mcpClientObjectId)
+        if(!this.customTransport) console.log("MCP Handshake", this.url, this.mcpClientObjectId)
         this.protocolVersion = '2025-03-26' //default to latest version
         let {rpc:d,http} = await this.request('initialize', {
             "protocolVersion": this.protocolVersion,
@@ -538,7 +528,7 @@ export class MCPClient{
             initMethod: 'init'
         })
 
-        if(http.status === 404 || http.status === 405){
+        if(http.status === 404){
             console.warn("MCP: Streamed transport not supported, falling back to SSE")
             this.protocolVersion = '2024-11-05'
             
@@ -554,30 +544,18 @@ export class MCPClient{
                 headers['Authorization'] = `Bearer ${this.accessToken}`
             }
 
-            const abortController = new AbortController()
-            this.openRequests.add(abortController)
             const connection = await fetchNative(this.url, {
                 method: "GET",
-                headers: headers,
-                signal: abortController.signal
-            }).finally(() => this.openRequests.delete(abortController))
+                headers: headers
+            })
 
             if(connection.status !== 200){
                 throw new Error(`Failed to connect to MCP server: ${connection.status} ${connection.statusText}`)
             }
 
-            const closed = this.connectSSE(connection.body, abortController)
-                .catch((error) => console.error("MCP event stream failed", error))
-            this.sseEndpointClosed = closed
-            void closed.then(() => {
-                if(this.sseEndpointClosed !== closed) return
-                // The next use connects again.
-                this.sseEndpointClosed = null
-                this.sseEndpoint = null
-                this.initialized = false
-            })
+            this.connectSSE(connection.body)
 
-            const connectionResult = await (new Promise<RPCRequestResult>((resolve, reject) => {
+            const connectionResult = await (new Promise<RPCRequestResult>((resolve) => {
                 const sseListener = (event:CustomEvent<SseEventDetail>) => {
                     if(event.detail.mcpClientObjectId !== this.mcpClientObjectId) return
                     const data = event.detail.data
@@ -593,10 +571,6 @@ export class MCPClient{
                     }
                 }
                 document.addEventListener("mcp-sse", sseListener)
-                void closed.then(() => {
-                    document.removeEventListener("mcp-sse", sseListener)
-                    reject(new Error("MCP server closed the event stream"))
-                })
             }))
 
             const endpoint = connectionResult.rpc.result.endpoint
@@ -626,14 +600,8 @@ export class MCPClient{
         }
 
         if(http.status === 401){
-            const renewed = !refreshed && await this.refreshAccessToken()
-            if(!renewed){
-                if(!this.mayLogin) throw new MCPLoginRequiredError()
-                const login = lastLogin.catch(() => {}).then(() => this.oauthLogin())
-                lastLogin = login
-                await login
-            }
-            return this.handshake(renewed)
+            await this.oauthLogin()
+            return this.handshake()
         }
 
         if(d?.result?.serverInfo){
@@ -645,13 +613,13 @@ export class MCPClient{
             
             
             if(d?.result?.protocolVersion !== "2025-03-26" && d?.result?.protocolVersion !== "2024-11-05"){
-                console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
+                if(!this.customTransport) console.warn("MCP Server is using an unsupported protocol version", d.result.protocolVersion)
             }
             else{
                 this.protocolVersion = d.result.protocolVersion
             }
 
-            console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
+            if(!this.customTransport) console.log("MCP Handshake Successful", this.serverInfo, this.mcpClientObjectId)
             this.initialized = true
 
             return this.serverInfo
@@ -661,61 +629,35 @@ export class MCPClient{
         }
     }
 
-    /** Resolves true when the stored refresh token gave a new access token. */
-    async refreshAccessToken():Promise<boolean>{
-        const refreshTokenData = await this.getRefreshToken?.()
-        if(!refreshTokenData?.refreshToken) return false
-
-        return this.untilDestroyed(signal => this.requestAccessToken(refreshTokenData, signal))
-    }
-
-    private async requestAccessToken(refreshTokenData:Awaited<ReturnType<MCPClient['getRefreshToken']>>, signal:AbortSignal):Promise<boolean>{
-        const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
-            signal,
-            method: "POST",
-            headers: {
-                "Content-Type": "application/x-www-form-urlencoded"
-            },
-            body: (new URLSearchParams({
-                grant_type: "refresh_token",
-                refresh_token: refreshTokenData.refreshToken,
-                client_id: refreshTokenData.clientId,
-                client_secret: refreshTokenData.clientSecret
-            })).toString()
-        })
-        if(tokenResponse.status !== 200) return false
-        const tokenData = await tokenResponse.json()
-        if(!tokenData.access_token) return false
-        // A server may replace the refresh token at each use.
-        if(tokenData.refresh_token && tokenData.refresh_token !== refreshTokenData.refreshToken){
-            const { clientId, clientSecret, tokenUrl } = refreshTokenData
-            this.registerRefreshToken?.({ clientId, clientSecret, tokenUrl, refreshToken: tokenData.refresh_token })
-        }
-        this.accessToken = tokenData.access_token
-        return true
-    }
-
-    /** Runs the requests of a login, which end when the client is destroyed. */
-    private async untilDestroyed<T>(work:(signal:AbortSignal) => Promise<T>):Promise<T>{
-        if(this.destroyed) throw new Error('MCP client stopped')
-        const abortController = new AbortController()
-        this.openRequests.add(abortController)
-        try {
-            return await work(abortController.signal)
-        } finally {
-            this.openRequests.delete(abortController)
-        }
-    }
-
     async oauthLogin(){
-        await this.untilDestroyed(signal => this.authorize(signal))
-    }
 
-    private async authorize(signal:AbortSignal){
+        if(this.getRefreshToken){
+            const refreshTokenData = await this.getRefreshToken()
+            if(refreshTokenData){
+                //get access token using refresh token
+                const tokenResponse = await fetchNative(refreshTokenData.tokenUrl, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/x-www-form-urlencoded"
+                    },
+                    body: (new URLSearchParams({
+                        grant_type: "refresh_token",
+                        refresh_token: refreshTokenData.refreshToken,
+                        client_id: refreshTokenData.clientId,
+                        client_secret: refreshTokenData.clientSecret
+                    })).toString()
+                })
+                if(tokenResponse.status !== 200){
+                    const tokenData = await tokenResponse.json()
+                    this.accessToken = tokenData.access_token
+                    return
+                }
+            }
+        }
+
         const OauthDiscovery = new URL(this.url)
         OauthDiscovery.pathname = "/.well-known/oauth-authorization-server"
         const oauthResponse = await fetchNative(OauthDiscovery.toString(), {
-            signal,
             method: "GET",
             headers: {
                 "Accept": "application/json"
@@ -736,7 +678,6 @@ export class MCPClient{
         const redirectURL = "https://account.sionyw.com/oauthhelper" //Just a placeholder, should be replaced with actual redirect URL
 
         const registerResponse = await fetchNative(discoveryURLS.registration_endpoint, {
-            signal,
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -770,13 +711,10 @@ export class MCPClient{
         authUrl.searchParams.set("code_challenge", code_challenge)
         authUrl.searchParams.set("code_challenge_method", "S256")
 
-        signal.throwIfAborted()
         openURL(authUrl.toString())
         const code = await alertInput("Input Authorization Code")
-        signal.throwIfAborted()
 
         const authHelperResponse = await fetchNative("https://account.sionyw.com/oauthhelper/api", {
-            signal,
             method: "POST",
             body: JSON.stringify({
                 code: code,
@@ -795,7 +733,6 @@ export class MCPClient{
         const payload = authHelperResponseJson.payload
 
         const tokenResponse = await fetchNative(discoveryURLS.token_endpoint, {
-            signal,
             method: "POST",
             headers: {
                 "Content-Type": "application/x-www-form-urlencoded"
@@ -887,7 +824,7 @@ export class MCPClient{
             }
 
             const response = await this.request("tools/list", args)
-            console.log("MCP Tools List Response", response)
+            if(!this.customTransport) console.log("MCP Tools List Response", response)
             if(response.rpc.result?.tools){
                 tools.push(...response.rpc.result.tools)
                 if(response.rpc.result.nextCursor){
@@ -908,55 +845,37 @@ export class MCPClient{
     }
 
     async callTool(toolName:string, args:any):Promise<RPCToolCallContent[]>{
-        let response:RPCRequestResult
-        try {
-            await this.checkHandshake()
-            if(!this.serverInfo.capabilities?.tools){
-                throw new Error("MCP Server does not support tools")
-            }
-
-            response = await this.request("tools/call", {
-                name: toolName,
-                arguments: args
-            })
-        } catch (error) {
-            // The model answers without the result of a server that stopped.
-            return [{
-                type: 'text',
-                text: `Error calling ${toolName}: ${error}`
-            }]
+        await this.checkHandshake()
+        if(!this.serverInfo.capabilities?.tools){
+            throw new Error("MCP Server does not support tools")
         }
 
-        const content = response.rpc?.result?.content
-        if(response.rpc?.error || !content){
+        const response = await this.request("tools/call", {
+            name: toolName,
+            arguments: args
+        })
+
+        if(response.rpc.error){
             return [{
                 type: 'text',
-                text: `Error calling ${toolName}: ${JSON.stringify(response.rpc?.error ?? { code: response.http.status, message: 'No result' })}`
+                text: `Error calling ${toolName}: ${JSON.stringify(response.rpc.error)}`
             }]
         } 
 
-        return content
+        return response.rpc?.result?.content
     }
 
-    /** Forgets the session, so that the next use connects again. */
-    private reset(){
+    destroy(){
         this.initialized = false
         this.sessionId = null
         this.accessToken = null
         this.sseEndpoint = null
-        this.sseEndpointClosed = null
         this.sseResponses = {}
         for(const sse of this.sses){
             sse.abortController?.abort()
         }
         this.sseIdDone.clear()
         this.sses = []
-    }
-
-    destroy(){
-        this.destroyed = true
-        this.reset()
-        for(const request of this.openRequests) request.abort()
         this.onDestroy?.()
     }
 
