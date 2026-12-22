@@ -537,7 +537,7 @@ export function previewHook(preview: NativePreviewHost, call: NativeHostCall): b
         if (!summary) return false
         if (call.kind === 'replacerBeforeRequest') return !!summary.beforeRequest && call.mode === 'memory'
         if (call.kind === 'replacerAfterRequest') return !!summary.afterRequest && call.mode === 'memory'
-        if (call.kind === 'bodyIntercepter' || call.kind === 'toolRoundIntercepter') return !!summary.intercepters
+        if (call.kind === 'bodyIntercepter') return !!summary.intercepters
         if (call.kind !== 'provider' || !summary.providers.has(call.name)) return false
         const provider = summary.providers.get(call.name)
         return provider ? call.argument?.mode === 'memory' && provider === pluginV2.providers.get(call.name) : call.argument === null

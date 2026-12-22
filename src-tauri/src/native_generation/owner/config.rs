@@ -60,6 +60,7 @@ impl CompatibleProvider {
                 config.set_extract_json(schema.resolve_anthropic(budget).map_err(schema_failure)?);
                 return Ok(());
             }
+            Self::TextTemplate(config) => return config.render_stop_strings(schema, budget).map_err(schema_failure),
             _ => return Ok(()),
         };
         let (schema, extract) = schema.resolve(send_schema, preview, budget).map_err(schema_failure)?;
@@ -104,7 +105,7 @@ impl CompatibleProvider {
         match self {
             Self::OpenAiCompatible(config) => config.offer(std::mem::take(&mut session.offered)),
             Self::Gemini(config) => config.offer(std::mem::take(&mut session.offered)),
-            Self::Anthropic(config) if config.offers_tools() => config.offer(std::mem::take(&mut session.offered)),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.offer(std::mem::take(&mut session.offered)),
             _ => {}
         }
     }
@@ -113,7 +114,7 @@ impl CompatibleProvider {
         session.offered = match self {
             Self::OpenAiCompatible(config) => config.take_offered(),
             Self::Gemini(config) => config.take_offered(),
-            Self::Anthropic(config) if config.offers_tools() => config.take_offered(),
+            Self::Anthropic(config) if config.serves_tool_loop() => config.take_offered(),
             _ => return,
         };
     }

@@ -302,7 +302,7 @@ impl Engine<'_> {
     fn toggle(&self, key: Option<&Units>) -> Result<Units, String> {
         let mut name = units("toggle_");
         name.extend(key.cloned().unwrap_or_else(|| units("undefined")));
-        families::global_var(self.env.context, &name)
+        Ok(families::global_var(self.env.context, &name))
     }
     // blockStartMatcher; None is {type:'nothing'}.
     fn block_start(&mut self, p1: &[u16]) -> Result<Option<Block>, String> {

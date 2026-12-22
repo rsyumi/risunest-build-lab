@@ -106,6 +106,10 @@ pub(super) fn admit<'a>(snapshot: &'a PreparationSnapshot, db: &'a Value, target
     super::memory::eligibility(snapshot, db)?;
     admit_view_screen(snapshot)?;
     admit_response_prompts(snapshot, None)?;
+    if matches!(stage, AdmissionStage::Preview)
+        && targets.iter().any(|target| profile::uses_responses(target.id, &snapshot.preset, &snapshot.root)) {
+        super::tool_entries::admit_model_tools(db)?;
+    }
     let banned = BannedScripts::compile(db)?;
     Ok((scripts, streaming, banned))
 }
@@ -132,11 +136,10 @@ fn admit_stored(snapshot: &PreparationSnapshot, db: &Value, scripts: &[&Value], 
         let request_triggers = super::request_triggers::active(snapshot, evaluation);
         let llm_page = super::triggers::admit_llm(&trigger, snapshot, db, request_triggers, budget)?;
         if preview && llm_page { return Err(StageError::Unsupported("plugins".into())); }
-        if request_triggers { super::request_triggers::admit(snapshot, input, &trigger, budget)?; }
+        if request_triggers { super::request_triggers::admit(&trigger, budget)?; }
         let records = super::triggers::record_writes(&trigger, budget)?;
         let search = super::trigger_similarity::admit(snapshot, db, &trigger, budget)?.or(additional_model(snapshot, db)?);
-        let scripts = super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
-        RouteScripts::admit_process(&scripts, &input.character, snapshot.history.total(), budget)?;
+        super::scripts::with_modules(snapshot, scripts, modules, "editprocess", budget)?;
         super::memory::admit_summary(snapshot, db, request_triggers, budget).map(|()| (search, dialogs || llm_page, records))
     };
     check().map_err(|error| preparation_error(error, &TokenizerFailure::default()))
@@ -166,9 +169,7 @@ pub(super) fn refused(outcome: PromptOutcome) -> Result<PromptOutcome, Preparati
 // The admission that reserves a send reads the stored records and the host capture, and runs nothing: what only a run
 // reaches (CBS of host state, Lua, a memory or tokenizer outcome, a stop) belongs to the owned send.
 pub(crate) fn admit_ollama(snapshot: &PreparationSnapshot) -> Result<Admission, PreparationError> {
-    let admission = admit_route(snapshot, AdmissionStage::Reservation)?;
-    super::service::admit_schema(snapshot, false)?;
-    Ok(admission)
+    admit_route(snapshot, AdmissionStage::Reservation)
 }
 
 pub(super) fn admit_route(snapshot: &PreparationSnapshot, stage: AdmissionStage) -> Result<Admission, PreparationError> {

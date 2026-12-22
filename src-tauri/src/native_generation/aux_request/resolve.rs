@@ -59,6 +59,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
         || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
         return Err(unsupported("jsonSchema"));
     }
+    if overrides.has_tools { return Err(unsupported("tools")); }
     let banned = BannedScripts::compile(db)?;
     let schema_cbs = match caller {
         Caller::Standalone => true,
@@ -75,7 +76,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let mut targets = Vec::new();
     for explicit in profile::ordered_targets(fallback, single) {
         let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).ok_or_else(|| model_refusal(mode))?;
-        let mut defer = SchemaDeferral::new(snapshot);
+        let mut defer = SchemaDeferral::default();
         let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut defer))?;
         target.deferred_schema = defer.used;
         // Only runLLMModel returns the provider's buffered choices directly to the caller.
@@ -92,7 +93,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
 }
 
 pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
-    providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral>) -> Result<Target, PreparationError> {
     if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
@@ -135,14 +136,14 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
 }
 
 fn request_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_schema: bool, budget: &Budget,
-    defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<(Option<Ir>, Option<Text>), BuildError> {
+    defer_schema: Option<&mut SchemaDeferral>) -> Result<(Option<Ir>, Option<Text>), BuildError> {
     match (static_schema(source, explicit, send_schema, budget), defer_schema) {
         (Err(BuildError::Unsupported("jsonSchema")), Some(defer)) if explicit.is_none() => {
             let text = |name: &str| source.get(name).unwrap_or(&Ir::Undefined).stored_text(budget);
             if send_schema {
-                if let Some(schema) = text("jsonSchema")?.filter(is_interface) { defer.render(&schema)?; }
+                if text("jsonSchema")?.is_some_and(|schema| is_interface(&schema)) { defer.defer(); }
             }
-            if let Some(extract) = text("extractJson")? { defer.render(&extract)?; }
+            if text("extractJson")?.is_some() { defer.defer(); }
             // Validate all other provider settings now. The live schema replaces this value before dispatch.
             Ok((send_schema.then_some(Ir::Null), None))
         }
@@ -178,7 +179,7 @@ fn static_schema(source: &dyn catalog::Source, explicit: Option<&str>, send_sche
 }
 
 fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overrides, snapshot: &PreparationSnapshot,
-    providers: &[PluginProvider], streaming: bool, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
+    providers: &[PluginProvider], streaming: bool, mut defer_schema: Option<&mut SchemaDeferral>) -> Result<Target, PreparationError> {
     let instruct = profile::uses_instruct(Some(id), &snapshot.preset);
     let mut provider_fields;
     let fields = match profile {
@@ -201,7 +202,6 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             provider_fields.push("jsonSchema");
             if instruct { provider_fields.extend_from_slice(&chat_template::FIELDS); }
             if id == "ollama-cloud" { provider_fields.extend_from_slice(openai::OLLAMA_CLOUD_FIELDS); }
-            if profile::uses_responses(id, &snapshot.preset, &snapshot.root) { provider_fields.extend_from_slice(openai::RESPONSES_FIELDS); }
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
@@ -247,14 +247,14 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         Ok(match profile {
             Profile::Anthropic => {
                 // requestClaude registers Messages requests for retrieval caching in every mode, except on Bedrock.
-                let config = profile::anthropic_config_in_mode(&target, mode, &budget, defer_schema)?
+                let config = profile::anthropic_config_in_mode(&target, mode, &budget, defer_schema.as_deref_mut())?
                     .with_streaming(streaming).with_retrieval_caching(truth(&snapshot.root["claudeRetrivalCaching"])).with_tool_records(records());
                 anthropic_transport::build(messages, &config, &budget)?;
                 CompatibleProvider::Anthropic(Box::new(config))
             }
             Profile::Gemini => {
                 let mut config = GeminiConfig::new(gemini::project(&target, &budget)?, streaming).with_mode(mode).with_tool_records(records());
-                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), true, &budget, defer_schema)?;
+                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), true, &budget, defer_schema.as_deref_mut())?;
                 config.set_schema(schema, extract);
                 config.build(messages, &budget)?;
                 CompatibleProvider::Gemini(Box::new(config))
@@ -277,7 +277,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
                     template.set_names((!snapshot.history.character["name"].is_null()).then_some(names.character_name), names.user_name);
                     config.instruct_template = Some(template);
                 }
-                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), config.sends_schema(), &budget, defer_schema)?;
+                let (schema, extract) = request_schema(&target, overrides.schema.as_deref(), config.sends_schema(), &budget, defer_schema.as_deref_mut())?;
                 config.set_schema(schema, extract);
                 openai_transport::validate(messages, &mut config, &budget)?;
                 CompatibleProvider::OpenAiCompatible(Box::new(config))
@@ -286,14 +286,21 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     })();
     match built {
         Ok(mut provider) => {
-            if matches!(profile, Profile::TextTemplate(TextModel::Ooba | TextModel::Mancer)) {
-                let stops = profile::local_stop_strings(snapshot, &budget)?;
-                if stops.iter().flatten().any(|stop| risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&stop.units().collect::<Vec<_>>())) {
-                    return Err(unsupported("cbs"));
+            if let (Profile::TextTemplate(TextModel::Ooba | TextModel::Mancer), CompatibleProvider::TextTemplate(config)) = (profile, &mut provider) {
+                match profile::local_stop_strings(snapshot, &budget)? {
+                    Some(stops) if stops.iter().any(|stop| risunest_cbs_experimental::cbs::parser::has_cbs_syntax(&stop.units().collect::<Vec<_>>())) => {
+                        config.store_stop_strings(stops);
+                        match defer_schema {
+                            Some(defer) => defer.defer(),
+                            None => config.render_stop_strings(&mut aux_context::schema(snapshot, &budget)?, &budget).map_err(aux_context::refusal)?,
+                        }
+                    }
+                    stops => config.set_stop_strings(stops),
                 }
-                if let CompatibleProvider::TextTemplate(config) = &mut provider { config.set_stop_strings(stops); }
             }
-            let provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            if overrides.risu_access {
+                provider = provider.with_tool_loop(ToolLoopSettings { remember_tool_usage: false, ..profile::tool_loop_settings(&snapshot.root) });
+            }
             Ok(Target::new(Attempt::Compatible(provider), first_system))
         }
         Err(BuildError::Thrown(message)) => Ok(Target::new(Attempt::Thrown(message.units().collect()), first_system)),
