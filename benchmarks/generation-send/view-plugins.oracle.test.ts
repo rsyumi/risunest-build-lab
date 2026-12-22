@@ -7,7 +7,6 @@ import { reserveGeneration } from '../../src/ts/process/generationState'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { testNetwork } from '../../tests/support/testNetwork'
 import { readOracleCases, settleOracle } from '../rust-core-oracles/oracleFile'
-import { luaAssetResponse } from './happyDomLuaRuntime'
 import {
     compactRoots, databaseFor, installCase, observeAlerts, readBase, storedConversation, storedRecords, tsSources, type Overrides,
 } from './openaiOracleSupport'
@@ -24,15 +23,12 @@ vi.mock('svelte/internal/client', async original => {
     } }
 })
 
-vi.mock('../../src/ts/process/luaRuntime', async original => (await import('./happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
-
-// The nested request that the plugin or a request trigger takes part in. It follows the stored reply, or precedes a
-// Continue as the model call of a start trigger. The triggers of the case itself make the request of `trigger`. A single
-// emotion needs no shuffle.
+// The nested request that the plugin takes part in. It follows the stored reply, or precedes a Continue as the model
+// call of a start trigger. A single emotion needs no shuffle.
 type Entry = Overrides & {
     id: string
-    view: 'emotion' | 'image' | 'igp' | 'continue' | 'trigger'
-    plugin?: SubrequestPlugin
+    view: 'emotion' | 'image' | 'igp' | 'continue'
+    plugin: SubrequestPlugin
     emotion?: string
     answer?: string
 }
@@ -52,7 +48,6 @@ const views = {
     continue: () => ({ character: { lowLevelAccess: true, triggerscript: [{ comment: '', type: 'start', conditions: [], effect: [
         { type: 'v2RunLLM', model: 'submodel', value: 'Describe the tide.', valueType: 'value', outputVar: 'tide', indent: 0 },
     ] }] } }),
-    trigger: () => ({}),
 }
 
 afterAll(() => {
@@ -74,20 +69,17 @@ async function capture(entry: Entry) {
     const before = (await storedConversation()).message
     CharEmotion.set({})
     resetScriptCache()
-    const pluginTape = plugin && await recordSubrequestPlugin(plugin)
+    const pluginTape = await recordSubrequestPlugin(plugin)
 
     const requests: { url: string; body: unknown }[] = []
     const alerts = observeAlerts()
     let storedBefore: string | undefined
     const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-        const asset = luaAssetResponse(input as RequestInfo)
-        if (asset) return asset
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).href
         const body = init?.body
         if (![completions, viewModel, webui].includes(url) || init?.method !== 'POST'
             || !(typeof body === 'string' || ArrayBuffer.isView(body))) {
-            // The Lua runtime reads its module from disk once this fetch fails.
-            if (!url.endsWith('glue.wasm')) testNetwork.check(input)
+            testNetwork.check(input)
             throw new Error('Unexpected view fixture request')
         }
         requests.push({ url, body: JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body)) })
@@ -109,29 +101,28 @@ async function capture(entry: Entry) {
         await alerts.drain()
         await runtime.flushPendingDataLocally(id)
         const { message: rows, scriptstate } = await storedConversation()
-        if (plugin) expect(rows.slice(0, -1), id).toEqual(continuing ? before.slice(0, -1) : before)
+        expect(rows.slice(0, -1), id).toEqual(continuing ? before.slice(0, -1) : before)
         expect(rows.at(-1)?.role, id).toBe('char')
-        if (plugin && requests.some(request => request.url === viewModel)) expect(storedBefore, id).toBe(continuing ? before.at(-1)!.data : reply)
+        if (requests.some(request => request.url === viewModel)) expect(storedBefore, id).toBe(continuing ? before.at(-1)!.data : reply)
         const shown = (get(CharEmotion).character ?? []).map(([name]) => name)
         return {
-            database: records, requests, ...(pluginTape && { pluginTape }), stored: rows.at(-1)!.data,
+            database: records, requests, pluginTape, stored: rows.at(-1)!.data,
             ...(sent !== undefined && { sent }), ...(thrown !== undefined && { thrown }),
-            alerts: alerts.shown.map(alert => alert.msg), shown, ...((continuing || !plugin) && { variables: scriptstate }),
-            ...(!plugin && { messages: rows.map(row => row.data), description: (await storedRecords()).character.desc }),
+            alerts: alerts.shown.map(alert => alert.msg), shown, ...(continuing && { variables: scriptstate }),
         }
     } finally {
         transport.mockRestore()
         alerts.unsubscribe()
-        if (plugin) await unloadSyntheticPlugin()
+        await unloadSyntheticPlugin()
     }
 }
 
-it('captures what plugins and request triggers make of the nested requests of sendChat', async () => {
+it('captures the plugin calls of the requests after a stored reply through sendChat', async () => {
     const results = []
     for (const entry of set.cases) results.push(await capture(entry))
     settleOracle(set, compactRoots(results), {
         generator: import.meta.url,
-        tsSources: [...tsSources, 'src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts', 'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/apiV3/v3.svelte.ts',
+        tsSources: [...tsSources, 'src/ts/plugins/plugins.svelte.ts', 'src/ts/plugins/apiV3/v3.svelte.ts',
             'src/ts/process/stableDiff.ts', 'src/ts/parser/chatML.ts'],
     })
 })

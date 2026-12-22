@@ -152,11 +152,6 @@ impl PromptMachine {
     /// Later calls return none.
     pub fn take_effects(&mut self) -> Vec<Effect> { std::mem::take(&mut self.stored) }
 
-    /// The changes this send has made before the [`HostRequest::Llm`] it waits for. A later call returns none.
-    pub fn take_changes(&mut self) -> Vec<Effect> {
-        match &self.state { State::Running { shared, .. } => std::mem::take(&mut lock(shared).changes), _ => Vec::new() }
-    }
-
     /// Starts the preparation. `Err(StageError::Unsupported(name))`, from `start` or `resume`, leaves the send to TS:
     /// it comes only while every host request so far is one TS can make again without a visible change, a plugin
     /// tokenizer count or a conversation read, and the changes collected by then are dropped, as TS makes them again.
@@ -233,11 +228,7 @@ pub(crate) fn invalid(name: &'static str) -> StageError { StageError::Invalid(Co
 // `HostCall` until `resume` stores the reply.
 
 #[derive(Default)]
-struct Exchange {
-    request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect>,
-    /// Copies of the changes made before a pending [`HostRequest::Llm`].
-    changes: Vec<Effect>,
-}
+struct Exchange { request: Option<HostRequest>, reply: Option<HostReply>, budget: Option<Budget>, stored: Vec<Effect> }
 type Shared = Arc<Mutex<Exchange>>;
 
 fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Exchange> { shared.lock().unwrap_or_else(|error| error.into_inner()) }
@@ -299,11 +290,6 @@ impl Ctx {
             for effect in &self.effects { effects.push(effect.copy(&budget)?); }
             effects.append(&mut view.effects);
             view.effects = effects;
-        }
-        if let HostRequest::Llm(_) = &request {
-            let budget = self.budget();
-            let changes = self.effects.iter().map(|effect| effect.copy(&budget)).collect::<Result<Vec<_>, risunest_ir::Error>>()?;
-            lock(&self.shared).changes = changes;
         }
         self.committed |= request.kind().commits();
         Ok(HostCall { shared: self.shared.clone(), request: Some(request) })
@@ -1724,15 +1710,12 @@ pub(crate) mod tests {
             "lua-read-earlier-trigger-write", "lua-setchat", "lua-setchatrole", "lua-cutchat", "lua-addchat", "lua-insertchat", "lua-removechat",
             "lua-setfullchat", "lua-runtime-error", "lua-runtrigger-manual", "lua-low-level-on", "lua-low-level-off",
             "lua-edit-request-listener", "lua-module-trigger", "lua-module-edit-request", "lua-module-edit-request-deselected",
-            "trigger-module-deselected", "trigger-command-pipeline", "cbs-triggers", "trigger-module-manual-display",
-            "trigger-any-mode-effects"];
+            "trigger-module-deselected", "trigger-command-pipeline", "trigger-module-manual-display", "trigger-any-mode-effects"];
         let triggered: Vec<_> = params.iter().filter(|params| matches!(get(params, "observeTriggers", &budget), Some(Value::Bool(true))))
             .map(|params| string(at(params, "id", &budget))).collect();
         // Trigger rows these literal stages cannot reproduce: a `Math.random()` draw the literal CBS does not take, a
-        // variable the lore stage writes, a request trigger, which runs at the request this replay does not reach, and
-        // the CBS of a trigger prompt or of a module's lorebook.
-        let unreplayed = ["trigger-random-cbs-order", "trigger-lore-then-trigger-var", "trigger-decline-request-type", "cbs-triggers",
-            "cbs-lorebook"];
+        // variable the lore stage writes, and a request trigger, which runs at the request this replay does not reach.
+        let unreplayed = ["trigger-random-cbs-order", "trigger-lore-then-trigger-var", "trigger-decline-request-type"];
         // This literal replay does not supply the application's captured modules or a Lua host. A selected module
         // declines before the start trigger. The deselected module leaves the recorded prompt unchanged.
         let trigger_declines = [("trigger-decline-lua", "trigger-effect-triggerlua"),
@@ -1752,7 +1735,7 @@ pub(crate) mod tests {
             // consumes all fixture rows. This literal-stage replay retains the original cases and decline controls.
             assert_eq!(composed, app_composition);
             assert_eq!(triggered, route_triggers);
-            assert_eq!(cases.len(), 57 + app_composition.len() + route_triggers.len());
+            assert_eq!(cases.len(), 53 + app_composition.len() + route_triggers.len());
         } else { assert!(composed.is_empty() && triggered.is_empty()); }
         let mut mismatches = Vec::new();
         let mut declined = 0;
@@ -1771,7 +1754,7 @@ pub(crate) mod tests {
                 // `start` itself refuses: no host request goes out before the decline.
                 declined += 1;
                 match PromptMachine::new(replay.input, replay.stages).start(&budget) {
-                    Err(StageError::Unsupported(name) | StageError::Invalid(name)) if name == decline => {}
+                    Err(StageError::Unsupported(name)) if name == decline => {}
                     other => problems.push(format!("want a decline of {decline:?} at start, got {other:?}")),
                 }
                 if !problems.is_empty() { mismatches.push(format!("{id}:\n    {}", problems.join("\n    "))); }
@@ -1851,7 +1834,7 @@ pub(crate) mod tests {
     #[test]
     fn the_ollama_literal_cases_reproduce_through_the_machine() {
         let (cases, declined, mismatches) = replay(OLLAMA_EXPECTED, OLLAMA_CASES, true);
-        assert_eq!((cases, declined), (99, 55));
+        assert_eq!((cases, declined), (96, 52));
         assert!(mismatches.is_empty(), "{} mismatches:\n{}", mismatches.len(), mismatches.join("\n"));
     }
 
@@ -2254,7 +2237,7 @@ pub(crate) mod tests {
     // `start` itself refuses, so no host request went out before the decline.
     fn declined_at_start(replay: Replay, budget: &Budget) -> String {
         match PromptMachine::new(replay.input, replay.stages).start(budget) {
-            Err(StageError::Unsupported(name) | StageError::Invalid(name)) => name.into_owned(),
+            Err(StageError::Unsupported(name)) => name.into_owned(),
             Ok(Step::NeedsHost(request)) => panic!("{request:?} before a decline"),
             other => panic!("{other:?}"),
         }
@@ -2599,7 +2582,10 @@ pub(crate) mod tests {
         set(&mut replay.input.root, "modules", r#"[{"id":"selected"}]"#, &budget);
         set(&mut replay.input.character, "modules", r#"["selected"]"#, &budget);
         let mut machine = PromptMachine::with_policy(replay.input, replay.stages, PromptPolicy::Owned);
-        assert_eq!(machine.start(&budget).unwrap_err(), StageError::Invalid("modules".into()));
+        let step = machine.start(&budget).unwrap();
+        let Step::Done(PromptOutcome::Failed { reason: PromptFailure::Unsupported(name), effects }) = step else { panic!("{step:?}") };
+        assert_eq!(name, "modules");
+        assert!(effects.is_empty());
         assert!(machine.take_effects().is_empty());
     }
 

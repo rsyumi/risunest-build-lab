@@ -5,7 +5,7 @@ use super::{
     cbs::HostCapture,
     emotion::{self, image_enabled, Failure},
     host_port::HostPort,
-    inputs::{budget_error, effective_settings, selected_persona, truth, PreparationError, PreparationSnapshot},
+    inputs::{effective_settings, selected_persona, truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::Operation, owner::OwnerLimits, preparation_effects::saved_text, prepare, profile::{self, Profile, TextModel},
 };
 use risunest_ir::{
@@ -62,17 +62,14 @@ pub(super) struct Claim {
     host: Option<HostCapture>,
     user_agent: String,
     settings: Option<String>,
-    page_calls: bool,
 }
 
 impl Claim {
     pub(super) fn capture(snapshot: &PreparationSnapshot, user_agent: &str, renamed: Option<&Text>) -> Self {
-        let page_calls = snapshot.host.as_ref().is_some_and(HostCapture::needs_view_exchange)
-            || effective_settings(snapshot).is_ok_and(|db| aux_request::answers_with_images("submodel", snapshot, &db));
-        Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok(), page_calls }
+        Self { host: snapshot.host.clone(), user_agent: user_agent.into(), settings: expected_settings(snapshot, renamed).ok() }
     }
 
-    pub(super) fn page_calls(&self) -> bool { self.page_calls }
+    pub(super) fn page_calls(&self) -> bool { self.host.as_ref().is_some_and(HostCapture::needs_view_exchange) }
 
     pub(super) fn prepare(&mut self, snapshot: &mut PreparationSnapshot, chat: String, settings: &str)
         -> Option<Result<Request, PreparationError>> {
@@ -96,22 +93,23 @@ struct Prompt {
 
 pub(super) fn screen(snapshot: &PreparationSnapshot, db: &Value, user_agent: &str, chat: String) -> Result<Request, PreparationError> {
     if db["sdProvider"].as_str().is_none_or(str::is_empty) { return Ok(Request(None)); }
-    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(budget_error)?;
+    let refused = |_| unsupported("requestBudget");
+    let budget = Budget::new(prepare::PREPARATION_LIMITS, Default::default()).map_err(refused)?;
     let options = Overrides { no_multi_gen: true, max_tokens: Some(300.0), temperature: Some(0.2),
         has_current_char: true, ..Default::default() };
-    let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent)?;
+    let plan = emotion::request_plan("submodel", options, snapshot, db, user_agent, &budget)?;
     let names = prepare::names(snapshot, db, &budget)?;
     let data = &snapshot.history.character["newGenData"];
     // characterFormatUpdate supplies updateInlayScreen's defaults only when the entire object is missing.
     let field = |key: &str, default: &str| -> Result<Text, PreparationError> {
-        if !truth(data) { return Text::from_str(default, &budget).map_err(budget_error); }
-        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(budget_error)?;
-        value.map_or_else(|| Text::from_str("", &budget).map_err(budget_error), Ok)
+        if !truth(data) { return Text::from_str(default, &budget).map_err(refused); }
+        let value = prepare::stored_scalar(&data[key], &budget).and_then(|v| v.stored_text(&budget)).map_err(refused)?;
+        value.map_or_else(|| Text::from_str("", &budget).map_err(refused), Ok)
     };
     Ok(Request(Some(Box::new(Prompt {
         plan, chat,
-        user_name: Text::from_str(&names.user_name, &budget).map_err(budget_error)?,
-        character_name: Text::from_str(&names.character_name, &budget).map_err(budget_error)?,
+        user_name: Text::from_str(&names.user_name, &budget).map_err(refused)?,
+        character_name: Text::from_str(&names.character_name, &budget).map_err(refused)?,
         instructions: field("instructions", concat!("You must always output the character's image as a keyword-formatted prompts ",
             "that can be used in stable diffusion. only output the that prompt, depending on character, place, situation, etc. ",
             "keyword should be long enough."))?,
@@ -131,8 +129,6 @@ impl std::fmt::Debug for Image {
 }
 
 impl Request {
-    pub(super) fn aux_mut(&mut self) -> Option<&mut AuxPlan> { self.0.as_mut().map(|prompt| &mut prompt.plan) }
-
     pub(super) fn set_guard(&mut self, check: aux_request::AttemptGuard) {
         if let Some(prompt) = self.0.as_mut() { prompt.plan.guard = Some(check); }
     }

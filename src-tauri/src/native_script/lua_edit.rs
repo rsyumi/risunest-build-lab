@@ -659,14 +659,8 @@ fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Bin
         Some(prompt)
     };
     if !holds_key(binding, args, true) { return Ok(Interaction::Refused); }
-    if !bridge.borrow().as_ref().is_some_and(|current| current.interactions) { return Ok(Interaction::Declined); }
-    let mut rendered = Vec::new();
-    for text in source.model_texts() {
-        let Ok(value) = source.expand_cbs(text, &budget) else { return Ok(Interaction::Declined); };
-        rendered.push((text.copy(&budget)?, value));
-    }
     let mut bridge = bridge.borrow_mut();
-    let Some(current) = bridge.as_mut() else { return Ok(Interaction::Declined); };
+    let Some(current) = bridge.as_mut().filter(|current| current.interactions) else { return Ok(Interaction::Declined); };
     let arguments = match prompt {
         Some(prompt) => lua_model_call::chat(prompt, &args[2], &args[3], name == "axLLMMain", &budget)?,
         None => lua_model_call::simple(&args[1], &budget)?,
@@ -681,9 +675,6 @@ fn model_call(name: &str, args: &[GateArgument], binding: &Rc<RefCell<Option<Bin
         Ok(())
     });
     if named.is_err() { return Ok(Interaction::Declined); }
-    let Ok(view) = source.request_view(&budget) else { return Ok(Interaction::Declined); };
-    call.view = view.map(Box::new);
-    call.rendered = rendered;
     current.model(call, sequence)
 }
 

@@ -509,8 +509,8 @@ pub struct PatternMatch {
 }
 
 pub trait Pattern {
-    /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`, which the caller keeps. Only a global or sticky
-    /// pattern takes one other than 0.
+    /// `RegExp.prototype.exec` with `lastIndex` set to `last_index`; as in JS, it is ignored unless the pattern is
+    /// global or sticky. The caller keeps `lastIndex`.
     fn exec(&self, input: &Text, last_index: usize, budget: &Budget) -> Result<Option<PatternMatch>, StageError>;
     /// Named groups as `(name, group index)` in pattern order.
     fn group_names(&self) -> &[(Text, usize)];

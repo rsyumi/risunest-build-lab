@@ -58,7 +58,7 @@
     } from "../../ts/chatMessageUi"
     import type { DeepReadonly, FrozenChatScreenshotRenderContext } from 'src/ts/chatScreenshotRange'
     import { safeStructuredClone } from 'src/ts/polyfill'
-    import { holdsShownText } from 'src/ts/shownMessage'
+    import isEqual from 'lodash/isEqual'
     import type { ConversationViewportRow } from 'src/ts/conversationViewportSource'
     import type { ChatDisplayRefresh, ChatPresentationRefresh } from 'src/ts/chatDisplayRefresh'
     import type { BoundedLiveChatParserProjection } from 'src/ts/selectedConversationLiveParserProjection'
@@ -477,7 +477,6 @@
                 return await selectedConversationOperations.acquireCompleteMessageTarget(
                     viewportRow.absoluteIndex,
                     reason,
-                    viewportRow.message,
                 )
             } catch (error) {
                 if (error instanceof SelectedConversationPromotionStaleError) return null
@@ -590,9 +589,8 @@
         if (!acquired) return reportRowActionRefused()
         try {
             if (mutationBlocked()) return false
-            if (!editMode || editIntent?.messageEvidence !== retainedIntent?.messageEvidence || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
-            const live = retainedTarget && resolveChatMessageTarget(retainedTarget, chatMessageContext)
-            if (retainedTarget && !(live && holdsShownText(live.message, retainedEvidence!))) return reportRowActionRefused()
+            if (!editMode || editIntent !== retainedIntent || editTarget !== retainedTarget || editDraft !== retainedDraft) return reportRowActionRefused()
+            if (retainedTarget && !isEqual(resolveChatMessageTarget(retainedTarget, chatMessageContext)?.message, retainedEvidence)) return reportRowActionRefused()
             const result = saveCapturedChatMessage(acquired.target, chatMessageContext, retainedDraft)
             if (result.saved) {
                 editIntent?.windowedEditor?.release()

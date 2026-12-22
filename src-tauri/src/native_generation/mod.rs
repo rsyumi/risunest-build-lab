@@ -21,15 +21,13 @@ mod tools;
 mod rng;
 mod memory;
 mod triggers;
-pub(crate) use triggers::Patterns;
-pub(crate) mod request_triggers;
+mod request_triggers;
 pub(crate) mod interaction;
 pub(crate) mod redraw;
 pub(crate) mod service;
 pub(crate) mod owner;
 mod owner_response;
 mod output_count;
-mod output_hosts;
 mod live_output;
 #[cfg(test)]
 mod owner_tests;

@@ -284,29 +284,13 @@ pub(super) fn output_interactions(character: &Value, modules: ModuleLua<'_>) -> 
 /// `runtrigger` name beside one names, directly or through a prelude helper. A name inside a string or comment counts too.
 pub(super) fn record_writes<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> Vec<&'static str> {
     if !has_lua(character) && modules.is_empty() { return Vec::new(); }
-    named_record_writes(called_sources(character, modules, targets))
-}
-
-/// The scripts of the card and the selected modules, and the names their triggers run.
-fn called_sources<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> impl Iterator<Item = Cow<'a, str>> {
     let named = array(&character["triggerscript"]).iter().flat_map(|trigger| array(&trigger["effect"]))
         .filter_map(|effect| match effect["type"].as_str() {
             Some("runtrigger") => effect["value"].as_str(),
             Some("v2RunTrigger") => effect["target"].as_str(),
             _ => None,
         }).map(Cow::Borrowed);
-    lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text))
-}
-
-/// Whether a script of the card or of `modules` can call a host function that reads or edits messages by index or as a
-/// list.
-pub(super) fn reads_rows<'a>(character: &'a Value, modules: ModuleLua<'a>, targets: &'a [Text]) -> bool {
-    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
-    if !has_lua(character) && modules.is_empty() { return false; }
-    let names = NAMES.get_or_init(|| reaching(&["getChatMain", "getChatData", "getChatRole", "getRecentChatsMain", "getFullChatMain",
-        "setChat", "setChatRole", "setFullChatMain", "cutChat", "removeChat", "insertChat"]));
-    called_sources(character, modules, targets)
-        .any(|code| is_dynamic(&code) || identifiers(&code).any(|(_, word)| names.iter().any(|name| *name == word)))
+    named_record_writes(lua_sources(character).chain(named).chain(modules.sources()).chain(targets.iter().map(source_text)))
 }
 
 /// The record fields the scripts that run after the reply can write.
@@ -497,7 +481,6 @@ impl LuaRecords {
             records.root["username"] = Value::String(seed.username.to_string());
             records.root["personaPrompt"] = Value::String(seed.persona_prompt.to_string());
             records.root["maxContext"] = Value::from(seed.max_context);
-            records.model_texts = super::aux_request::dynamic_texts(snapshot, budget).map_err(|_| StageError::Limit("lua-model-texts".into()))?;
             records.module_lore = seed.module_lore.clone();
             records.lore_rng = seed.lore_rng.clone();
         }
@@ -1266,11 +1249,11 @@ mod tests {
             assert_eq!(admit_ollama(&current).map(|_| ()), declined(&reason), "{call}");
             current.host = issued.host.clone();
             assert!(admit_ollama(&current).unwrap().page_calls, "{call}");
-            let (evaluation, trigger_page) = admit_response(&current).unwrap();
+            let (evaluation, trigger_page) = admit_response(&current, &issued).unwrap();
             for page in [false, true] {
                 // Without the page the final text runs the listener up to such a call.
-                admit_output_hosts(&current, &evaluation, trigger_page, page, false).unwrap();
-                assert_eq!(admit_stream_preview(&current, true, page, false).is_ok(), page, "{call}");
+                admit_output_hosts(&current, &evaluation, trigger_page, page, false, false).unwrap();
+                assert_eq!(admit_stream_preview(&current, &issued, true, page, false, false).is_ok(), page, "{call}");
             }
         }
     }

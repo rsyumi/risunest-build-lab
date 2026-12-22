@@ -167,7 +167,7 @@ impl CapturedPlan {
         let settings = CapturedSettings::for_target(snapshot, target, records)?;
         let format = if matches!(settings, CapturedSettings::Ollama(_)) {
             let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                .map_err(super::inputs::budget_error)?;
+                .map_err(|_| super::inputs::unsupported("requestBudget"))?;
             super::ollama_transport::message_format(snapshot, target.profile == Profile::OllamaCloud, &budget)?
         } else { None };
         Ok((settings, format))
@@ -185,13 +185,12 @@ impl CapturedPlan {
     }
 }
 
-// A preview captures each later provider only if the preceding body was blank or its model rejected the tools.
+// A preview captures each later provider only if the preceding body was blank.
 pub(super) fn preview_config<'a>(prepared: &mut super::prepare::PreparedOllamaTurn, snapshot: &'a PreparationSnapshot,
     host: &OwnerHost, renamed: Option<&str>)
     -> Result<(ReadyConfig, std::vec::IntoIter<SendTarget<'a>>), PreparationError> {
     let mut targets = super::profile::send_targets(snapshot)?;
-    let rejects_tools = !prepared.tools.entries.is_empty() && targets.iter().any(|target| target.multi_gen);
-    if !rejects_tools && !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
+    if !super::inputs::fallback_when_blank(&snapshot.preset, &snapshot.root) { targets.truncate(1); }
     let mut targets = targets.into_iter();
     let first = CapturedSettings::for_target(snapshot, targets.next().expect("send target"), &mut None)?;
     let single = targets.len() == 0;
@@ -320,6 +319,18 @@ fn uses_schema_cbs(snapshot: &PreparationSnapshot, db: &Value, targets: &[SendTa
     let dynamic = |text: &str| has_cbs_syntax(&text.encode_utf16().collect::<Vec<_>>());
     let Some(sources) = SchemaSources::select(&snapshot.preset, dynamic) else { return false };
     sources.reach(snapshot, targets) || super::memory::hypa_v3_summary_needs_history(snapshot, db)
+}
+
+/// Refuse a stored schema the request would render through a registration this route does not serve. It would
+/// otherwise fail at dispatch, after the summaries and plugin hooks.
+pub(super) fn admit_schema(snapshot: &PreparationSnapshot, preview: bool) -> Result<(), PreparationError> {
+    let host = snapshot.host.as_ref();
+    let unavailable = |text: &str| super::cbs::uses_unavailable_registration(text, host);
+    let Some(mut sources) = SchemaSources::select(&snapshot.preset, unavailable) else { return Ok(()) };
+    // A body preview has no reply to extract.
+    if preview { (sources.extract, sources.claude) = (false, false); }
+    if sources.reach(snapshot, &super::profile::send_targets(snapshot)?) { return Err(super::inputs::unsupported("cbs")); }
+    Ok(())
 }
 
 /// The stored schema texts a request can render, by what renders them.
@@ -497,7 +508,7 @@ pub(crate) fn history_window_row(
             empty = Text::from_str("", &budget).map_err(|_| PreparationError::Invalid("history-window-budget".into()))?;
             &empty
         };
-        counter.evaluate(text, &budget).map(u64::from).map_err(|error| match error {
+        counter.evaluate(text, &budget, true).map(u64::from).map_err(|error| match error {
             GenerationCountError::Tokenizer(code) => PreparationError::Tokenizer(code),
             GenerationCountError::Stage(StageError::Unsupported(name)) => PreparationError::Unsupported(name.into_owned()),
             GenerationCountError::Stage(_) => PreparationError::Invalid("history-window-tokenizer".into()),
@@ -517,7 +528,7 @@ pub(crate) fn precheck_provider(root: &Value, preset: &Value, mode: SendMode, ho
             hosted_seen = true;
             if index != 0 {
                 let budget = risunest_ir::Budget::new(super::prepare::PREPARATION_LIMITS, Arc::default())
-                    .map_err(super::inputs::budget_error)?;
+                    .map_err(|_| super::inputs::unsupported("requestBudget"))?;
                 super::ollama_transport::endpoint(&config.host, owner::OwnerLimits::production().transport, &budget)
                     .map_err(|_| super::inputs::unsupported("requestBuild"))?;
             }
@@ -651,12 +662,11 @@ pub(crate) fn run_request_triggers(snapshot: PreparationSnapshot, prepared: &mut
     let mut previous = None;
     let edited = futures::executor::block_on(async {
         let edit = owner::begin_request_edit(&mut messages, &mut previous, None, &context, true, "model", false).await.ok()?;
-        let rules = super::request_triggers::Rules::capture(&snapshot, Default::default(), &context.budget).ok()?;
-        edit.finish(rules, false).await.ok()
+        edit.finish(Some(Box::new(snapshot)), false).await.ok()
     });
-    let Some((messages, _)) = edited else { panic!("the request triggers failed") };
+    let Some((messages, Some(snapshot))) = edited else { panic!("the request triggers failed") };
     super::ollama_transport::format_messages(prepared, Some(messages), &context.budget).unwrap();
-    snapshot
+    *snapshot
 }
 
 // Runs preparation under its gate; `ready` publishes the result while the gate is still held. Its send-effect and
@@ -1041,10 +1051,9 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
                 .flat_map(|trigger| super::inputs::array(&trigger["effect"])).any(|effect| effect["type"] == "triggerlua"
                     && effect["code"].as_str().is_some_and(super::lua_admission::may_search))
         });
-    let trigger_search = super::trigger_similarity::may_search(&snapshot, embedded);
     let cache = if super::memory::hanurai_active(&snapshot) || super::memory::hypa_v2_active(&snapshot)
         || super::memory::hypa_v3_similarity_active(&snapshot) || super::memory::legacy_hypa_retrieval_active(&snapshot)
-        || snapshot.has_additional_text() || output_search || trigger_search {
+        || snapshot.has_additional_text() || output_search || super::trigger_similarity::may_search(&snapshot, embedded) {
         Some(access.memory_cache()?)
     } else { None };
     let resources = match super::preparation_owner::Resources::for_snapshot(session.operation.clone(), owner::OwnerLimits::production().transport,
@@ -1065,14 +1074,15 @@ async fn prepare_started_ollama(session: PreparingSession, host: OwnerHost, acce
     match completed {
         CompletedPreparation::Finished(result) => Ok(result),
         CompletedPreparation::Promote { session, payload, captured } => {
-            // Preparation already selected the effective scripts. Keep the embedding port for output when either stage
-            // also runs a similarity search. A script enabled during the request can still bring one, so the reply
-            // always has the cache, which opens nothing before a search.
-            let output_search = output_search || trigger_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
-            let cache = match cache { Some(cache) => cache, None => access.memory_cache()? };
+            // Preparation already selected the effective scripts. Keep the embedding port for output
+            // and reuse the preparation cache when either stage also runs a similarity search.
+            let output_search = output_search || retained_attempt(&payload.value).is_some_and(|(_, attempt)| attempt.dynamic_assets);
+            let cache = if output_search && cache.is_none() { Some(access.memory_cache()?) } else { cache };
             let mut result = preparing_segment(&access, &receive, completion_diagnostic(&payload.value), move |store, _|
                 store.waiting_for_admission(|store| promote_completion(store, session, payload, captured, &host))).await?;
-            if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(Some(cache), embedding.filter(|_| output_search)); }
+            if output_search {
+                if let ReadyPreparation::Ready(ready) = &mut result { ready.attach_lua_search(cache, embedding); }
+            }
             Ok(result)
         }
     }

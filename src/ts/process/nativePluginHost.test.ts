@@ -228,30 +228,23 @@ describe('native MCP page entries', () => {
         expect(cancellations).toEqual(['authority'])
     })
 
-    it.each(['input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
+    it.each(['preview', 'input', 'embedding'])('rejects tool listing in restricted hosts (%s)', async kind => {
         await register(entry)
         boundary.invoke.mockImplementation(async (_command: string, args: ExchangeArgs) => {
             if (!args.serve) return observation.promise
             return args.answer ? closed : { state: 'call', id: '1', call: list }
         })
-        const active = kind === 'input' ? startNativeInputHost('synthetic')
-            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
-        await expect(active.finished).rejects.toThrow('Unexpected native MCP call')
-        expect(effects).toEqual([])
-    })
-
-    it('lists tools for a preview and never runs one', async () => {
-        await register(entry)
-        const active = exchange([initialize, list, call], { preview: {
+        const preview = {
             ...captureNativePreviewHooks(undefined, 'body'), localMiniLM: false,
             target: { characterId: 'character', conversationId: 'conversation' },
             assertTarget() {}, assertCurrent() {}, afterHook() {},
             async recordProcessEmotions() {}, checkBody: async () => false,
-        } })
-        await expect(active.finished).rejects.toThrow('Unexpected native preview call')
-        host = undefined
-        expect(active.replies).toEqual([{ ok: true, value: true }, { ok: true, value: [tool(entry)] }])
-        expect(effects).toEqual([entry])
+        }
+        const active = kind === 'preview' ? startNativePluginHost(ticket, undefined, { preview })
+            : kind === 'input' ? startNativeInputHost('synthetic')
+            : startNativeInferenceHost(ticket, { localEmbedding: true, localSummary: undefined, assertCurrent() {} })
+        await expect(active.finished).rejects.toThrow(kind === 'preview' ? 'Unexpected native preview call' : 'Unexpected native MCP call')
+        expect(effects).toEqual([])
     })
 
     it.each(['before', 'during'])('honors Stop %s the initial tool listing', async when => {

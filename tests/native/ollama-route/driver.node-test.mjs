@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
 import { verifyColdModuleImport, verifyRecoveryWitness, verifyRestart, verifyTerminalWitness, cancelHeldBody, verifyWireFailure, verifyWireProof, UiDriver, startScenario, verifyJsControl, verifyJsRestart, verifyUnsupportedReservation, verifyUnheldCompletion, qualifyLoreOracle, verifyLoreRequest, verifyLoreState, verifyLoreReceipts, verifyLoreModuleRows,
-    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario, unsupportedTrigger } from './driver.mjs'
+    captureOpenAiWire, qualifyResponseOracle, verifyHypaWindowBodyReads, qualifyTriggerOracle, verifyTriggerState, verifyTriggerReceipts, verifyTriggerRows, verifyTriggerStopOutcome, verifyTriggerStopMemory, verifyTriggerStopWitness, verifyTriggerStopRows, verifyHistorySuffix, runScenario } from './driver.mjs'
 import { installCommandWitness } from './commandWitness.mjs'
 import { installExecutionProfile, assertNoJsProcessing } from '../execution-profile/profile.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
@@ -457,7 +457,8 @@ test('scenario startup seeds the history option, native opt-in and refusal trigg
             else assert.equal(seeded.length, name.endsWith('-HISTORY') ? 80 : name === 'NATIVE-NO-PROMOTION' ? 96 : 2)
             assert.equal(stored.root.aiModel, 'ollama-hosted', name)
             assert.deepEqual(stored.presets.map(preset => preset.aiModel), ['ollama-hosted'], name)
-            assert.deepEqual(stored.characters[0].triggerscript ?? [], name.startsWith('UNSUPPORTED') ? [unsupportedTrigger] : [], name)
+            const outputRules = stored.characters[0].customscript.filter(rule => rule.type === 'editoutput')
+            assert.deepEqual(outputRules.map(rule => rule.out), name.startsWith('UNSUPPORTED') ? ['@@inject'] : [], name)
             if (name.endsWith('-HISTORY')) {
                 assert.deepEqual(stored.settings.risuNestDeviceSettings, {
                     schema: 'risunest.device-settings/v1', performanceProfile: 'normal',
@@ -562,12 +563,12 @@ test('the history witness rejects a complete request, gaps and the wrong endpoin
 test('UNSUPPORTED requires its seeded refusal and names a lifted refusal as a stale trigger', () => {
     const reservation = (result, state = 'resolved') => ({ events: [event('native_generation_host_init', null),
         event('native_generation_reserve_ollama', result, state)] })
-    verifyUnsupportedReservation(reservation({ unsupported: 'cipherChat' }))
+    verifyUnsupportedReservation(reservation({ unsupported: 'regex.inject' }))
     for (const [witness, observed] of [[reservation({ ticket }), 'a reserved ticket'],
         [reservation({ unsupported: 'requestRetrys' }), 'refusal requestRetrys'],
         [reservation(null, 'rejected'), 'a rejected reservation'], [{ events: [] }, 'a missing reservation']]) {
         assert.throws(() => verifyUnsupportedReservation(witness),
-            new RegExp(`Stale UNSUPPORTED trigger: expected refusal cipherChat, observed ${observed}`))
+            new RegExp(`Stale UNSUPPORTED trigger: expected refusal regex\\.inject, observed ${observed}`))
     }
 })
 

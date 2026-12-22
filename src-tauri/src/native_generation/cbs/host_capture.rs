@@ -222,12 +222,12 @@ pub(crate) struct PluginCapture {
     /// Start triggers can choose model or submodel independently of the memory request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) script_providers: Vec<PluginProvider>,
-    /// The emotion and image views and IGP request their own models after the reply.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) view_providers: Vec<PluginProvider>,
     /// The registered providers that name a tokenizer. The `custom` model can change its provider during a send.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) tokenizers: Vec<PluginProvider>,
+    /// The emotion and image views and IGP request their own models after the reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) view_providers: Vec<PluginProvider>,
 }
 
 /// A legacy `custom` model has no V3 descriptor.

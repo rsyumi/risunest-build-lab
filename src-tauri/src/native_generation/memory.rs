@@ -3,7 +3,7 @@ use super::{
     cbs::HostCapture,
     inputs::{array, text, truth, LocalEmbedding, PreparationError, PreparationSnapshot},
     memory_http::Operation,
-    memory_retrieval::PolicyRetrieval,
+    memory_retrieval::{self, PolicyRetrieval},
     ollama_transport::{CapturedOllamaConfig, Think, ThinkLevel},
     prepare::{ir_value, names, stored_scalar},
     provider_http::DiagnosticSecrets,
@@ -289,11 +289,13 @@ fn scalar_text(value: &Value, budget: &Budget) -> Result<Text, StageError> {
 
 /// The summary policy of an active memory other than HanuraiMemory, from the stored settings, whether or not the send
 /// reaches its summary threshold.
-pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, budget: &Budget) -> Result<(), StageError> {
+pub(super) fn admit_summary(snapshot: &PreparationSnapshot, db: &Value, request_triggers: bool, budget: &Budget) -> Result<(), StageError> {
     if !active(snapshot, db) || hanurai_active(snapshot) { return Ok(()); }
     let model = if hypa_v3_active(snapshot, db) {
         hypa_v3_summary_model(&V3Preset::selected(db).ok_or_else(|| decline("memory"))?, budget)?
     } else { scalar_text(&db["supaModelType"], budget)? };
+    // Only the sub-model uses requestChatData. Summary requests do not run the main request's triggers.
+    if request_triggers && model.equals_ascii(b"subModel") { return Err(decline("triggers")); }
     qualify(snapshot, db, &model)
 }
 

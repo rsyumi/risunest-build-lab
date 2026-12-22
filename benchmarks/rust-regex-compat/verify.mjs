@@ -32,7 +32,7 @@ const result = {
     fixtureSha256: createHash('sha256').update(JSON.stringify(fixtures)).digest('hex'),
     controlledInputSha256: createHash('sha256').update(JSON.stringify({ controlledFixtures, controlBounds })).digest('hex'),
     constructorControlled: false, controlledMatches: [], controlledConstructorRejections: 0, controlledBoundaries: [],
-    compared: 0, nativeSuccess: 0, requiredNative: 0, engineRejected: 0,
+    compared: 0, nativeSuccess: 0, requiredNative: 0, unsupported: 0, engineRejected: 0,
     semanticMismatch: [], rawEngineProbes: [], lifecycleChecks: 0, boundaries: [], watchdog: [],
 }
 const oracle = await oracleClient(), native = nativeClient(binary)
@@ -46,6 +46,12 @@ try {
         if (fixture.reject) assert.equal(expected.status, 'jsRejected', fixture.id)
         const prepared = await prepare(native, fixture.rules, fixture.input)
         assert.equal(prepared.route, 'nativeRustRegress', fixture.id)
+        if (fixture.unsupported) {
+            assert.equal(prepared.status, 'unsupported', fixture.id)
+            assert.equal(prepared.code, fixture.unsupported, fixture.id)
+            result.unsupported++
+            continue
+        }
         if (expected.status === 'jsRejected') {
             assert.equal(prepared.status, 'engineRejected', fixture.id)
             assert.equal(fixture.required, undefined, fixture.id)
@@ -86,7 +92,7 @@ try {
     lifecycle((await execute(native, prepared, { cancelled: true })).status, 'cancelled')
     lifecycle((await execute(native, prepared, { deadline_ms: 0 })).status, 'deadlineExceeded')
     lifecycle((await execute(native, prepared)).output, expected.output)
-    lifecycle((await prepare(native, [rule('a', 'uv')], input)).status, 'engineRejected')
+    lifecycle((await prepare(native, [rule('a', 'v')], input)).status, 'unsupported')
     lifecycle((await execute(native, prepared)).output, expected.output)
     const replacement = await prepare(native, [rule('a', 'g', 'z')], input)
     lifecycle((await execute(native, prepared)).status, 'staleGeneration')

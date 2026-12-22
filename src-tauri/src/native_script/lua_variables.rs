@@ -523,12 +523,6 @@ impl RawVariables {
     }
 
     pub(crate) fn entries(&self) -> &[RawEntry] { &self.entries }
-    /// The chat variables written so far, in order.
-    pub(crate) fn writes(&self, budget: &Budget) -> Result<Vec<Effect>, risunest_ir::Error> {
-        let effect = |name: &Text, value: &Assigned| Ok(Effect::ChatVariable { name: name.copy(budget)?, value: value.value(budget)? });
-        self.stored.iter().map(|stored| effect(&stored.name, &stored.value))
-            .chain(self.entries.iter().map(|entry| effect(&entry.name, &entry.operation.value))).collect()
-    }
     pub(crate) fn pending_string(&self, key: &str) -> Result<Option<&RawEntry>, String> {
         for entry in &self.entries {
             let units = if self.policy == BindingPolicy::AccessScope { entry.operation.key.text_units() }
