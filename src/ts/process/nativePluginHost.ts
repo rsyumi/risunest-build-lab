@@ -267,7 +267,7 @@ type AvatarCall = Extract<NativeHostCall, { kind: 'luaAvatar' }>
 
 async function runLuaAvatar(call: AvatarCall, signal: AbortSignal, options: NativePluginHostOptions): Promise<string> {
     const target = options.avatarTarget
-    if (!options.ticket || !target || target.characterId !== call.characterId
+    if ((!options.ticket && !call.preparing) || !target || target.characterId !== call.characterId
         || (call.avatar !== 'character' && call.avatar !== 'persona')) throw new Error('Invalid native avatar request')
     const preparing = !!call.preparing
     let ownsOutput: (() => boolean) | undefined
@@ -1194,6 +1194,13 @@ function inputHostExchange(operation: string, request: Parameters<HostSend>[0], 
 /** Serves the `editinput` plugin handlers for the native input submit `operation`. */
 export function startNativeInputHost(operation: string, inputStopped?: () => boolean): NativePluginHost {
     return startPump(JSON.stringify(['input', operation]), request => inputHostExchange(operation, request), undefined, undefined, { inputStopped })
+}
+
+/** Serves what the scripts of the chat interaction `operation` show, ask and request, until the run ends. */
+export function startNativeInteractionHost(operation: string,
+    options: Required<Pick<NativePluginHostOptions, 'target' | 'avatarTarget' | 'preparingProviders'>>): NativePluginHost {
+    return startPump(JSON.stringify(['interaction', operation]), request => inputHostExchange(operation, request), undefined, undefined,
+        { ...options, bufferedProviders: true })
 }
 
 /**

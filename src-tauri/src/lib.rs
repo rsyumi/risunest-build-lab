@@ -92,7 +92,6 @@ mod screen_capture;
 mod async_worker;
 mod slow_log;
 mod sqlite_open;
-mod text_service;
 mod trust_boundary;
 #[cfg(test)]
 mod command_future_size;
@@ -394,6 +393,7 @@ fn reset_renderer_sessions<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         owner.reset();
     }
     native_script::input_host::reset();
+    native_generation::interaction::reset();
     native_generation::commands::reset_previews();
     let reset = match persistent_reset {
         // The earlier start's reset clears these sessions once its document's operations end.
@@ -1014,12 +1014,6 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         render_display::render_display_resume,
         render_display::render_display_styles,
         render_display::render_display_cancel,
-        text_service::text_cbs,
-        text_service::text_scripts,
-        text_service::text_display,
-        text_service::text_display_resume,
-        text_service::text_lore,
-        text_service::text_markdown,
         native_services::translation::translation_start,
         native_services::translation::translation_resume,
         native_services::translation::translation_cancel,
@@ -1305,6 +1299,8 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         persistent_store::commands::pds_working_set_root_changes,
         persistent_store::commands::pds_commit_working_set_change_cursor,
         native_script::input::native_script_input,
+        native_generation::interaction::native_script_interaction,
+        native_generation::interaction::native_script_interaction_status,
         lua_request,
         native_mcp::native_mcp_open,
         native_mcp::native_mcp_connect,

@@ -43,10 +43,10 @@ const LUA_ROOT: [&str; 6] = ["personas", "selectedPersona", "authorNotePresets",
 #[derive(Default)]
 struct Chunks { held: VecDeque<(usize, Arc<Vec<StoredJson>>, usize)>, bytes: usize }
 
-/// The records of one conversation at one revision, as text, which every row of it parses on its own budget.
-struct StoredRecords {
-    /// The opening of the store they were read from.
-    instance: String,
+/// The records of one conversation at a leased revision, as text, which every row of it parses on its own budget.
+pub(crate) struct StoredConversation {
+    store: StoreAccess,
+    lease: String,
     revision: i64,
     character_id: String,
     conversation_id: String,
@@ -56,44 +56,15 @@ struct StoredRecords {
     character: String,
     conversation: String,
     total: usize,
-    lua: OnceLock<Arc<ConversationSnapshot>>,
-}
-
-impl StoredRecords {
-    fn read(store: &PersistentStore, target: &DisplayTarget<'_>, revision: i64, lease: &str) -> Result<Self, DisplayReadError> {
-        let text = |value: &Json| serde_json::to_string(value).map_err(|_| StageError::Invalid("record".into()));
-        let mut fields = StoredFields::read(store, target, Some(lease))?;
-        fields.keep_selected_modules()?;
-        Ok(Self {
-            instance: store.instance().to_owned(), revision, character_id: target.character_id.to_owned(),
-            conversation_id: target.conversation_id.to_owned(), preset_id: target.preset_id.map(str::to_owned), root: text(&fields.root)?,
-            preset: fields.preset.as_ref().map(text).transpose()?, character: text(&fields.character)?,
-            conversation: text(&fields.conversation)?, total: fields.total, lua: OnceLock::new(),
-        })
-    }
-
-    fn are_of(&self, target: &DisplayTarget<'_>, revision: i64) -> bool {
-        self.revision == revision && self.character_id == target.character_id && self.conversation_id == target.conversation_id
-            && self.preset_id.as_deref() == target.preset_id
-    }
-}
-
-/// The records of a conversation while a lease keeps its messages readable.
-pub(crate) struct StoredConversation {
-    store: StoreAccess,
-    lease: String,
-    /// The page holds the lease and releases it.
-    lent: bool,
-    records: Arc<StoredRecords>,
     chunks: Mutex<Chunks>,
     /// The store ended the lease, so the next display takes a new one.
     released: AtomicBool,
+    lua: OnceLock<Arc<ConversationSnapshot>>,
 }
 
 impl Drop for StoredConversation {
     // The last display can end while its owner holds a lock the store's user waits for, so another thread releases.
     fn drop(&mut self) {
-        if self.lent { return; }
         let (store, lease) = (self.store.clone(), std::mem::take(&mut self.lease));
         let _ = std::thread::Builder::new().name("render-display-lease".into()).spawn(move || {
             let _ = with_store(&store, |store| Ok(store.release_revision(&lease)?));
@@ -101,88 +72,67 @@ impl Drop for StoredConversation {
     }
 }
 
+/// The conversation the displays read last, while one of them still reads it, and the page loads so far.
 #[derive(Default)]
-struct Known {
-    /// The page loads so far.
-    page: u32,
-    /// The conversation the displays read last, while one of them still reads it.
-    open: Weak<StoredConversation>,
-    /// Its records, for the rows that start after the others ended.
-    records: Option<Arc<StoredRecords>>,
-    /// The conversation read last through a lease of the page.
-    lent: Weak<StoredConversation>,
-}
-
-/// The conversation the displays read last.
-#[derive(Default)]
-pub(crate) struct Conversations(Mutex<Known>);
+pub(crate) struct Conversations(Mutex<(u32, Weak<StoredConversation>)>);
 
 impl Conversations {
     // The page-load hook takes the lock on the main thread, so it is not held while the store is read.
-    // `lent` is a lease the page holds on the revision, which the store may have left.
-    pub(crate) fn open(&self, store: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, lent: Option<&str>) -> Result<Arc<StoredConversation>, DisplayReadError> {
-        let (page, current, records) = {
-            let known = lock(&self.0);
-            (known.page, if lent.is_some() { known.lent.upgrade() } else { known.open.upgrade() }, known.records.clone())
-        };
-        if let Some(open) = current.filter(|open| open.records.are_of(target, revision) && !open.released.load(Ordering::Relaxed)
-            && lent.is_none_or(|lease| open.lease == lease)) { return Ok(open); }
-        let open = Arc::new(StoredConversation::read(store, target, revision, records, lent)?);
+    pub(crate) fn open(&self, store: &StoreAccess, target: &DisplayTarget<'_>, revision: i64) -> Result<Arc<StoredConversation>, DisplayReadError> {
+        let (page, current) = { let known = lock(&self.0); (known.0, known.1.upgrade()) };
+        if let Some(open) = current.filter(|open| open.revision == revision && open.character_id == target.character_id
+            && open.conversation_id == target.conversation_id && open.preset_id.as_deref() == target.preset_id
+            && !open.released.load(Ordering::Relaxed)) { return Ok(open); }
+        let open = Arc::new(StoredConversation::read(store, target, revision)?);
         let mut known = lock(&self.0);
-        if known.page == page {
-            if lent.is_some() { known.lent = Arc::downgrade(&open); } else {
-                known.open = Arc::downgrade(&open);
-                known.records = Some(open.records.clone());
-            }
-        }
+        if known.0 == page { known.1 = Arc::downgrade(&open); }
         Ok(open)
     }
 
     #[cfg(test)]
-    pub(crate) fn lease(&self) -> Option<String> { lock(&self.0).open.upgrade().map(|open| open.lease.clone()) }
+    pub(crate) fn lease(&self) -> Option<String> { lock(&self.0).1.upgrade().map(|open| open.lease.clone()) }
 
     /// A page load ends every lease.
     pub(crate) fn reset(&self) {
         let mut known = lock(&self.0);
-        *known = Known { page: known.page.wrapping_add(1), ..Known::default() };
+        *known = (known.0.wrapping_add(1), Weak::new());
     }
 }
 
 impl StoredConversation {
-    fn read(access: &StoreAccess, target: &DisplayTarget<'_>, revision: i64, held: Option<Arc<StoredRecords>>, lent: Option<&str>) -> Result<Self, DisplayReadError> {
+    fn read(access: &StoreAccess, target: &DisplayTarget<'_>, revision: i64) -> Result<Self, DisplayReadError> {
         with_store(access, |store| {
-            let lease = match lent {
-                Some(lease) if lease.starts_with(&format!("snapshot-{revision}-")) => lease.to_owned(),
-                Some(_) => return Err(DisplayReadError::Missing("revision")),
-                None => match store.acquire_revision(revision) {
-                    Ok(lease) => lease.lease,
-                    // The page captured an older revision and captures again.
-                    Err(StoreError::RevisionConflict { .. }) => return Err(DisplayReadError::Missing("display-stale")),
-                    Err(error) => return Err(error.into()),
-                },
+            let lease = match store.acquire_revision(revision) {
+                Ok(lease) => lease.lease,
+                // The page captured an older revision and captures again.
+                Err(StoreError::RevisionConflict { .. }) => return Err(DisplayReadError::Missing("display-stale")),
+                Err(error) => return Err(error.into()),
             };
-            let records = match held.as_ref().filter(|held| held.instance == store.instance() && held.are_of(target, revision)) {
-                Some(held) => Ok(held.clone()),
-                None => StoredRecords::read(store, target, revision, &lease).map(Arc::new),
-            };
-            let records = match records {
-                Ok(records) => records,
-                Err(error) => {
-                    if lent.is_none() { let _ = store.release_revision(&lease); }
-                    return Err(error);
-                }
-            };
-            Ok(Self { store: access.clone(), lease, lent: lent.is_some(), records, chunks: Mutex::default(), released: AtomicBool::new(false) })
+            let read = Self::records(access, store, target, revision, &lease);
+            if read.is_err() { let _ = store.release_revision(&lease); }
+            read
+        })
+    }
+
+    fn records(access: &StoreAccess, store: &PersistentStore, target: &DisplayTarget<'_>, revision: i64, lease: &str)
+        -> Result<Self, DisplayReadError> {
+        let text = |value: &Json| serde_json::to_string(value).map_err(|_| StageError::Invalid("record".into()));
+        let fields = StoredFields::read(store, target, Some(lease))?;
+        Ok(Self {
+            store: access.clone(), revision, character_id: target.character_id.to_owned(), conversation_id: target.conversation_id.to_owned(),
+            preset_id: target.preset_id.map(str::to_owned), root: text(&fields.root)?, preset: fields.preset.as_ref().map(text).transpose()?,
+            character: text(&fields.character)?, conversation: text(&fields.conversation)?, total: fields.total,
+            chunks: Mutex::default(), released: AtomicBool::new(false), lua: OnceLock::new(), lease: lease.to_owned(),
         })
     }
 
     /// The records on `budget`, with `history` in place of the messages.
     pub(crate) fn display(&self, history: History, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
         let input = PromptInput {
-            root: parse_json(&self.records.root, budget)?,
-            preset: self.records.preset.as_deref().map(|preset| parse_json(preset, budget)).transpose()?,
-            character: parse_json(&self.records.character, budget)?,
-            conversation: parse_json(&self.records.conversation, budget)?,
+            root: parse_json(&self.root, budget)?,
+            preset: self.preset.as_deref().map(|preset| parse_json(preset, budget)).transpose()?,
+            character: parse_json(&self.character, budget)?,
+            conversation: parse_json(&self.conversation, budget)?,
             history_start: None, history_ended_at_all_before: false, continue_instruction: false,
         };
         Ok(DisplayRecords { input, messages: Vec::new(), prepared: None, history: Some(history) })
@@ -197,9 +147,9 @@ impl StoredConversation {
             chunks.held.push_back(chunk);
             return Ok(rows);
         }
-        let limit = CHUNK_ROWS.min(self.records.total - start);
+        let limit = CHUNK_ROWS.min(self.total - start);
         let query = ConversationWindowQuery {
-            character_id: self.records.character_id.clone(), conversation_id: self.records.conversation_id.clone(), start_index: Some(start as i64),
+            character_id: self.character_id.clone(), conversation_id: self.conversation_id.clone(), start_index: Some(start as i64),
             limit: Some(limit as i64), anchor_message_id: None, anchor_occurrence: None, before: None, after: None, skip_parser_work: None,
         };
         let window = with_store(&self.store, |store| store.read_stored_conversation_window(&query, Some(&self.lease))
@@ -221,14 +171,14 @@ impl StoredConversation {
 
     /// The records the display's Lua listeners read, without a chat's variables or messages. The rows share them.
     pub(crate) fn lua(&self, input: &PromptInput) -> Result<Arc<ConversationSnapshot>, StageError> {
-        if let Some(snapshot) = self.records.lua.get() { return Ok(snapshot.clone()); }
+        if let Some(snapshot) = self.lua.get() { return Ok(snapshot.clone()); }
         let json = |text: &str| serde_json::from_str::<Json>(text).map_err(|_| StageError::Invalid("record".into()));
         let budget = Budget::new(risunest_ir::Limits {
             max_owned_bytes: 64 << 20, max_json_bytes: 64 << 20, max_text_units: 16 << 20, max_values: 1 << 20, max_depth: 128, max_work: 1 << 31,
         }, Arc::default())?;
         let records = crate::cbs_records::read(input, false, &budget, |_, _| Ok(None))?;
         let database = records.database;
-        let stored = json(&self.records.root)?;
+        let stored = json(&self.root)?;
         let mut root = serde_json::Map::new();
         for field in LUA_ROOT { if let Some(value) = stored.get(field) { root.insert(field.into(), value.clone()); } }
         drop(stored);
@@ -238,14 +188,14 @@ impl StoredConversation {
             root.insert(field.into(), String::from_utf16_lossy(value).into());
         }
         root.insert("maxContext".into(), database.max_context.into());
-        let mut conversation = json(&self.records.conversation)?;
+        let mut conversation = json(&self.conversation)?;
         if let Some(fields) = conversation.as_object_mut() { fields.remove("scriptstate"); }
         let modules = crate::script_records::selected_modules(input, &budget)?;
         let module_lore = risunest_records::modules::module_lorebooks(&modules.records().iter().collect::<Vec<_>>(), &budget)?
             .into_iter().map(|entry| copy(entry, &budget)).collect::<Result<Vec<_>, _>>()?;
-        let snapshot = ConversationSnapshot { character: json(&self.records.character)?, conversation, root: Json::Object(root),
+        let snapshot = ConversationSnapshot { character: json(&self.character)?, conversation, root: Json::Object(root),
             module_lore: module_lore.into(), ..ConversationSnapshot::default() };
-        Ok(self.records.lua.get_or_init(|| Arc::new(snapshot)).clone())
+        Ok(self.lua.get_or_init(|| Arc::new(snapshot)).clone())
     }
 }
 
@@ -260,18 +210,14 @@ pub(crate) fn shared(store: PersistentStore) -> (Arc<Mutex<PersistentStore>>, St
 #[cfg(test)]
 pub(crate) fn opened(store: PersistentStore, target: &DisplayTarget<'_>, budget: &Budget) -> Result<DisplayRecords, DisplayReadError> {
     let revision = store.revision()?;
-    let stored = Conversations::default().open(&shared(store).1, target, revision, None)?;
-    stored.display(History::new(stored.clone(), stored.records.total, &[])?, budget)
+    let stored = Conversations::default().open(&shared(store).1, target, revision)?;
+    stored.display(History::new(stored.clone(), stored.total, &[])?, budget)
 }
 
 /// The page's messages the store does not hold yet. Its presence lets the display read the history itself.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UnsavedHistory {
-    pub(crate) edits: Vec<UnsavedRange>,
-    /// A lease the page holds on the revision, for a display that outlives it.
-    pub(crate) lease: Option<String>,
-}
+pub(crate) struct UnsavedHistory { pub(crate) edits: Vec<UnsavedMessage> }
 
 /// The conversation when the row's scripts start, which a row before it may have changed.
 #[derive(Debug, Deserialize)]
@@ -279,53 +225,17 @@ pub(crate) struct UnsavedHistory {
 pub(crate) struct CurrentHistory {
     /// The revision `edits` are changes of.
     pub(crate) revision: i64,
-    /// The message count with the unsaved changes.
+    /// The message count with the unsaved changes. Stored rows past it are gone.
     pub(crate) total_messages: usize,
-    pub(crate) edits: Vec<UnsavedRange>,
+    pub(crate) edits: Vec<UnsavedMessage>,
 }
 
-/// `messages` in place of `deleteCount` messages from `start`, as the ranges before it left the conversation.
+/// A whole message by index: a changed row, or one past the stored rows.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct UnsavedRange {
-    start: usize,
-    delete_count: usize,
-    messages: Vec<Json>,
-}
-
-/// Messages in a row from one place: the stored ones from an index on, or the page's.
-#[derive(Clone)]
-enum Run { Stored(Range<usize>), Unsaved(Vec<Arc<str>>) }
-
-impl Run {
-    fn len(&self) -> usize { match self { Self::Stored(rows) => rows.len(), Self::Unsaved(rows) => rows.len() } }
-
-    fn split_off(&mut self, at: usize) -> Self {
-        match self {
-            Self::Stored(rows) => {
-                let tail = rows.start + at..rows.end;
-                rows.end = tail.start;
-                Self::Stored(tail)
-            }
-            Self::Unsaved(rows) => Self::Unsaved(rows.split_off(at)),
-        }
-    }
-}
-
-// Cuts the runs at message `at` and returns the run that starts there.
-fn cut(runs: &mut Vec<Run>, at: usize) -> Option<usize> {
-    let mut start = 0;
-    for index in 0..runs.len() {
-        if start == at { return Some(index); }
-        let len = runs[index].len();
-        if at < start + len {
-            let tail = runs[index].split_off(at - start);
-            runs.insert(index + 1, tail);
-            return Some(index + 1);
-        }
-        start += len;
-    }
-    (start == at).then_some(runs.len())
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnsavedMessage {
+    index: usize,
+    message: Json,
 }
 
 enum RowText { Stored(Arc<Vec<StoredJson>>, usize), Changed(Arc<str>) }
@@ -341,39 +251,30 @@ impl RowText {
 pub(crate) struct History {
     stored: Arc<StoredConversation>,
     total: usize,
-    /// The stored and unsaved messages, each run with the index after it.
-    runs: Arc<Vec<(usize, Run)>>,
     changed: BTreeMap<usize, Arc<str>>,
     /// Counts the display's changes, so a prepared parse knows when its rows are old.
     version: u64,
 }
 
 impl History {
-    pub(crate) fn new(stored: Arc<StoredConversation>, total: usize, edits: &[UnsavedRange]) -> Result<Self, DisplayReadError> {
-        let mut runs = vec![Run::Stored(0..stored.records.total)];
+    pub(crate) fn new(stored: Arc<StoredConversation>, total: usize, edits: &[UnsavedMessage]) -> Result<Self, DisplayReadError> {
+        let mut changed = BTreeMap::new();
         for edit in edits {
-            let end = edit.start.checked_add(edit.delete_count);
-            let (Some(start), Some(end)) = (cut(&mut runs, edit.start), end.and_then(|end| cut(&mut runs, end)))
-                else { return Err(DisplayReadError::Missing("display-edits")) };
-            let rows = edit.messages.iter().map(|message| {
-                if !message.is_object() { return Err(DisplayReadError::Missing("display-edits")); }
-                Ok(serde_json::to_string(message).map_err(|_| StageError::Invalid("record".into()))?.into())
-            }).collect::<Result<Vec<Arc<str>>, _>>()?;
-            runs.splice(start..end, (!rows.is_empty()).then_some(Run::Unsaved(rows)));
+            if edit.index >= total || !edit.message.is_object() { return Err(DisplayReadError::Missing("display-edits")); }
+            let row = serde_json::to_string(&edit.message).map_err(|_| StageError::Invalid("record".into()))?;
+            changed.insert(edit.index, row.into());
         }
-        let mut end = 0;
-        let runs: Vec<_> = runs.into_iter().map(|run| { end += run.len(); (end, run) }).collect();
-        // The edits are not changes of this revision, or the page went on since it captured them.
-        if end != total { return Err(DisplayReadError::Missing("display-stale")); }
-        Ok(Self { stored, total, runs: Arc::new(runs), changed: BTreeMap::new(), version: 0 })
+        // Every message the store lacks has to come with the request.
+        if changed.range(stored.total..).count() != total.saturating_sub(stored.total) { return Err(DisplayReadError::Missing("display-stale")); }
+        Ok(Self { stored, total, changed, version: 0 })
     }
 
     /// The same conversation as the page has it now.
     pub(crate) fn renew(&self, conversations: &Conversations, current: &CurrentHistory) -> Result<Self, DisplayReadError> {
-        let (open, records) = (&self.stored, &self.stored.records);
-        let stored = if records.revision == current.revision { open.clone() } else {
-            let target = DisplayTarget { character_id: &records.character_id, conversation_id: &records.conversation_id, preset_id: records.preset_id.as_deref() };
-            conversations.open(&open.store, &target, current.revision, None)?
+        let open = &self.stored;
+        let stored = if open.revision == current.revision { open.clone() } else {
+            let target = DisplayTarget { character_id: &open.character_id, conversation_id: &open.conversation_id, preset_id: open.preset_id.as_deref() };
+            conversations.open(&open.store, &target, current.revision)?
         };
         Self::new(stored, current.total_messages, &current.edits)
     }
@@ -395,13 +296,7 @@ impl History {
 
     fn text(&self, index: usize) -> Result<RowText, StageError> {
         if let Some(row) = self.changed.get(&index) { return Ok(RowText::Changed(row.clone())); }
-        let Some((end, run)) = self.runs.get(self.runs.partition_point(|(end, _)| *end <= index)).filter(|_| index < self.total)
-            else { return Err(StageError::Invalid("display-row".into())) };
-        let at = index - (end - run.len());
-        let index = match run {
-            Run::Stored(rows) => rows.start + at,
-            Run::Unsaved(rows) => return Ok(RowText::Changed(rows[at].clone())),
-        };
+        if index >= self.total { return Err(StageError::Invalid("display-row".into())); }
         let start = index - index % CHUNK_ROWS;
         match self.stored.chunk(start) {
             Ok(rows) => Ok(RowText::Stored(rows, index - start)),

@@ -213,8 +213,8 @@ pub(crate) enum Op {
     AlertSelect { display: Src, value: Src, output: Text },
     /// `v2Wait`: `sleep(Number(value) * 1000)`.
     Wait { value: Src },
-    /// `v2UpdateGUI` and `v2UpdateChatAt`, whose display refresh the native run does not make.
-    Refresh,
+    /// `v2UpdateGUI` (no `row`) and `v2UpdateChatAt`, whose display refresh is left to the owner.
+    Refresh { row: Option<Value> },
 }
 
 impl Op {
@@ -596,7 +596,8 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
         "v2GetAlertInput" => Op::AlertInput { display: src("display", "displayType")?, output: output()? },
         "v2GetAlertSelect" => Op::AlertSelect { display: src("display", "displayType")?, value: fields.value("value")?, output: output()? },
         "v2Wait" => Op::Wait { value: fields.value("value")? },
-        "v2UpdateGUI" | "v2UpdateChatAt" => Op::Refresh,
+        "v2UpdateGUI" => Op::Refresh { row: None },
+        "v2UpdateChatAt" => Op::Refresh { row: Some(stored(&fields, "index")?) },
         // `triggercode` and any type TS has no case for.
         _ => Op::Noop,
     };

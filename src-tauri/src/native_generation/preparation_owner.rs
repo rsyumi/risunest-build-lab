@@ -214,8 +214,6 @@ pub(super) async fn settle_step(handle: JoinHandle<StepOutput>, operation: &Oper
     let joined = tokio::select! { biased;
         _ = operation.cancel().cancelled() => {
             pending.handle.abort();
-            #[cfg(test)]
-            if let Some(mut gate) = tests::take_step_gate(operation.cancel(), 3) { gate.before(operation.budget()); }
             (&mut pending.handle).await
         }
         result = &mut pending.handle => result,
@@ -459,6 +457,13 @@ async fn aux_call(request: &risunest_ir::stage::SubRequest, config: &mut AuxConf
             }
         }
     }
+}
+
+/// The model request of a script the user started. The send's Stop does not reach it.
+pub(super) async fn script_request(request: &risunest_ir::stage::SubRequest, config: &mut AuxConfig, transport: TransportLimits,
+    operation: &Operation, port: Option<&HostPort>, host: &OwnerHost) -> Result<HostReply, OwnerError> {
+    let port = port.filter(|_| config.plan.needs_plugin_port());
+    aux_call(request, config, None, transport, operation, None, None, port, Some(host), None).await
 }
 
 pub(super) enum EmbeddingCaller { Memory, Trigger, Lua, Tool, Emotion }
