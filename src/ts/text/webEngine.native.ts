@@ -6,6 +6,7 @@ const unavailable = (): never => { throw new Error('The TypeScript text engine i
 export const evaluateTexts: typeof Engine.evaluateTexts = unavailable
 export const runEditProcess: typeof Engine.runEditProcess = unavailable
 export const runEditDisplay: typeof Engine.runEditDisplay = unavailable
+export const renderChatTemplate: typeof Engine.renderChatTemplate = unavailable
 export const activateLore: typeof Engine.activateLore = unavailable
 export const renderMarkdownTexts: typeof Engine.renderMarkdownTexts = unavailable
 export const renderPostTranslation: typeof Engine.renderPostTranslation = unavailable

@@ -101,7 +101,7 @@ export interface LoreActivation {
     matchLog: { prompt: string, source: string, activated: string }[]
 }
 
-export type TextFailureCode = 'stale' | 'missing' | 'unsupported' | 'limit' | 'failed'
+export type TextFailureCode = 'stale' | 'missing' | 'unsupported' | 'limit' | 'rejected' | 'failed'
 
 export class TextServiceError extends Error {
     constructor(readonly code: TextFailureCode, readonly detail: string | null) {
@@ -350,7 +350,7 @@ type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
     revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
 }
 
-const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })
+export const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })
 
 async function call<T>(name: string, args: Record<string, unknown>): Promise<T> {
     try {
