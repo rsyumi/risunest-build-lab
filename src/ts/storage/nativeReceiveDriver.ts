@@ -42,6 +42,19 @@ function receiveError(error: unknown, ...reasons: string[]): boolean {
 function rejectedCandidate(error: unknown): boolean {
     return receiveError(error, 'native-receive-candidate-consumed', 'native-receive-candidate-conflict', 'native-receive-candidate-source-changed')
 }
+/** Another connection was committing for longer than the app core waits. The refused call changed nothing. */
+export function storeBusy(error: unknown): boolean {
+    return receiveError(error, 'commit-busy', 'library-operation-busy')
+}
+/** Asks again until the store is free. Giving up between two steps would leave an operation that blocks every save. */
+async function whenFree<T>(attempt: ReceiveAttempt, invoke: () => Promise<T>): Promise<T> {
+    for (;;) {
+        try { return await invoke() }
+        catch (error) { if (!storeBusy(error)) throw error }
+        await new Promise(resolve => setTimeout(resolve, 50))
+        attempt.assertCurrent()
+    }
+}
 function competingReceive(): Error {
     return Object.assign(new Error('Native receive producer changed'), { code: 'commit-busy' })
 }
@@ -146,9 +159,8 @@ async function projectionScope(options: ReceiveDriverOptions, state: NativeRecei
         let previousDigest = '0'.repeat(64)
         const pages = BigInt(root.pages)
         for (let ordinal = 0n; ordinal < pages; ordinal++) {
-            const page = await options.native.readPage({
-                capability: state.capability, partition, kind: 'effects', ordinal: String(ordinal), previousDigest,
-            })
+            const request = { capability: state.capability, partition, kind: 'effects' as const, ordinal: String(ordinal), previousDigest }
+            const page = await whenFree(attempt, () => options.native.readPage(request))
             attempt.assertCurrent()
             if (page.kind !== 'effects' || page.page.partition !== partition || page.page.ordinal !== String(ordinal) ||
                 page.page.previousDigest !== previousDigest) throw new Error('Native receive history changed')
@@ -176,22 +188,24 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
     const produce = async (operation: Operation, attempt: ReceiveAttempt): Promise<NativeReceiveRecovery> => {
         const fences = beginReceivePluginFences(plugins)
         const replay = async <T>(invoke: () => Promise<T>): Promise<T> => {
-            try { return await invoke() }
+            const started = !!operation.owner || !!operation.uncertainBegin
+            try { return await (started ? whenFree(attempt, invoke) : invoke()) }
             catch (error) {
                 if (rejectedCandidate(error) || blockedTransport(error)) throw error
                 if (!operation.owner) {
-                    if (receiveError(error, 'commit-busy', 'library-operation-busy')) {
-                        const candidate = operation.request!.candidate
-                        if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, candidate))) {
+                    if (storeBusy(error)) {
+                        const { candidate } = operation.request!
+                        const admitted = (await whenFree(attempt, () => native.recover())).some(entry => sameReceiveCapability(entry.state.capability, candidate))
+                        if (!admitted) {
                             pending = undefined
+                            throw error
                         }
-                        throw error
                     }
                     operation.uncertainBegin = true
                 }
                 fences.unknown()
                 attempt.assertCurrent()
-                return invoke()
+                return whenFree(attempt, invoke)
             }
         }
         try {
@@ -200,7 +214,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
                 const reply = await replay(() => native.begin(request))
                 if (reply.status === 'recovery') {
                     fences.unknown()
-                    const prior = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
+                    const prior = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, reply.state.capability))
                     if (!prior) throw competingReceive()
                     operation.owner = prior
                 } else {
@@ -242,9 +256,9 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
     // Leave the producer intact for reconnection. No delivery or source finish is
     // possible until the same capability seals, even when earlier steps changed rows.
     const deferStored = async (capability: NativeReceiveCapability, attempt: ReceiveAttempt) => {
-        const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
+        const exact = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
         if (!exact || exact.source?.mode !== 'stored' || !producing(exact.state)) throw competingReceive()
-        await attempt.project(exact.state, emptyScope())
+        await whenFree(attempt, () => attempt.project(exact.state, emptyScope()))
         options.deferStored(capability)
         pending = undefined
     }
@@ -259,7 +273,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             const capability = operation.owner?.state.capability ?? operation.request?.candidate
             if (capability?.mode === 'stored' && blockedTransport(error)) {
                 if (operation.owner) await deferStored(capability, attempt)
-                else if (!operation.uncertainBegin && !(await native.recover()).some(entry => sameReceiveCapability(entry.state.capability, capability))) {
+                else if (!operation.uncertainBegin && !(await whenFree(attempt, () => native.recover())).some(entry => sameReceiveCapability(entry.state.capability, capability))) {
                     pending = undefined
                 }
             }
@@ -268,7 +282,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
         const { capability, roots, outcome, revision } = owner.state
         if (owner.state.phase === 'cleanup') {
             operation.cleaning = true
-            do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+            do { attempt.assertCurrent() } while (!await whenFree(attempt, () => native.cleanup(capability)))
             pending = undefined
             return
         }
@@ -277,26 +291,28 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
         attempt.assertCurrent()
         if (owner.state.phase === 'sealed') {
             const scope = await projectionScope(options, owner.state, attempt)
-            const projection = await attempt.project(owner.state, scope)
+            const sealed = owner.state
+            const projection = await whenFree(attempt, () => attempt.project(sealed, scope))
             attempt.assertCurrent()
-            owner.state = await native.acknowledgeDelivery({ capability, roots, projection })
+            owner.state = await whenFree(attempt, () => native.acknowledgeDelivery({ capability, roots, projection }))
             if (!sameReceiveCapability(owner.state.capability, capability) || owner.state.outcome !== outcome ||
                 !['delivered', 'settled'].includes(owner.state.phase)) throw new Error('Native receive delivery changed')
         }
         if (owner.state.phase === 'delivered' && outcome === 'processed' && !owner.finished && owner.source && owner.source.mode !== 'drain') {
             attempt.assertCurrent()
-            await native.finish(owner.source.header, capability)
+            const { header } = owner.source
+            await whenFree(attempt, () => native.finish(header, capability))
             owner.finished = true
         }
         attempt.assertCurrent()
-        const retirement = await native.retire({ capability, roots })
+        const retirement = await whenFree(attempt, () => native.retire({ capability, roots }))
         if (retirement.status === 'pending') {
             if (capability.mode !== 'stored') throw new Error('Native receive retirement is pending')
             pending = undefined
             return completion
         }
         operation.cleaning = true
-        do { attempt.assertCurrent() } while (!await native.cleanup(capability))
+        do { attempt.assertCurrent() } while (!await whenFree(attempt, () => native.cleanup(capability)))
         pending = undefined
         return completion
     }
@@ -323,7 +339,7 @@ export function createNativeReceiveDriver(options: ReceiveDriverOptions) {
             if (blockedRetry) return deferStored(blockedRetry, attempt)
             if (pending.owner) {
                 const capability = pending.owner.state.capability
-                const exact = (await native.recover()).find(entry => sameReceiveCapability(entry.state.capability, capability))
+                const exact = (await whenFree(attempt, () => native.recover())).find(entry => sameReceiveCapability(entry.state.capability, capability))
                 if (!exact) {
                     if (!pending.cleaning) throw new Error('Native receive operation is unavailable')
                     pending = undefined
