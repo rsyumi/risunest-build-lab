@@ -42,6 +42,10 @@ export interface GenerationResponseOperationContext {
     isOwnerCurrent(): boolean
     prepareOutputPosition?(absoluteIndex: number): Promise<boolean>
     onLostOutput?(): void
+    /** Brings the target chat up to date before a buffered answer is added; false when it has no place left. */
+    prepareAppend?(): boolean | Promise<boolean>
+    /** Receives what the response and its scripts write, and no other writer's change. */
+    onConversationCommit?: ConversationCommitObserver
     publishTargetChat(chat: Chat): void
     invalidateSession(): void
     incrementReloadKeys(): void
@@ -79,6 +83,8 @@ export interface ApplyGenerationResponseOptions {
     response: requestDataResponse
     abortSignal: AbortSignal
     continueGeneration: boolean
+    /** The message to continue, when it is not the last one any more. */
+    continueMessageId?: string
     sayingCharacterId: string
     /** The character whose chat receives the response. */
     ownerCharacterId: string
@@ -111,6 +117,8 @@ export async function applyGenerationResponse(
         && options.operation.isOwnerCurrent()
     let outputTarget: GenerationConversationOperation | null = null
     let generationHadOperation = false
+    const continueTarget = options.continueMessageId === undefined
+        ? { continueLast: true } : { messageId: options.continueMessageId }
     const generationChat = options.operation.getTargetChat()
     const legacyFallbackTarget = options.response.type === 'multiline'
         && options.response.result.length === 0
@@ -120,6 +128,7 @@ export async function applyGenerationResponse(
             getCurrentSession: options.operation.getCurrentSession,
             chat: generationChat,
             getCurrentChat: options.operation.getTargetChat,
+            onCommitted: options.operation.onConversationCommit,
             isOwnerCurrent,
         })
         : null
@@ -151,6 +160,8 @@ export async function applyGenerationResponse(
         // The receipt proves that this callback committed from our captured version.
         // An unrelated mutation still leaves the old locator invalid.
         getOutputTarget()?.acceptCommit(commit)
+        // A receipt that maps positions can bring another writer's rows, which only the reply follows.
+        if (!commit.mapSessionIndex) options.operation.onConversationCommit?.(commit)
     }
     let outputPhase: ReturnType<typeof openGenerationOutputPhase> | undefined
     const startOutput = (phase: 'streaming' | 'processing') => {
@@ -161,6 +172,16 @@ export async function applyGenerationResponse(
                 options.abortSignal, outputPosition.refresh,
             )
         }
+    }
+    const findAppendPlace = async (expected: Chat): Promise<Chat | null> => {
+        const prepared = options.operation.prepareAppend?.() ?? options.operation.getTargetChat() === expected
+        const place = prepared === true || await prepared ? options.operation.getTargetChat() : null
+        return place && isOwnerCurrent() ? place : null
+    }
+    // An open output phase reports a lost reply itself.
+    const loseAnswer = () => {
+        if (!outputPhase && !options.abortSignal.aborted) options.operation.onLostOutput?.()
+        return null
     }
     let released = false
     let releasing: Promise<void> | undefined
@@ -231,6 +252,7 @@ export async function applyGenerationResponse(
                     getCurrentSession: options.operation.getCurrentSession,
                     chat: published,
                     getCurrentChat: options.operation.getTargetChat,
+                    onCommitted: options.operation.onConversationCommit,
                     isOwnerCurrent,
                     messageId: outputMessageId,
                 }) : null
@@ -265,8 +287,9 @@ export async function applyGenerationResponse(
                 getCurrentSession: options.operation.getCurrentSession,
                 chat: targetChat,
                 getCurrentChat: options.operation.getTargetChat,
+                onCommitted: options.operation.onConversationCommit,
                 isOwnerCurrent,
-                ...(options.continueGeneration ? { continueLast: true } : {
+                ...(options.continueGeneration ? continueTarget : {
                     append: {
                         role: 'char',
                         data: '',
@@ -450,14 +473,16 @@ export async function applyGenerationResponse(
                 let messageIndex = historyLength(operationChat)
                 const continuingFirstMessage = index === 0 && options.continueGeneration
                 let continueBaseData = ''
+                let appendPlace: Chat | null = null
                 if (continuingFirstMessage) {
                     outputTarget = captureGenerationConversationOperation({
                         session: options.operation.getCurrentSession(),
                         getCurrentSession: options.operation.getCurrentSession,
                         chat: operationChat,
                         getCurrentChat: options.operation.getTargetChat,
+                        onCommitted: options.operation.onConversationCommit,
                         isOwnerCurrent,
-                        continueLast: true,
+                        ...continueTarget,
                     })
                     generationHadOperation = true
                     const beforeChat = outputTarget.snapshot()
@@ -474,7 +499,11 @@ export async function applyGenerationResponse(
                         regexWorker: true,
                         onConversationCommit,
                     })
-                    if (!isOwnerCurrent()) return null
+                    if (!isOwnerCurrent()) return loseAnswer()
+                    if (index === 0 && !continuingFirstMessage) {
+                        appendPlace = await findAppendPlace(operationChat)
+                        if (!appendPlace) return loseAnswer()
+                    }
                     if (continuingFirstMessage) {
                         if (outputPosition.refresh && !await outputPosition.refresh()) return null
                         const position = outputPosition.index()
@@ -513,16 +542,13 @@ export async function applyGenerationResponse(
                                     chatId: options.generationId,
                                 }) ?? false
                             outputMessageId = outputTarget?.messageId
-                        } else if (
-                            index === 0
-                            && options.operation.getTargetChat() === operationChat
-                            && isOwnerCurrent()
-                        ) {
+                        } else if (index === 0 && (appendPlace ??= await findAppendPlace(operationChat))) {
                             outputTarget = captureGenerationConversationOperation({
                                 session: options.operation.getCurrentSession(),
                                 getCurrentSession: options.operation.getCurrentSession,
-                                chat: operationChat,
+                                chat: appendPlace,
                                 getCurrentChat: options.operation.getTargetChat,
+                                onCommitted: options.operation.onConversationCommit,
                                 isOwnerCurrent,
                                 append: {
                                     role: message[0],
@@ -582,15 +608,12 @@ export async function applyGenerationResponse(
                     outputMessageId = outputTarget.messageId
                     multilineRerolls.push(result)
                 } else if (index === 0) {
-                    if (
-                        options.operation.getTargetChat() !== operationChat
-                        || !isOwnerCurrent()
-                    ) return null
                     outputTarget = captureGenerationConversationOperation({
                         session: options.operation.getCurrentSession(),
                         getCurrentSession: options.operation.getCurrentSession,
-                        chat: operationChat,
+                        chat: appendPlace!,
                         getCurrentChat: options.operation.getTargetChat,
+                        onCommitted: options.operation.onConversationCommit,
                         isOwnerCurrent,
                         append: {
                             role: message[0],

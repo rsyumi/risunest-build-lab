@@ -7,8 +7,6 @@ import { pathToFileURL } from 'node:url'
 import { mount, tick, unmount } from 'svelte'
 import type { character, Message } from 'src/ts/storage/database.svelte'
 import { ActiveConversationSession } from 'src/ts/storage/activeConversationSession'
-import { createLocalDeviceMarkers } from 'src/ts/storage/deviceMarkers'
-import { loadDeviceSettings, updateNativeDisplayRender } from 'src/ts/storage/deviceSettings'
 const scriptingState = vi.hoisted(() => ({
     database: { characters: [] as character[], templateDefaultVariables: '' },
     parses: 0,
@@ -84,9 +82,6 @@ vi.mock('src/ts/translator/translator', () => ({
 }))
 
 beforeAll(async () => {
-    // Only the page's own scripts need the complete history.
-    loadDeviceSettings(createLocalDeviceMarkers(localStorage))
-    expect(updateNativeDisplayRender(false)).toBe(true)
     Object.defineProperty(document, 'currentScript', {
         configurable: true,
         value: {
