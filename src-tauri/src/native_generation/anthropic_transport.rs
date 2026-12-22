@@ -174,6 +174,8 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
     build_inner(messages, config, budget, false)
 }
 
+const STREAM_CONTRADICTED: &str = "The additional parameter \"stream\" contradicts the streaming setting of this request.";
+
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
@@ -186,7 +188,8 @@ fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &
     if config.bedrock() { inputs.now_ms = config.signing_time(); }
     let request = build_request(&call, &inputs, &mut |marker| records.anthropic(marker, budget), budget)?;
     if !config.bedrock() && !preview && !config.is_batch() && requests_streaming(&request) != config.streaming {
-        return Err(BuildError::Unsupported("useStreaming"));
+        // An additional parameter asks for the other form, whose paid reply could not be read.
+        return Err(BuildError::Thrown(Text::from_str(STREAM_CONTRADICTED, budget)?));
     }
     #[cfg(test)]
     let request = if let Some(url) = &config.direct_url {

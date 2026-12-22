@@ -101,22 +101,23 @@ impl OpenAiConfig {
     /// `arg.multiGen` of a Chat Completions request; the Responses API leaves it out.
     pub(super) fn multi_gen(&self) -> bool { !self.is_responses() && self.projected.multi_gen(self.continuing, self.no_multi_gen) }
 
-    /// The n selected by genTime, before additional parameters and body interceptors.
-    pub(super) fn multi_gen_count(&self) -> Option<f64> {
-        self.multi_gen().then_some(self.projected.settings.gen_time)
-    }
-
-    // Chat applies nonempty additional parameters in order after setting n from genTime.
-    pub(super) fn matches_n_overrides(&self, expected: &[String]) -> bool {
-        if self.is_responses() { return true; }
-        let mut live = expected.iter();
-        for (key, value) in &self.projected.settings.additional_params {
-            if key.equals_ascii(b"n") && value.len_units() != 0
-                && !live.next().is_some_and(|raw| value.units().eq(raw.encode_utf16())) {
-                return false;
+    /// Takes the choice counts of the page, whose settings can be newer than the stored ones: genTime, and the nonempty
+    /// additional parameters named `n`, which replace it in order.
+    pub(super) fn set_choices(&mut self, gen_time: Option<f64>, overrides: &[String], budget: &Budget) -> Result<(), Error> {
+        let settings = &mut self.projected.settings;
+        if let Some(count) = gen_time { settings.gen_time = count; }
+        let mut live = overrides.iter();
+        let mut params = Vec::with_capacity(settings.additional_params.len());
+        for (key, value) in std::mem::take(&mut settings.additional_params) {
+            if !key.equals_ascii(b"n") || value.len_units() == 0 {
+                params.push((key, value));
+            } else if let Some(value) = live.next() {
+                params.push((key, Text::from_str(value, budget)?));
             }
         }
-        live.next().is_none()
+        for value in live { params.push((Text::from_str("n", budget)?, Text::from_str(value, budget)?)); }
+        settings.additional_params = params;
+        Ok(())
     }
 
     pub(super) fn with_tool_loop(mut self, settings: ToolLoopSettings) -> Self {

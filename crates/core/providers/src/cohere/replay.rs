@@ -342,9 +342,8 @@ fn an_absent_cohere_key_is_spelled_in_the_header_and_never_a_credential() {
     let debug = format!("{projected:?}");
     assert!(!debug.contains("synthetic-proxy-key") && !debug.contains("synthetic-url") && !debug.contains("synthetic-cohere-key"), "{debug}");
     assert_eq!(s(&project(&proxy(true), &mode, &b).unwrap().label), "custom-ooba");
-    for (model, format, name) in [("reverse_proxy", 0.0, "format"), ("reverse_proxy", 4.0, "format"), ("gpt4o", 8.0, "model"),
-        ("mistral-small-latest", 8.0, "model"), ("command-r", 8.0, "model")] {
+    for (model, format) in [("reverse_proxy", 0.0), ("reverse_proxy", 4.0), ("gpt4o", 8.0), ("mistral-small-latest", 8.0), ("command-r", 8.0)] {
         let stored = Stored(vec![("aiModel", Value::Text(t(model, &b))), ("customAPIFormat", Value::Number(format))]);
-        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported(found)) if found == name), "{model} {format}");
+        assert!(matches!(project(&stored, &mode, &b), Err(BuildError::Unsupported("format"))), "{model} {format}");
     }
 }

@@ -5,7 +5,7 @@ const native = vi.hoisted(() => ({ invoke: vi.fn() }))
 vi.mock('@tauri-apps/api/core', async original => ({ ...await original<typeof import('@tauri-apps/api/core')>(), invoke: native.invoke } satisfies typeof import('@tauri-apps/api/core')))
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 import { language } from '../../lang'
-import { alertStore, CharEmotion, CurrentTriggerIdStore, selectedCharID } from '../stores.svelte'
+import { alertStore, CharEmotion, CurrentTriggerIdStore, ReloadChatPointer, selectedCharID } from '../stores.svelte'
 import { pluginV2 } from '../plugins/plugins.svelte'
 import type { Database, Message } from './database.svelte'
 import { appVer, getDatabase, normalizeDatabaseDefaults, setDatabaseLite } from './database.svelte'
@@ -260,11 +260,14 @@ describe('runNativeInput with editinput plugin handlers', () => {
             if (!request || (request.phase !== 'trigger' && request.phase !== 'chained')) return invoke(command, args)
             if (replies.has(request.requestId)) return replies.get(request.requestId)
             replies.set(request.requestId, request.phase === 'trigger'
-                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' } }
+                ? { ...await commitTrigger(store, request), text: 'Lua {{user}}', luaInputTriggerNotice: { kind: 'error' }, redraw: { rows: [900] } }
                 : await commitInput(store, request))
             throw new Error('Lost commit reply')
         })
         const seen: unknown[] = []
+        const drawnOver: unknown[] = []
+        ReloadChatPointer.set({})
+        const stopWatching = ReloadChatPointer.subscribe(rows => { if (rows[900]) drawnOver.push([rows[900], chat().scriptstate?.$a]) })
         pluginV2.editinput.add(text => {
             seen.push([chat().message.at(-1)?.data, chat().scriptstate?.$a, text, get(alertStore).msg])
             chat().scriptstate = { $a: 'h' }
@@ -273,7 +276,10 @@ describe('runNativeInput with editinput plugin handlers', () => {
         })
 
         await expect(runNativeInput(runtime, withHandlers(1))).resolves.toEqual({ kind: 'stored' })
+        stopWatching()
         expect(seen).toEqual([['Edited.', '1', 'Lua {{user}}', language.risuNest.luaInputTriggerError]])
+        expect(drawnOver[0]).toEqual([1, '1'])
+        expect(get(ReloadChatPointer)[900]).toBe(1)
         alertStore.set({ type: 'none', msg: '' })
         expect(alertStore.hasDialogs()).toBe(false)
         const [trigger, retry, handlers, chained, last] = inputRequests()
@@ -324,7 +330,7 @@ describe('runNativeInput with editinput plugin handlers', () => {
         const cbs = { screenWidth: 390, screenHeight: 844, appVersion: appVer,
             language: getDatabase().language, browserLanguage: navigator.language }
         for (const request of inputRequests()) expect(request).toMatchObject({ host: { cbs: { ...cbs, triggerId: 'clicked-input' } } })
-        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390 })
+        expect(captureNativeInputHost().cbs).toStrictEqual({ ...cbs, screenWidth: 844, screenHeight: 390, localeFormats: host.cbs?.localeFormats })
         expect(seen).toEqual([['hello {{user}}', 0], ['hello {{user}} [first]', 0]])
         const [trigger, handlers, rest] = inputRequests()
         expect(trigger).toMatchObject({ phase: 'trigger', text: 'hello {{user}}' })

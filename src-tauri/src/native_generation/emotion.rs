@@ -2,7 +2,7 @@
 //! speech, output listeners and the decision to continue. Neither the plan nor the result is journaled.
 
 use super::{
-    aux_request::{self, AuxPlan, Overrides}, cbs::HostCapture,
+    aux_request::{self, AuxPlan, Overrides}, cbs::{Draws, HostCapture},
     emotion_logic, emotion_similarity, host_port::HostPort, image_view,
     inputs::{array, effective_settings, truth, PreparationError, PreparationSnapshot},
     memory_http::Operation, preparation_effects::saved_text, prepare,
@@ -82,6 +82,8 @@ pub(super) struct Pending {
     plan: Result<Plan, PreparationError>,
     names: Vec<String>,
     result: Vec<u16>,
+    /// The host capture of the send, while the request still has a schema to render.
+    host: Option<HostCapture>,
 }
 
 impl std::fmt::Debug for Pending {
@@ -94,7 +96,7 @@ impl Pending {
     pub(super) fn capture(snapshot: &PreparationSnapshot, result: &Text, renamed: Option<&Text>, user_agent: &str, budget: &Budget) -> Option<Box<Self>> {
         if image_enabled(&snapshot.history.character) {
             let claim = image_view::Claim::capture(snapshot, user_agent, renamed);
-            return Some(Box::new(Self { plan: Ok(Plan::AwaitImage(Box::new(claim))), names: Vec::new(), result: Vec::new() }));
+            return Some(Box::new(Self { plan: Ok(Plan::AwaitImage(Box::new(claim))), names: Vec::new(), result: Vec::new(), host: None }));
         }
         if !active(snapshot) { return None; }
         let mut names = Vec::new();
@@ -110,7 +112,32 @@ impl Pending {
             }
             Ok(plan)
         });
-        Some(Box::new(Self { plan, names, result: result.units().collect() }))
+        let mut pending = Box::new(Self { plan, names, result: result.units().collect(), host: None });
+        if pending.defers_schema() { pending.host = snapshot.host.clone(); }
+        Some(pending)
+    }
+
+    fn request(&mut self) -> Option<&mut AuxPlan> {
+        match &mut self.plan {
+            Ok(Plan::Model(model)) => Some(model.aux_mut()),
+            Ok(Plan::Image(Ok(request))) => request.aux_mut(),
+            _ => None,
+        }
+    }
+
+    /// Whether the request renders a stored schema with the conversation its reply ended.
+    pub(super) fn defers_schema(&mut self) -> bool { self.request().is_some_and(|request| request.defers_schema()) }
+
+    /// Renders that schema with `snapshot`, which holds the complete conversation as it now stands.
+    pub(super) fn capture_schema(&mut self, snapshot: Result<PreparationSnapshot, PreparationError>, budget: &Budget) {
+        let host = self.host.take();
+        let captured = snapshot.and_then(|mut snapshot| {
+            snapshot.host = host;
+            self.request().map_or(Ok(()), |request| request.capture_schema(&snapshot, &Draws::Fresh, &[], budget))
+        });
+        if let Err(error) = captured {
+            self.plan = if self.image() { Ok(Plan::Image(Err(error))) } else { Err(error) };
+        }
     }
 
     pub(super) fn image(&self) -> bool { matches!(self.plan, Ok(Plan::AwaitImage(_) | Plan::Image(_))) }
@@ -119,6 +146,7 @@ impl Pending {
         let Ok(Plan::AwaitImage(claim)) = &mut self.plan else { return false; };
         let Some(request) = claim.prepare(snapshot, chat, settings) else { return false; };
         self.plan = Ok(Plan::Image(request));
+        if self.defers_schema() { self.host = snapshot.host.clone(); }
         true
     }
 

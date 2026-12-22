@@ -345,7 +345,8 @@ impl HostPort {
         progress: Option<ScriptProgress<'_>>) -> HostAnswer {
         if cancel.is_cancelled() { return HostAnswer::Cancelled; }
         let watch = self.follow_up || matches!(call, HostCall::Mcp { .. } | HostCall::Embed { phase: EmbeddingPhase::Tool, .. } |
-            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_));
+            HostCall::InlayImage(_) | HostCall::InlayCaption(_) | HostCall::AssetImage(_) | HostCall::LocalSummary(_) |
+            HostCall::StoreInlay { .. });
         let embedding = matches!(call, HostCall::Embed { .. });
         let (id, mut answer) = match self.offer(call, cancel, budget, limit, None, progress) {
             Ok(offer) => offer,
@@ -503,6 +504,7 @@ impl HostPort {
             HostCall::InlayImage(key) => ("inlayImage", "key", key, "", Value::Undefined),
             HostCall::InlayCaption(key) => ("inlayCaption", "key", key, "", Value::Undefined),
             HostCall::AssetImage(path) => ("assetImage", "path", path, "", Value::Undefined),
+            HostCall::StoreInlay { key, data } => ("storeInlay", "key", key, "data", Value::Text(data)),
             HostCall::LuaAvatar { persona, character_id } => {
                 let avatar = Text::from_str(if persona { "persona" } else { "character" }, budget)?;
                 ("luaAvatar", "avatar", avatar, "characterId", Value::Text(character_id))

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { untrack } from 'svelte'
 import { get } from 'svelte/store'
 import { language } from '../../lang'
-import { getModelInfo } from '../model/modellist'
+import { getPageModelInfo } from '../model/modellist'
 import {
     answerScriptSteps, asksAgain, displayHost, highlight, js, read, renderMath, wire, wireContext, wireOrNull, type NativeDisplayContext,
     type NativeDisplayRunner, type NativeScriptStep, type WireText,
@@ -101,7 +101,7 @@ export interface LoreActivation {
     matchLog: { prompt: string, source: string, activated: string }[]
 }
 
-export type TextFailureCode = 'stale' | 'missing' | 'unsupported' | 'limit' | 'failed'
+export type TextFailureCode = 'stale' | 'missing' | 'unsupported' | 'limit' | 'rejected' | 'failed'
 
 export class TextServiceError extends Error {
     constructor(readonly code: TextFailureCode, readonly detail: string | null) {
@@ -308,6 +308,11 @@ export async function renderPostTranslation(text: string, settings?: MarkdownRen
     return (await renderMarkdownNatively([text], { highlight: true, postTranslation: true }, settings))[0]
 }
 
+/** The Markdown of a message with its code highlighted, for a message the display session declined. The HTML is not sanitized. Only the app has it. */
+export async function renderHighlightedMarkdown(text: string, settings?: MarkdownRenderSettings): Promise<string> {
+    return (await renderMarkdownNatively([text], { highlight: true }, settings))[0]
+}
+
 /** The Markdown of release notes. HTML, tables and what else they do not use stays literal text. */
 export async function renderReleaseNotes(markdown: string): Promise<string> {
     if (!isTauri) return (await webEngine()).renderReleaseNotes(markdown)
@@ -329,7 +334,7 @@ type LoreReply = { revision: number, count: WireText[], draws: number[] } | {
     revision: number, actives: WireLore[], matchLog: { prompt: WireText, source: WireText, activated: WireText }[], writes: WireWrites
 }
 
-const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })
+export const command = <T>(name: string, request: Record<string, unknown>) => call<T>(name, { request })
 
 async function call<T>(name: string, args: Record<string, unknown>): Promise<T> {
     try {
@@ -445,9 +450,8 @@ async function withRecords<T>(
 }
 
 function textHost({ database, currentTime }: TextTarget) {
-    const { aiModel } = database
-    const plugin = typeof aiModel === 'string' && aiModel.startsWith('pluginmodel:::') ? getModelInfo(aiModel, database) : undefined
-    const { tauri: _tauri, messageTime: _messageTime, ...host } = displayHost(currentTime, undefined, plugin)
+    const model = getPageModelInfo(database.aiModel, database)
+    const { tauri: _tauri, messageTime: _messageTime, ...host } = displayHost(currentTime, undefined, model)
     return { ...host, triggerId: wireOrNull(get(CurrentTriggerIdStore)) }
 }
 

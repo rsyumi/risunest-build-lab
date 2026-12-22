@@ -22,7 +22,10 @@ import { getCurrentCharacter, getDatabase, setDatabaseLite, type Database } from
 import { loadDeviceSettings, updateNativeOllamaGeneration } from '../../storage/deviceSettings'
 import { pluginV2 } from '../../plugins/plugins.svelte'
 import type { NativeHostAnswerPart, NativeHostExchange } from '../../storage/nativeGeneration'
+import type { BlobStore } from '../../storage/blobStore'
+import { configureActiveBlobStore } from '../../storage/platformBlobStore'
 import { deferred } from '../../storage/saveCoordinator.testSupport'
+import { createStorageMutationGate } from '../../storage/storageMutationGate'
 import { selectedCharID } from '../../stores.svelte'
 import { executePluginV3, loadV3Plugins } from '../../plugins/apiV3/v3.svelte'
 import { configurePluginStartup, pluginStartupState } from '../../plugins/pluginStartupGate'
@@ -186,6 +189,13 @@ it.each([success, { type: 'fail', result: 'server' }])('returns a buffered $type
     await expect(readSingleReply(empty, () => {})).resolves.toEqual({ type: 'success', result: '' })
 })
 
+it('hands a caller that takes no stream the stream of a batch', async () => {
+    bridge(() => ({ type: 'streaming', result: 'Low tide', model: 'claude' }))
+    const reply = await requestChatData(input(), 'model')
+    expect(reply).toMatchObject({ type: 'streaming', result: expect.any(ReadableStream), model: 'claude' })
+    await expect(readSingleReply(reply, () => {})).resolves.toMatchObject({ type: 'success', result: 'Low tide' })
+})
+
 it('sends a script call with its inline images and without the tools of a selected MCP module', async () => {
     const db = getDatabase()
     db.modules = [{ id: 'dice', name: 'Dice', description: '', mcp: { url: 'internal:dice' } }]
@@ -198,7 +208,7 @@ it('sends a script call with its inline images and without the tools of a select
     })
     const call = (base64: string) => ({ formated: [{ role: 'user' as const, content: 'sky', multimodals: [{ ...image, base64 }] }], bias: {} })
     await expect(requestScriptChatData(call(canvasPng), 'model')).resolves.toEqual(success)
-    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }], options: { hasSchema: false } }])
+    expect(requests).toMatchObject([{ messages: [{ multimodals: [image] }] }])
     expect(requests[0].options).not.toHaveProperty('acceptStream')
     await requestScriptChatData(call(canvasPng), 'model', undefined, async () => ({ type: 'success', result: '' }))
     expect(requests[1].options).toMatchObject({ acceptStream: true })
@@ -279,6 +289,38 @@ it('runs only the Risu Access tools for a request that offers them', async () =>
     await expect(requestChatData({ ...input(), tools }, 'submodel')).resolves.toMatchObject({ result: 'local reply' })
     // The page never opens another client for such a request.
     await expect(request([{ entry: 'internal:fs', action: 'initialize' }])).resolves.toMatchObject({ result: aborted, answers: [] })
+})
+
+it('stores the image a model answers with before the reply names it', async () => {
+    getDatabase().subModel = 'gemini-2.5-flash-image'
+    const stored: [string, number[]][] = []
+    let failure: Error | undefined
+    configureActiveBlobStore(createStorageMutationGate(), {
+        putNewInlayImage: async (key: string, data: Uint8Array) => {
+            if (failure) throw failure
+            stored.push([key, [...data]])
+            return {}
+        },
+    } as unknown as BlobStore)
+    const ask = async () => {
+        const answered = deferred<unknown>()
+        let options: unknown
+        bridge(async request => {
+            options = request.options
+            return { ...success, result: await answered.promise }
+        }, undefined, ({ serve, answer }) => {
+            if (!serve) return new Promise(() => {})
+            if (!answer) return { state: 'call', id: '1', call: { kind: 'storeInlay', key: 'drawn', data: canvasPng.split(',')[1] } }
+            answered.resolve(JSON.parse(answer.text))
+            return { state: 'closed' }
+        })
+        const { result } = await requestChatData(input(), 'submodel')
+        return { result, options }
+    }
+    await expect(ask()).resolves.toMatchObject({ result: { ok: true }, options: { storesImages: true } })
+    expect(stored).toEqual([['drawn', [...Buffer.from(canvasPng.split(',')[1], 'base64')]]])
+    failure = new Error('synthetic full disk')
+    await expect(ask()).resolves.toMatchObject({ result: { ok: false, message: 'synthetic full disk' } })
 })
 
 it('lets a plugin model stream to runLLMModel through the native request', async () => {
@@ -373,21 +415,30 @@ it('sends a direct V3 request with the effective model, original prompt and prov
         const selected = await run({ mode: 'otherAx', messages, staticModel: '' })
         db.genTime = 1
         const explicit = await run({ mode: 'memory', messages, staticModel: 'echo_model', allowPlugins: true })
+        const unlisted = await run({ mode: 'model', messages, staticModel: 'gpt-0-removed' })
+        const unnamed = await run({ messages })
         expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain('native_generation_aux_host_exchange')
         expect(selected.result).toStrictEqual(success)
         expect(explicit.result).toStrictEqual(success)
+        expect(unlisted.result).toStrictEqual(success)
+        expect(unnamed.result).toStrictEqual(success)
     } finally {
         pluginV2.replacerafterRequest.delete(replace)
     }
-    const direct = { direct: true, acceptStream: true, hasSchema: false, hasCurrentChar: false, bias: {}, banCharacterset: [] }
+    const direct = { direct: true, acceptStream: true, hasCurrentChar: false, bias: {}, banCharacterset: [] }
     expect(requests).toEqual([
         {
             mode: 'otherAx', messages, expectedRevision: 42, requestId: expect.any(String),
             effectivePresetId: 'preset', characterId: 'character', conversationId: 'chat',
             host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError }),
-            options: { ...direct, expectedGenTime: 5, expectedModel: 'echo_model', blockPlugins: true },
+            options: { ...direct, genTime: 5, expectedModel: 'echo_model', blockPlugins: true },
         },
-        expect.objectContaining({ mode: 'memory', options: { ...direct, expectedGenTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
+        expect.objectContaining({ mode: 'memory', options: { ...direct, genTime: 1, staticModel: 'echo_model', blockPlugins: false } }),
+        expect.objectContaining({
+            host: expect.objectContaining({ models: expect.arrayContaining([{ id: 'gpt-0-removed' }]) }),
+            options: { ...direct, genTime: 1, staticModel: 'gpt-0-removed', blockPlugins: true },
+        }),
+        expect.objectContaining({ mode: 'submodel', options: { ...direct, genTime: 1, expectedModel: 'pluginmodel:::other', blockPlugins: true } }),
     ])
 })
 
@@ -395,7 +446,6 @@ it('keeps unavailable V3 inputs on the direct TypeScript path and honors the sta
     const run = await modelGuest()
     const messages = input().formated
     const local = { type: 'success', result: 'local reply' }
-    expect((await run({ mode: 'unknown', messages })).result).toEqual(local)
     expect((await run({ mode: 'model', messages: [{ ...messages[0], extra: '\uD800' }] })).result).toEqual(local)
     const blocked = { type: 'fail', result: 'Plugin calls are blocked by the caller.' }
     expect((await run({ mode: 'model', messages, staticModel: 'pluginmodel:::\uD800' })).result).toEqual(blocked)
@@ -422,7 +472,7 @@ it.each([
         return { type: 'multiline', result: structuredClone(pairs) }
     })
     const reply = await run({ mode: 'model', messages: input().formated, staticModel: 'gpt4o' })
-    expect(options).toMatchObject({ direct: true, staticModel: 'gpt4o', expectedGenTime: 3 })
+    expect(options).toMatchObject({ direct: true, staticModel: 'gpt4o', genTime: 3 })
     expect(reply.result).toStrictEqual({ type: 'multiline', result: pairs })
 })
 
@@ -441,21 +491,21 @@ it('sends only active n overrides in order when V3 settings change before a save
     expect((await run(options)).result).toEqual(success)
     db.applyAdditionalParamsToAll = false
     expect((await run(options)).result).toEqual(success)
-    expect(requests[0]).toMatchObject({ expectedGenTime: 2, expectedNOverrides: ['3', '{{none}}', '5'] })
-    expect(requests[1]).toMatchObject({ expectedGenTime: 2 })
-    expect(requests[1]).not.toHaveProperty('expectedNOverrides')
+    expect(requests[0]).toMatchObject({ genTime: 2, nOverrides: ['3', '{{none}}', '5'] })
+    expect(requests[1]).toMatchObject({ genTime: 2 })
+    expect(requests[1]).not.toHaveProperty('nOverrides')
 
     db.aiModel = 'reverse_proxy'
     const selected = { mode: 'model', messages: options.messages }
     expect((await run(selected)).result).toEqual(success)
-    expect(requests[2]).toMatchObject({ expectedModel: 'reverse_proxy', expectedNOverrides: ['3', '{{none}}', '5'] })
+    expect(requests[2]).toMatchObject({ expectedModel: 'reverse_proxy', nOverrides: ['3', '{{none}}', '5'] })
     db.additionalParams = [['n', '1']]
     expect((await run(selected)).result).toEqual(success)
-    expect(requests[3]).toMatchObject({ expectedNOverrides: ['1'] })
+    expect(requests[3]).toMatchObject({ nOverrides: ['1'] })
 
     db.applyAdditionalParamsToAll = true
     expect((await run({ ...options, staticModel: 'openrouter' })).result).toEqual(success)
-    expect(requests[4]).toMatchObject({ expectedNOverrides: ['1'] })
+    expect(requests[4]).toMatchObject({ nOverrides: ['1'] })
     const id = 'xcustom:::chat'
     db.customModels = [{
         id, internalId: 'chat', name: 'Chat', url: '', key: '', flags: [],
@@ -463,7 +513,7 @@ it('sends only active n overrides in order when V3 settings change before a save
         params: 'n=4\nheader::n=private\nn=\nn={{none}}\nn=json::2',
     }]
     expect((await run({ ...options, staticModel: id })).result).toEqual(success)
-    expect(requests[5]).toMatchObject({ expectedNOverrides: ['4', '{{none}}', 'json::2'] })
+    expect(requests[5]).toMatchObject({ nOverrides: ['4', '{{none}}', 'json::2'] })
 })
 
 it('only falls back from a V3 call for an explicit pre-dispatch refusal', async () => {
@@ -522,7 +572,7 @@ it.each(['auto', 'manual'] as const)('sends the %s playground PNG and literal tr
     expect(request).toMatchObject({
         mode: 'translate',
         messages: [{ role: 'user', content: 'Translate to 한국어', multimodals: [{ type: 'image', base64: canvasPng }] }],
-        options: { hasSchema: true, schema: arg.schema },
+        options: { schema: arg.schema },
     })
     const schema = JSON.parse(arg.schema)
     const text = ['content', 'translation', 'bg_hex_color', 'text_hex_color']
@@ -556,7 +606,7 @@ it('uses the selected revision and host for an image prompt before native image 
         requestId: expect.any(String), expectedRevision: 42, mode: 'submodel',
         characterId: 'character', conversationId: 'chat', effectivePresetId: 'preset',
         messages: [{ role: 'system', content: 'draw' }, { role: 'user', content: 'Chat:\nsky' }],
-        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasSchema: false, hasCurrentChar: true, banCharacterset: [] },
+        options: { temperature: 0.2, maxTokens: 300, bias: {}, useStreaming: false, noMultiGen: true, hasCurrentChar: true, banCharacterset: [] },
         host: expect.objectContaining({ httpErrorPrefix: language.errors.httpError, plugins: expect.objectContaining({ replacerBeforeRequest: 0 }) }),
     })
 })

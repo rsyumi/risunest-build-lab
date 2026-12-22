@@ -29,7 +29,7 @@ import { createLiveChatParserIndirections, createLiveChatParserSource } from '..
 import { collectLiveChatParserUnsafeDependencies, createSelectedConversationLiveParserProjectionResolver } from '../../src/ts/selectedConversationLiveParserProjection'
 import { processScriptFull, resetScriptCache, type ProcessScriptCaptureContext } from '../../src/ts/process/scripts'
 import type { CbsConditions } from '../../src/ts/parser/parser.svelte'
-import { localTimeZone } from '../../src/ts/process/nativeHostCapture'
+import { sampleZone } from '../../src/ts/process/localTimeZone'
 import { isTauri } from '../../src/ts/platform'
 import { pluginV2 } from '../../src/ts/plugins/plugins.svelte'
 import { installDisplayRecovery } from '../../src/ts/displayRecovery.svelte'
@@ -78,6 +78,9 @@ vi.mock('../../src/ts/process/scriptings', async (original) => {
 
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
 type Defaults = { now: number; timeZone: string; viewport: [number, number] }
+
+// The recorded hosts hold recent offsets only, so cases can read times outside them.
+const recentZone = (now: number) => sampleZone(Date.UTC(new Date(now).getUTCFullYear() - 2, 11, 1), now + 30 * 86_400_000, 3_600_000)
 type Current = { character: character; conversation: Chat }
 
 const set = readOracleCases<DisplayCase>('render', 'display-regex')
@@ -319,7 +322,7 @@ async function display(entry: DisplayCase) {
     const currentTime = parser.currentTime!
     const host = {
         viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, browserLanguage: navigator.language, appVersion: appVer,
-        tauri: isTauri, currentTime, timeZone: localTimeZone(currentTime),
+        tauri: isTauri, currentTime, timeZone: recentZone(currentTime),
     }
     const result = {
         kind: 'bounded', dependencies,

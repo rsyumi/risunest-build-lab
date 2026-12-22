@@ -11,7 +11,7 @@ use crate::persistent_store::{PersistentStore, StoreError};
 use risunest_cbs_experimental::cbs::processor::{text_units, Calculator, CallArgs, HistoryAccess, HistoryRead, LocalTime, Platform, Processor, Snapshot,
     Source};
 use risunest_cbs_experimental::cbs::{units, Units};
-use risunest_ir::clock::Fixed;
+use risunest_ir::clock::{Fixed, LocalDate};
 use risunest_ir::rng::Rng;
 use risunest_ir::stage::{CbsConditions, Effect, MessageEdit, ScopedTextProcessor, StageError, TextContext, TextOutput, TextProcessor, TextScope};
 use risunest_ir::{json::parse_json, Budget, Text, Value};
@@ -50,7 +50,7 @@ pub(crate) struct DisplayHost {
     /// The offsets `Date`'s local getters add around `current_time`.
     pub(crate) time_zone: DisplayZone,
     message_time: Option<DisplayMessageTime>,
-    /// The selected plugin provider is registered in the page, outside stored settings.
+    /// The record of a selected model only the page lists: a plugin's, or one its model registry found.
     plugin_model: Option<serde_json::Value>,
 }
 
@@ -235,15 +235,13 @@ pub(crate) fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plu
         }
         fn default(&self, _: &str) -> Option<&Value> { None }
     }
-    use risunest_providers::openai_compatible::BuildError;
     let id = match model {
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-hosted") => return Ok(Some(parse_json(OLLAMA_HOSTED, budget)?)),
         Some(Value::Text(id)) if id.equals_ascii(b"ollama-cloud") => return Ok(Some(parse_json(OLLAMA_CLOUD, budget)?)),
         Some(Value::Text(id)) if id.len_units() != 0 => id,
         _ => return Ok(Some(parse_json(r#"{"id":"","name":"Unknown","provider":4,"format":0,"tokenizer":0}"#, budget)?)),
     };
-    if let Some(plugin) = plugin.filter(|info| info["id"].as_str().is_some_and(|key|
-        key.starts_with("pluginmodel:::") && id.units().eq(key.encode_utf16()))) {
+    if let Some(plugin) = plugin.filter(|info| info["id"].as_str().is_some_and(|key| id.units().eq(key.encode_utf16()))) {
         let json = serde_json::to_string(plugin).map_err(|_| StageError::Invalid("model-info".into()))?;
         return Ok(Some(parse_json(&json, budget)?));
     }
@@ -251,23 +249,7 @@ pub(crate) fn model_info(model: Option<&Value>, live: Option<&Settings<'_>>, plu
         settings: live.map(Settings::effective),
         custom_models: live.map(|settings| settings.get("customModels", budget)).transpose()?.flatten(),
     };
-    match risunest_providers::catalog::model_record(id, &source, budget) {
-        Ok(record) => return Ok(Some(record)),
-        Err(BuildError::Budget(error)) => return Err(error.into()),
-        Err(_) => {}
-    }
-    // getModelInfo uses the bare name for WebLLM and the id itself for an unregistered model.
-    let mut info = if id.units().take(5).eq("hf:::".encode_utf16()) {
-        let mut info = parse_json(r#"{"provider":9,"format":10,"tokenizer":12}"#, budget)?;
-        let name = id.slice(5, id.len_units(), budget)?;
-        info.define(Text::from_str("name", budget)?, Value::Text(name.copy(budget)?), budget)?;
-        info.define(Text::from_str("internalID", budget)?, Value::Text(name), budget)?;
-        info
-    } else {
-        parse_json(r#"{"provider":4,"format":0,"tokenizer":0}"#, budget)?
-    };
-    info.define(Text::from_str("id", budget)?, Value::Text(id.copy(budget)?), budget)?;
-    Ok(Some(info))
+    Ok(Some(risunest_providers::catalog::model_record(id, &source, budget)?))
 }
 
 // `parseKeyValue(text)`: each line's text before the first '=' and up to the next one, kept when both are non-empty.
@@ -343,8 +325,6 @@ impl<R: Rng + Send> DisplayCbs<R> {
         let card = database.character.as_mut().ok_or(StageError::Invalid(Cow::Borrowed("character")))?;
         let character = &input.character;
         let conversation = &input.conversation;
-        card.global_lore = cbs_records::values(character.get(b"globalLore", budget)?, budget)?.unwrap_or_default();
-        card.chat.local_lore = cbs_records::values(conversation.get(b"localLore", budget)?, budget)?.unwrap_or_default();
         if capture {
             // `snapshotChatScreenshotCharacter` and the context's chat variables, which include the defaults.
             database.template_default_variables = Vec::new();
@@ -441,6 +421,8 @@ impl<R: Rng + Send> DisplayCbs<R> {
     pub(crate) fn run(&mut self, text: &Text, row: &DisplayRow<'_>, history: Option<HistoryAccess>, budget: &Budget) -> Result<TextOutput, StageError> {
         self.call(text, row, history, DisplayCall::Script, budget)
     }
+
+    pub(crate) fn local_date(&self) -> Option<&dyn LocalDate> { self.processor.local_date() }
 
     /// The page passes surviving elements in DOM order. Identical payloads can draw different CBS values.
     pub(crate) fn styles(&mut self, payloads: &[Text], row: &DisplayRow<'_>, return_css_error: bool,

@@ -44,7 +44,7 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
     let descriptor = catalog::describe(&ai_model, source, budget)?;
-    if descriptor.format != LlmFormat::Horde { return Err(BuildError::Unsupported("model")); }
+    catalog::require(descriptor.format, &[LlmFormat::Horde])?;
     let key = stored::named(reader.get("hordeConfig"), "apiKey");
     // requestHorde reads the database values directly, including on a submodel call.
     let settings = HordeSettings {
