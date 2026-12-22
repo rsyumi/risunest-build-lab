@@ -1,7 +1,7 @@
 //! Display rows whose history Rust reads and whose Lua listeners it runs, through the session the page drives.
 use super::*;
 use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit, DATABASE_FILE};
-use crate::render_display_cbs::history::shared;
+use crate::render_display_cbs::{history::shared, record};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -57,21 +57,31 @@ struct Page {
     plugins: u64,
     /// The unsaved ranges it sends in place of its own.
     ranges: Option<Value>,
+    /// The live reply it shows, which `messages` does not hold.
+    reply: Option<Reply>,
     directory: tempfile::TempDir,
 }
+
+/// A reply as the send of `ticket` delivers it. `continues` puts it in the place of the last message.
+struct Reply { message: Value, continues: bool, ticket: u32 }
 
 struct Shown { value: Value, plugins: Vec<Value>, variables: Vec<Value>, session: u32 }
 
 impl Page {
     fn new(sessions: RenderDisplaySessions, file: &Value, case: &Value) -> Self {
-        let messages = live_messages(file, case);
+        let mut messages = live_messages(file, case);
         let stored_messages = case["stored"].as_array().cloned().unwrap_or_else(|| messages.clone());
+        let reply = case["stream"].is_array().then(|| {
+            let message = messages[case["index"].as_u64().unwrap() as usize].clone();
+            messages = stored_messages.clone();
+            Reply { message, continues: case["continues"] == true, ticket: 1 }
+        });
         let (directory, store, _) = stored(&listener_database(file, case, &stored_messages));
         let revision = store.revision().unwrap();
         let (store, access) = shared(store);
         Self { sessions, store, access, revision, stored: stored_messages, messages, recovery: case["recovery"] == true,
             state: merge(&file["base"]["conversation"], &case["conversation"])["scriptstate"].as_object().cloned().unwrap_or_default(),
-            plugins: case["plugins"].as_u64().unwrap_or(0), ranges: None, directory }
+            plugins: case["plugins"].as_u64().unwrap_or(0), ranges: None, reply, directory }
     }
 
     fn open(case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), &listener_cases(), case) }
@@ -90,7 +100,10 @@ impl Page {
 
     fn request(&self, index: i64, text: &Value) -> RenderDisplayRequest {
         let mut context = json!({"revision":self.revision, "nativeHistory":{"edits":self.edits()}});
-        if let Ok(index) = usize::try_from(index) { context["chatId"] = self.messages[index]["chatId"].clone(); }
+        if let Some(Reply { message, continues, ticket }) = &self.reply {
+            context["chatId"] = message["chatId"].clone();
+            context["live"] = json!({"ticket":{"epoch":"1", "sequence":ticket.to_string()}, "sequence":"1", "replaceTail":continues});
+        } else if let Ok(index) = usize::try_from(index) { context["chatId"] = self.messages[index]["chatId"].clone(); }
         context["totalMessages"] = json!(self.messages.len());
         let mut request = stored_request(&self.sessions, &json!({"index":index, "text":text}), json!({}));
         for (key, value) in [("characterId", "character"), ("conversationId", "conversation"), ("presetId", "preset-a")] { context[key] = json!(value); }
@@ -100,7 +113,15 @@ impl Page {
     }
 
     fn start(&self, index: i64, text: &Value) -> Value {
-        wire(&self.sessions.start_with(self.request(index, text), |context, budget| self.sessions.load(context, &self.access, budget)))
+        wire(&self.sessions.start_with(self.request(index, text), |context, budget| {
+            let Some(reply) = &self.reply else { return self.sessions.load(context, &self.access, budget) };
+            // No send runs here to look the delivery up in.
+            let stored: DisplayContext = serde_json::from_value(json!({"characterId":"character", "conversationId":"conversation", "presetId":"preset-a",
+                "revision":self.revision, "nativeHistory":{"edits":self.edits()}, "totalMessages":self.messages.len(), "index":-1})).unwrap();
+            let (mut records, _) = self.sessions.load(&stored, &self.access, budget)?;
+            if reply.continues { records.history.as_mut().unwrap().pop(budget)?; }
+            Ok((records, DisplayRow::Delivered(record(&reply.message, budget)?)))
+        }))
     }
 
     fn run_scripts(&self) -> Value {
@@ -138,7 +159,11 @@ impl Page {
             }
             assert_eq!(value["kind"], "done", "{response}");
             for edit in value["edits"].as_array().unwrap() {
-                self.messages[edit["index"].as_u64().unwrap() as usize]["data"] = edit["data"].clone();
+                let row = match &mut self.reply {
+                    Some(reply) => { assert_eq!(edit["index"], json!(index)); &mut reply.message }
+                    None => &mut self.messages[edit["index"].as_u64().unwrap() as usize],
+                };
+                row["data"] = edit["data"].clone();
             }
             return Shown { value, plugins, variables, session };
         }
@@ -176,15 +201,19 @@ fn listeners_and_the_steps_after_them_replay_the_typescript_display() {
             let mut page = Page::new(sessions, &file, case);
             let before = page.messages.clone();
             for (run, expected) in result["result"]["runs"].as_array().unwrap().iter().enumerate() {
-                let shown = page.show(case["index"].as_i64().unwrap(), &case["text"]);
+                // The display interval decided which texts of a stream were shown.
+                let text = expected.get("text").unwrap_or(&case["text"]);
+                if let Some(reply) = &mut page.reply { reply.message["data"] = text.clone(); }
+                let shown = page.show(case["index"].as_i64().unwrap(), text);
                 let rows: Vec<_> = page.messages.iter().zip(&before).enumerate().filter(|(_, (now, before))| now != before)
                     .map(|(index, (now, _))| json!([index, now["data"]])).collect();
                 let actual = json!({
                     "data":shown.value["text"], "emoChanged":shown.value["emotions"] != json!([]), "plugins":shown.plugins,
-                    "timedOut":shown.value["timedOut"] == true, "state":page.state, "rows":rows, "length":page.messages.len(),
-                    "emotions":shown.value["emotions"],
+                    "timedOut":shown.value["timedOut"] == true, "state":page.state, "rows":rows, "emotions":shown.value["emotions"],
+                    "length":page.messages.len() + usize::from(page.reply.as_ref().is_some_and(|reply| !reply.continues)),
+                    "row":page.reply.as_ref().map(|reply| &reply.message["data"]),
                 });
-                for (key, value) in expected.as_object().unwrap() {
+                for (key, value) in expected.as_object().unwrap().iter().filter(|(key, _)| !["at", "text"].contains(&key.as_str())) {
                     if actual[key] != *value { mismatches.push(format!("{id} run {run} {key}: {} != {value}", actual[key])); }
                 }
                 if shown.value.get("skipped").is_some() { mismatches.push(format!("{id} run {run} skipped {}", shown.value["skipped"])); }
@@ -591,6 +620,79 @@ fn a_cancelled_display_ends_its_listener() {
         // The next row of the card gets the engine.
         assert_eq!(page.show(1, &json!("Other.")).value["text"], "Other.|heard");
         assert!(started.elapsed() < Duration::from_secs(60), "a row waited for the listener's own limit");
+    });
+}
+
+/// A page that shows `text` as the reply after the five base messages, and a listener body for its card.
+fn streamed(sessions: RenderDisplaySessions, text: &str, listener: &str, character: Value) -> Page {
+    let file = listener_cases();
+    let mut messages = file["base"]["messages"].as_array().unwrap().clone();
+    let stored = messages.clone();
+    messages.push(json!({"role":"char", "data":text, "chatId":"live"}));
+    Page::new(sessions, &file, &json!({"index":5, "text":text, "messages":messages, "stored":stored, "stream":[[0, text]],
+        "character":character, "lua":[listen(listener)]}))
+}
+
+/// Every partial text is another one, so without the reply's own memory a listener would hold up each of them.
+#[test]
+fn a_listener_that_times_out_is_left_out_of_the_rest_of_the_streamed_reply() {
+    on_stack(|| {
+        let deadlines = Deadlines { listener: Duration::from_secs(1), ..Deadlines::default() };
+        let mut page = streamed(RenderDisplaySessions::new(SESSION_BYTES, TOTAL_BYTES, deadlines), "One",
+            "if getChatVar(id, 'slow') == 'yes' then while true do end end return value .. '|heard'", json!({}));
+        page.state.insert("$slow".into(), json!("yes"));
+        let show = |page: &mut Page, text: &str| {
+            // The timeout also skips the displays asked for before it.
+            std::thread::sleep(Duration::from_millis(5));
+            page.reply.as_mut().unwrap().message["data"] = json!(text);
+            let shown = page.show(5, &json!(text)).value;
+            (shown["text"].as_str().unwrap().to_owned(), shown["timedOut"] == true)
+        };
+        assert_eq!(show(&mut page, "One"), ("One".into(), true));
+        page.state.insert("$slow".into(), json!("no"));
+        assert_eq!(show(&mut page, "One two"), ("One two".into(), false));
+        page.reply.as_mut().unwrap().ticket = 2;
+        assert_eq!(show(&mut page, "One two"), ("One two|heard".into(), false), "another send");
+        // The stored row of the first reply.
+        let reply = page.reply.take().unwrap().message;
+        page.messages.push(reply);
+        assert_eq!(page.show(5, &json!("One two")).value["text"], "One two|heard");
+    });
+}
+
+#[test]
+fn a_streamed_reply_is_displayed_only_as_the_last_message() {
+    on_stack(|| {
+        let superseded = json!({"declined":"display-live"});
+        let start = |page: &Page, index| page.start(index, &json!("Hi."))["session"].as_u64().unwrap() as u32;
+        let mut page = streamed(RenderDisplaySessions::default(), "Hi.", "return value .. getChatLength(id)", json!({}));
+        let session = start(&page, 5);
+        assert_eq!(page.resume(session, page.run_scripts())["step"]["value"]["text"], "Hi.6");
+        // The stored reply arrives while the pass waits for its turn.
+        let session = start(&page, 5);
+        page.messages.push(json!({"role":"char", "data":"Hi.", "chatId":"live"}));
+        assert_eq!(page.resume(session, page.run_scripts()), superseded);
+
+        // Continue: the reply is the last message with more text.
+        page.reply.as_mut().unwrap().continues = true;
+        let session = start(&page, 5);
+        assert_eq!(page.resume(session, page.run_scripts())["step"]["value"]["text"], "Hi.6");
+        let session = start(&page, 5);
+        page.messages[5]["chatId"] = json!("other");
+        assert_eq!(page.resume(session, page.run_scripts()), superseded);
+    });
+}
+
+/// The page leaves a text out when it is the delivered one, whatever an `@@inject` left in the row.
+#[test]
+fn an_answer_without_a_text_is_the_delivered_reply() {
+    on_stack(|| {
+        let rules = json!([rule("shown", "hidden"), rule("secret", "@@inject"), rule("hidden ", "shown secret")]);
+        let mut page = streamed(RenderDisplaySessions::default(), "shown secret", "return value", json!({"customscript":rules}));
+        let shown = page.show(5, &json!("shown secret"));
+        assert_eq!((&shown.value["text"], &page.reply.as_ref().unwrap().message["data"]), (&json!("shown secret"), &json!("hidden secret")));
+        let done = page.resume(shown.session, json!({"kind":"scripts"}));
+        assert_eq!(done["step"]["html"], "<p>shown secret</p>\n", "{done}");
     });
 }
 

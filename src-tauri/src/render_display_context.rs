@@ -166,7 +166,7 @@ impl DisplayContext {
             conversation_id: self.conversation_id.clone(),
             total: self.total_messages,
             index: self.index,
-            replace_tail: self.live.as_ref().is_some_and(|live| live.replace_tail),
+            replace_tail: self.replaces_tail(),
         })
     }
 
@@ -183,8 +183,12 @@ impl DisplayContext {
     /// The row a native script reads and names, `None` when the page reads the history and runs the listeners.
     pub(crate) fn listener_row(&self) -> Option<ListenerRow> {
         self.native_history.as_ref()?;
-        Some(ListenerRow { conversation_id: self.conversation_id.clone(), index: self.index, message_id: self.chat_id.clone().unwrap_or_default() })
+        Some(ListenerRow { conversation_id: self.conversation_id.clone(), index: self.index, message_id: self.chat_id.clone().unwrap_or_default(),
+            reply: self.live.as_ref().map(|live| (live.ticket.epoch.clone(), live.ticket.sequence.0)) })
     }
+
+    /// Whether the row is a live reply that continues the last message.
+    pub(crate) fn replaces_tail(&self) -> bool { self.live.as_ref().is_some_and(|live| live.replace_tail) }
 
     pub(crate) fn chat_id(&self) -> Option<&str> { self.chat_id.as_deref() }
 
