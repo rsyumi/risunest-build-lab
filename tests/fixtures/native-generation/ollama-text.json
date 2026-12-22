@@ -3114,6 +3114,130 @@
       },
       "responseContent": "{{getvar::hp}}|{{getvar::seen}}",
       "expectedOutput": "6|6"
+    },
+    {
+      "id": "trigger-module-manual-display",
+      "observeTriggers": true,
+      "conversation": {
+        "scriptstate": {
+          "preserve": "value",
+          "$order": "begin"
+        }
+      },
+      "character": {
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card start",
+                "operator": "="
+              },
+              {
+                "type": "runtrigger",
+                "value": "shared"
+              },
+              {
+                "type": "v2RunTrigger",
+                "target": "module-display",
+                "indent": 0
+              },
+              {
+                "type": "v2SystemPrompt",
+                "location": "promptend",
+                "value": "order",
+                "valueType": "var",
+                "indent": 0
+              }
+            ]
+          },
+          {
+            "comment": "shared",
+            "type": "manual",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "setvar",
+                "var": "order",
+                "value": "{{getvar::order}}>card manual",
+                "operator": "="
+              }
+            ]
+          }
+        ]
+      },
+      "root": {
+        "modules": [
+          {
+            "id": "trigger-module",
+            "name": "Trigger module",
+            "description": "",
+            "trigger": [
+              {
+                "comment": "shared",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module manual",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "module-display",
+                "type": "display",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>module display",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "",
+                "type": "display",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>unselected display",
+                    "operator": "="
+                  }
+                ]
+              },
+              {
+                "comment": "uncalled",
+                "type": "manual",
+                "conditions": [],
+                "effect": [
+                  {
+                    "type": "setvar",
+                    "var": "order",
+                    "value": "{{getvar::order}}>uncalled manual",
+                    "operator": "="
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "enabledModules": [
+          "trigger-module"
+        ]
+      },
+      "responseContent": "{{getvar::order}}",
+      "expectedOutput": "begin>card start>card manual>module manual>module display"
     }
   ],
   "effectMessages": [

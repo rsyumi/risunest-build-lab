@@ -48,18 +48,10 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
     };
     for module in modules.records() {
         budget.work(1)?;
-        // The app classifies a text `mcp.url` by tool kind; `mcp.startsWith` throws on a truthy URL that is not text.
-        if let Some(mcp) = module.get(b"mcp", budget)? {
-            if mcp.get(b"url", budget)?.is_some_and(|url| url.truthy() && !matches!(url, Value::Text(_))) {
-                return Err(unsupported("modules"));
-            }
-        }
         if let Some(triggers) = module.get(b"trigger", budget)?.and_then(Value::array) {
             let low_level = module.get(b"lowLevelAccess", budget)?.is_some_and(Value::truthy);
             for trigger in triggers {
-                let Some(effects) = trigger.get(b"effect", budget)?.and_then(Value::array) else {
-                    return Err(unsupported("modules"));
-                };
+                let effects = trigger.get(b"effect", budget)?.map_or(&[][..], Value::stored_list);
                 if let [effect] = effects {
                     if is_text(effect.get(b"type", budget)?, "triggerlua") {
                         let code = effect.get(b"code", budget)?.unwrap_or(&Value::Undefined);
@@ -78,15 +70,11 @@ pub(crate) fn admit_selected_modules(modules: &SelectedModules, budget: &Budget)
                     classified.declarative_request |= !effects.is_empty();
                 } else if is_text(phase, "output") {
                     classified.declarative_output = true;
-                } else if !is_text(phase, "input") {
-                    return Err(unsupported("modules"));
                 }
-                // Input already ran at submission, but a named call can still reach its effects.
+                // Any other phase runs outside a send. A named call can still reach its effects.
                 for effect in effects {
                     budget.work(1)?;
-                    let Some(Value::Text(kind)) = effect.get(b"type", budget)? else {
-                        return Err(unsupported("modules"));
-                    };
+                    let Some(Value::Text(kind)) = effect.get(b"type", budget)? else { continue };
                     // Each phase's runner admits the declarative operations. Embedded script effects would bypass
                     // the standalone Lua contribution's screens or run in phases the owner does not serve.
                     if kind.equals_ascii(b"triggerlua") || kind.equals_ascii(b"triggercode") {

@@ -79,11 +79,9 @@ impl AnthropicConfig {
         self
     }
 
-    /// The Bedrock body never names tools.
-    pub(super) fn offers_tools(&self) -> bool { !self.bedrock() }
-
-    // A streamed or batched reply shows its text and skips the calls.
-    fn answers_calls(&self) -> bool { self.offers_tools() && !self.is_streaming() }
+    pub(super) fn serves_tool_loop(&self) -> bool {
+        !self.is_streaming() && !self.bedrock()
+    }
 
     pub(super) fn offer(&mut self, tools: Vec<ToolSpec>) { self.offered = tools; }
 
@@ -177,6 +175,7 @@ pub(super) fn build(messages: Vec<PromptMessage>, config: &AnthropicConfig, budg
 fn build_inner(messages: Vec<PromptMessage>, config: &AnthropicConfig, budget: &Budget, preview: bool) -> Result<BuiltRequest, BuildError> {
     let projected = &config.projected;
     let messages = reformat(messages, &projected.descriptor.flags, &projected.system_replacement(), budget)?;
+    if !config.offered.is_empty() && !config.serves_tool_loop() { return Err(BuildError::Unsupported("tools")); }
     let call = ProviderCall {
         model: projected.model_copy(budget)?, messages, sampling: projected.sampling_copy(budget)?,
         bias: Vec::new(), tools: tool_driver::copy_tools(&config.offered, budget)?, schema: None, stream: config.streaming, mode: Text::from_str(config.mode, budget)?,
@@ -276,7 +275,7 @@ async fn execute(messages: Vec<PromptMessage>, config: &AnthropicConfig, tools: 
         return Err(http::diagnostic("unsupported", Stage::Request, Some("tools"), None, None));
     }
     // A charset retry keeps the original offers, but cannot run a tool again.
-    let mut tools = tools.filter(|session| config.answers_calls() && !session.tools_ran());
+    let mut tools = tools.filter(|session| config.serves_tool_loop() && !session.tools_ran());
     let risu_access = tools.as_mut().is_some_and(|session| session.tools_mut().has_risu_access());
     if let Some(session) = tools.filter(|_| risu_access || !config.offered.is_empty()) {
         let stage = Stage::BufferedJson;

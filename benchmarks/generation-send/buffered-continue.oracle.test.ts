@@ -65,6 +65,9 @@ function requestModule(id: string) {
         { type: 'request', comment: '', conditions: [], effect: [
             { type: 'v2SetRequestState', index: '0', indexType: 'value', value: id, valueType: 'value', indent: 0 },
         ] },
+        { type: 'start', comment: '', conditions: [], effect: [
+            { type: 'v2SystemPrompt', location: 'promptend', value: 'Start of ' + id, valueType: 'value', indent: 0 },
+        ] },
     ] }
 }
 
