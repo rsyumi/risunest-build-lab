@@ -36,7 +36,6 @@ export interface OutputRequestFixture {
     api: OutputRequestPlugin
     runtime: PersistentDataRuntime
     store: IndexedDbPersistentDataStore
-    databaseName: string
     reopen(): Promise<Chat>
     connect(): Promise<IndexedDbPersistentDataStore>
     length: number
