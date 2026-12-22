@@ -97,8 +97,6 @@ export const interfaceText = {
         historyLimitMultiplierHelp: "按所设最大上下文长度的指定倍数加载消息。使用 HypaMemory 时，尚未生成摘要的消息始终会加载。如果模块或插件等需要更多历史消息，请增大此值。",
         pluginOutputCurrentChatOnly: "仅向插件传递当前聊天记录",
         pluginOutputCurrentChatOnlyHelp: "生成回复时，仅向插件传递当前聊天记录，省略该角色的其他聊天记录以减少内存占用。读取其他聊天记录的插件可能无法正常工作。",
-        nativeOllamaGeneration: "在应用中生成回复",
-        nativeOllamaGenerationHelp: "在 Ollama、直接连接的 Claude，以及 OpenAI 兼容或 Anthropic Messages 格式的 Custom API 中，设置受支持时由应用生成回复。",
     },
     ui: {
         title: "界面",
