@@ -1,6 +1,6 @@
 //! Display rows whose history Rust reads and whose Lua listeners it runs, through the session the page drives.
 use super::*;
-use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit};
+use crate::persistent_store::{PersistentStore, RootMutation, WorkingSetCommit, DATABASE_FILE};
 use crate::render_display_cbs::history::shared;
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -55,7 +55,7 @@ struct Page {
     state: serde_json::Map<String, Value>,
     recovery: bool,
     plugins: u64,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 struct Shown { value: Value, plugins: Vec<Value>, variables: Vec<Value>, session: u32 }
@@ -69,7 +69,7 @@ impl Page {
         let (store, access) = shared(store);
         Self { sessions, store, access, revision, stored: stored_messages, messages, recovery: case["recovery"] == true,
             state: merge(&file["base"]["conversation"], &case["conversation"])["scriptstate"].as_object().cloned().unwrap_or_default(),
-            plugins: case["plugins"].as_u64().unwrap_or(0), _directory: directory }
+            plugins: case["plugins"].as_u64().unwrap_or(0), directory }
     }
 
     fn open(case: &Value) -> Self { Self::new(RenderDisplaySessions::default(), &listener_cases(), case) }
@@ -264,6 +264,68 @@ fn a_row_does_not_read_the_fields_no_script_can_name() {
             let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
             assert_eq!(page.show(1, &case["text"]).value["text"], "Hi.AriaRin", "{record}");
         }
+    });
+}
+
+/// The replays set none of these.
+#[test]
+fn a_row_reads_the_fields_only_some_cards_set() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        file["base"]["preset"]["aiModel"] = json!("xcustom:::own");
+        let rules = json!([{"comment":"", "in":"$", "out":"|{{metadata::modelname}}", "type":"editdisplay", "ableFlag":false},
+            {"comment":"", "in":"greeting \\d", "out":"@@repeat_back end", "type":"editdisplay", "ableFlag":false}]);
+        let case = json!({"index":0, "text":"Hi.", "messages":[{"role":"char", "data":"Hi.", "chatId":"m0"}],
+            "root":{"authorNotePresets":[{"id":"note", "name":"Note", "text":"Preset note."}], "customModels":[{"id":"xcustom:::own", "name":"Own model"}]},
+            "conversation":{"fmIndex":null, "authorNotePreset":{"id":"note", "fingerprint":"12:72c2a400"}},
+            "character":{"backgroundHTML":"Background.", "firstMsgIndex":0, "alternateGreetings":["Alternate greeting 8."], "customscript":rules},
+            "lua":[listen("return value .. '|' .. getBackgroundEmbedding(id) .. '|' .. getAuthorsNote(id)")]});
+        assert_eq!(Page::new(RenderDisplaySessions::default(), &file, &case).show(0, &case["text"]).value["text"],
+            "Hi.|Background.|Preset note.|Own modelgreeting 8");
+    });
+}
+
+#[test]
+fn a_row_does_not_read_a_module_the_conversation_does_not_select() {
+    on_stack(|| {
+        let mut file = listener_cases();
+        let modules = file["base"]["root"]["modules"].as_array_mut().unwrap();
+        // The case's module listener goes to the first one.
+        modules.push(json!({"id":"module-b", "name":"Beta", "namespace":"beta", "description":"x".repeat(6 << 20)}));
+        modules.push(json!({"id":"module-c", "name":"Gamma", "namespace":"gamma", "trigger":listeners(&json!([listen("return value .. '|gamma'")]))}));
+        let case = json!({"index":1, "text":"Hi.", "root":{"enabledModules":["alpha"]}, "character":{"modules":["module-c"]}, "lua":[],
+            "moduleLua":[listen("return value .. '|alpha'")]});
+        let mut page = Page::new(RenderDisplaySessions::with_caps(4 << 20, 16 << 20), &file, &case);
+        assert_eq!(page.show(1, &case["text"]).value["text"], "Hi.|alpha|gamma");
+    });
+}
+
+/// The records outlive the rows that read them, and no longer: a new revision and a store opened again are read anew.
+#[test]
+fn rows_of_one_revision_read_the_records_once() {
+    on_stack(|| {
+        let text = json!("Hi.");
+        let mut page = Page::open(&json!({"index":1, "text":text, "lua":[listen("return value .. getName(id) .. getPersonaName(id)")]}));
+        let row = |page: &mut Page| {
+            let shown = page.show(1, &text);
+            page.sessions.cancel(shown.session);
+            wait_until("the lease ends with its display", || page.lease().is_none());
+            shown.value["text"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(row(&mut page), "Hi.AriaRin");
+        // No save writes a record without a new revision.
+        let database = rusqlite::Connection::open(page.directory.path().join("persistent").join(DATABASE_FILE)).unwrap();
+        assert_eq!(database.execute(r#"UPDATE characters SET detail = replace(detail, '"Aria"', '"Mira"')"#, []).unwrap(), 1);
+        drop(database);
+        assert_eq!(row(&mut page), "Hi.AriaRin");
+        let reopened = PersistentStore::open(page.directory.path()).unwrap();
+        *page.store.lock().unwrap() = reopened;
+        assert_eq!(row(&mut page), "Hi.MiraRin");
+        page.store.lock().unwrap().commit(&WorkingSetCommit { expected_revision: page.revision,
+            root_mutations: Some(vec![RootMutation::Set { key: "personas".into(), value: json!([{"id":"persona-a", "name":"Sol", "personaPrompt":""}]) }]),
+            ..Default::default() }).unwrap();
+        page.revision = page.store.lock().unwrap().revision().unwrap();
+        assert_eq!(row(&mut page), "Hi.MiraSol");
     });
 }
 
