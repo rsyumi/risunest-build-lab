@@ -1588,8 +1588,8 @@ fn store_record(tx: &Connection, journal: &mut Journal, sequence: u64, next: &Re
         }
     }
     journal.records.insert(sequence, stored);
-    // The oldest pending output can settle after a full terminal history. Preserve its acknowledgement.
-    journal.prune_except(next.reroll.as_ref().map(|_| sequence));
+    // The oldest send can settle after a full terminal history. Preserve its acknowledgement.
+    journal.prune_except(Some(sequence));
     // The journal validates first, so a refused write deletes nothing.
     write_journal(tx, journal)?;
     if ended {
@@ -2650,6 +2650,18 @@ impl PersistentStore {
         Ok((root, preset))
     }
 
+    // A reply is processed with the settings of its moment, as on the page. A send that used the GUI selection follows
+    // it, and a deleted preset leaves the selected one, so no settings change can drop the reply.
+    fn generation_response_records(&self, captured: &str, followed: Option<&str>, lease: &str) -> StoreResult<(Value, Value)> {
+        let root = self.read_root(Some(lease))?.value;
+        let selected = self.generation_selected_preset_at_lease(&root, lease)?;
+        let live = followed.and(selected.as_deref()).filter(|id| Some(*id) != followed);
+        for id in [live, Some(captured), selected.as_deref()].into_iter().flatten() {
+            if let Some(preset) = self.read_preset(id, Some(lease))? { return Ok((root, preset.value)); }
+        }
+        Err(invalid("missing-preset"))
+    }
+
     fn generation_preparation_with_fence(&self, intent: &OllamaIntent, lease: &str, history: HistoryRead<'_>, max_messages: i64, max_bytes: usize) -> StoreResult<(PreparationSnapshot, Fence)> {
         let (root, preset) = self.generation_bound_provider_records(intent, lease)?;
         self.generation_preparation_with_records(intent, lease, history, max_messages, max_bytes, root, preset)
@@ -3219,10 +3231,10 @@ impl PersistentStore {
         Ok(Start::Started { owner, history, status: status(ticket, &previous) })
     }
 
-    fn generation_preparation_for_record(&mut self, record: &Record, history_for_card: Option<fn(&Value) -> bool>)
+    fn generation_preparation_for_record(&mut self, record: &Record, history_for_card: Option<fn(&Value) -> bool>, followed: Option<&str>)
         -> StoreResult<(PreparationSnapshot, Fence)> {
-        use crate::native_generation::service::{hypa_v3_boundary_response_allowed, hypa_v3_boundary_settings,
-            hypa_v3_boundary_sources, hypa_v3_window_settings, plan_hypa_v3_boundary};
+        use crate::native_generation::service::{hypa_v3_boundary_settings, hypa_v3_boundary_sources, hypa_v3_window_settings,
+            plan_hypa_v3_boundary};
 
         let preparation = record.preparation.as_ref().ok_or_else(|| invalid("preparation-required"))?;
         let lease = self.generation_current_lease(&record.target)?;
@@ -3241,8 +3253,10 @@ impl PersistentStore {
             } else { HistoryRead::recorded(record) };
             // A new card rule can require the recorded window. Check the card on the same lease as its rows.
             let initial = if history_for_card.is_some() { HistoryRead::Metadata } else { history };
-            let (mut snapshot, fence) = self.generation_preparation_with_fence(&intent, &lease, initial,
-                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES)?;
+            let (root, preset) = if preparation.ready { self.generation_response_records(&preparation.preset_id, followed, &lease)? }
+                else { self.generation_bound_provider_records(&intent, &lease)? };
+            let (mut snapshot, fence) = self.generation_preparation_with_records(&intent, &lease, initial,
+                MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, root, preset)?;
             if fence == record.fence && history_for_card.is_some_and(|needs_history| needs_history(&snapshot.history.character)) {
                 snapshot.history = self.generation_snapshot_at_lease(&intent.target, history,
                     MAX_HISTORY_MESSAGES, MAX_HISTORY_BYTES, &lease)?.0;
@@ -3257,11 +3271,6 @@ impl PersistentStore {
                 return Err(invalid("stale-target"));
             }
             if !reroll_matches(record, &snapshot.history.conversation) { return Err(invalid("stale-target")); }
-            // Preparation may have replaced the summary. A new output hook still cannot consume the omitted prefix.
-            if preparation.ready && preparation.hypa_v3_window.as_ref().is_some_and(|window| window.boundary_sources.is_some())
-                && !hypa_v3_boundary_response_allowed(&snapshot).map_err(|_| invalid("stale-target"))? {
-                return Err(invalid("stale-target"));
-            }
             if let Some(window) = hypa_v3_window.filter(|_| fence == record.fence) {
                 let total = usize::try_from(fence.count).map_err(|_| invalid("history-gap"))?;
                 let settings = if let Some(sources) = &window.boundary_sources {
@@ -3317,7 +3326,7 @@ impl PersistentStore {
     // target ends Stale. Admission ran at the reservation: the Interaction commit after it writes only root `statics`
     // and the character's `lastInteraction`, which admission does not read.
     fn generation_admitted_snapshot(&mut self, ticket: &Ticket, previous: &Record) -> Result<Result<PreparationSnapshot, Status>, GenerationError> {
-        let (snapshot, fence) = match self.generation_preparation_for_record(previous, None) {
+        let (snapshot, fence) = match self.generation_preparation_for_record(previous, None, None) {
             Ok(value) => value,
             Err(StoreError::Validation { .. }) => return Ok(Err(self.generation_stale(ticket, previous)?)),
             Err(error) => return Err(error.into()),
@@ -3685,15 +3694,21 @@ impl PersistentStore {
 
     // Tool calls read settings and variables without paging the conversation's messages into every request.
     pub(crate) fn generation_owned_tool_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<PreparationSnapshot>> {
-        Ok(self.generation_owned_response_snapshot_with_history(owner, Some(|_| false))?.map(|(snapshot, _)| snapshot))
+        Ok(self.generation_owned_response_snapshot_with_history(owner, Some(|_| false), None)?.map(|(snapshot, _)| snapshot))
     }
 
     pub(crate) fn generation_owned_response_snapshot(&mut self, owner: &Owner) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
-        self.generation_owned_response_snapshot_with_history(owner, None)
+        self.generation_owned_response_snapshot_with_history(owner, None, None)
     }
 
-    pub(crate) fn generation_owned_response_snapshot_with_history(&mut self, owner: &Owner, history_for_card: Option<fn(&Value) -> bool>)
+    /// `followed` is the GUI selection the send was issued with, when the send used it.
+    pub(crate) fn generation_live_response_snapshot(&mut self, owner: &Owner, followed: Option<&str>)
         -> StoreResult<Option<(PreparationSnapshot, u64)>> {
+        self.generation_owned_response_snapshot_with_history(owner, None, followed)
+    }
+
+    pub(crate) fn generation_owned_response_snapshot_with_history(&mut self, owner: &Owner, history_for_card: Option<fn(&Value) -> bool>,
+        followed: Option<&str>) -> StoreResult<Option<(PreparationSnapshot, u64)>> {
         let gate = segment_gate(&owner.ticket)?;
         let _segment = gate.lock().map_err(|_| invalid("segment-poisoned"))?;
         let previous = self.generation_record(&owner.ticket)?;
@@ -3705,7 +3720,7 @@ impl PersistentStore {
         if !previous.preparation.as_ref().is_some_and(|value| matches!(value.normalization, Normalization::Settled { .. })) {
             return Err(invalid("normalization-pending"));
         }
-        match self.generation_preparation_for_record(&previous, history_for_card) {
+        match self.generation_preparation_for_record(&previous, history_for_card, followed) {
             Ok((snapshot, fence)) if fence == previous.fence => Ok(Some((snapshot, previous.message_time))),
             Ok(_) | Err(StoreError::Validation { .. }) => { self.generation_stale(&owner.ticket, &previous)?; Ok(None) }
             Err(error) => Err(error),
