@@ -14481,8 +14481,8 @@
     {
       "path": "src-tauri/src/native_generation/plugin_provider_tests.rs",
       "mode": "100644",
-      "bytes": 46711,
-      "sha256": "4df3c412f2216dde49840efea980ebe148396148e7e8578e1f5160cf3446225b"
+      "bytes": 46522,
+      "sha256": "12c287038d4511cdbc8b4fda8cdb3ba2e94b1f5c10da9f84ab7a88d78b9d0a98"
     },
     {
       "path": "src-tauri/src/native_generation/plugin_transport.rs",
