@@ -222,7 +222,7 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
     let source = runtime.getActiveConversationViewportSource()
     let version = source?.snapshot().version
     let historyVersion = source?.snapshot().historyVersion
-    const { revisionAdvanced, pageFollows } = captureRevisionAdvance(runtime, target, signal, () => onStale?.())
+    const revisionAdvanced = captureRevisionAdvance(runtime, target)
     const historyDependencies = new CbsHistoryDependencies()
     let completeLease: Awaited<ReturnType<typeof runtime.acquireCompleteConversation>> | undefined
     let released = false
@@ -331,7 +331,6 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
                 // A later pass can depend on a row that changed before it was read,
                 // which selection updates skipped, so the owner has to prepare again.
                 // Notify after this parse call stack, which may be inside a derived.
-                await pageFollows(error)
                 if (!released && !signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
                     if (!released && !signal.aborted) onStale?.()
                 })
@@ -355,7 +354,6 @@ async function prepareLiveDisplayParserProjection(inputs: LiveDisplayParserInput
         const [text] = [inputs.source].flat()
         return { release, projection: await prepareNativeSources(projection, typeof text === 'string' ? text : undefined, signal) }
     } catch (error) {
-        await pageFollows(error)
         if (!signal.aborted && (historyChanged() || revisionAdvanced())) queueMicrotask(() => {
             if (!signal.aborted) onStale?.()
         })

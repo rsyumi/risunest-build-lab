@@ -543,7 +543,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
         if first {
-            if let Some(session) = &mut tool_session { config.offer_tools(&mut session.offered); }
+            if let Some(session) = &mut tool_session { config.offer_tools(session); }
             sink.images = match &mut config {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
                     gemini.bind_images(&access, &receive, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
@@ -763,7 +763,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     sink.stream = None;
                     previous_hook_result = None;
                     first = true;
-                    if let Some(session) = &mut tool_session { config.return_tools(&mut session.offered); }
+                    if let Some(session) = &mut tool_session { config.return_tools(session); }
                     if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
@@ -907,7 +907,9 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
         // A client that throws fails the TypeScript send with what it threw.
         Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
     };
-    let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
+    let offered = listed.into_iter().map(|tool| ir::provider::ToolSpec {
+        name: tool.name, description: tool.description, input_schema: tool.input_schema,
+    }).collect();
     Ok((tools, offered))
 }
 

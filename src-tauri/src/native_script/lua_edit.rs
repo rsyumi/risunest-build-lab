@@ -1802,10 +1802,8 @@ impl LuaHost {
                 let (timeout, cancellation) = (self.deadlines.listener, batch.cancellation.clone());
                 let permissions = if display { Permissions::EditDisplay } else { Permissions::Safe };
                 let mut bridge = bridge(&self.calls, batch.cancellation, budget);
-                // An input listener hands its writes over before a wait as a trigger's script does.
-                let prior = match batch.mode { EditMode::Output => Some(None), EditMode::Input => Some(Some(Vec::new())), _ => None };
-                if let (Some(current), Some(prior), true) = (bridge.as_mut(), prior, output_waits) {
-                    current.output = Some(OutputWrites::new(&journal, prior));
+                if let Some(current) = bridge.as_mut().filter(|_| output_waits && batch.mode == EditMode::Output) {
+                    current.output = Some(OutputWrites::new(&journal, None));
                 }
                 let engine = self.engine(&key)?;
                 let run = engine.run(batch.source, permissions, &journal, |runtime, access_key| {

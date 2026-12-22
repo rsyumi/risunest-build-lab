@@ -59,8 +59,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
         || (overrides.has_schema && (!matches!(caller, Caller::Standalone) || mode != "translate")) {
         return Err(unsupported("jsonSchema"));
     }
-    // A page request keeps the page's own list, which can be newer than the stored one.
-    let banned = if matches!(caller, Caller::Standalone) { BannedScripts::from_names(&overrides.ban_characterset) } else { BannedScripts::compile(db) };
+    let banned = BannedScripts::compile(db)?;
     let schema_cbs = match caller {
         Caller::Standalone => true,
         Caller::Script => snapshot.history.window.is_none() && snapshot.hypa_v3_window.is_none(),

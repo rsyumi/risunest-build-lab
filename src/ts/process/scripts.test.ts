@@ -1796,11 +1796,9 @@ describe('live display script ordering', () => {
 
     it.each((['TypeScript', 'native'] as const).flatMap(route =>
         (['stays', 'left'] as const).flatMap(chat => ['an open session', 'a chat without a session', 'a message the page has not loaded'].map(target => [route, chat, target] as const)),
-    ))('hides what an @@inject rule matched when its write fails, and writes it with the next display: %s, %s, %s', async (route, then, target) => {
+    ))('hides what an @@inject rule matched when its write fails: %s, %s, %s', async (route, then, target) => {
         const f = fixture()
         const row = { ...f.chat.message[0] }
-        const written: string[] = []
-        let fails = true
         const fail = () => {
             if (then === 'left') mocks.state.currentChat = { ...f.chat, id: 'other' }
             throw new Error('Not written')
@@ -1808,10 +1806,9 @@ describe('live display script ordering', () => {
         mocks.pluginV2.editdisplay.clear()
         scriptingsMocks.runLuaEditTrigger.mockImplementation(async (_char, _mode, value) => value)
         f.char.customscript = [{ ...makeScript('^x$', 'shown secret'), type: 'editdisplay' }, { ...makeScript(' secret$', '@@inject'), type: 'editdisplay' }]
-        const apply = f.session.applyOperation.bind(f.session)
-        if (target === 'an open session') vi.spyOn(f.session, 'applyOperation').mockImplementation(request => fails ? fail() : apply(request))
+        if (target === 'an open session') vi.spyOn(f.session, 'applyOperation').mockImplementation(fail)
         else mocks.state.session = null
-        if (target === 'a chat without a session') mocks.state.runtime = { getNativeGenerationGuards: () => fails ? fail() : [] } satisfies Partial<PersistentDataRuntime>
+        if (target === 'a chat without a session') mocks.state.runtime = { getNativeGenerationGuards: fail } satisfies Partial<PersistentDataRuntime>
         if (target === 'a message the page has not loaded') {
             f.char.chats = [createMetadataOnlySelectedConversation(f.chat)]
             mocks.state.currentChat = f.char.chats[0]
@@ -1819,9 +1816,7 @@ describe('live display script ordering', () => {
                 captureSelectedConversationTarget: () => ({ characterId: f.char.chaId, conversationId: f.chat.id!, navigationGeneration: 1, storeRevision: 1 }) as never,
                 getActiveConversationViewportSource: () => ({ snapshot: () => ({ rowAt: () => ({ message: row }) }) }) as never,
                 getNativeGenerationGuards: () => [],
-                captureWindowedMessageMutation: async () => fails ? fail() : {
-                    bindTarget: () => ({ replace: (next: { data: string }) => { written.push(next.data) } }), release() {},
-                } as never,
+                captureWindowedMessageMutation: async () => fail(),
             } satisfies Partial<PersistentDataRuntime>
         }
         const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -1833,16 +1828,12 @@ describe('live display script ordering', () => {
             history: { pass: 'ordered' as const, capture: () => pass, settle: async () => pass },
         })
         try {
-            const display = () => processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { regexWorker: false, nativeDisplay })
+            const display = processScriptFull(f.char, 'x', 'editdisplay', 0, {}, { cache: 'bypass', regexWorker: false, nativeDisplay })
             // The rule runner of the page goes on after a rule that throws.
-            if (then === 'stays' || (route === 'TypeScript' && target !== 'an open session')) expect((await display()).data).toBe('shown')
-            else await expect(display()).rejects.toThrow('inactive')
+            if (then === 'stays' || (route === 'TypeScript' && target !== 'an open session')) expect((await display).data).toBe('shown')
+            else await expect(display).rejects.toThrow('inactive')
+            if (then === 'stays') expect(logged).toHaveBeenCalledWith(new Error('Not written'))
             expect(f.chat.message[0].data).toBe('x')
-            if (then === 'left') return
-            expect(logged).toHaveBeenCalledWith(new Error('Not written'))
-            fails = false
-            expect((await display()).data).toBe('shown')
-            expect(target === 'a message the page has not loaded' ? written : [f.chat.message[0].data]).toEqual(['shown secret'])
         } finally {
             logged.mockRestore()
             mocks.state.runtime = null
@@ -2172,14 +2163,11 @@ describe('regex history actions over a history window', () => {
     })
 
     it('keeps the text of an @@inject whose message is not in the window yet', async () => {
-        const { store, char, controller } = windowedCharacter([makeScript('x', '@@inject')])
+        const { store, char } = windowedCharacter([makeScript('x', '@@inject')])
         // A reply that did not stream runs its scripts before its message is added.
-        const pass = () => processScriptFull(char, 'x y', 'editoutput', 1000, {}, { regexWorker: false })
-        expect((await pass()).data).toBe('x y')
+        const result = await processScriptFull(char, 'x y', 'editoutput', 1000, {}, { cache: 'bypass', regexWorker: false })
+        expect(result.data).toBe('x y')
         expect(store).toEqual(historyMessages(1000))
-        controller.applyRange(100, 0, [{ role: 'char', data: 'x' }], 'append')
-        expect((await pass()).data).toBe(' y')
-        expect(store[1000].data).toBe('x y')
     })
 
     it.each(['editinput', 'editoutput'] as const)('keeps %s mutations window-owned when the full conversation is resident', async (mode) => {

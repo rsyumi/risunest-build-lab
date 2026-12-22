@@ -1133,7 +1133,7 @@ async fn reservation_refusal_names_the_unsupported_setting() {
     let server = serve("200 OK", &reply(json!("Synthetic response.")), false).await;
     let over_limit = json!(vec![json!({ "role": "user", "data": "Synthetic history." }); 4097]);
     for (root, messages, character, name) in [
-        (json!({ "doNotChangeSeperateModels": true, "seperateModelsForAxModels": true, "seperateModels": { "model": "unwired-target" } }), None, json!({}), "model"),
+        (json!({ "banCharacterset": ["NotAScript"] }), None, json!({}), "banCharacterset"),
         (json!({}), Some(over_limit), json!({}), "historyReadLimit"),
         (json!({"hypaModel":"MiniLMGPU","emotionProcesser":"embedding"}), None,
             json!({"viewScreen":"emotion","emotionImages":[["happy","assets/happy.png"]]}), "memory-local-embedding"),
@@ -1167,11 +1167,12 @@ async fn remote_tool_reservation_starts_the_page_for_admitted_mcp_clients_that_n
         (vec![remote.as_str()], 18, true, false, None, true),
         (vec![remote.as_str()], 5, true, false, None, true),
         (vec![remote.as_str()], 4, false, false, None, true),
+        (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, false, Some("tools.fs"), false),
         (vec!["internal:dice", remote.as_str(), "internal:fs"], 0, false, true, None, true),
         (vec!["internal:fs", "internal:aiaccess", "internal:risuai"], 0, false, true, None, false),
         (vec!["internal:fs"], 18, false, true, None, false),
         (vec!["internal:fs"], 4, false, true, None, false),
-        (vec!["plugin:synthetic"], 0, false, true, None, false),
+        (vec!["plugin:synthetic"], 0, false, true, Some("tools.plugin"), false),
     ] {
         let mut card = fixture();
         let ids: Vec<_> = (0..entries.len()).map(|index| format!("m{index}")).collect();
