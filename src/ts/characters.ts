@@ -6,7 +6,7 @@ import { materializeAuthorNote } from './authorNotePresets'
 import DOMPurify from 'dompurify'
 import { get, writable } from "svelte/store";
 import { saveImage, type character, type Chat, defaultSdDataFunc, type loreBook, getDatabase, getCharacterByIndex, setCharacterByIndex } from "./storage/database.svelte";
-import { alertAddCharacter, alertCheckboxConfirm, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
+import { alertAddCharacter, alertCheckboxConfirm, alertClear, alertError, alertNormal, alertSelect, alertStore, alertToast, alertWait } from "./alert";
 import { language } from "../lang";
 import { isArchivedCharacter } from "./storage/workingSetCatalog";
 import { fillLorebookText } from "./storage/lorebookText";
@@ -20,7 +20,7 @@ import { renderSafeMarkdown } from "./text/textService";
 import { parseMarkdownSafe } from "./text/webParser";
 import { translateHTML } from "./translator/translator";
 import { beginMobileBackgroundTask, type MobileBackgroundTask } from "./mobileBackgroundTask";
-import { doingChat, isNativeGenerationNavigationAllowed } from "./process/generationState";
+import { doingChat, isNavigationClosedByGeneration, isNavigationRefusedByGeneration, isSwitchWaitingForGeneration, navigationReopened } from "./process/generationState";
 import { importCharacter } from "./characterCards";
 import { PngChunk } from "./pngChunk";
 import {
@@ -327,6 +327,7 @@ export async function exportChat(page:number){
         await task?.dispose()
     }
     try {
+        let saved = false
 
         const mode = await alertSelect(['Export as JSON', "Export as TXT", "Export as HTML File", "Export as HTML Embed"])
         const plainText = mode === '1'
@@ -405,6 +406,7 @@ export async function exportChat(page:number){
         const chat = await readPersistentConversation(char.chaId, chatId, 'export-chat')
         if (!chat) throw new Error('Chat was not found')
         const date = new Date().toJSON();
+        const greeting = char.alternateGreetings?.[chat.fmIndex ?? char.firstMsgIndex ?? -1] ?? char.firstMessage
 
         if(mode === '0'){
             let folders = []
@@ -418,7 +420,7 @@ export async function exportChat(page:number){
                 folders: folders
             }), 'utf-8')
     
-            await downloadFile(fileName(char.name, date, '.json'), stringl)
+            saved = await downloadFile(fileName(char.name, date, '.json'), stringl)
     
         }
         else if(mode === '2'){
@@ -477,9 +479,7 @@ export async function exportChat(page:number){
                         <div class="container">
                             <div class="chat">
                                 <h2>${escapeHtmlText(char.name)}</h2>
-                                <div>${await htmlChatParse(
-                                    (chat.fmIndex === -1 ? char.firstMessage : char.alternateGreetings?.[chat.fmIndex ?? 0]) ?? '', char.name
-                                )}</div>
+                                <div>${await htmlChatParse(greeting, char.name)}</div>
                             </div>
                             ${chatContentHTML}
                         </div>
@@ -491,7 +491,7 @@ export async function exportChat(page:number){
 
 
             await endTranslation()
-            await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.html'), Buffer.from(doc, 'utf-8'))
         }
         else if(mode === '3'){
             //create a html table
@@ -515,7 +515,7 @@ export async function exportChat(page:number){
                     </tr>
                     <tr>
                         <td>${escapeHtmlText(char.name)}</td>
-                        <td>${await htmlChatParse(char.firstMessage, char.name)}</td>
+                        <td>${await htmlChatParse(greeting, char.name)}</td>
                     </tr>
                     ${chatContentHTML}
                 </table>
@@ -544,12 +544,13 @@ export async function exportChat(page:number){
                 }
             }).join('\n\n')
 
-            stringl = `--${char.name}\n${char.firstMessage}\n\n` + stringl
+            stringl = `--${char.name}\n${greeting}\n\n` + stringl
 
-            await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
+            saved = await downloadFile(fileName(char.name, date, '.txt'), Buffer.from(stringl, 'utf-8'))
 
         }
-        alertNormal(language.successExport)
+        if (saved) alertNormal(language.successExport)
+        else alertClear()
     } catch (error) {
         alertError(error)
     } finally {
@@ -800,8 +801,7 @@ export async function exportAllChats() {
             data: allChats,
             folders: allFolders
         }), 'utf-8')
-        await downloadFile(fileName(char.name), stringl)
-        alertNormal(language.successExport)
+        if (await downloadFile(fileName(char.name), stringl)) alertNormal(language.successExport)
     } catch (error) {
         alertError(error)
     }
@@ -1189,7 +1189,10 @@ export async function addCharacter(arg:{
     try {
         const r = await alertAddCharacter()
         if(r === 'importFromRealm'){
-            if (!await deactivateActiveWorkingSet()) return
+            if (!await deactivateActiveWorkingSet()) {
+                blockedByGeneration()
+                return
+            }
             selectedCharID.set(-1)
             OpenRealmStore.set(true)
             finalStack = 0
@@ -1246,10 +1249,14 @@ export async function changeChar(index: number, arg:{
         get(selectedCharID) === index &&
         captureSelectedConversationTarget()?.characterId === chaId
     ){
+        if (isSwitchWaitingForGeneration()) beginNavigationActivity('character').finish()
         reseter()
         return true
     }
-    if (!isNativeGenerationNavigationAllowed() && blockedByGeneration()) return false
+    if (target && isArchivedCharacter(target) ? isNavigationClosedByGeneration() : isNavigationRefusedByGeneration()) {
+        blockedByGeneration()
+        return false
+    }
     if(!chaId) return false
     if(isArchivedCharacter(target)){
         await restoreArchivedCharacterWithConfirmation(chaId)
@@ -1263,12 +1270,17 @@ export async function changeChar(index: number, arg:{
     try {
         reseter()
         await yieldToUi()
-        if (!isRestoreCurrent()) return false
-        if (!isRestoreCurrent()) return false
-        let expectedNavigationGeneration = restoreNavigationGeneration + 1
-        let exhaustedGeneration: number | undefined
+        if (!await navigationReopened(isRestoreCurrent)) {
+            if (isRestoreCurrent()) blockedByGeneration()
+            return false
+        }
+        let ownNavigationGeneration = restoreNavigationGeneration
+        const isActivationCurrent = () =>
+            activity.isCurrent() && getPersistentNavigationGeneration() === ownNavigationGeneration
+        let exhausted = false
         const activationOptions = {
-            onRetryExhausted: (generation: number) => { exhaustedGeneration = generation },
+            onNavigation: (generation: number) => { ownNavigationGeneration = generation },
+            onRetryExhausted: () => { exhausted = true },
             normalize: (candidate: character) => {
                 const formatted = applyHypaV3AlwaysToggleOn(characterFormatUpdate(candidate, {
                     updateInteraction: true,
@@ -1277,15 +1289,11 @@ export async function changeChar(index: number, arg:{
             },
         }
         let activated = await activateCharacter(chaId, activationOptions)
-        if (!activated && exhaustedGeneration === undefined) {
-            if (!activity.isCurrent() || getPersistentNavigationGeneration() !== expectedNavigationGeneration) return false
-            expectedNavigationGeneration += 1
+        if (!activated && !exhausted && await navigationReopened(isActivationCurrent)) {
             activated = await activateCharacter(chaId, activationOptions)
         }
         if (!activated) {
-            if (activity.isCurrent() && getPersistentNavigationGeneration() === (exhaustedGeneration ?? expectedNavigationGeneration)) {
-                alertToast(language.characterSelectionFailed)
-            }
+            if (isActivationCurrent()) alertToast(language.characterSelectionFailed)
             return false
         }
         if (!activity.isCurrent()) return false

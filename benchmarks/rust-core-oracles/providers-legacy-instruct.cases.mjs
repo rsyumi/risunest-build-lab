@@ -4,7 +4,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const out = process.argv[2] ?? resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/legacy-instruct')
 mkdirSync(out, { recursive: true })
@@ -77,9 +76,8 @@ function writeRequests() {
     add('additional-removes-prompt', extra([['prompt', '{{none}}']]))
     add('additional-header', extra([['header::Authorization', 'Bearer other'], ['header::X-Test', 'on']]))
     add('additional-removes-content-type', extra([['header::Content-Type', '{{none}}']]))
-    add('additional-receiver-throws', extra([['prompt.inner', '1']]))
+    add('additional-receiver-declines', { ...extra([['prompt.inner', '1']]), declines: 'additional-parameter-receiver' })
     add('reverse-proxy-key-and-url', { model: 'reverse_proxy' })
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     write('requests', cases)
     return cases.length
 }

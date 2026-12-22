@@ -1,6 +1,6 @@
 //! JavaScript object and string semantics the OpenAI-compatible path depends on.
 
-use risunest_ir::{chat::PromptMessage, Budget, Error, Text, TextBuilder, Value};
+use risunest_ir::{Budget, Error, Text, TextBuilder, Value};
 
 pub(crate) fn text(value: &str, budget: &Budget) -> Result<Text, Error> { Text::from_str(value, budget) }
 
@@ -92,17 +92,6 @@ pub(crate) fn from_value(value: &Value, budget: &Budget) -> Result<J, Error> {
         Value::Array(items) => J::Arr(items.as_slice().iter().map(|item| from_value(item, budget)).collect::<Result<_, _>>()?),
         Value::Object(entries) => J::Obj(entries.as_slice().iter().map(|(key, item)| Ok((key.copy(budget)?, from_value(item, budget)?))).collect::<Result<_, Error>>()?),
     })
-}
-
-/// `message.content`: its text, or the value a script or plugin put there.
-pub(crate) fn content_of(message: &PromptMessage, budget: &Budget) -> Result<J, Error> {
-    match message.own_content() { Some(value) => from_value(value, budget), None => Ok(J::Str(message.content.copy(budget)?)) }
-}
-
-/// What V8 throws where a string method is called on content that is no string.
-pub(crate) fn not_a_string(content: &J, name: &str, method: &str, budget: &Budget) -> Result<Text, Error> {
-    let missing = match content { J::Null => "null", J::Undefined => "undefined", _ => return text(&format!("{name}.{method} is not a function"), budget) };
-    text(&format!("Cannot read properties of {missing} (reading '{method}')"), budget)
 }
 
 /// A deep copy.

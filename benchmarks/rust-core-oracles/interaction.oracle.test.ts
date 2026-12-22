@@ -8,7 +8,7 @@ import { readOracleCases, settleOracle } from './oracleFile'
 
 // What a trigger button, a Lua button and a Lua form of a chat row do: the TS chat screen's run over the complete
 // selected conversation, with the stored result, the dialogs and model requests in order, and what is stored while each
-// of them waits. A composer send runs its input stage the same way, up to the user row.
+// of them waits.
 vi.mock('../../src/ts/process/luaRuntime', async (original) =>
     (await import('../generation-send/happyDomLuaRuntime')).luaRuntimeWithNodeLoader(original))
 
@@ -51,10 +51,6 @@ import { createSelectedConversationOperations } from '../../src/ts/selectedConve
 import { processMultiCommand } from '../../src/ts/process/command'
 import { runTrigger } from '../../src/ts/process/triggers'
 import { runLuaInteractionTrigger } from '../../src/ts/process/scriptings'
-import { processScript } from '../../src/ts/process/scripts'
-import { captureConversationMutationTarget, isConversationMutationTargetCurrent } from '../../src/ts/conversationMutations'
-import { getActiveConversationSession } from '../../src/ts/storage/persistentDataRuntime.svelte'
-import { appendDefaultChatInput } from '../../src/lib/ChatScreens/defaultChatInput'
 
 type RecordValue = Record<string, unknown>
 type Base = { root: RecordValue; preset: RecordValue; character: RecordValue; conversation: RecordValue; messages: Message[] }
@@ -64,8 +60,6 @@ type Action =
     | { kind: 'form'; data: string; meta: { data: RecordValue } }
     /** `/trigger name` typed in the composer. */
     | { kind: 'command'; name: string }
-    /** An ordinary text sent from the composer. */
-    | { kind: 'input'; text: string }
 type During = 'append' | 'edit-other' | 'edit-same' | 'insert-before' | 'remove-edited' | 'variable' | 'leave' | 'stop'
 type Case = {
     id: string
@@ -125,7 +119,7 @@ async function nativeView() {
 
 type Runtime = ReturnType<typeof getPersistentDataRuntime>
 
-// `runMessageTrigger` and `sendMainComplete` of the chat screen. `null` is a run without a trigger or script to run.
+// `runMessageTrigger` of the chat screen. `null` is a run without a trigger or script to run.
 async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
     const operations = createSelectedConversationOperations({
         captureSelectedConversationTarget: () => runtime.captureSelectedConversationTarget(),
@@ -145,26 +139,6 @@ async function press(runtime: Runtime, action: Action, signal: AbortSignal) {
         if (action.kind === 'command') {
             await processMultiCommand(`/trigger ${action.name}`, undefined, { signal, reservation: { isCurrent: () => true, release() {} } },
                 undefined, 'composer')
-            return 'ran' as const
-        }
-        if (action.kind === 'input') {
-            const target = () => {
-                const authority = context.requireCurrent()
-                return captureConversationMutationTarget(authority.character, authority.conversation, authority.session)
-            }
-            await appendDefaultChatInput({
-                target: target(),
-                recaptureTarget: target,
-                runInputTrigger: onConversationCommit => runTrigger(character as never, 'input', { chat: conversation, onConversationCommit,
-                    generation: { signal, reservation: { isCurrent: () => true, release() {} } } }),
-                processInput: onConversationCommit => processScript(character as never, action.text, 'editinput', {}, { onConversationCommit }),
-                isTargetCurrent: current => {
-                    if (signal.aborted) return false
-                    const authority = context.requireCurrent()
-                    return isConversationMutationTargetCurrent(current, authority.character, authority.conversation, getActiveConversationSession())
-                },
-                createMessage: data => ({ role: 'user', data, time: Date.now(), name: null }),
-            })
             return 'ran' as const
         }
         const result = action.kind === 'trigger'
@@ -309,7 +283,6 @@ it('records what the TypeScript chat screen stores and shows for each synthetic 
             'src/ts/selectedConversationOperations.ts', 'src/ts/process/triggers.ts', 'src/ts/process/scriptings.ts',
             'src/ts/process/conversationUserTrigger.ts', 'src/ts/process/scriptConversationAccess.ts',
             'src/ts/storage/messageFollowEdits.ts', 'src/ts/storage/activeConversationSession.ts', 'src/ts/alertQueue.ts', 'src/ts/alert.ts',
-            'src/lib/ChatScreens/defaultChatInput.ts', 'src/ts/process/scripts.ts',
             'src/ts/parser/parser.svelte.ts', 'src/ts/cbs.ts', 'src/ts/process/luaCodeWrapper.ts', 'src/ts/process/luaRuntime.ts',
             'public/lua/json.lua',
         ],

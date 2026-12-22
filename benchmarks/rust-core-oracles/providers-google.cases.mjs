@@ -5,7 +5,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foreignMessages } from './foreignMessages.mjs'
 
 const defaultOut = resolve(dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/rust-core/providers/google')
 const out = process.argv[2] ?? defaultOut
@@ -325,7 +324,6 @@ add('reverse-proxy-output-modality-flags', proxied(flags('hasFirstSystemPrompt',
     add('token-reply-bom', { model: V, db: expired, mint: [{ text: '﻿{"access_token":"ya29.bom"}' }], messages: chat })
     add('token-transport-error', { model: V, db: expired, mint: [{ throws: 'fetch failed' }], messages: chat })
 
-    for (const [id, messages] of Object.entries(foreignMessages)) add(id, { messages })
     writeFileSync(`${out}/requests.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }
 
@@ -408,7 +406,7 @@ function writeResponses() {
         replies: [one({ functionCall: { name: 'lookup', args: { query: 'x' } } }), one(t('Done.'))], declines: 'tool-round',
     })
     add('signature-with-setting-declines', { db: { saveSignatures: true }, replies: [one(t('Signed.', { thoughtSignature: 'c2ln' }))], declines: 'signature-response' })
-    add('inline-audio', { replies: [one(t('Hear.'), { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } })] })
+    add('inline-audio-declines', { replies: [one(t('Hear.'), { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } })], declines: 'inline-data-response' })
 
     writeFileSync(`${out}/responses.cases.json`, JSON.stringify({ schema: 1, baseDb, cases }, null, 2) + '\n')
 }

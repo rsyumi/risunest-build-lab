@@ -5174,6 +5174,80 @@ fn bounded_receive_kernel_preserves_every_effect_and_repeated_device_fence() {
     assert_eq!((store.revision().unwrap(), device_revision(store.device_store().unwrap().connection()).unwrap()), before);
 }
 
+/// A device that shows a record without its fields fills them with defaults, which then replace the received ones.
+#[test]
+fn a_received_record_shows_only_together_with_its_waiting_rows() {
+    use crate::persistent_store::receive_batches::{self as batches, Outcome, Phase};
+    let records: [(&[&str], [&str; 2]); 5] = [
+        (&["character", "new"], ["desc", "firstMessage"]),
+        (&["conversation", "new", "first"], ["name", "note"]),
+        (&["conversation", "known", "second"], ["name", "note"]),
+        (&["preset", "new"], ["name", "mainPrompt"]),
+        (&["persona", "new"], ["name", "personaPrompt"]),
+    ];
+    let shown = |store: &PersistentStore| records.map(|(record, fields)| {
+        let library = store.materialize(None).unwrap();
+        let entry = |list: &Value, id: &str| list.as_array().and_then(|list| list.iter()
+            .find(|entry| entry["id"] == id || entry["chaId"] == id).cloned());
+        let found = match record {
+            ["conversation", character, id] => entry(&library["characters"], character).and_then(|character| entry(&character["chats"], id)),
+            [kind, id] => entry(&library[match *kind { "character" => "characters", "preset" => "botPresets", _ => "personas" }], id),
+            _ => unreachable!(),
+        };
+        found.map(|found| fields.map(|field| found[field] == serde_json::json!(format!("received {field}"))))
+    });
+    for (limit, earlier_page) in [(1, false), (2, false), (128, false), (1, true)] {
+        let (_directory, mut store) = store();
+        save(&mut store, vec![mutation(&["exists", "character", "known"], serde_json::json!({"type": "character"}))]);
+        let time = device_store::now_ms().unwrap() as u64 + 100_000;
+        let mut created = Vec::new();
+        let mut filled = Vec::new();
+        for (record, fields) in records {
+            let value = if record[0] == "character" { serde_json::json!({"type": "character"}) } else { serde_json::json!(true) };
+            created.push(change(&[&["exists"][..], record].concat(), time, value));
+            for field in fields { filled.push(change(&[record, &[field][..]].concat(), time, serde_json::json!(format!("received {field}")))); }
+        }
+        if earlier_page {
+            stage_kernel_rows(&mut store, "record-fields", filled);
+            store.connection.execute("UPDATE lww_receive_rows SET status='held'", []).unwrap();
+        } else { created.extend(filled); }
+        stage_kernel_rows(&mut store, "record-created", created);
+        let cap = begin_kernel(&mut store);
+        let _limits = batches::kernel_test::Limits::set(limit, 100_000);
+        let mut stops = std::collections::BTreeSet::new();
+        for _ in 0..1000 {
+            let stored = shown(&store);
+            assert!(stored.iter().flatten().all(|fields| *fields == [true, true]), "limit {limit}, earlier page {earlier_page}: {stored:?}");
+            stops.insert(stored.iter().flatten().count());
+            if store.read_native_receive_state(&cap).unwrap().phase == Phase::Sealed { break; }
+            step_kernel(&store, &cap).unwrap();
+        }
+        assert_eq!(seal_kernel(&store, &cap), Outcome::Processed);
+        assert_eq!(shown(&store), [Some([true, true]); 5]);
+        assert_eq!(stops.len() > 2, limit < 128, "small steps stop between the records: {stops:?}");
+        let waiting: i64 = store.connection.query_row("SELECT count(*) FROM lww_receive_rows WHERE status<>'done'", [], |row| row.get(0)).unwrap();
+        assert_eq!(waiting, 0);
+    }
+}
+
+/// A new record waits for its rows in a page that is still open, but not for good: the values may come with another page.
+#[test]
+fn a_record_whose_open_page_is_lost_appears_with_the_page_that_replaces_it() {
+    let (_directory, mut store) = store();
+    let time = device_store::now_ms().unwrap() as u64 + 100_000;
+    let picture = serde_json::json!({"kind": "asset", "key": "picture", "objectHash": risunest_sync_wire::hash(b"not here"),
+        "size": 8, "mime": "image/png", "name": "picture", "ext": "png", "inlayType": null});
+    stage_kernel_rows(&mut store, "lost", vec![change(&["asset", "picture"], time, picture),
+        change(&["character", "new", "desc"], time, serde_json::json!("lost"))]);
+    kernel_receive(&mut store, "created", 1, vec![change(&["exists", "character", "new"], time, serde_json::json!({"type": "character"}))]);
+    assert!(store.read_character("new", None).unwrap().is_none(), "its description waits for a picture");
+    kernel_receive(&mut store, "other", 2, vec![change(&["character", "new", "firstMessage"], time, serde_json::json!("received"))]);
+    assert!(store.read_character("new", None).unwrap().is_none());
+    kernel_receive(&mut store, "replacement", 3, vec![change(&["character", "new", "desc"], time + 1, serde_json::json!("received"))]);
+    let character = store.read_character("new", None).unwrap().expect("nothing is missing any more").value;
+    assert_eq!((&character["desc"], &character["firstMessage"]), (&serde_json::json!("received"), &serde_json::json!("received")));
+}
+
 #[test]
 fn receive_kernel_clock_survives_library_commit_source_removal_and_stale_retry() {
     use crate::persistent_store::receive_batches::{self as batches, AdvanceRequest, AdvanceResult, Partition};

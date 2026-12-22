@@ -5,6 +5,7 @@
 use super::js::{self, J};
 pub use crate::common::built::BuiltRequest;
 use crate::common::built::{finish, url_text};
+use crate::common::tools::arguments_text;
 use super::params;
 use super::schema::simplify_schema;
 use super::settings::Settings;
@@ -66,6 +67,10 @@ fn legacy_model(name: &Text) -> Option<&'static str> {
     LEGACY_MODELS.iter().find(|(from, _)| name.equals_ascii(from.as_bytes())).map(|(_, to)| *to)
 }
 
+fn role_name(role: Role) -> &'static str {
+    match role { Role::System => "system", Role::User => "user", Role::Assistant => "assistant", Role::Function => "function" }
+}
+
 fn multimodal_to_j(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> {
     let MultimodalData::Inline(data) = &item.data;
     let mut object = js::new_object();
@@ -86,7 +91,7 @@ fn multimodal_to_j(item: &Multimodal, budget: &Budget) -> Result<J, BuildError> 
 /// The `OpenAIChat` object in the key order of `PromptMessage::to_value`.
 fn message_to_j(message: &PromptMessage, budget: &Budget) -> Result<J, BuildError> {
     let mut object = js::new_object();
-    js::set_str(&mut object, "role", js::str_value(message.role.name(), budget)?, budget)?;
+    js::set_str(&mut object, "role", js::str_value(role_name(message.role), budget)?, budget)?;
     js::set_str(&mut object, "content", J::Str(message.content.copy(budget)?), budget)?;
     let strings = |items: &Vec<Text>| -> Result<J, Error> { Ok(J::Arr(items.iter().map(|item| Ok(J::Str(item.copy(budget)?))).collect::<Result<_, Error>>()?)) };
     if let Some(name) = &message.name { js::set_str(&mut object, "name", J::Str(name.copy(budget)?), budget)?; }
@@ -109,7 +114,7 @@ fn tool_call_message(original: &J, call: &DecodedToolCall, content: Text, budget
     js::set_str(&mut message, "content", J::Str(content), budget)?;
     let mut function = js::new_object();
     js::set_str(&mut function, "name", J::Str(call.name.copy(budget)?), budget)?;
-    js::set_str(&mut function, "arguments", js::from_value(&call.arguments, budget)?, budget)?;
+    js::set_str(&mut function, "arguments", arguments_text(&call.arguments, budget)?, budget)?;
     let mut entry = js::new_object();
     js::set_str(&mut entry, "id", J::Str(call.id.copy(budget)?), budget)?;
     js::set_str(&mut entry, "type", js::str_value("function", budget)?, budget)?;
@@ -172,7 +177,7 @@ fn autofill_url(url: &Text, budget: &Budget) -> Result<Text, Error> {
     js::concat(url, &js::text(suffix, budget)?, budget)
 }
 
-pub(crate) fn user_content(items: &[Multimodal], text: J, quality: &Text, budget: &Budget) -> Result<J, BuildError> {
+pub(crate) fn user_content(items: &[Multimodal], text: &Text, quality: &Text, budget: &Budget) -> Result<J, BuildError> {
     let mut parts = Vec::new();
     for item in items {
         let MultimodalData::Inline(data) = &item.data;
@@ -186,29 +191,14 @@ pub(crate) fn user_content(items: &[Multimodal], text: J, quality: &Text, budget
     }
     let mut text_part = js::new_object();
     js::set_str(&mut text_part, "type", js::str_value("text", budget)?, budget)?;
-    js::set_str(&mut text_part, "text", text, budget)?;
+    js::set_str(&mut text_part, "text", J::Str(text.copy(budget)?), budget)?;
     parts.push(text_part);
     Ok(J::Arr(parts))
 }
 
-pub(crate) fn has_tool_marker(message: &PromptMessage) -> bool {
-    if message.own_content().is_some() { return false; }
-    if let Some(text) = message.content.as_unicode() { return text.contains("<tool_call>"); }
-    js::find_units(&js::units(&message.content), &js::utf16("<tool_call>"), 0).is_some()
-}
-
-/// `m.content && m.content.includes(...)`: a list has that method too, any other value throws.
-pub(crate) fn check_content(message: &PromptMessage, budget: &Budget) -> Result<(), BuildError> {
-    match message.own_content() {
-        Some(value) if value.truthy() && !matches!(value, Value::Array(_)) =>
-            Err(BuildError::Thrown(js::text("m.content.includes is not a function", budget)?)),
-        _ => Ok(()),
-    }
-}
-
-/// `m.tool_calls`, which only a script or plugin gives a message.
-pub(crate) fn has_tool_calls(message: &PromptMessage) -> bool {
-    message.extra.iter().any(|(key, value)| key.equals_ascii(b"tool_calls") && value.truthy())
+fn has_tool_marker(content: &Text) -> bool {
+    if let Some(text) = content.as_unicode() { return text.contains("<tool_call>"); }
+    js::find_units(&js::units(content), &js::utf16("<tool_call>"), 0).is_some()
 }
 
 fn has_user_media(message: &PromptMessage) -> bool {
@@ -224,8 +214,8 @@ pub fn prepare_instruct_messages(
         for message in messages.iter_mut() {
             budget.work(1)?;
             if message.role != Role::Function && message.memo.as_ref().is_some_and(|memo| js::starts_with(memo, "NewChat"))
-                && !has_user_media(message) && !has_tool_marker(message) {
-                message.set_content(js::text("", budget)?);
+                && !has_user_media(message) && !has_tool_marker(&message.content) {
+                message.content = js::text("", budget)?;
             }
         }
     }
@@ -233,8 +223,9 @@ pub fn prepare_instruct_messages(
         // The template skips developer rows. A blank row filtered out of the body before conversion stays system.
         budget.work(messages.len())?;
         messages.retain(|message| {
-            if message.role != Role::System || has_tool_marker(message) { return true; }
-            settings.new_oai_handle && message.own_content().is_none() && message.content.len_units() == 0 && !has_tool_calls(message)
+            if message.role != Role::System || has_tool_marker(&message.content) { return true; }
+            settings.new_oai_handle && message.content.len_units() == 0
+                && !message.extra.iter().any(|(key, value)| key.equals_ascii(b"tool_calls") && value.truthy())
         });
     }
     Ok(())
@@ -248,12 +239,11 @@ fn chat_messages(
     let mut chat: Vec<J> = Vec::new();
     for message in &call.messages {
         let wire = message_to_j(message, budget)?;
-        check_content(message, budget)?;
-        if has_tool_marker(message) {
+        if has_tool_marker(&message.content) {
             chat.extend(process_tool_calls(&message.content, &wire, decode_tool_call, budget)?);
         } else if has_user_media(message) {
             let mut value = wire;
-            let parts = user_content(message.multimodals.as_ref().expect("checked"), js::content_of(message, budget)?, &settings.gpt_vision_quality, budget)?;
+            let parts = user_content(message.multimodals.as_ref().expect("checked"), &message.content, &settings.gpt_vision_quality, budget)?;
             js::set_str(&mut value, "content", parts, budget)?;
             chat.push(value);
         } else {
@@ -443,8 +433,7 @@ pub fn build_request(
         if let Some(entries) = settings.reverse_proxy_ooba_args.object() {
             for (key, value) in entries {
                 if matches!(value, risunest_ir::Value::Undefined | risunest_ir::Value::Null) { continue; }
-                // Assigning to `body.__proto__` sets no property.
-                if key.equals_ascii(b"__proto__") { continue; }
+                if key.equals_ascii(b"__proto__") { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
                 js::set(&mut body, key.copy(budget)?, js::from_value(value, budget)?, budget)?;
             }
         }

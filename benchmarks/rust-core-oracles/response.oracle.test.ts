@@ -121,6 +121,7 @@ import { sendChat } from '../../src/ts/process/index.svelte'
 import { resetScriptCache } from '../../src/ts/process/scripts'
 import { isGenerationReserved, reserveGeneration } from '../../src/ts/process/generationState'
 import { precomputedResponseVariants } from '../../src/ts/responseVariants'
+import { LLMFormat, LLMTokenizer } from '../../src/ts/model/types'
 
 type RecordValue = Record<string, unknown>
 type Reply = { value: string } | { suffix: string } | { null: true } | { undefined: true } | { throw: string }
@@ -132,6 +133,7 @@ type Case = {
     hooks?: number
     replies?: Reply[]
     listeners?: number
+    decline?: string
 }
 // Provider-envelope cases share the actual owner corpus, which is read and fingerprinted in full.
 type OllamaCase = { id: string; oracleScope: 'provider-envelope' | 'owner-output'; content: unknown; thinking?: string; continue?: boolean }
@@ -233,6 +235,11 @@ function ollamaStream(chunks: string[]) {
     return new Response(lines.join(''), { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } })
 }
 
+const novelList = {
+    id: 'xcustom:::novellist', internalId: 'synthetic', name: 'Synthetic', format: LLMFormat.NovelList, tokenizer: LLMTokenizer.tiktokenO200Base,
+    flags: [], url: 'https://synthetic-novellist.invalid/api', key: '', params: '',
+}
+
 function openAIReply(contents: string[]) {
     return new Response(JSON.stringify({
         choices: contents.map((content, index) => ({ index, message: { role: 'assistant', content }, finish_reason: 'stop' })),
@@ -295,6 +302,10 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
         fetchHandler = (url) => {
             if (requests !== 1) throw new Error(`${id}: repeated provider request`)
             if ('multiline' in reply) {
+                if (!reply.multiline.length) {
+                    expect(url).toBe('https://synthetic-novellist.invalid/api')
+                    return Response.json({ data: [''] })
+                }
                 expect(url).toBe('https://api.openai.com/v1/chat/completions')
                 return openAIReply(reply.multiline)
             }
@@ -334,7 +345,13 @@ it('records applyGenerationResponse for synthetic replies through real sendChat'
     for (const entry of applicationSet.cases) {
         const reply = entry.reply
         const multiline = 'multiline' in reply
-        const settings: Partial<Case> = multiline
+        const settings: Partial<Case> = multiline && !reply.multiline.length
+            // NovelList drops a trailing speaker name, here the whole prefix it gives the empty reply.
+            ? { ...entry, preset: { aiModel: novelList.id, ...entry.preset }, root: {
+                usePlainFetch: true, customModels: [novelList],
+                personas: [{ id: 'persona-a', name: `${base.character.name} 「`, personaPrompt: '', note: '', icon: '' }], ...entry.root,
+            } }
+            : multiline
             ? { ...entry, root: { genTime: 2, usePlainFetch: true, ...entry.root }, preset: { aiModel: 'gpt-5.4', ...entry.preset } }
             : 'stream' in reply
                 ? { ...entry, root: { useStreaming: true, streamingDisplayOptimizationMode: 'off', ...entry.root }, preset: { useStreaming: true, ...entry.preset } }

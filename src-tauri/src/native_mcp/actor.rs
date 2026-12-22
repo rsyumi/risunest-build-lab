@@ -6,24 +6,23 @@ use super::page::{PageQueue, PageRequest};
 use risunest_ir::{json, Budget, Text, Value};
 use risunest_services::exchange::ServiceError;
 use risunest_services::mcp::{Action, Call, Client, Event, Outcome, RefreshRecord, Stopped};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::task::AbortHandle;
 
 /// Messages waiting for the client. A request whose body arrives faster than the client reads it waits for room.
 pub(super) const INBOX: usize = 64;
-const STOPPED: &str = "MCP client stopped: ";
-/// The code of a client that ended because its server wants a sign-in.
-const LOGIN_REQUIRED: &str = "mcp-login-required";
 /// `setTimeout`'s largest delay.
 const MAX_TIMER_MS: f64 = 2_147_483_647.0;
 
 /// A call the owner starts. `CallTool` holds `{"name": …, "arguments": …}` as JSON, `arguments` absent where it is
 /// `undefined`.
 pub(crate) enum StartCall {
-    Connect,
+    /// `login`: whether the handshake may ask the user to log in.
+    Connect { login: bool },
     ListTools,
     CallTool(String),
     Close,
@@ -39,16 +38,8 @@ pub(crate) enum Reply {
     Failed { message: String },
 }
 
-impl Reply {
-    /// Whether the client ended because its server wants a sign-in the call may not start.
-    pub(crate) fn login_required(&self) -> bool {
-        matches!(self, Self::Failed { message } if message.strip_prefix(STOPPED) == Some(LOGIN_REQUIRED))
-    }
-}
-
 pub(super) enum Msg {
-    /// Without `login`, a server that wants a sign-in ends the client instead of reaching the page.
-    Start { call: StartCall, login: bool, reply: oneshot::Sender<Reply> },
+    Start { call: StartCall, reply: oneshot::Sender<Reply> },
     Http { request: u64, transfer: Transfer },
     #[cfg(desktop)]
     Stdout(Vec<u8>),
@@ -71,20 +62,32 @@ enum Task {
     Load(u64),
 }
 
+/// What the client shares with the rest of the owner.
+pub(super) struct Links {
+    pub(super) http: Arc<Result<Http, String>>,
+    pub(super) page: Arc<PageQueue>,
+    /// Held while the user logs in to one server.
+    pub(super) login: Arc<Mutex<()>>,
+    /// Whether the client has a session.
+    pub(super) session: Arc<AtomicBool>,
+}
+
 pub(super) struct Actor {
     client: Client,
     budget: Budget,
     entry: String,
     inbox: mpsc::Receiver<Msg>,
     out: mpsc::WeakSender<Msg>,
-    http: Arc<Result<Http, String>>,
-    page: Arc<PageQueue>,
+    links: Links,
     #[cfg(desktop)]
     process: Option<super::stdio::Process>,
     ops: HashMap<u64, oneshot::Sender<Reply>>,
     last_op: u64,
-    /// Whether a call that may sign in is pending, or was the last one.
-    login: bool,
+    /// The Connect calls that may ask the user to log in.
+    logins: HashSet<u64>,
+    /// The page of a login, which opens together with its prompt.
+    login_url: Option<String>,
+    closed: Arc<AtomicBool>,
     tasks: HashMap<Task, AbortHandle>,
     detached: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
@@ -109,11 +112,26 @@ fn json_text(value: &Value, budget: &Budget) -> Result<Option<String>, ServiceEr
     Ok(json::stringify(value, budget)?.and_then(|text| text.as_unicode().map(str::to_owned)))
 }
 
+/// What the error of a local server may say: the texts of the client itself, never what the server sent.
+#[cfg(desktop)]
+const STDIO_ERRORS: [&str; 7] = [
+    "Error: Failed to initialize stdio MCP: MCP Handshake Failed",
+    "Error: Failed to initialize stdio MCP: Error: MCP write failed",
+    "Error: Failed to initialize stdio MCP: Error: Failed to send stdio MCP request",
+    "Error: Failed to initialize stdio MCP: Error: Failed to send stdio MCP notification",
+    "Error: Failed to send stdio MCP request",
+    "Error: MCP Server does not support tools",
+    "Error: MCP client stopped",
+];
+
+#[cfg(desktop)]
+pub(super) fn stdio_error(error: &str) -> Option<&'static str> { STDIO_ERRORS.into_iter().find(|text| *text == error) }
+
 impl Actor {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(client: Client, budget: Budget, entry: String, inbox: mpsc::Receiver<Msg>, out: mpsc::WeakSender<Msg>,
-        http: Arc<Result<Http, String>>, page: Arc<PageQueue>, on_exit: Box<dyn FnOnce() + Send>) -> Self {
-        Self { client, budget, entry, inbox, out, http, page, ops: HashMap::new(), last_op: 0, login: true, tasks: HashMap::new(), detached: false,
+        links: Links, on_exit: Box<dyn FnOnce() + Send>) -> Self {
+        Self { client, budget, entry, inbox, out, links, ops: HashMap::new(), last_op: 0, logins: HashSet::new(), login_url: None,
+            closed: Arc::default(), tasks: HashMap::new(), detached: false,
             #[cfg(desktop)]
             process: None,
             on_exit: Some(on_exit) }
@@ -150,6 +168,8 @@ impl Actor {
             Ok(actions) => actions,
             Err(Stopped { error, actions }) => return self.stop(error, actions),
         };
+        // A waiting caller learns of its result after this, so what it reads then is current.
+        self.links.session.store(self.client.initialized(), Ordering::Release);
         for action in actions {
             if end.is_some() {
                 self.settle_only(action);
@@ -166,11 +186,18 @@ impl Actor {
     fn event(&mut self, message: Msg) -> Result<Option<Event>, ServiceError> {
         let budget = &self.budget;
         Ok(Some(match message {
-            Msg::Start { call, login, reply } => {
+            Msg::Start { call, reply } => {
+                let mut login = false;
                 let call = match call {
-                    StartCall::Connect => Call::Connect,
+                    StartCall::Connect { login: allowed } => {
+                        login = allowed;
+                        Call::Connect
+                    }
                     StartCall::ListTools => Call::ListTools,
-                    StartCall::Close => Call::Close,
+                    StartCall::Close => {
+                        self.closed.store(true, Ordering::Release);
+                        Call::Close
+                    }
                     StartCall::CallTool(json) => match tool_call(&json, budget) {
                         Ok(call) => call,
                         Err(message) => {
@@ -180,8 +207,11 @@ impl Actor {
                     },
                 };
                 self.last_op += 1;
-                self.login = login || self.login && !self.ops.is_empty();
                 self.ops.insert(self.last_op, reply);
+                if login {
+                    self.logins.insert(self.last_op);
+                    self.client.set_may_login(true);
+                }
                 Event::Start { op: self.last_op, call }
             }
             Msg::Http { request, transfer } => match transfer {
@@ -243,7 +273,7 @@ impl Actor {
         };
         match action {
             Action::Send { request, need } => {
-                let work = http::run(self.http.clone(), request, need, out);
+                let work = http::run(self.links.http.clone(), request, need, out);
                 self.spawn(Task::Request(request), work);
             }
             Action::Abort { request } => {
@@ -262,19 +292,24 @@ impl Actor {
                 process.write(write, bytes, &self.budget)?;
             }
             Action::Kill => return Err(ServiceError::Protocol("mcp-stdio-closed")),
-            // The stored refresh token rarely avoids the browser, and using it up here would cost the next send its own.
-            Action::LoadRefresh { .. } | Action::OpenUrl { .. } | Action::Prompt { .. } if !self.login => {
-                return Err(ServiceError::Protocol(LOGIN_REQUIRED));
-            }
-            Action::OpenUrl { url } => self.page.post(PageRequest::OpenUrl { url }),
+            Action::OpenUrl { url } => self.login_url = Some(url),
             Action::Prompt { prompt, message } => {
-                let answer = self.page.ask(PageRequest::Prompt { message });
+                let url = self.login_url.take();
+                let (page, login, closed) = (self.links.page.clone(), self.links.login.clone(), self.closed.clone());
                 self.spawn(Task::Prompt(prompt), async move {
-                    if let Ok(text) = answer.await { let _ = out.send(Msg::Answer { prompt, text }).await; }
+                    let _turn = login.lock().await;
+                    let mut text = None;
+                    // A client closed while it waited for its turn asks nothing.
+                    if !closed.load(Ordering::Acquire) {
+                        if let Some(url) = url { page.post(PageRequest::OpenUrl { url }); }
+                        let Ok(answer) = page.ask(PageRequest::Prompt { message }).await else { return };
+                        text = answer;
+                    }
+                    let _ = out.send(Msg::Answer { prompt, text }).await;
                 });
             }
             Action::LoadRefresh { load } => {
-                let answer = self.page.ask(PageRequest::LoadRefresh { entry: self.entry.clone() });
+                let answer = self.links.page.ask(PageRequest::LoadRefresh { entry: self.entry.clone() });
                 self.spawn(Task::Load(load), async move {
                     if let Ok(record) = answer.await { let _ = out.send(Msg::Refresh { load, record }).await; }
                 });
@@ -284,20 +319,16 @@ impl Actor {
         Ok(())
     }
 
-    /// The actions a stopped client still has applied: results, unhandled rejections and stored refresh records.
+    /// The actions a stopped client still has applied: results and stored refresh records.
     fn settle_only(&mut self, action: Action) {
         match action {
             Action::Settled { op, outcome } => {
+                if self.logins.remove(&op) { self.client.set_may_login(!self.logins.is_empty()); }
                 let Some(reply) = self.ops.remove(&op) else { return };
                 let _ = reply.send(self.reply(outcome).unwrap_or_else(|error| Reply::Failed { message: format!("MCP result refused: {}", code(&error)) }));
             }
-            Action::Unhandled { error } => {
-                #[cfg(desktop)]
-                if self.process.is_some() { return; }
-                if let Ok(Some(error)) = json_text(&Value::Text(error), &self.budget) { self.page.post(PageRequest::Unhandled { error }); }
-            }
             Action::StoreRefresh(record) => match refresh_json(record, &self.budget) {
-                Ok(record) => self.page.post(PageRequest::StoreRefresh { entry: self.entry.clone(), record }),
+                Ok(record) => self.links.page.post(PageRequest::StoreRefresh { entry: self.entry.clone(), record }),
                 Err(error) => crate::nlog!("error", "MCP refresh record not stored: {}", code(&error)),
             },
             _ => {}
@@ -307,13 +338,8 @@ impl Actor {
     fn reply(&self, outcome: Outcome) -> Result<Reply, ServiceError> {
         #[cfg(desktop)]
         if let (Some(_), Outcome::Threw(error)) = (&self.process, &outcome) {
-            // Preserve the core's fixed diagnostics without exposing server data in an error reply.
-            let message = [
-                "Error: Failed to initialize stdio MCP: Error: MCP did not respond",
-                "Error: Failed to initialize stdio MCP: Error: MCP write failed",
-                "Error: Failed to initialize stdio MCP: MCP Handshake Failed",
-                "Error: MCP Server does not support tools",
-            ].into_iter().find(|text| error.equals_ascii(text.as_bytes())).unwrap_or("Error: MCP request failed");
+            let error = String::from_utf16_lossy(&error.units().collect::<Vec<_>>());
+            let message = stdio_error(&error).unwrap_or("Error: MCP request failed");
             return Ok(Reply::Threw { error: format!("\"{message}\""), server_info: None });
         }
         let server_info = json_text(&self.client.server_info(&self.budget)?, &self.budget)?;
@@ -328,7 +354,7 @@ impl Actor {
 
     fn stop(&mut self, error: ServiceError, actions: Vec<Action>) -> bool {
         for action in actions { self.settle_only(action); }
-        let message = format!("{STOPPED}{}", code(&error));
+        let message = format!("MCP client stopped: {}", code(&error));
         for (_, reply) in self.ops.drain() { let _ = reply.send(Reply::Failed { message: message.clone() }); }
         false
     }

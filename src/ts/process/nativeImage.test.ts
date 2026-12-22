@@ -15,22 +15,18 @@ vi.mock('@tauri-apps/api/core', async original => ({
 // Startup store effects normally run after a database has loaded.
 vi.mock('../parser/parser.svelte', async () => (await import('../parser/parser.testSupport')).parserStubModule())
 
-// The app build answers these modules with their siblings. The first is part of an import cycle, so it loads on a call.
-vi.mock('./stableDiff', () => ({
-    generateAIImage: async (...args) => (await import('./stableDiff.native')).generateAIImage(...args),
-}) satisfies Partial<typeof import('./stableDiff')>)
-vi.mock('./wavespeedModels', () => import('./wavespeedModels.native'))
-
 import { invoke } from '@tauri-apps/api/core'
 import { mount, tick, unmount } from 'svelte'
 import { get } from 'svelte/store'
 import { alertStore, CharEmotion, selectedCharID } from '../stores.svelte'
 import { getDatabase, setDatabaseLite, type character, type Database } from '../storage/database.svelte'
+import { loadDeviceSettings } from '../storage/deviceSettings'
 import { loadWavespeedModels } from './wavespeedModels'
-import { generateAIImage } from './stableDiff.native'
+import { generateAIImage } from './stableDiff'
 import { startNativeInteractionHost, startNativePluginHost } from './nativePluginHost'
 import { configureActiveBlobStore, getBlobStore } from '../storage/platformBlobStore'
 import { createStorageMutationGate } from '../storage/storageMutationGate'
+import { getPersistentDataRuntime } from '../storage/persistentDataRuntime.svelte'
 import { deferred } from '../storage/saveCoordinator.testSupport'
 import { language } from 'src/lang'
 import OtherBotSettings from 'src/lib/Setting/Pages/OtherBotSettings.svelte'
@@ -44,6 +40,14 @@ const need = {
     body: { base64: 'AP8=' }, maxResponseBytes: 1024, readBody: 'always',
 }
 
+function nativeSetting(enabled: boolean) {
+    const markers = new Map([['risuNestNativeOllamaGeneration', String(enabled)]])
+    loadDeviceSettings({
+        getItem: key => markers.get(key) ?? null, setItem: (key, value) => { markers.set(key, value) },
+        removeItem: key => { markers.delete(key) }, flush: async () => {},
+    })
+}
+
 function core(answer: (command: string, args: Record<string, any>) => unknown) {
     vi.mocked(invoke).mockImplementation((async (command: string, args?: Record<string, any>) =>
         command === 'native_asset_bytes_probe' ? false : answer(command, args ?? {})) as typeof invoke)
@@ -52,6 +56,7 @@ function core(answer: (command: string, args: Record<string, any>) => unknown) {
 beforeEach(() => {
     runtime.tauri = true
     vi.stubGlobal('__TAURI_INTERNALS__', { transformCallback: () => 1 })
+    nativeSetting(true)
     setDatabaseLite({ sdProvider: 'stability', stabilityModel: 'core', stabilityKey: 'synthetic' } as Database)
     vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.stubGlobal('fetch', async () => new Response('fallback'))
@@ -112,7 +117,7 @@ describe('WaveSpeed model refresh', () => {
         button('Refresh Models').click()
         await vi.waitFor(() => expect(option(draw.model_id)).not.toBeNull())
         alertStore.set({ type: 'none', msg: '' })
-        expect(option(draw.model_id).textContent).toContain('price: 0')
+        expect(option(draw.model_id).textContent).toContain(`${language.modelSettings.price}: 0`)
         expect(option(edit.model_id).textContent).not.toContain('price:')
         await enter(saved[0].path, 'owner/updated')
         const edited = [{ ...saved[0], path: 'owner/updated' }, ...saved.slice(1)]
@@ -186,7 +191,8 @@ describe('WaveSpeed model refresh', () => {
         expect(result).toEqual({ models: [draw, edit] })
     })
 
-    it('projects the models in the web build', async () => {
+    it('keeps the browser model projection when Native Send is off', async () => {
+        nativeSetting(false)
         getDatabase().usePlainFetch = true
         let sent: Request
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -198,8 +204,7 @@ describe('WaveSpeed model refresh', () => {
                 { model_id: draw.model_id, name: draw.name, base_price: draw.base_price, type: draw.type },
             ] })
         })
-        const web = await vi.importActual<typeof import('./wavespeedModels')>('./wavespeedModels')
-        const result = await web.loadWavespeedModels('synthetic-key', new AbortController().signal)
+        const result = await loadWavespeedModels('synthetic-key', new AbortController().signal)
         expect(result).toEqual({ models: [draw, edit] })
         expect(sent.url).toBe('https://api.wavespeed.ai/api/v3/models')
         expect(sent.method).toBe('GET')
@@ -313,72 +318,11 @@ describe('native image generation', () => {
         expect(failure).toEqual({ kind: 'failed', error: 'TypeError: unreachable' })
     })
 
-    it.each(['declined', 'lost'])('reports a %s start without a second request', async start => {
-        const requests: string[] = []
-        vi.stubGlobal('fetch', async () => {
-            requests.push('page')
-            return new Response('fallback')
-        })
-        core(command => {
-            requests.push(command)
-            if (start === 'lost') throw new Error('IPC interrupted')
-            return { declined: 'services-budget' }
-        })
-        await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe(false)
-        expect(requests).toEqual(['native_image_start'])
-        expect(get(alertStore)).toMatchObject({ type: 'error', msg: 'Image generation failed' })
-    })
-
-    it('starts a fourth image after one of three ends, unless it was stopped or lost its reply', async () => {
-        const started: string[] = []
-        const ends = new Map<string, () => void>()
-        core((command, { request }) => {
-            if (command !== 'native_image_start') return
-            started.push(request.prompt)
-            return new Promise(resolve => ends.set(request.prompt, () => resolve({ done })))
-        })
-        const generate = (prompt: string, signal?: AbortSignal, ownsReply = true) => generateAIImage(prompt, char, '', 'inlay', undefined, signal,
-            { ownsReply: async () => ownsReply, onAccountRestored() {} })
-        const stop = new AbortController()
-        const running = ['a', 'b', 'c'].map(prompt => generate(prompt))
-        const stopped = generate('stopped', stop.signal)
-        const lost = generate('lost', undefined, false)
-        const last = generate('d')
-        await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'c']))
-        stop.abort(new Error('stopped'))
-        await expect(stopped).rejects.toThrow('stopped')
-        ends.get('b')!()
-        await expect(lost).resolves.toBe(false)
-        await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'c', 'd']))
-        for (const prompt of ['a', 'c', 'd']) ends.get(prompt)!()
-        await expect(Promise.all([...running, last])).resolves.toEqual([image, image, image, image])
-        expect(get(alertStore).type).toBe('none')
-    })
-
-    it('starts a fourth image after one of three ends, unless it was stopped or lost its reply', async () => {
-        const started: string[] = []
-        const ends = new Map<string, () => void>()
-        core((command, { request }) => {
-            if (command !== 'native_image_start') return
-            started.push(request.prompt)
-            return new Promise(resolve => ends.set(request.prompt, () => resolve({ done })))
-        })
-        const generate = (prompt: string, signal?: AbortSignal, ownsReply = true) => generateAIImage(prompt, char, '', 'inlay', undefined, signal,
-            { ownsReply: async () => ownsReply, onAccountRestored() {} })
-        const stop = new AbortController()
-        const running = ['a', 'b', 'c'].map(prompt => generate(prompt))
-        const stopped = generate('stopped', stop.signal)
-        const lost = generate('lost', undefined, false)
-        const last = generate('d')
-        await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'c']))
-        stop.abort(new Error('stopped'))
-        await expect(stopped).rejects.toThrow('stopped')
-        ends.get('b')!()
-        await expect(lost).resolves.toBe(false)
-        await vi.waitFor(() => expect(started).toEqual(['a', 'b', 'c', 'd']))
-        for (const prompt of ['a', 'c', 'd']) ends.get(prompt)!()
-        await expect(Promise.all([...running, last])).resolves.toEqual([image, image, image, image])
-        expect(get(alertStore).type).toBe('none')
+    it.each(['web', 'disabled', 'declined'])('runs the TypeScript provider for %s', async mode => {
+        runtime.tauri = mode !== 'web'
+        nativeSetting(mode !== 'disabled')
+        core(() => mode === 'declined' ? { declined: 'image-comfy-workflow-form' } : { done })
+        await expect(generateAIImage('sky', char, '', 'inlay')).resolves.toBe('data:image/png;base64,ZmFsbGJhY2s=')
     })
 
     it('does not replay a request that failed inside the native command', async () => {
@@ -538,14 +482,17 @@ describe('script image page calls', () => {
         }
     })
 
-    it('generates for the captured character before request dispatch and returns the single written inlay', async () => {
+    it('generates for the captured character before request dispatch and files the single inlay under the chat that asked', async () => {
         const store = getBlobStore()
         const gate = createStorageMutationGate()
-        const writes: [string, number[]][] = []
+        const writes: [string, number[], unknown][] = []
+        let open = 'asked'
+        const selection = vi.spyOn(getPersistentDataRuntime(), 'captureSelectedConversationTarget')
+            .mockImplementation(() => ({ characterId: char.chaId, conversationId: open }) as never)
         configureActiveBlobStore(gate, {
             ...store,
-            async putNewInlayImage(key, data) {
-                writes.push([key, [...data]])
+            async putNewInlayImage(key, data, input) {
+                writes.push([key, [...data], input.metadata])
                 return { key, kind: 'inlay', inlayType: 'image', size: data.length, mime: 'image/png', name: key, ext: 'png' }
             },
         })
@@ -559,6 +506,7 @@ describe('script image page calls', () => {
         core((command, args) => {
             if (command === 'native_image_start') {
                 inputs.push(args.request)
+                open = 'opened later'
                 return { done }
             }
             if (command !== 'native_generation_host_exchange') throw new Error(command)
@@ -572,9 +520,10 @@ describe('script image page calls', () => {
             await host.finished
             expect(inputs).toEqual([expect.objectContaining({ prompt: 'sky', negative: 'fog', orientation: 'landscape',
                 returnSdData: 'inlay', characterImage: char.image })])
-            expect(writes).toEqual([[expect.any(String), [0, 255]]])
+            expect(writes).toEqual([[expect.any(String), [0, 255], { createdAt: expect.any(Number), charId: char.chaId, chatId: 'asked' }]])
             expect(answers).toEqual([{ ok: true, value: `{{inlay::${writes[0][0]}}}` }])
         } finally {
+            selection.mockRestore()
             host.stop()
             observer.resolve({ state: 'closed' })
             configureActiveBlobStore(gate, store, { alreadyGuarded: true })

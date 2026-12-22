@@ -8,7 +8,7 @@ use super::{
     owner::OwnerLimits,
     preparation_owner::{admit, embedding_call, http_limits, EmbeddingCaller, OwnerError},
     rng::{Dependency, DependencyCut},
-    trigger_similarity::{local, settings},
+    trigger_similarity::{search_model, settings, Model},
 };
 use crate::{
     native_script::input_host::{self, HostEnd},
@@ -41,10 +41,11 @@ async fn advance<R: Retrieval + Send + 'static>(mut retrieval: R, operation: &Op
 /// Embeds the documents the cache does not hold and ranks all of them for `query`. `requested` tells whether a
 /// provider was asked.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn search(settings: &Value, documents: Vec<Text>, query: Text, operation: &Operation, cache: NativeCache,
+pub(super) async fn search(settings: &Value, model: Model, documents: Vec<Text>, query: Text, operation: &Operation, cache: NativeCache,
     port: Option<&HostPort>, requested: &mut bool) -> Result<Vec<ScoredDocument>, StageError> {
     let budget = operation.budget();
-    let retrieval = super::memory::search_retrieval(settings, DependencyCut::default(), Dependency::TriggerSearch, Some((operation, cache)), budget)?;
+    let retrieval = super::memory::search_retrieval(settings, model == Model::Local, DependencyCut::default(), Dependency::TriggerSearch,
+        Some((operation, cache)), budget)?;
     let mut query = Some(query);
     let (mut retrieval, mut step) = advance(retrieval, operation, move |search, budget| search.prepare(documents, budget)).await?;
     loop {
@@ -74,6 +75,27 @@ pub(super) async fn search(settings: &Value, documents: Vec<Text>, query: Text, 
             }
             Step::NeedsHost(_) => return Err(invalid("embedding-host")),
         };
+    }
+}
+
+/// What `HypaProcesser` throws for a failed search.
+pub(super) struct Failure {
+    pub(super) message: String,
+    /// It throws the message itself and not an `Error`.
+    pub(super) thrown_text: bool,
+}
+
+impl Failure {
+    /// `requested` tells whether a provider was asked.
+    pub(super) fn new(error: StageError, settings: &Value, requested: bool) -> Self {
+        let message = match error {
+            StageError::Host(message) => String::from_utf16_lossy(&message),
+            StageError::Invalid(name) | StageError::Unsupported(name) | StageError::Limit(name) => format!("Embedding failed ({name})"),
+            _ => "Embedding failed".to_owned(),
+        };
+        // Voyage failures are always an Error, as are those of the page's own model.
+        let voyage = settings["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
+        Self { message, thrown_text: requested && !voyage }
     }
 }
 
@@ -158,12 +180,13 @@ fn vector(vector: &EmbeddingVector) -> Vec<f64> { (0..vector.len()).filter_map(|
 async fn answer(request: &Request, operation: &Operation, cache: NativeCache, port: &HostPort, requested: &mut bool) -> Result<Reply, StageError> {
     let budget = operation.budget();
     let settings = settings(&request.settings);
+    let model = search_model(&settings, true).ok_or_else(|| StageError::Host("Unsupported embedding model.".encode_utf16().collect()))?;
     match Input::parse(&request.input, budget)? {
-        Input::Search { documents, query } => scored(search(&settings, documents, query, operation, cache, Some(port), requested).await?, budget),
+        Input::Search { documents, query } => scored(search(&settings, model, documents, query, operation, cache, Some(port), requested).await?, budget),
         Input::Vectors { inputs, purpose } => {
             let mut rows = Vec::new();
             for input in inputs {
-                let embedded = memory_retrieval::embed(&settings, local(&settings), purpose, input, operation, Some(port),
+                let embedded = memory_retrieval::embed(&settings, model == Model::Local, purpose, input, operation, Some(port),
                     OwnerLimits::production().transport, None).await;
                 let embedded = embedded.map_err(|failure| { *requested = failure.provider.is_some(); failure.error })?;
                 rows.extend(embedded.as_slice().iter().map(|row| row.as_ref().map(vector)));
@@ -189,16 +212,14 @@ async fn run(request: Request, cache: NativeCache) -> StoreResult<Reply> {
         result = &mut work => result,
     };
     drop(work);
-    let message = match result {
-        Ok(reply) => return Ok(reply),
-        Err(StageError::Cancelled) => return Ok(Reply::Cancelled),
-        Err(StageError::Host(message)) => String::from_utf16_lossy(&message),
-        Err(StageError::Invalid(name) | StageError::Unsupported(name) | StageError::Limit(name)) => format!("Embedding failed ({name})"),
-        Err(_) => "Embedding failed".to_owned(),
-    };
-    // Voyage failures are always an Error, as are those of the page's own model.
-    let voyage = request.settings["hypaModel"].as_str().is_some_and(super::memory::voyage_model);
-    Ok(Reply::Failed { message, thrown_text: requested && !voyage })
+    Ok(match result {
+        Ok(reply) => reply,
+        Err(StageError::Cancelled) => Reply::Cancelled,
+        Err(error) => {
+            let Failure { message, thrown_text } = Failure::new(error, &request.settings, requested);
+            Reply::Failed { message, thrown_text }
+        }
+    })
 }
 
 #[tauri::command]

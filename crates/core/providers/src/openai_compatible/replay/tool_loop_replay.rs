@@ -30,7 +30,7 @@ fn machine(fixture: &Jv, entry: &Jv, result: &Jv, alter: &dyn Fn(&mut J), b: &Bu
         Ok(Some(DecodedToolCall {
             id: call.need("id").text(b),
             name: call.need("name").text(b),
-            arguments: to_value(call.need("arg"), b),
+            arguments: call.get("arg").map_or(risunest_ir::Value::Undefined, |arg| to_value(arg, b)),
             response_texts: found.need("response").list().iter().filter(|item| item.need("type").string() == "text").map(|item| item.need("text").text(b)).collect(),
         }))
     };
@@ -59,7 +59,7 @@ fn tool_loops_match_the_typescript_loops() {
     let cases = fixture.need("cases").list();
     let records = recorded.need("cases").list();
     assert_eq!(cases.len(), records.len());
-    assert_eq!(cases.len(), 52);
+    assert_eq!(cases.len(), 53);
     let mut failures = Vec::new();
     for (entry, record) in cases.iter().zip(records) {
         let id = entry.need("id").string();

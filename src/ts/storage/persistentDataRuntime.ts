@@ -22,7 +22,7 @@ import type { RestoredGeneration } from '../process/restoredGeneration'
 import type { NativeGenerationFinishRerollRequest, NativeGenerationFinishRerollResult, NativeStreamEmotionHandler } from './nativeGeneration'
 import { NATIVE_GENERATION_STATUS_WAIT_MS, nativeGenerationPreparationGuardKeys, nativeGenerationRecordGuardKeys, NativeGenerationUnknownTicketError, watchNativeGenerationBans, type NativeGenerationLiveReplyStatus, type NativeGenerationPort, type NativeGenerationProof, type NativeGenerationRouteStatus } from './nativeGenerationPort'
 import { captureLwwWorkingSetBaseline, applyLwwWorkingSetUnits, readLwwReceiveRebaseKeys, prepareLwwReceiveDiscardBaseline, LwwWorkingSetConflictError, type LwwWorkingSetBaseline } from './lwwWorkingSetApply'
-import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability } from './nativeReceiveDriver'
+import { createNativeReceiveDriver, invalidateReceiveGaps, prepareStoredReceive, sameReceiveCapability, storeBusy, type ReceiveHistory } from './nativeReceiveDriver'
 import type { ReceiveProjectionScope } from './lwwWorkingSetApply'
 import { canCopyReceiveEdits, prepareReceiveCopy, receiveCopyRevision } from './receiveConflictCopy'
 import { PayloadTooLargeError, UnsaveableValueError } from './nativePersistenceValue'
@@ -38,6 +38,7 @@ import {
     isSameSelectedConversationTarget,
     type ActiveConversationViewportSourceListener,
     type CharacterActivationOptions,
+    type NavigationOptions,
     type ConversationPublicationOptions,
     type CompleteConversationLease,
     type SelectedConversationTarget,
@@ -1927,15 +1928,17 @@ export function createPersistentDataRuntime(
         const prepare = options?.prepare
         const normalize = options?.normalize
         const onRetryExhausted = options?.onRetryExhausted
+        const onNavigation = options?.onNavigation
         if (!prepare) {
             return workingSet.activateCharacter(
                 id,
-                normalize || onRetryExhausted ? { normalize, onRetryExhausted } : undefined,
+                normalize || onRetryExhausted || onNavigation ? { normalize, onRetryExhausted, onNavigation } : undefined,
             )
         }
         return workingSet.activateCharacter(id, {
             normalize,
             onRetryExhausted,
+            onNavigation,
             async prepare() {
                 const prepared = await prepare()
                 if (!prepared) return null
@@ -2321,24 +2324,27 @@ export function createPersistentDataRuntime(
         coordinator.releaseRemovedSelectedConversation(false)
         return character.chats[0]?.id ?? null
     }
-    const openReconciledConversation = (id: string | null) => {
-        if (!id) return
-        const generation = workingSet.navigationGenerationToken
+    const openReconciled = (activate: (options: NavigationOptions) => Promise<boolean>) => {
+        let generation = workingSet.navigationGenerationToken
         const epoch = coordinator.storageAuthorityEpoch
+        const isClosed = () => dependencies.state.canActivateWorkingSet?.() === false &&
+            dependencies.state.isConversationOperationActive?.() && dependencies.state.subscribeConversationOperationActive
         const open = () => {
             // Activation flushes first. Yield past this save queue operation, and wait out the
-            // generation's navigation gate if the removed conversation was still streaming.
-            void Promise.resolve().then(() => {
+            // generation's navigation gate if it is closed or closes while the content is read.
+            void Promise.resolve().then(async () => {
                 if (workingSet.navigationGenerationToken !== generation || coordinator.storageAuthorityEpoch !== epoch) return
-                if (dependencies.state.canActivateWorkingSet?.() === false && dependencies.state.isConversationOperationActive?.() &&
-                    dependencies.state.subscribeConversationOperationActive) {
-                    deferredConversationOpen = open
-                    return
+                if (!isClosed()) {
+                    if (await activate({ onNavigation: own => { generation = own } }) || !isClosed()) return
+                    if (workingSet.navigationGenerationToken !== generation) return
                 }
-                return workingSet.activateConversation(id)
+                deferredConversationOpen = open
             }).catch((error) => dependencies.onBackgroundError?.(error))
         }
         open()
+    }
+    const openReconciledConversation = (id: string | null) => {
+        if (id) openReconciled(options => workingSet.activateConversation(id, options))
     }
     type UnitProjectionRecovery = { owner?: symbol; lease: PersistentRevisionLease; baselineLease?: PersistentRevisionLease; allowLocalFields: boolean; exactReceiveKeys?: readonly string[]
         onConflict?(error: unknown, kind: PersistentReceiveConflict['kind'], target: SelectedConversationTarget, generationBlocked: () => boolean): void
@@ -2360,7 +2366,7 @@ export function createPersistentDataRuntime(
             openReconciledConversation(reopen)
             const character = activate && database?.characters.find(value => value.chaId === selected)
             if (selected && character && getCatalogCharacterMetadata(character)?.residency === 'catalog') {
-                void Promise.resolve().then(() => workingSet.activateCharacter(selected)).catch(error => dependencies.onBackgroundError?.(error))
+                openReconciled(options => workingSet.activateCharacter(selected, options))
             }
         }
         if (recovery?.afterPause) recovery.afterPause(open)
@@ -2772,6 +2778,8 @@ export function createPersistentDataRuntime(
     type ProcessedReceiveProjection = {
         revision: DataRevision
         seal: string
+        /** The app core no longer keeps the history of this receive. */
+        abandoned?: NativeReceiveCapability
         copy?: { request: NativeConflictCopyRequest; revision?: DataRevision }
         conflict?: {
             prepareCopy?(): Promise<NativeConflictCopyRequest>
@@ -2864,15 +2872,19 @@ export function createPersistentDataRuntime(
         publish(error)
     }
     let deferredReceive: { capability: NativeReceiveCapability; presets: botPreset[] | null } | null = null
+    /** The receive that has to go on before anything is saved, because it blocks every other commit. */
     const deferredProducer = async () => {
         const current = deferredReceive
-        if (!current) return null
-        const slots = await dependencies.store.nativeReceive!.recover()
+        const native = dependencies.store.nativeReceive
+        if (!native) return null
+        const producer = (await native.recover()).find(entry => entry.damaged || ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))
         if (deferredReceive !== current) throw new PersistentMutationFencedError()
-        if (slots.some(entry => sameReceiveCapability(entry.state.capability, current.capability) &&
-            ['admitting', 'producing', 'finalizing'].includes(entry.state.phase))) return current
-        deferredReceive = null
-        return null
+        if (current && producer && sameReceiveCapability(producer.state.capability, current.capability)) return current
+        // The queue and the retained recovery finish the receives of this page.
+        if (!current && (receivingNative || pendingStoredReceiveRecovery)) return null
+        // A page or process that ended in the middle of a receive left any other one behind.
+        deferredReceive = producer ? { capability: producer.state.capability, presets: canonicalClone(dependencies.state.capturePresets?.() ?? null) } : null
+        return deferredReceive
     }
     /** The native receive commits and projects page by page, so its trace marks only the start and the outcome. */
     const traceNativeReceive = async (input: LwwStageReceive | LwwReceiveHeader, signal?: AbortSignal) => {
@@ -2901,20 +2913,10 @@ export function createPersistentDataRuntime(
         assertPreparing()
         const deferred = await deferredProducer()
         assertPreparing()
-        let transportBlocked = false
-        let prepared: Awaited<ReturnType<typeof prepareStoredReceive>>
-        try {
-            prepared = await prepareStoredReceive(native, input && !('changes' in input)
-                ? { bindingAuthority: input.bindingAuthority, requestId: input.requestId } : undefined, assertPreparing, capability => {
-                    transportBlocked = true
-                    if (!deferredReceive || !sameReceiveCapability(deferredReceive.capability, capability)) {
-                        deferredReceive = { capability, presets: canonicalClone(state.capturePresets?.() ?? null) }
-                    }
-                })
-        } catch (error) {
-            if (!input && transportBlocked) return null
-            throw error
-        }
+        let unresumable: { capability: NativeReceiveCapability; error: unknown } | undefined
+        const prepared = await prepareStoredReceive(native, input && !('changes' in input)
+            ? { bindingAuthority: input.bindingAuthority, requestId: input.requestId } : undefined, assertPreparing,
+            receive => { unresumable = receive })
         const openings: Array<() => void> = []
         const openAfterPause = () => {
             if (authorityEpoch === coordinator.storageAuthorityEpoch) for (const open of openings.splice(0)) open()
@@ -2954,14 +2956,10 @@ export function createPersistentDataRuntime(
             }
             const staged = input && 'changes' in input ? input : undefined
             const driver = createNativeReceiveDriver({
-                store, native, database, plugins: state, staged, generating, prepared,
+                store, native, database, plugins: state, staged, generating, prepared, unresumable,
                 source: input ? { mode: staged ? 'staged' : 'stored', header: { bindingAuthority: input.bindingAuthority, requestId: input.requestId } }
                     : { mode: 'drain', bindingAuthority: original.bindingAuthority },
                 baseline: () => effective,
-                deferStored: capability => {
-                    deferredReceive = { capability, presets: baseline?.presets ?? null }
-                    transportBlocked = true
-                },
             })
             const verify = async (lease: PersistentRevisionLease, assertCurrent = assertAuthority) => {
                 const evidence = await readEvidence(lease)
@@ -2976,7 +2974,10 @@ export function createPersistentDataRuntime(
             }
             const seal = (state: NativeReceiveState) => canonicalJson([state.capability, state.revision, state.phase, state.outcome, state.roots, state.foreign.scope])
             const verifySeal = async (confirmed: ProcessedReceiveProjection) => {
-                if (!(await native.recover()).some(entry => seal(entry.state) === confirmed.seal)) {
+                const kept = await native.recover()
+                const { abandoned } = confirmed
+                if (abandoned ? kept.some(entry => sameReceiveCapability(entry.state.capability, abandoned))
+                    : !kept.some(entry => seal(entry.state) === confirmed.seal)) {
                     throw new ConversationJournalConflictError('receive-authority-changed')
                 }
             }
@@ -3024,6 +3025,7 @@ export function createPersistentDataRuntime(
                     copy.revision = revision
                 } finally { if (lease) await releaseLeases(false) }
             }
+            let delayed = false
             const attempt = (owner?: symbol, captured?: CapturedReceiveConversationEdits) => {
                 const confirmed = captured && processed
                 const copy = confirmed?.copy
@@ -3034,15 +3036,16 @@ export function createPersistentDataRuntime(
                         throw new ConversationJournalConflictError('journal-changed')
                     }
                 }
+                let ending = false
                 const assertCurrent = () => {
                     if (!owner) {
-                        signal?.throwIfAborted()
+                        if (!ending) signal?.throwIfAborted()
                         coordinator.assertPersistentMutationAllowed(authorityEpoch)
                         if (token) coordinator.assertPausedPersistentWrites(token)
                     }
                     assertAuthority()
                 }
-                const project = async (operation: NativeReceiveState, scope: ReceiveProjectionScope) => {
+                const project = async (operation: NativeReceiveState, scope: ReceiveProjectionScope, history: ReceiveHistory) => {
                     assertRetryState(operation)
                     const discard = captured && baseline ? {
                         ...prepareLwwReceiveDiscardBaseline(baseline, captured),
@@ -3057,8 +3060,11 @@ export function createPersistentDataRuntime(
                         if (confirmed && (copy ? copy.revision === undefined || lease.revision < copy.revision : lease.revision !== confirmed.revision)) {
                             throw new ConversationJournalConflictError('receive-authority-changed')
                         }
-                        if (!copy) processed = operation.phase === 'sealed' && operation.outcome === 'processed' && !!operation.roots && !operation.foreign.scope
-                            ? { revision: lease.revision, seal: seal(operation) } : null
+                        const abandoned = history === 'abandoned' ? operation.capability : undefined
+                        // An ended receive no longer proves what changed, but its seal is just as final.
+                        const settled = operation.phase === 'sealed' && !!operation.roots &&
+                            (operation.outcome === 'superseded' || operation.outcome === 'processed' && !operation.foreign.scope)
+                        if (!copy) processed = settled || abandoned ? { revision: lease.revision, seal: seal(operation), abandoned } : null
                         const onConflict: NonNullable<UnitProjectionRecovery['onConflict']> = (error, kind, target, generationBlocked) => {
                             if (captured || !processed || !coherent) return
                             const { characterId, conversationId } = target
@@ -3104,7 +3110,7 @@ export function createPersistentDataRuntime(
                                 if (!(cause instanceof ConversationJournalConflictError)) dependencies.onBackgroundError?.(cause)
                             }
                         }
-                        const gaps = invalidateReceiveGaps(state, operation, evidence)
+                        const gaps = invalidateReceiveGaps(state, operation, evidence) || history !== 'read'
                         if (!operation.outcome && !gaps && lease.revision === baselineLease.revision) return evidence
                         const foreign = gaps || !operation.outcome
                         const rebased = database && projectionBaseline
@@ -3156,7 +3162,10 @@ export function createPersistentDataRuntime(
                         }
                     } finally { await releaseLeases(false) }
                 }
-                return { assertCurrent, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
+                return { assertCurrent, ending: () => { ending = true }, delayed: () => {
+                    if (!delayed) dependencies.onBackgroundError?.({ code: 'saving-delayed' })
+                    delayed = true
+                }, assertRetryState, verifyBaseline: async () => { await verify(baselineLease, assertCurrent) }, project }
             }
             try {
                 if (original.identity.revision !== revision || (input && input.bindingAuthority !== original.bindingAuthority)) {
@@ -3171,8 +3180,11 @@ export function createPersistentDataRuntime(
             } catch (error) {
                 if (!driver.pending) {
                     await releaseLeases()
-                    if (!input && transportBlocked) return null
-                    throw error
+                    if (!driver.ended) throw error
+                    if (deferred === deferredReceive) deferredReceive = null
+                    if (input) throw error
+                    if (driver.unreported) dependencies.onBackgroundError?.(error)
+                    return null
                 }
                 const resumeDrain = !input && driver.helpingPrior
                 const afterRelease = async () => {
@@ -3203,6 +3215,13 @@ export function createPersistentDataRuntime(
         })
     }
     let queuedNativeDrain: { authorityEpoch: number; promise: Promise<void> } | undefined
+    /** A drain that found the store busy received nothing, so its rows wait for the next one. */
+    const drainWhenFree = async (authorityEpoch: number) => {
+        await waitForNativeRetry(2)
+        if (authorityEpoch !== coordinator.storageAuthorityEpoch) return
+        try { await drainLwwDeferred(authorityEpoch) }
+        catch (error) { if (!(error instanceof PersistentMutationFencedError)) dependencies.onBackgroundError?.(error) }
+    }
     const drainLwwDeferred = async (authorityEpoch = coordinator.storageAuthorityEpoch): Promise<void> => {
         coordinator.assertPersistentMutationAllowed(authorityEpoch)
         if (queuedNativeDrain?.authorityEpoch === authorityEpoch) return queuedNativeDrain.promise
@@ -3210,7 +3229,11 @@ export function createPersistentDataRuntime(
             // A release wakes the settlement listener and the send together. Later releases need a fresh drain.
             const promise: Promise<void> = Promise.resolve().then(async () => {
                 if (queuedNativeDrain?.promise === promise) queuedNativeDrain = undefined
-                await runNativeReceive(null, authorityEpoch)
+                try { await runNativeReceive(null, authorityEpoch) }
+                catch (error) {
+                    if (pendingStoredReceiveRecovery || !storeBusy(error)) throw error
+                    void drainWhenFree(authorityEpoch)
+                }
             })
             queuedNativeDrain = { authorityEpoch, promise }
             return promise

@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { REALM_BLOCKED_URL_PATTERNS } from '../../../scripts/realmBlocklist.mjs'
-import { languageEnglish } from '../../../src/lang/en.ts'
+import { languageEnglish } from './language.mjs'
 import { startOllamaFixture } from '../ollamaFixture.mjs'
 import { UiDriver, until } from './driver.mjs'
 import { launchSpecification, ownedCommandLinePattern, ownedProcessScript } from './launch.mjs'
@@ -459,7 +459,7 @@ try {
     assert.equal(a.origin, b.origin, 'Both devices load the same app origin')
     fixture = await startOllamaFixture({ corsOrigin: a.origin })
     await verifyRoot(a)
-    await a.driver.seed(fixture.origin)
+    await a.driver.seed(fixture.origin, true, false)
     await a.driver.startApp()
     const characters = await a.driver.evaluate(`[...new Set([...document.querySelectorAll('[data-char-id]')].map(element => element.dataset.charId))]`)
     assert.equal(characters.length, 1, 'Device A lists its one synthetic character')

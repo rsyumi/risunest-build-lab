@@ -1,7 +1,6 @@
 //! The send itself: hooks, attempts, tool rounds.
 
 use super::*;
-use super::request_triggers::{RequestView, Rules};
 
 fn preflight(limits: &OwnerLimits, config: &ReadyConfig, cancel: &Cancellation) -> Result<(TransportContext, Budget), FailureDescriptor> {
     let limit = |detail| descriptor("limit", Some(detail), Some("preflight"));
@@ -211,7 +210,7 @@ pub(in crate::native_generation) async fn replace_after_text(text: &Text, mode: 
 
 fn read_replacer_messages(value: ir::Value, budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     let ir::Value::Array(mut values) = value else { return Err(CompatError::Type { operation: "prompt-messages" }) };
-    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_request_value(
+    values.as_mut_slice().iter_mut().map(|value| PromptMessage::from_value(
         std::mem::replace(value, ir::Value::Undefined), budget)).collect()
 }
 
@@ -226,7 +225,7 @@ pub(in crate::native_generation) fn check_first_system(first_system: bool, messa
 
 pub(in crate::native_generation) fn copy_attempt_messages(messages: &[PromptMessage], budget: &Budget) -> Result<Vec<PromptMessage>, CompatError> {
     // Formatting owns and can mutate its input.
-    messages.iter().map(|message| PromptMessage::from_request_value(message.to_value(budget)?, budget)).collect()
+    messages.iter().map(|message| PromptMessage::from_value(message.to_value(budget)?, budget)).collect()
 }
 
 // A model owns its original prompt and the exact JSON of the preceding attempt. The caller
@@ -284,19 +283,19 @@ impl<'a> RequestEdit<'a> {
         Ok(if retry_available { copy_attempt_messages(messages, budget)? } else { std::mem::take(messages) })
     }
 
-    pub(in crate::native_generation) async fn finish(mut self, rules: Option<Box<Rules>>, retry_available: bool)
-        -> Result<(Vec<PromptMessage>, Option<Box<Rules>>), EditFailure> {
-        let Some(rules) = rules else {
+    pub(in crate::native_generation) async fn finish(mut self, snapshot: Option<Box<PreparationSnapshot>>, retry_available: bool)
+        -> Result<(Vec<PromptMessage>, Option<Box<PreparationSnapshot>>), EditFailure> {
+        let Some(snapshot) = snapshot else {
             return self.without_trigger(retry_available).map(|prompt| (prompt, None)).map_err(EditFailure::Replacer);
         };
         let input_error = |error: CompatError| EditFailure::Trigger(error.into());
         let raw = self.take_raw().map_err(input_error)?;
-        let (rules, raw) = super::request_triggers::apply_owned(rules, raw, self.context.cancel.clone())
+        let (snapshot, raw) = super::request_triggers::apply_owned(snapshot, raw, self.context.cancel.clone())
             .await.map_err(EditFailure::Trigger)?;
         let budget = &self.context.budget;
         budget.check().map_err(input_error)?;
         let prompt = finish_hook_attempt(raw, self.previous, budget, retry_available).map_err(input_error)?;
-        Ok((prompt, Some(rules)))
+        Ok((prompt, Some(snapshot)))
     }
 }
 
@@ -352,10 +351,7 @@ impl CheckpointSink {
             let budget = Budget::new(super::prepare::PREPARATION_LIMITS, cancel.flag())
                 .map_err(|error| owner_response::stage_error(error.into()))?;
             let runtime = super::rng::RunEntropy::new(&response.draws());
-            let rules = Rules::capture(&current, RequestView::default(), &budget).map_err(owner_response::stage_error)?;
-            if let Some(rules) = rules.map(|rules| rules.with_limits(Some(response.output_limits()))) {
-                rules.apply(&mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
-            }
+            super::request_triggers::apply(&current, &mut raw, runtime, &budget).map_err(owner_response::stage_error)?;
             Ok((raw, current.history.conversation))
         }).await.map_err(BeforeFailure::Trigger)?;
         budget.check().map_err(input_error)?;
@@ -479,7 +475,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             let follow_ups = JournalFollowUps { access: access.clone(), owner: owner.clone(), lifecycle_id: lifecycle.id.clone(),
                 cancel: lifecycle.cancel.clone(), dispatch: dispatch.clone(), receive: receive.clone() };
             let graph = prepared.tools.has_graphmem().then(|| tools::GraphMem {
-                access: access.clone(), owner: owner.clone(), port: host_port.clone(), transport: limits.transport,
+                access: access.clone(), owner: owner.clone(), port: host_port.clone(),
                 records: records.clone(), hard_cancel: lifecycle.hard_cancel.clone(),
             });
             match list_tools(send_tools, std::mem::take(&mut prepared.tools), host_port.clone(), graph, &context).await {
@@ -547,7 +543,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
             break transport::Delivery::new(&context, &mut sink).settle(Err(Failure::Cancelled));
         }
         if first {
-            if let Some(session) = &mut tool_session { config.offer_tools(&mut session.offered); }
+            if let Some(session) = &mut tool_session { config.offer_tools(session); }
             sink.images = match &mut config {
                 ReadyConfig::Compatible { provider: CompatibleProvider::Gemini(gemini), .. } =>
                     gemini.bind_images(&access, &receive, &owner, &lifecycle.id, &dispatch, host_port.as_ref()),
@@ -767,7 +763,7 @@ async fn drive(ready: ReadyOllama, access: Arc<dyn OwnerStore>, limits: OwnerLim
                     sink.stream = None;
                     previous_hook_result = None;
                     first = true;
-                    if let Some(session) = &mut tool_session { config.return_tools(&mut session.offered); }
+                    if let Some(session) = &mut tool_session { config.return_tools(session); }
                     if let Err(error) = fallbacks.advance(&mut prepared, &mut config, &mut sink.after_request, &context) {
                         break transport::Delivery::new(&context, &mut sink).settle(Err(error));
                     }
@@ -906,12 +902,10 @@ pub(in crate::native_generation) async fn list_tools(send_tools: SendTools, sele
     let budget = Budget::new(*context.budget.limits(), host.cancel.flag()).map_err(|error| transport::at(Stage::Request, error))?;
     let mut tools = Tools::new(registry, selection.selected, selection.call_only, selection.entries, rng, Some(host), graph)
         .map_err(super::tool_driver::tools_failure)?;
-    let listed = match tools.list(&budget).await.map_err(super::tool_driver::tools_failure)? {
-        Ok(listed) => listed,
-        // A client that throws fails the TypeScript send with what it threw.
-        Err(thrown) => return Err(Failure::Sdk { stage: Stage::Request, message: thrown }),
-    };
-    let offered = listed.into_iter().map(tools::Listed::into_spec).collect();
+    let listed = tools.list(&budget).await.map_err(super::tool_driver::tools_failure)?;
+    let offered = listed.into_iter().map(|tool| ir::provider::ToolSpec {
+        name: tool.name, description: tool.description, input_schema: tool.input_schema,
+    }).collect();
     Ok((tools, offered))
 }
 

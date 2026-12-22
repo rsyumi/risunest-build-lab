@@ -1,16 +1,16 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/providers-anthropic.oracle.test.ts",
-  "fixtureSha256": "f2102346e852e0d0cdebe9a33c5e2b4d288093af7a0e4bba972a0ab979c030f5",
+  "fixtureSha256": "eb2c66d4d6d6d301693b26a38371f4ec39cc8323005dcdebac88982c967697aa",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "2777936abcc260ba80a6afdfb700d8c02d303f955255d8ae842f23b7a0d4dfe8",
-    "src/ts/process/request/shared.ts": "7c8f228a174315d8d8c3949ecc872409a1667445898fcde56f012426e007a52a",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
+    "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
-    "src/ts/process/request/anthropic.ts": "033ec8b0680438abed71430678f371954376ab9220ce66498dd02d843f04903f",
+    "src/ts/process/request/anthropic.ts": "89fd1a7ab400eb885a231f139ccebb00a0a5448b7c1a0719f09dc564e2468b8e",
     "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
-    "src/ts/globalApi.svelte.ts": "fd335b8b9f9ba3a55a813f54a4eb2a36ec14f803befb2fe894328aaada66a656",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/model/types.ts": "676f450344e842cd5a4bddfbdb09cda220c351c98c07a5ab36f54b30a9441caf",
-    "src/ts/process/templates/jsonSchema.ts": "3306d98d052e2972e0d38344c8174e3e5ff83798a2f6694496240d9a958abef7"
+    "src/ts/process/templates/jsonSchema.ts": "633c9fe104be4876e1a992ded30b284f44e428dcc99679f534e6b175a25fd238"
   },
   "node": "v24.12.0",
   "unicode": "16.0",
@@ -1112,7 +1112,7 @@
       }
     },
     {
-      "id": "model-slash",
+      "id": "model-slash-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -1185,7 +1185,7 @@
       }
     },
     {
-      "id": "model-space",
+      "id": "model-space-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -1258,7 +1258,7 @@
       }
     },
     {
-      "id": "model-percent",
+      "id": "model-percent-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -1331,80 +1331,7 @@
       }
     },
     {
-      "id": "model-dot-segments",
-      "result": {
-        "httpError": "Error: error in request:",
-        "model": {
-          "id": "xcustom:::bedrock",
-          "internalID": "a/../b//./claude",
-          "format": 17,
-          "flags": [
-            "hasFirstSystemPrompt",
-            "claudeThinking",
-            "hasImageInput"
-          ],
-          "parameters": [
-            "temperature",
-            "top_p",
-            "frequency_penalty",
-            "presence_penalty",
-            "repetition_penalty",
-            "min_p",
-            "top_a",
-            "top_k",
-            "thinking_tokens"
-          ],
-          "endpoint": null,
-          "keyIdentifier": null,
-          "provider": 4,
-          "mainImageInput": true
-        },
-        "preview": {
-          "type": "success",
-          "result": "{\"url\":\"https://bedrock-runtime.us-east-1.amazonaws.com/model/us.a/../b//./claude/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":1,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"},\"headers\":{\"Host\":\"bedrock-runtime.us-east-1.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"44d7d21bfd4768ae791d2cf6d96a242937d34df7568b376604d2fdd97579fb1d\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=977bc70dc8ae5d2595e9e1dc9a65bb01b94dd77b28666807361a8dbdb34839d0\"}}"
-        },
-        "requests": [
-          {
-            "url": "https://bedrock-runtime.us-east-1.amazonaws.com/model/b//claude/invoke",
-            "method": "POST",
-            "headers": [
-              [
-                "Content-Type",
-                "application/json"
-              ],
-              [
-                "Host",
-                "bedrock-runtime.us-east-1.amazonaws.com"
-              ],
-              [
-                "accept",
-                "application/json"
-              ],
-              [
-                "x-amz-date",
-                "20260102T030405Z"
-              ],
-              [
-                "x-amz-content-sha256",
-                "44d7d21bfd4768ae791d2cf6d96a242937d34df7568b376604d2fdd97579fb1d"
-              ],
-              [
-                "authorization",
-                "AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date, Signature=977bc70dc8ae5d2595e9e1dc9a65bb01b94dd77b28666807361a8dbdb34839d0"
-              ]
-            ],
-            "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":1,\"frequency_penalty\":0.2,\"presence_penalty\":0.3,\"repetition_penalty\":1.1,\"min_p\":0.05,\"top_a\":0.2,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"}"
-          }
-        ],
-        "toolCalls": [],
-        "outcome": {
-          "type": "success",
-          "result": "ok"
-        }
-      }
-    },
-    {
-      "id": "model-non-ascii",
+      "id": "model-non-ascii-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -1623,7 +1550,7 @@
       }
     },
     {
-      "id": "region-with-dot",
+      "id": "region-with-dot-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -1696,7 +1623,7 @@
       }
     },
     {
-      "id": "region-with-slash",
+      "id": "region-with-slash-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -5827,7 +5754,7 @@
       }
     },
     {
-      "id": "param-header-non-ascii-name",
+      "id": "param-header-non-ascii-name-declines",
       "result": {
         "httpError": "Error: error in request:",
         "model": {
@@ -5853,7 +5780,7 @@
         },
         "preview": {
           "type": "success",
-          "result": "{\"url\":\"https://bedrock-runtime.us-east-1.amazonaws.com/model/global.anthropic.claude-opus-4-6-v1/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":1,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"},\"headers\":{\"Host\":\"bedrock-runtime.us-east-1.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"x-Café\":\"v\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"a2a64bc98fc7fef85df1e6fae62de59fbdb4bf18f4eab85683fa4ffd7ccccd68\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date;x-café, Signature=4a7880d038ed6a2cb4a0033ae918b9d2cb62566c85060f9d78cbff3d4cee2be2\"}}"
+          "result": "{\"url\":\"https://bedrock-runtime.us-east-1.amazonaws.com/model/global.anthropic.claude-opus-4-6-v1/invoke\",\"body\":{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello\"}]}],\"system\":\"Be brief.\",\"max_tokens\":300,\"temperature\":1,\"thinking\":{\"budget_tokens\":1024,\"type\":\"enabled\",\"display\":\"summarized\"},\"anthropic_version\":\"bedrock-2023-05-31\"},\"headers\":{\"Host\":\"bedrock-runtime.us-east-1.amazonaws.com\",\"Content-Type\":\"application/json\",\"accept\":\"application/json\",\"x-café\":\"v\",\"x-amz-date\":\"20260102T030405Z\",\"x-amz-content-sha256\":\"a2a64bc98fc7fef85df1e6fae62de59fbdb4bf18f4eab85683fa4ffd7ccccd68\",\"authorization\":\"AWS4-HMAC-SHA256 Credential=AKIDSYNTHETIC/20260102/us-east-1/bedrock/aws4_request, SignedHeaders=accept;content-type;host;x-amz-content-sha256;x-amz-date;x-café, Signature=4a7880d038ed6a2cb4a0033ae918b9d2cb62566c85060f9d78cbff3d4cee2be2\"}}"
         },
         "requests": [
           {
@@ -5873,7 +5800,7 @@
                 "application/json"
               ],
               [
-                "x-Café",
+                "x-café",
                 "v"
               ],
               [

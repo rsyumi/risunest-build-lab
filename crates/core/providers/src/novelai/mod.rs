@@ -8,13 +8,12 @@ pub mod project;
 #[cfg(test)]
 mod replay;
 
-use crate::common::built::{finish, url_text, BuiltRequest};
+use crate::common::built::{finish, BuiltRequest};
 use crate::common::js::{self, J};
 use crate::common::jsprop::{read, stringify, truthy, Failed};
 use crate::common::owner::{bound_message, buffered_failure, classify, BufferedReply};
 use crate::common::params;
 use crate::common::BuildError;
-use crate::stored;
 use crate::text_completion::{field, unstringlize_chat};
 use risunest_ir::chat::{PromptMessage, Role};
 use risunest_ir::provider::{FailureCategory, LlmFormat, ProviderCall, ProviderFailure};
@@ -49,8 +48,6 @@ pub struct NovelAiInputs<'a> {
     pub ai_model: &'a Text,
     /// `arg.key`: the reverse proxy or custom model key, when there is one.
     pub key: Option<&'a Text>,
-    /// `arg.customURL` of a custom model that keeps to its own key.
-    pub custom_url: Option<&'a Text>,
     /// `arg.maxTokens ?? db.maxResponse`.
     pub max_tokens: f64,
     /// `arg.temperature ?? db.temperature / 100`.
@@ -66,21 +63,9 @@ pub struct NovelAiInputs<'a> {
     pub settings: &'a NovelAiSettings,
 }
 
-/// `db.NAIsettings[name]`, whose `replaceAll` throws in TS for a value that is not text.
-fn settings_text<'a>(settings: &'a Value, name: &str, budget: &Budget) -> Result<&'a Text, BuildError> {
-    let error = match (settings, stored::named(Some(settings), name)) {
-        (_, Some(Value::Text(text))) => return Ok(text),
-        (Value::Undefined, _) => format!("Cannot read properties of undefined (reading '{name}')"),
-        (Value::Null, _) => format!("Cannot read properties of null (reading '{name}')"),
-        (_, None | Some(Value::Undefined)) => "Cannot read properties of undefined (reading 'replaceAll')".to_owned(),
-        (_, Some(Value::Null)) => "Cannot read properties of null (reading 'replaceAll')".to_owned(),
-        _ => format!("db.NAIsettings.{name}.replaceAll is not a function"),
-    };
-    Err(BuildError::Thrown(js::text(&error, budget)?))
-}
-
 /// `value.replaceAll("\\n", "\n") || fallback`.
-fn unescaped_or(value: &Text, fallback: &str, budget: &Budget) -> Result<Vec<u16>, BuildError> {
+fn unescaped_or(value: &J, fallback: &str, budget: &Budget) -> Result<Vec<u16>, BuildError> {
+    let J::Str(value) = value else { return Err(BuildError::Unsupported("nai-settings-text")) };
     let units = js::units(value);
     let mut output = Vec::with_capacity(units.len());
     let mut index = 0;
@@ -93,13 +78,14 @@ fn unescaped_or(value: &Text, fallback: &str, budget: &Budget) -> Result<Vec<u16
     Ok(if output.is_empty() { js::utf16(fallback) } else { output })
 }
 
-/// `stringlizeNAIChat(formated, char, continued)`.
+/// `stringlizeNAIChat(formated, char, continued)`. A separator or starter that is not a string throws in TS
+/// (`nai-settings-text`).
 pub fn stringlize_nai_chat(
     formated: &[PromptMessage], inputs: &NovelAiInputs<'_>, budget: &Budget,
 ) -> Result<Text, BuildError> {
     let settings = inputs.settings;
-    let separator = unescaped_or(settings_text(&settings.nai_settings, "seperator", budget)?, "\n", budget)?;
-    let starter = unescaped_or(settings_text(&settings.nai_settings, "starter", budget)?, "\u{2042}", budget)?;
+    let separator = unescaped_or(&field(&settings.nai_settings, "seperator", budget)?, "\n", budget)?;
+    let starter = unescaped_or(&field(&settings.nai_settings, "starter", budget)?, "\u{2042}", budget)?;
     let mut lines: Vec<Vec<u16>> = Vec::new();
     for form in formated {
         budget.work(form.content.len_units().saturating_add(1))?;
@@ -198,11 +184,8 @@ pub fn build_request(call: &ProviderCall, inputs: &NovelAiInputs<'_>, budget: &B
     let key = inputs.key.unwrap_or(&settings.token);
     js::set_str(&mut headers, "Authorization", J::Str(js::concat(&js::text("Bearer ", budget)?, key, budget)?), budget)?;
     params::apply_additional_parameters(&mut body, &mut headers, &settings.additional_params, budget)?;
-    let url = match inputs.custom_url.filter(|url| url.len_units() != 0) {
-        Some(url) => url_text(url),
-        None => if kayra { "https://text.novelai.net/ai/generate" } else { "https://api.novelai.net/ai/generate" }.to_owned(),
-    };
-    finish(url, body, &headers, false, budget)
+    let url = if kayra { "https://text.novelai.net/ai/generate" } else { "https://api.novelai.net/ai/generate" };
+    finish(url.to_owned(), body, &headers, false, budget)
 }
 
 #[derive(Debug)]

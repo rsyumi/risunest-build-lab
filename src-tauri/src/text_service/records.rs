@@ -2,7 +2,7 @@
 //! only the messages the text asks for. The page's unsaved values replace the stored ones.
 
 use crate::persistent_store::{named_fields::FieldRecord, PersistentStore, PersistentStoreState};
-use crate::persistent_store::commands::with_store_mut;
+use crate::persistent_store::commands::with_store_for_read;
 use crate::render_display_cbs::records::{CHARACTER_FIELDS, CONVERSATION_FIELDS, PRESET_SETTINGS, ROOT_FIELDS};
 use crate::render_display_cbs::{read_display_messages, record, DisplayReadError, DisplayTarget};
 use risunest_cbs_experimental::cbs::processor::HistoryAccess;
@@ -37,7 +37,7 @@ pub(super) trait Stored {
 
 impl Stored for tauri::AppHandle {
     fn read<T>(&mut self, read: impl FnOnce(&mut PersistentStore) -> Result<T, DisplayReadError>) -> Result<T, DisplayReadError> {
-        with_store_mut(self.state::<PersistentStoreState>(), |store| Ok(read(store)))?
+        with_store_for_read(&self.state::<PersistentStoreState>(), |store| Ok(read(store)))?
     }
 }
 

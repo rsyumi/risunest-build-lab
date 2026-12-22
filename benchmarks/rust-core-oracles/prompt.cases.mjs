@@ -341,6 +341,14 @@ function writeSend() {
                 msg('user', 'Window reset.', 'window-anchor', { disabled: 'allBefore' }), ...windowMessages.slice(1)] },
         { id: 'history-window-at-zero', historyWindow: { start: 0, endedAtAllBefore: false },
             character: windowScripts, preset: { maxContext: 256 }, messages: windowMessages },
+        // The greeting is older than the window until the trigger leaves none of the window's messages.
+        ...[false, true].map(endedAtAllBefore => ({
+            id: `history-window-cut-away${endedAtAllBefore ? '-all-before' : ''}`, historyWindow: { start: 1007, endedAtAllBefore },
+            character: { ...windowScripts, firstMessage: 'Window greeting.',
+                triggerscript: startTrigger({ type: 'cutchat', start: '0', end: '0' }) },
+            preset: { maxContext: 256 }, messages: endedAtAllBefore
+                ? [msg('user', 'Window reset.', 'window-anchor', { disabled: 'allBefore' }), ...windowMessages.slice(1)]
+                : windowMessages })),
     )
 
     // A Lua `editRequest` listener gives the first or last user entry `multimodals`, which `tokenizeMultiModal` counts

@@ -1,11 +1,11 @@
 use super::{
-    inputs::{budget_error, truth, PreparationError, PreparationSnapshot},
+    inputs::{truth, unsupported, PreparationError, PreparationSnapshot},
     memory_http::poll_response_finish,
     ollama_decode::{self as decode, Cancellation, Chunk, ChunkSource, DecodeError, DecodeLimits, Pipeline},
     prepare::{ir_value, PreparedOllamaTurn, PREPARATION_LIMITS},
     provider_http::{auth_header, custom_headers, header_secrets, DiagnosticSecrets},
 };
-use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage, Role}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
+use risunest_ir::{self as ir, chat::{MessageRole, PromptMessage}, Budget, Charge, Error as CompatError, Text, Utf8Decoder, Value};
 use risunest_providers::common::{params::apply_ollama_parameters, reformat::MessageFormat, BuildError};
 use async_trait::async_trait;
 use reqwest::{header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, USER_AGENT}, Response, Url, Version};
@@ -33,15 +33,16 @@ pub(super) fn additional(db: &serde_json::Value) -> Result<Option<Value>, super:
     if !super::inputs::truth(&db["applyAdditionalParamsToAll"]) || super::inputs::array(&db["additionalParams"]).is_empty() {
         return Ok(None);
     }
-    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).map_err(super::inputs::budget_error)?;
-    ir_value(&db["additionalParams"], 0, &budget).map(Some).map_err(super::inputs::budget_error)
+    let refusal = |_| super::inputs::unsupported("requestBudget");
+    let budget = Budget::new(PREPARATION_LIMITS, Arc::new(std::sync::atomic::AtomicBool::new(false))).map_err(refusal)?;
+    ir_value(&db["additionalParams"], 0, &budget).map(Some).map_err(refusal)
 }
 
 const CLOUD_HOST: &str = "https://ollama.com";
 const CLOUD_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(super) struct CloudRequest {
-    authorization: Option<String>,
+    authorization: Option<HeaderValue>,
     #[cfg(test)]
     loopback: Option<Url>,
     #[cfg(test)]
@@ -49,14 +50,23 @@ pub(super) struct CloudRequest {
 }
 
 impl CloudRequest {
-    pub(super) fn new(key: &str) -> Self {
-        Self {
-            authorization: (!key.is_empty()).then(|| format!("Bearer {key}")),
+    pub(super) fn new(key: &str) -> Result<Self, Failure> {
+        let authorization = if key.is_empty() {
+            None
+        } else {
+            let invalid = || Failure::Type { stage: Stage::Request, operation: "header-value" };
+            let mut value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| invalid())?;
+            value.to_str().map_err(|_| invalid())?;
+            value.set_sensitive(true);
+            Some(value)
+        };
+        Ok(Self {
+            authorization,
             #[cfg(test)]
             loopback: None,
             #[cfg(test)]
             timeout: None,
-        }
+        })
     }
 
     fn endpoint(&self, limits: TransportLimits, budget: &Budget) -> Result<(Url, Charge), Failure> {
@@ -76,10 +86,12 @@ impl CloudRequest {
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.authorization.as_ref().map_or(0, String::len)
+        self.authorization.as_ref().map_or(0, |header| header.as_bytes().len())
     }
 
-    fn authorization(&self) -> Option<&str> { self.authorization.as_deref() }
+    fn authorization(&self) -> Option<&str> {
+        self.authorization.as_ref().map(|header| header.to_str().expect("validated Cloud Authorization"))
+    }
 
     #[cfg(test)]
     pub(super) fn use_loopback(&mut self, origin: &str, timeout: Option<Duration>) {
@@ -412,10 +424,11 @@ pub(super) fn message_format(snapshot: &PreparationSnapshot, cloud: bool, budget
     use super::profile::{build_error, ProviderRecords, ProviderSource};
     if !truth(&snapshot.preset["enableCustomFlags"]) { return Ok(None); }
     let fields = ["enableCustomFlags", "customFlags", "systemContentReplacement", "systemRoleReplacement"];
+    let limit = |_| unsupported("requestBudget");
     let records = ProviderRecords::capture(snapshot, &fields, budget)?;
     let settings = records.settings(budget)?;
-    let source = ProviderSource::new(&settings, &fields, budget).map_err(budget_error)?;
-    let id = Text::from_str(if cloud { "ollama-cloud" } else { "ollama-hosted" }, budget).map_err(budget_error)?;
+    let source = ProviderSource::new(&settings, &fields, budget).map_err(|_| unsupported("requestBudget"))?;
+    let id = Text::from_str(if cloud { "ollama-cloud" } else { "ollama-hosted" }, budget).map_err(limit)?;
     MessageFormat::project(&id, &source, budget).map(Some).map_err(build_error)
 }
 
@@ -429,7 +442,7 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
             messages
         }
     };
-    let mut messages = match &prepared.ollama_format {
+    let messages = match &prepared.ollama_format {
         Some(format) => format.apply(messages, budget).map_err(|error| match error {
             BuildError::Budget(error) => at(Stage::Request, error),
             BuildError::Thrown(message) | BuildError::Fail(message) => Failure::Sdk { stage: Stage::Request, message },
@@ -437,15 +450,6 @@ pub(super) fn format_messages(prepared: &mut PreparedOllamaTurn, replaced: Optio
         })?,
         None => messages,
     };
-    // Ollama reads a missing content as an empty one and answers any other that is not text with an error.
-    for message in messages.iter_mut().filter(|message| !matches!(message.role, Role::Function | Role::Other)) {
-        let text = match message.own_content() {
-            None => continue,
-            Some(Value::Null | Value::Undefined) => "",
-            Some(_) => return Err(Failure::Sdk { stage: Stage::Request, message: Text::from_str("Message content must be text", budget).map_err(|error| at(Stage::Request, error))? }),
-        };
-        message.set_content(Text::from_str(text, budget).map_err(|error| at(Stage::Request, error))?);
-    }
     prepared.messages = super::prepare::lower_messages(&messages, super::preparation_effects::saved_text);
     Ok(())
 }
