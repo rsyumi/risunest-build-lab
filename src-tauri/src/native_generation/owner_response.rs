@@ -8,7 +8,6 @@ use crate::native_tokenizer::GenerationCountError;
 use risunest_tokenizer::id::TokenizerId;
 use super::{inputs::SendMode, live_output::LiveOutput, operation::FollowUp, send_mode::MAX_CONTINUE_TOKENS};
 use super::host_port::{HostAnswer, HostCall, HostPort, ScriptProgress, ScriptVariables, StreamRow};
-use super::redraw::RedrawSink;
 use super::scripts::dynamic_assets::{self, AssetMatches, DynamicAssets};
 use risunest_ir::stage::PluginHookKind;
 use risunest_ir::stage::ScriptRunner;
@@ -167,7 +166,7 @@ async fn automatic_continue_counts_with_the_base_plugin_even_when_ollama_answers
     assert_eq!(follow_up, Some(FollowUp::Continue { used_continue_tokens: 1, unfinished: false }));
 }
 
-/// A reply as far as its scripts got, for a write that a receive holds up or refuses.
+/// A buffered reply as far as its scripts got, for a write that a receive refuses. Only this run holds it.
 pub(super) struct ReplyProgress { pub(super) text: String, pub(super) variants: Vec<String> }
 
 impl ReplyProgress {
@@ -177,12 +176,6 @@ impl ReplyProgress {
         let (text, variants) = stage.buffered_progress(input, &budget).ok()??;
         let saved = |text: &Text| bounded_text(text, &budget, max_bytes, "output").ok();
         Some(Self { text: saved(&text)?, variants: variants.iter().map(saved).collect::<Option<_>>()? })
-    }
-
-    // A listener sees all of a streamed reply, which its previews may not have shown yet.
-    fn streamed(input: &Text, limits: Limits, max_bytes: usize) -> Option<Self> {
-        let budget = Budget::new(limits, Arc::default()).ok()?;
-        Some(Self { text: bounded_text(input, &budget, max_bytes, "output").ok()?, variants: Vec::new() })
     }
 }
 
@@ -213,8 +206,6 @@ pub(super) struct Response {
     output_listener_notice: Option<RequestListenerNoticeSink>,
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     pub(super) lua_request: Option<super::lua_admission::LuaRequest>,
-    pub(super) lua_host: Option<super::owner::OwnerHost>,
-    pub(super) redraw: Option<RedrawSink>,
     pub(super) lua_embedding: Option<Arc<HostPort>>,
     pub(super) lua_cache: Option<crate::persistent_store::commands::hypa::native_cache::NativeCache>,
     pub(super) lua_transport: super::ollama_transport::TransportLimits,
@@ -233,7 +224,7 @@ impl Response {
         // Keep the issued settings and host capture. Output processing reads fresh rows from the store.
         snapshot.history.messages = Vec::new();
         Self { snapshot, message_id, output_listener_notice: None, output_trigger_notice: None,
-            lua_request: None, lua_host: None, redraw: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
+            lua_request: None, lua_embedding: None, lua_cache: None, lua_transport: super::owner::OwnerLimits::production().transport,
             #[cfg(test)] entropy: None, #[cfg(test)] count_origin: None, speech: None, user_agent: Arc::from(""), output_limits: Arc::default(),
             asset_matches: OnceLock::new() }
     }
@@ -435,9 +426,8 @@ impl Response {
         Draws::Fresh
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn answer_lua(&self, request: HostRequest, snapshot: &PreparationSnapshot, records: &mut super::lua_admission::LuaRecords,
-        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>, redraw: Option<&RedrawSink>,
+        modules: &[(Text, bool)], budget: &Budget, notice: Option<RequestListenerNoticeSink>,
         hosts: Option<(Option<&HostPort>, &Cancellation)>, mut output: Option<OutputWait<'_>>)
         -> Result<(HostReply, bool), StageError> {
         use crate::native_script::lua_thread::{HostAnswer as LuaAnswer, HostCall as LuaCall};
@@ -445,8 +435,7 @@ impl Response {
         let (page, cancel) = hosts.ok_or(StageError::Cancelled)?;
         let active = super::owner::OutputLua::begin(cancel);
         let services = super::lua_admission::Services { snapshot, budget, cancel, page, request: self.lua_request.as_ref(),
-            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport, redraw,
-            models: self.lua_host.as_ref().map(|host| super::lua_models::ModelHost { host, port: None, lost: None }) };
+            embedding: self.lua_embedding.as_deref(), cache: self.lua_cache.as_ref(), transport: self.lua_transport };
         let answer = super::lua_admission::answer(request, snapshot, records, modules, budget, notice, &mut |call| {
             let call = match call {
                 LuaCall::OutputWait(call, effects) => {
@@ -470,7 +459,7 @@ impl Response {
                 }
                 return answer;
             }
-            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_) | LuaCall::Model(_)) && active.stop_requested() {
+            if matches!(call, LuaCall::Tokens(_) | LuaCall::Similarity { .. } | LuaCall::Request(_)) && active.stop_requested() {
                 return Served::Failed(StageError::Cancelled);
             }
             // Both editOutput and onOutput must stop after an open question, even without a variable publisher.
@@ -558,7 +547,7 @@ impl Response {
     /// `shown` receives what the route shows for a failed plugin call of the run.
     pub(super) fn apply_stream(&self, mut snapshot: PreparationSnapshot, message_time: u64, value: &Value, previous: Option<&str>,
         budget: &Budget, max_bytes: usize, cancel: &Cancellation, port: Option<&HostPort>, inlays: &RefCell<Vec<String>>,
-        shown: &mut Option<Vec<u16>>, progress: &RefCell<Option<ReplyProgress>>,
+        shown: &mut Option<Vec<u16>>,
         replay: Option<StreamReplay>, mut commit_listener: impl FnMut(&PreparedVariablePlan, Option<&str>) -> Result<(), Refusal>,
         mut save_first: impl FnMut(&str, &PreparedVariablePlan, Vec<String>) -> Result<(), Refusal>,
         latest: &LiveOutput, terminal_repeat: bool) -> Result<StorageText, Refusal> {
@@ -586,7 +575,7 @@ impl Response {
             .and_then(|row| row["data"].as_str())).unwrap_or_default();
         let stream = StreamPass { previous, replay, latest, terminal_repeat };
         self.run(&snapshot, evaluation, message_time, reply, Some(stream), budget, max_bytes, Some((port, cancel)), shown,
-            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress }, None)
+            Some(&mut commit_listener), &mut FirstChoice { save: &mut save_first, stored: false, inlays, progress: &RefCell::default() }, None)
     }
 
     /// `hosts` carries the output scripts' page and cancellation, even without a plugin. A streamed run that fails at
@@ -600,8 +589,8 @@ impl Response {
         let draws = self.draws();
         // Only a multiline reply can add variants.
         let multiline = matches!(reply, Reply::Multiline(_));
-        let has_module_lua = !evaluation.module_lua.as_slice().is_empty();
-        let has_module_triggers = has_module_lua || evaluation.module_output;
+        let has_module_triggers = evaluation.output_modules();
+        let output_lua = evaluation.output_lua(&snapshot.history.character);
         let has_output_trigger = has_module_triggers || super::triggers::has_card_output(&snapshot.history.character);
         let module_triggers = if has_module_triggers {
             super::modules::copy_triggers(&evaluation.modules, budget).map_err(stage_error)?
@@ -629,12 +618,10 @@ impl Response {
             }
             scripts.enable_lua_output();
         }
-        let mut trigger_seed = (has_output_trigger && (has_module_lua || super::lua_admission::has_output_trigger(&snapshot.history.character)))
-            .then(|| Arc::new(OnceLock::new()));
+        let mut trigger_seed = (has_output_trigger && output_lua).then(|| Arc::new(OnceLock::new()));
         let triggers = if has_output_trigger {
             let trigger = super::triggers::BufferedOutput::capture(&evaluation.input, evaluation.modules, has_module_triggers,
-                trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens,
-                self.redraw.clone().map(super::redraw::from_triggers), budget).map_err(stage_error)?;
+                evaluation.output_calls, trigger_seed.clone(), snapshot.host.as_ref(), runtime, evaluation.output_tokens, budget).map_err(stage_error)?;
             Some(Box::new(trigger) as Box<dyn OutputTriggers + Send>)
         } else { None };
         let module_lua = evaluation.module_lua;
@@ -713,14 +700,12 @@ impl Response {
             let edit_output = matches!(&request,
                 HostRequest::Lua { mode: LuaMode::Script(ScriptMode::EditOutput), .. }
                 | HostRequest::PluginHook { kind: PluginHookKind::Script(ScriptMode::EditOutput), .. });
-            let input = match &request {
-                HostRequest::Lua { payload: Value::Text(input), .. } | HostRequest::PluginHook { payload: Value::Text(input), .. } => Some(input),
-                _ => None,
-            };
             if stream.is_none() {
+                let input = match &request {
+                    HostRequest::Lua { payload: Value::Text(input), .. } | HostRequest::PluginHook { payload: Value::Text(input), .. } => Some(input),
+                    _ => None,
+                };
                 first.progress.replace(ReplyProgress::read(&stage, input, *budget.limits(), max_bytes));
-            } else if edit_output {
-                first.progress.replace(input.and_then(|input| ReplyProgress::streamed(input, *budget.limits(), max_bytes)));
             }
             // Publish the completed batch before another listener sees the first reply or the page reads the chat.
             if let Some(commit) = commit_listener.as_deref_mut().filter(|_| edit_output) {
@@ -849,7 +834,7 @@ impl Response {
                             Ok(())
                         };
                         let response = self.answer_lua(request, snapshot, &mut records, module_lua.as_slice(), budget,
-                            self.output_listener_notice.clone(), self.redraw.as_ref(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
+                            self.output_listener_notice.clone(), hosts, Some(OutputWait { publish: &mut publish, inlays }));
                         if let Some(error) = failure { return Err(error); }
                         response.map_err(stage_error)?.0
                     };
@@ -860,7 +845,8 @@ impl Response {
                     if listener_passes == 0 && next.is_ok() { drop(std::mem::take(&mut records)); }
                     next
                 }
-                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output), .. } => {
+                // A trigger the output run calls by name runs as a manual one.
+                mut request @ HostRequest::Lua { mode: LuaMode::Trigger(TriggerMode::Output | TriggerMode::Manual), .. } => {
                     drop(std::mem::take(&mut records));
                     if let Some(slot) = trigger_seed.take() {
                         let seed = slot.get().ok_or_else(|| stage_error(StageError::Invalid("lua-output-records".into())))?;
@@ -880,7 +866,7 @@ impl Response {
                         })
                     };
                     let response = output_records.prepare_output(snapshot, stage.character(), stage.conversation(), view, budget).and_then(|_| {
-                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), self.redraw.as_ref(), hosts,
+                        self.answer_lua(request, snapshot, &mut output_records, &[], budget, self.output_trigger_notice.clone(), hosts,
                             Some(OutputWait { publish: &mut publish, inlays }))
                     });
                     if let Some(error) = failure { return Err(error); }

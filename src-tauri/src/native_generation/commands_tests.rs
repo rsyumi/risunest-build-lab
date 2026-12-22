@@ -3306,6 +3306,7 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         {"type":"triggerlua","code":"listenEdit('editRequest', function(id, value) return value end)"}]}]});
     for (settings, host, reason) in [
         (json!({"subModel":"unsupported-summary"}), page_host(false), "model"),
+        (json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), page_host(false), "lua-edit-request"),
         (json!({"subModel":"ollama-hosted"}), plugins, "plugins"),
     ] {
         let harness = setup_character(&server.origin, settings, None, card.clone());
@@ -3314,9 +3315,6 @@ async fn start_trigger_llm_screens_reachable_modes_and_hooks_before_reservation(
         assert!(harness.active().await.is_empty());
         assert_eq!(harness.revision(), revision);
     }
-    // Only the main request runs an editRequest listener.
-    let harness = setup_character(&server.origin, json!({"subModel":"ollama-hosted","modules":[listener],"enabledModules":["module"]}), None, card.clone());
-    assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));
     card["lowLevelAccess"] = json!(false);
     let harness = setup_character(&server.origin, json!({"subModel":"unsupported-summary"}), None, card);
     assert!(matches!(harness.reservation().await, Reservation::Ticket { .. }));

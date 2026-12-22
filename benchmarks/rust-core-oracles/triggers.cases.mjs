@@ -365,6 +365,20 @@ add('string-set-char-at', {
 })
 const split = (source, delimiter, delimiterType, outputVar) => src('v2SplitString', source, { delimiter, delimiterType, outputVar })
 add('string-split', { chat: { scriptstate: { $sep: '-' } }, triggers: [S([split('a,b,,c', ',', 'value', 'a'), split('héy', '', 'value', 'b'), split('x-y', 'sep', 'var', 'c'), split('', ',', 'value', 'd')])] })
+add('string-split-regex', {
+    chat: { scriptstate: { $pattern: '/B/i' } },
+    triggers: [S([
+        ['a1b22c', '\\d+', 'plain'], ['a1b22c', '/\\d/', 'slashes'], ['aBcbd', '/b/i', 'flags'], ['aBcbd', '{{getvar::pattern}}', 'fromCbs'],
+        ['a-1,b,c', '(-(\\d))?,', 'groups'], ['a,b', '/,/x', 'unknownFlag'], ['a,b', '//', 'emptyPattern'], ['a(b', '(', 'invalid'], ['a,b', '/,/ii', 'repeatedFlag'],
+        ['', ',', 'emptyNoMatch'], ['', 'x*', 'emptyMatch'], ['a\u{1f600}b', '/(?:)/', 'units'], ['a\u{1f600}b', '/(?:)/u', 'codePoints'],
+        ['a,b,c', '/,/y', 'sticky'], ['a,b,c', '/,/g', 'global'], ['axbx', 'x', 'atTheEnd'], ['ab', '^', 'start'], ['ab', '$', 'end'], ['aab', 'a*?', 'lazy'],
+        ['a\nb\nc', '/^/m', 'multiline'], ['a/b/c', '///', 'slash'],
+    ].map(([source, delimiter, name]) => split(source, delimiter, 'regex', name)))],
+})
+add('string-split-regex-receivers', {
+    chat: { scriptstate: { $count: 5 } },
+    triggers: [S([{ ...split('count', ',', 'regex', 'number'), sourceType: 'var' }, { ...split('unset', ',', 'regex', 'missing'), sourceType: 'var' }])],
+})
 add('string-concat', { triggers: [S([out('v2ConcatString', { source1: 'name', source1Type: 'var', source2: ' & co', source2Type: 'value' })])] })
 const extract = (value, regex, flags, result, outputVar) => out('v2ExtractRegex', { value, valueType: 'value', regex, regexType: 'value', flags, flagsType: 'value', result, resultType: 'value', outputVar })
 add('extract-regex', {
@@ -382,7 +396,7 @@ add('regex-test', { triggers: [S([regexTest('Hello', '^h', 'i', 'a'), regexTest(
 // Arrays.
 const arr = (type, fields = {}) => e(type, { var: 'arr', ...fields })
 add('array-make', { triggers: [S([e('v2MakeArrayVar', { var: 'fresh' }), e('v2MakeArrayVar', { var: 'arr' })])] })
-add('array-make-bracket-name', { triggers: [S([set('a', '1'), e('v2MakeArrayVar', { var: '[list]' }), set('b', '1')])], native: 'unsupported-trigger-early-return' })
+add('array-make-bracket-name', { triggers: [S([set('a', '1'), e('v2MakeArrayVar', { var: '[list]' }), set('b', '1')])] })
 add('array-length', {
     chat: { scriptstate: { $bad: 'nope', $nul: 'null', $obj: '{"a":1}' } },
     triggers: [S([arr('v2GetArrayVarLength', { outputVar: 'a' }), arr('v2GetArrayVarLength', { var: 'bad', outputVar: 'b' }),
@@ -429,7 +443,21 @@ add('array-join', {
 // Dictionaries.
 const dict = (type, fields = {}) => e(type, { var: 'dict', varType: 'var', ...fields })
 add('dict-make-clear', { triggers: [S([e('v2MakeDictVar', { var: 'fresh' }), e('v2ClearDict', { var: 'dict' })])] })
-add('dict-make-brace-name', { triggers: [S([set('a', '1'), e('v2MakeDictVar', { var: '{d}' })])], native: 'unsupported-trigger-early-return' })
+add('dict-make-brace-name', { triggers: [S([set('a', '1'), e('v2MakeDictVar', { var: '{d}' })])] })
+// The run ends there without a result: its message edits and prompts are gone, and its variables and note stay. A called
+// run that ends early leaves its caller running, with the prompt text the two share.
+add('early-return-keeps-only-variables-and-the-note', {
+    triggers: [S([
+        set('a', '1'), e('v2SetAuthorNote', { value: 'kept', valueType: 'value' }), e('v2ModifyChat', { index: '0', indexType: 'value', value: 'dropped', valueType: 'value' }),
+        e('v2SystemPrompt', { location: 'start', value: 'dropped', valueType: 'value' }), e('v2StopPromptSending'), out('v2GetDisplayState'), set('b', '1'),
+    ])],
+})
+add('early-return-of-a-called-trigger', {
+    triggers: [S([run('sub'), set('b', '1')]), T('sub', 'manual', [
+        e('v2SystemPrompt', { location: 'start', value: 'kept', valueType: 'value' }), e('v2StopPromptSending'),
+        e('v2ModifyChat', { index: '0', indexType: 'value', value: 'edited', valueType: 'value' }), e('v2ClearDict', { var: '{d}' }), set('c', '1'),
+    ])],
+})
 add('dict-get-has', {
     chat: { scriptstate: { $bad: 'x' } },
     triggers: [S([dict('v2GetDictVar', { key: 'k', keyType: 'value', outputVar: 'k' }), dict('v2GetDictVar', { key: 'zz', keyType: 'value', outputVar: 'zz' }),
@@ -1137,27 +1165,66 @@ add('command-length-and-notices', {
         command('/pass kept | /len {} | /setvar key=still'),
     ])],
 })
+for (const mode of ['input', 'output', 'manual']) {
+    add(`command-${mode}`, { mode, triggers: [T('', mode, [command('/getvar key=name | /setvar key=seen'), set('after', '{{getvar::seen}}')])] })
+}
+
+// The dialogs of a command answer into the pipe, and `/buttons` shows a list only for a JSON array of labels.
+add('command-dialogs', {
+    triggers: [S([
+        set('hp', '4'), local('hp', '99'),
+        command('/input ask {{getvar::hp}} | /setvar key=answer'),
+        command('/buttons labels=["Yes",7] | /setvar key=choice'),
+        command('/pass kept | /buttons labels=nope | /buttons | /setvar key=unasked'),
+        set('after', '{{getvar::answer}}:{{getvar::choice}}'),
+    ])], dialog: ['Bob', '1'],
+})
+// A command the parser does not know ends the pipeline. The commands before it stay.
+add('command-unknown', {
+    triggers: [S([command('/setvar key=before 1 | /nothing | /setvar key=after 1'), command('plain words'), command(''), command('/setinput x'), set('next', '1')])],
+})
+// The whole text is parsed before it is split, so a variable can hold commands of its own.
+add('command-computed', {
+    chat: { scriptstate: { $line: 'x | /setvar key=second {{pipe}}', $script: '/setvar key=third yes', $pipe: 'a"b|c' } },
+    triggers: [S([
+        command('/pass {{getvar::line}}'), command('/setvar key={{getvar::name}} by <user>'),
+        e('v2Command', { value: 'script', valueType: 'var' }), e('v2Command', { value: '{{getvar::name}}', valueType: 'var' }),
+        command('/pass "{{getvar::pipe}}" | /setvar key=quoted'),
+    ])],
+})
+for (const [name, text] of [
+    ['send', '/send sent {{getvar::name}} | /setvar key=piped'], ['sendas', '/pass said | /sendas | /setvar key=piped'],
+    ['comment', '/comment noted'], ['cut', '/cut 1'], ['cut-from-the-end', '/cut -1'], ['cut-range', '/cut 1-3'], ['cut-id', '/cut m1'], ['cut-text', '/cut'],
+    ['del', '/del 2'], ['del-text', '/del two'], ['del-all', '/del 0'], ['del-more', '/del 9'],
+]) {
+    add(`command-${name}`, { triggers: [S([set('before', '1'), command(text)])] })
+}
+add('command-comment-on-no-message', { chat: { message: [] }, triggers: [S([command('/comment noted'), set('after', '1')])] })
+// `/trigger` drops what its run returns, unlike `v2RunTrigger`, and hands the next command no text.
+add('command-trigger', {
+    triggers: [
+        S([
+            e('v2SystemPrompt', { location: 'start', value: 'outer', valueType: 'value' }),
+            command('/pass sub | /trigger {{pipe}} | /setvar key=after {{pipe}}'), command('/trigger missing'), command('/trigger notice'), set('last', '1'),
+        ]),
+        T('sub', 'manual', [
+            e('v2ShowAlert', { value: 'called', valueType: 'value' }), e('v2SystemPrompt', { location: 'start', value: 'inner', valueType: 'value' }),
+            e('v2StopPromptSending'),
+        ]),
+        T('notice', 'manual', [e('v2RunTrigger', { target: 'sub' })]),
+    ],
+})
 
 // Declines: the native runner refuses before any effect. Unless a case is `admitted`, the refusal is admission's, which
 // an owner can ask for before its own first request.
-const declining = (indent = 0) => command('/input name', indent)
-add('decline-v1-command', { triggers: [S([v1('command', { value: '/input name' })])], dialog: ['Bob'], native: 'unsupported-trigger-effect-command' })
+const declining = (indent = 0) => command('/setvar key=declined 1 | /test_lorebook', indent)
+add('decline-v1-command', { triggers: [S([v1('command', { value: '/test_lorebook' })])], native: 'unsupported-trigger-effect-command' })
 add('decline-lua', { triggers: [T('lua', 'output', [{ type: 'triggerlua', code: 'x' }])], native: 'unsupported-trigger-effect-triggerlua' })
-add('decline-split-regex', { triggers: [S([split('a1b2c', '/\\d/', 'regex', 'out')])], native: 'unsupported-trigger-split-regex' })
-add('decline-command', {
-    triggers: [S([command('/setvar key=before 1 | /input name | /setvar key=answer')])], dialog: ['Bob'],
-    native: 'unsupported-trigger-effect-v2Command',
+add('decline-command-computed', {
+    chat: { scriptstate: { $line: 'x | /test_lorebook' } }, triggers: [S([command('/pass {{getvar::line}}')])],
+    native: 'unsupported-trigger-effect-v2Command', admitted: true,
 })
-add('decline-command-dynamic', {
-    chat: { scriptstate: { $line: 'x | /input name' } }, triggers: [S([command('/pass {{getvar::line}}')])],
-    dialog: ['Bob'], native: 'unsupported-trigger-effect-v2Command',
-})
-add('decline-command-source', {
-    chat: { scriptstate: { $line: '/setvar key=dynamic yes' } },
-    triggers: [S([e('v2Command', { value: 'line', valueType: 'var' })])], native: 'unsupported-trigger-effect-v2Command',
-})
-add('decline-display-state-outside-display', { triggers: [S([set('a', '1'), out('v2GetDisplayState')])], native: 'unsupported-trigger-early-return' })
-add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [declining()])], dialog: ['Bob'], native: 'unsupported-trigger-effect-v2Command' })
+add('decline-nested-unsupported', { triggers: [S([run('sub')]), T('sub', 'manual', [declining()])], native: 'unsupported-trigger-effect-v2Command' })
 add('unreachable-unsupported-ignored', { triggers: [S([set('a', '1')]), T('other', 'manual', [declining()])] })
 add('decline-skipped-branch-still-declines', { triggers: [S([iff('hp', '=', '0'), declining(1), end(1)])], native: 'unsupported-trigger-effect-v2Command' })
 // Both modes write only temporary variables. triggers-display.oracle.test.ts compares their returned data.
@@ -1175,7 +1242,7 @@ add('admit-manual-skips-a-mode-decline', {
 })
 add('admit-output-declines-a-module-trigger', {
     mode: 'output', triggers: [T('o', 'output', [set('ran', '1')])],
-    root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] }, dialog: ['Bob'],
+    root: { modules: [module('m1', [T('mo', 'output', [declining()])])], enabledModules: ['m1'] },
     native: 'unsupported-trigger-effect-v2Command',
 })
 // TS never makes the call, but admission compiles the trigger it names.
@@ -1195,11 +1262,10 @@ add('stored-message-with-a-numeric-role', {
 add('stored-object-greeting-index', { chat: { fmIndex: {} }, triggers: [S([set('a', '1'), out('v2GetFirstMessage')])] })
 add('first-message-default-index-skips-the-greetings', { character: { alternateGreetings: 'Alt' }, triggers: [S([out('v2GetFirstMessage')])] })
 add('greetings-unread-without-first-message', { character: { alternateGreetings: 'Alt' }, chat: { fmIndex: {} }, triggers: [S([set('a', '1')])] })
-// Declines the run meets after admission passed, with the writes before them dropped.
-add('running-declines-a-made-array-name-from-cbs', {
-    chat: { scriptstate: { $n: '[x]' } }, triggers: [S([set('a', '1'), e('v2MakeArrayVar', { var: '{{getvar::n}}' })])],
-    native: 'unsupported-trigger-early-return', admitted: true,
+add('array-make-bracket-name-from-cbs', {
+    chat: { scriptstate: { $n: '[x]' } }, triggers: [S([set('a', '1'), e('v2MakeArrayVar', { var: '{{getvar::n}}' }), set('b', '1')])],
 })
+// Declines the run meets after admission passed, with the writes before them dropped.
 add('running-declines-a-prototype-local', { triggers: [S([set('a', '1'), local('constructor', 'x')])], native: 'unsupported-trigger-local-key', admitted: true })
 add('running-declines-a-dict-write-on-an-array', {
     triggers: [S([set('a', '1'), dict('v2SetDictVar', { var: 'arr', key: 'k', keyType: 'value', value: 'v', valueType: 'value' })])],

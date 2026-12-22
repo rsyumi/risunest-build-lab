@@ -140,7 +140,6 @@ pub(crate) struct OwnerHost {
     output_trigger_notice: Option<RequestListenerNoticeSink>,
     speech: Option<owner_response::SpeechSink>,
     regex_notice: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub(super) redraw: Option<super::redraw::RedrawSink>,
     process_emotions: Option<Arc<dyn Fn(Vec<String>) + Send + Sync>>,
     hypa_progress: Option<HypaProgressSink>,
 }
@@ -176,11 +175,6 @@ impl OwnerHost {
         self
     }
 
-    pub(super) fn with_redraw(mut self, sink: super::redraw::RedrawSink) -> Self {
-        self.redraw = Some(sink);
-        self
-    }
-
     pub(super) fn with_process_emotions(mut self, sink: Arc<dyn Fn(Vec<String>) + Send + Sync>) -> Self {
         self.process_emotions = Some(sink);
         self
@@ -205,7 +199,7 @@ impl OwnerHost {
             return Err(invalid("user-agent"));
         }
         Ok(Self { user_agent: user_agent.into(), request_listener_notice: None, output_listener_notice: None, output_trigger_notice: None,
-            speech: None, regex_notice: None, redraw: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
+            speech: None, regex_notice: None, process_emotions: None, hypa_progress: None, inlays: None, inlay_encoder: None,
             lua_request: None, ban_updates: None })
     }
 }
@@ -286,25 +280,14 @@ impl ReceiveWait {
 
     /// `work` runs once, and hears whether a commit of this wait has been held up.
     pub(super) fn run<T>(&self, access: &dyn OwnerStore, work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
-        self.run_held(access, |_| true, work)
-    }
-
-    /// A process can end while its commit is held up. `save` keeps what the commit would lose, and runs at each look
-    /// a receive blocks until it answers that it is done.
-    pub(super) fn run_held<T>(&self, access: &dyn OwnerStore, mut save: impl FnMut(&mut PersistentStore) -> bool,
-        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T>) -> StoreResult<T> {
         let started = Instant::now();
         let mut work = Some(work);
-        let mut saved = false;
         loop {
             let (mut output, mut blocked) = (None, false);
             access.segment(&mut |store| {
                 if work.is_none() { return; }
                 blocked = self.blocks(store, started);
-                if blocked {
-                    saved = saved || save(store);
-                    return;
-                }
+                if blocked { return; }
                 let waited = self.state.lock().unwrap_or_else(PoisonError::into_inner).waited;
                 output = work.take().map(|work| work(store, waited));
             })?;
@@ -315,14 +298,8 @@ impl ReceiveWait {
 
     pub(super) fn segment<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
         work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
-        self.segment_held(access, |_| true, work)
-    }
-
-    pub(super) fn segment_held<T: Send + 'static>(self: &Arc<Self>, access: &Arc<dyn OwnerStore>,
-        save: impl FnMut(&mut PersistentStore) -> bool + Send + 'static,
-        work: impl FnOnce(&mut PersistentStore, bool) -> StoreResult<T> + Send + 'static) -> JoinHandle<StoreResult<T>> {
         let (receive, access) = (Arc::clone(self), Arc::clone(access));
-        tokio::task::spawn_blocking(move || receive.run_held(&*access, save, work))
+        tokio::task::spawn_blocking(move || receive.run(&*access, work))
     }
 }
 

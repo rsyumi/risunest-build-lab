@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generator": "benchmarks/rust-core-oracles/lua-trigger.oracle.test.ts",
-  "fixtureSha256": "13202eca53dcb11b456bbe1aaa2f26f7cb25221c877947836e0fce3e08b7f1e3",
+  "fixtureSha256": "1645823a793a4ab8eedd21131e9c62c4dd291c03449df112b3c64df57ab9e82f",
   "tsSourceSha256": {
     "src/ts/process/triggers.ts": "83429733997250ec05722b0cecc8e6b1fe54924608e237071185a95bf1b862db",
     "src/ts/process/scriptings.ts": "31d0ad780b4c7f3bdfe3fdeed24e80b9b338e30f0440f8467314c9b779c374f1",
@@ -1549,6 +1549,99 @@
               [
                 "string",
                 "character>first:nil>second"
+              ]
+            ],
+            [
+              "preserve",
+              [
+                "string",
+                "value"
+              ]
+            ]
+          ],
+          "note": [
+            "string",
+            "Synthetic author note."
+          ],
+          "messages": [
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " First question. "
+              ],
+              [
+                "kept",
+                "message-a"
+              ],
+              [
+                [
+                  "futureMessage",
+                  [
+                    "object",
+                    [
+                      [
+                        "preserve",
+                        [
+                          "bool",
+                          true
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              [
+                "string",
+                "char"
+              ],
+              [
+                "string",
+                "<Thoughts>Previous hidden thought.</Thoughts> First answer. "
+              ],
+              [
+                "kept",
+                "message-b"
+              ],
+              []
+            ],
+            [
+              [
+                "string",
+                "user"
+              ],
+              [
+                "string",
+                " Second question. "
+              ],
+              [
+                "kept",
+                "message-c"
+              ],
+              []
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger-any-mode-effects",
+      "result": {
+        "start": {
+          "threw": false,
+          "stopSending": false,
+          "errors": 0,
+          "scriptstate": [
+            [
+              "$order",
+              [
+                "string",
+                "begin>card code>card lead>card after>card before>card beside>card end>module code>module lead>module after>module before>module beside"
               ]
             ],
             [

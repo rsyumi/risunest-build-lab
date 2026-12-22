@@ -10,7 +10,7 @@ use risunest_ir::text::Text;
 use risunest_ir::value::Value;
 
 mod command;
-pub(crate) use command::{Command, CommandKind};
+pub(crate) use command::{cut, parse_int, pipeline, Command, CommandKind, Cut};
 
 /// Which triggers one `runTrigger` invocation runs besides those whose first effect is `triggercode` or `triggerlua`
 /// (`canRunTrigger`, `src/ts/process/triggers.ts:1178-1181`).
@@ -99,7 +99,10 @@ pub(crate) enum Location { Start, HistoryEnd, PromptEnd, Other }
 #[derive(Debug)]
 pub(crate) enum Op {
     Noop,
-    Command { commands: Vec<Command>, reason: &'static str },
+    /// `stored` holds the commands the stored text alone gives; a run parses `source` before it splits it.
+    Command { source: Src, stored: Option<Vec<Command>>, reason: &'static str },
+    /// An effect at which `runTrigger` returns undefined.
+    Return,
     /// `modulo` is false for v1 `setvar`, which has no `%=`.
     SetVar { var: Text, value: Src, operator: Option<Text>, modulo: bool },
     DeclareLocal { var: Text, value: Src, indent: u32 },
@@ -141,7 +144,7 @@ pub(crate) enum Op {
     CharCount { source: Src, output: Text },
     Case { source: Src, upper: bool, output: Text },
     SetCharAt { source: Src, index: Src, value: Src, output: Text },
-    Split { source: Src, delimiter: Src, output: Text },
+    Split { source: Src, delimiter: Src, regex: bool, output: Text },
     Join { var: Src, delimiter: Src, output: Text },
     /// A name that parses to `[...]` returns from `runTrigger` (`:2383-2391`): a display run ends there, any other declines.
     MakeArray { var: Text },
@@ -244,7 +247,7 @@ pub(crate) struct Program {
     pub triggers: Vec<Trigger>,
 }
 
-// Effects that return from `runTrigger` outside display mode.
+// Effects at which `runTrigger` returns outside display mode.
 const DISPLAY_STATE: &[&str] = &["v2GetDisplayState", "v2SetDisplayState"];
 const REQUEST_STATE: &[&str] = &["v2GetRequestState", "v2SetRequestState",
     "v2GetRequestStateRole", "v2SetRequestStateRole", "v2GetRequestStateLength"];
@@ -309,8 +312,8 @@ fn first_type<'a>(effects: &'a [Value], budget: &Budget) -> Result<Option<&'a Va
 
 struct Raw<'a> { value: &'a Value, low_level: bool }
 
-/// Compiles every trigger the `top` selection reaches, directly or through `v2RunTrigger`, and declines anything
-/// this stage does not run. Returns `None` when there are no triggers at all, where `runTrigger` returns `null`. A
+/// Compiles every trigger the `top` selection reaches, directly or through `v2RunTrigger` or a stored `/trigger`, and
+/// declines anything this stage does not run. Returns `None` when there are no triggers at all, where `runTrigger` returns `null`. A
 /// display-mode run compiles only the effects it executes, so what it skips neither declines nor calls a trigger.
 pub(crate) fn admit(input: &TriggerInput, top: Selector, mode: TriggerMode, budget: &Budget) -> Result<Option<(Program, Selector)>, StageError> {
     let mut raws = Vec::new();
@@ -328,16 +331,20 @@ pub(crate) fn admit(input: &TriggerInput, top: Selector, mode: TriggerMode, budg
         triggers.push(Trigger { comment: fields.optional_text("comment")?, kind: fields.optional_text("type")?, any_mode,
             low_level: raw.low_level, body: None });
     }
-    let commands_allowed = matches!(top, Selector::Mode("start"));
     let mut selectors = vec![top];
     let mut next = 0;
     while next < selectors.len() {
         for index in 0..triggers.len() {
             if triggers[index].body.is_some() || !triggers[index].selected(&selectors[next]) { continue; }
-            let body = compile(raws[index].value, triggers[index].low_level, mode, commands_allowed, budget)?;
+            let body = compile(raws[index].value, triggers[index].low_level, mode, budget)?;
             for effect in &body.effects {
-                if let Op::RunTrigger { target, .. } = &effect.op {
-                    if !selectors.iter().any(|known| known.same(target)) { selectors.push(copy_selector(target, budget)?); }
+                let mut call = |target: Selector| if !selectors.iter().any(|known| known.same(&target)) { selectors.push(target); };
+                match &effect.op {
+                    Op::RunTrigger { target, .. } => call(copy_selector(target, budget)?),
+                    Op::Command { stored: Some(commands), .. } => for name in commands.iter().filter_map(Command::stored_target) {
+                        call(Selector::Name(name.copy(budget)?));
+                    },
+                    _ => {}
                 }
             }
             triggers[index].body = Some(body);
@@ -356,14 +363,14 @@ fn copy_selector(selector: &Selector, budget: &Budget) -> Result<Selector, Stage
     })
 }
 
-fn compile(trigger: &Value, low_level: bool, mode: TriggerMode, commands_allowed: bool, budget: &Budget) -> Result<Body, StageError> {
+fn compile(trigger: &Value, low_level: bool, mode: TriggerMode, budget: &Budget) -> Result<Body, StageError> {
     let fields = Fields { value: trigger, budget };
     let mut body = Body { conditions: Vec::new(), effects: Vec::new() };
     for condition in fields.list("conditions")? { body.conditions.push(compile_condition(condition, budget)?); }
     for effect in fields.list("effect")? {
         let compiled = match mode {
             TriggerMode::Display | TriggerMode::Request => compile_display_effect(effect, low_level, mode, budget)?,
-            _ => compile_effect(effect, low_level, false, commands_allowed, budget)?,
+            _ => compile_effect(effect, low_level, mode, budget)?,
         };
         body.effects.push(compiled);
     }
@@ -379,7 +386,7 @@ fn compile_display_effect(effect: &Value, low_level: bool, mode: TriggerMode, bu
         Some(Value::Text(kind)) => display_mode_allows(kind, mode),
         _ => false,
     };
-    if allowed { return compile_effect(effect, low_level, true, false, budget); }
+    if allowed { return compile_effect(effect, low_level, mode, budget); }
     // `v2EndIndent` with `endOfLoop` looks back for a `v2Loop` header whatever the mode; only that scan reads its indent.
     if fields.is("type", "v2Loop")? { return Ok(Effect { indent: indent(&fields)?, op: Op::Loop, skip: true }); }
     Ok(Effect { indent: None, op: Op::Noop, skip: true })
@@ -417,7 +424,20 @@ fn indent(fields: &Fields<'_>) -> Result<Option<u32>, StageError> {
     if value.fract() == 0.0 && value >= 0.0 && value <= f64::from(u32::MAX) { Ok(Some(value as u32)) } else { Err(unsupported("trigger-indent")) }
 }
 
-fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allowed: bool, budget: &Budget) -> Result<Effect, StageError> {
+/// A command the run declines, and `/multisend` in a manual run of its own, where it would send.
+pub(crate) fn declined_command(kind: CommandKind, manual: bool) -> bool {
+    kind == CommandKind::Declined || manual && kind == CommandKind::MultiSend
+}
+
+fn command_op(source: Src, manual: bool, reason: &'static str, budget: &Budget) -> Result<Op, StageError> {
+    let stored = match &source { Src::Value(value) => command::stored(value, budget)?, Src::Var(_) => None };
+    if stored.iter().flatten().any(|command| declined_command(command.kind, manual)) { return Err(unsupported(reason)); }
+    Ok(Op::Command { source, stored, reason })
+}
+
+fn compile_effect(effect: &Value, low_level: bool, mode: TriggerMode, budget: &Budget) -> Result<Effect, StageError> {
+    let display = matches!(mode, TriggerMode::Display | TriggerMode::Request);
+    let manual = mode == TriggerMode::Manual;
     let fields = Fields { value: effect, budget };
     let indent = indent(&fields)?;
     let required = || indent.ok_or_else(|| unsupported("trigger-indent"));
@@ -426,7 +446,7 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
     let name = String::from_utf16_lossy(&kind_units);
     let output = || fields.text("outputVar");
     if !display && (DISPLAY_STATE.contains(&name.as_str()) || REQUEST_STATE.contains(&name.as_str())) {
-        return Err(unsupported("trigger-early-return"));
+        return Ok(Effect { indent, op: Op::Return, skip: false });
     }
     let src = |key: &str, kind: &str| fields.src(key, kind);
     let op = match name.as_str() {
@@ -439,11 +459,8 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
             index: src("index", "indexType")?, field: if name == "v2SetRequestStateRole" { "role" } else { "content" }, value: fields.value("value")?,
         },
         "v2GetRequestStateLength" => Op::RequestLength { output: output()? },
-        "command" if commands_allowed => command::pipeline(&fields.text("value")?, "trigger-effect-command", budget)?,
-        "command" => return Err(unsupported("trigger-effect-command")),
-        "v2Command" if commands_allowed && fields.is("valueType", "value")? =>
-            command::pipeline(&fields.text("value")?, "trigger-effect-v2Command", budget)?,
-        "v2Command" => return Err(unsupported("trigger-effect-v2Command")),
+        "command" => command_op(Src::Value(fields.text("value")?), manual, "trigger-effect-command", budget)?,
+        "v2Command" => command_op(fields.value("value")?, manual, "trigger-effect-v2Command", budget)?,
         "v2Header" | "v2Comment" => Op::Noop,
         "v2SetVar" => Op::SetVar { var: fields.text("var")?, value: fields.value("value")?, operator: fields.optional_text("operator")?, modulo: true },
         "v2DeclareLocalVar" => Op::DeclareLocal { var: fields.text("var")?, value: fields.value("value")?, indent: required()? },
@@ -523,21 +540,11 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
             value: fields.value("value")?, output: output()? },
         "v2SplitString" => {
             let delimiter = fields.text("delimiter")?;
-            let delimiter = if fields.is("delimiterType", "var")? {
-                Src::Var(delimiter)
-            } else if fields.is("delimiterType", "regex")? {
-                return Err(unsupported("trigger-split-regex"));
-            } else {
-                Src::Value(delimiter)
-            };
-            Op::Split { source: src("source", "sourceType")?, delimiter, output: output()? }
+            let delimiter = if fields.is("delimiterType", "var")? { Src::Var(delimiter) } else { Src::Value(delimiter) };
+            Op::Split { source: src("source", "sourceType")?, delimiter, regex: fields.is("delimiterType", "regex")?, output: output()? }
         }
         "v2JoinArrayVar" => Op::Join { var: src("var", "varType")?, delimiter: src("delimiter", "delimiterType")?, output: output()? },
-        "v2MakeArrayVar" => {
-            let var = fields.text("var")?;
-            if !display && bracketed(&var, b'[', b']') { return Err(unsupported("trigger-early-return")); }
-            Op::MakeArray { var }
-        }
+        "v2MakeArrayVar" => Op::MakeArray { var: fields.text("var")? },
         "v2GetArrayVarLength" => Op::ArrayLength { var: fields.text("var")?, output: output()? },
         "v2GetArrayVar" => Op::ArrayGet { var: fields.text("var")?, index: src("index", "indexType")?, output: output()? },
         "v2PushArrayVar" | "v2UnshiftArrayVar" => Op::ArrayPush { var: fields.text("var")?, value: fields.value("value")?, front: name == "v2UnshiftArrayVar" },
@@ -562,8 +569,7 @@ fn compile_effect(effect: &Value, low_level: bool, display: bool, commands_allow
         "v2SetAuthorNote" => Op::SetNote { value: fields.value("value")? },
         "v2MakeDictVar" | "v2ClearDict" => {
             let var = fields.text("var")?;
-            if bracketed(&var, b'{', b'}') { return Err(unsupported("trigger-early-return")); }
-            Op::ResetDict { var }
+            if bracketed(&var, b'{', b'}') { Op::Return } else { Op::ResetDict { var } }
         }
         "v2GetDictVar" => Op::DictGet { var: src("var", "varType")?, key: src("key", "keyType")?, output: output()? },
         "v2SetDictVar" => Op::DictSet { var: fields.text("var")?, var_type: var_type(&fields)?, key: src("key", "keyType")?, value: fields.value("value")? },

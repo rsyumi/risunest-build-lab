@@ -10,8 +10,6 @@ mod lua_edit;
 #[cfg(test)]
 mod lua_edit_tests;
 
-mod lua_model_call;
-
 mod lua_values;
 #[cfg(test)]
 mod lua_values_tests;

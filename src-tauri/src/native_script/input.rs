@@ -12,7 +12,6 @@ use crate::native_generation::lua_admission::{self, LuaRecords};
 use crate::native_generation::preparation_effects::{preparation_variables, PreparedRecord, RecordUnit};
 use super::lua_thread::{RequestListenerNotice, RequestListenerNoticeSink};
 use crate::native_generation::prepare::PREPARATION_LIMITS;
-use crate::native_generation::redraw::{trigger_row, RedrawSink, Redraws};
 use crate::native_generation::service::{history_window_row, history_window_selector};
 use crate::persistent_store::lww::UnitMutation;
 use crate::persistent_store::script_access::{FrozenAttempt, Resolution, ScriptVariable, Splice, Target};
@@ -153,9 +152,6 @@ pub(crate) struct InputLua {
     lua_input_notice: Option<RequestListenerNotice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     lua_input_trigger_notice: Option<RequestListenerNotice>,
-    /// What the scripts asked to draw again once their writes are adopted.
-    #[serde(skip_serializing_if = "Redraws::is_empty")]
-    redraw: Redraws,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -423,7 +419,7 @@ fn wait(milliseconds: u32, budget: &Budget, sleep: impl Fn(Duration)) -> Result<
 /// As in prompt preparation, the trigger retains the message edits and locals. Prefix the writes it
 /// handed to us before the host call, so Lua reads the complete, uncommitted conversation.
 fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &PreparationSnapshot, records: &mut LuaRecords,
-    listeners: &[(Text, bool)], notice: &mut Option<RequestListenerNotice>, redraw: &mut Redraws, budget: &Budget) -> Result<HostReply, StageError> {
+    listeners: &[(Text, bool)], notice: &mut Option<RequestListenerNotice>, budget: &Budget) -> Result<HostReply, StageError> {
     if let HostRequest::Lua { view, .. } = &mut request {
         let mut prefix = Vec::with_capacity(effects.len() + view.effects.len());
         for effect in effects { prefix.push(effect.copy(budget)?); }
@@ -435,12 +431,8 @@ fn answer_lua(mut request: HostRequest, effects: &[Effect], snapshot: &Preparati
     let sink: RequestListenerNoticeSink = Arc::new(move |value| {
         sender.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(value);
     });
-    let redraws = Arc::new(Mutex::new(std::mem::take(redraw)));
-    let asked = redraws.clone();
-    let asked: RedrawSink = Arc::new(move |row| asked.lock().unwrap_or_else(PoisonError::into_inner).push(row));
-    let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink, &asked);
+    let result = lua_admission::answer_input(request, snapshot, records, listeners, budget, sink);
     *notice = notice.or(*received.lock().unwrap_or_else(PoisonError::into_inner));
-    *redraw = std::mem::take(&mut *redraws.lock().unwrap_or_else(PoisonError::into_inner));
     result
 }
 
@@ -462,9 +454,6 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     let mut step = run.run(input_trigger(), budget)?;
     let mut effects = Vec::new();
     loop {
-        for row in run.take_refreshes() {
-            if let Some(row) = trigger_row(row.as_ref()) { lua.redraw.push(row); }
-        }
         match step {
             Step::Done(output) => { effects.extend(output.effects); break; }
             Step::NeedsHost(HostRequest::Wait { milliseconds }) => {
@@ -473,7 +462,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
             }
             Step::NeedsHost(call @ HostRequest::Lua { .. }) => {
                 effects.extend(run.take_effects());
-                let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, &mut lua.redraw, budget)?;
+                let reply = answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_trigger_notice, budget)?;
                 step = run.resume(reply, budget)?;
             }
             Step::NeedsHost(_) => return Err(StageError::Unsupported(Cow::Borrowed("trigger-host"))),
@@ -482,7 +471,7 @@ fn run_trigger<R: Rng + Send + 'static>(records: &mut Records, request: &InputRe
     if !listeners.is_empty() {
         let call = HostRequest::Lua { trigger: LuaTrigger::Edit { index: Some(-1) }, mode: LuaMode::Script(ScriptMode::EditInput),
             payload: Ir::Text(Text::from_str(&request.text, budget)?), view: LuaView::default() };
-        match answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_notice, &mut lua.redraw, budget)? {
+        match answer_lua(call, &effects, &records.snapshot, &mut cache, listeners, &mut lua.lua_input_notice, budget)? {
             HostReply::Lua(reply) => {
                 match reply.value {
                     Ir::Text(text) => lua.text = Some(lossy(&text)),
@@ -681,7 +670,7 @@ fn add_bytes(bytes: &mut usize, row: &Value) -> Result<(), ReadError> {
 /// The history the stage reads at the request's revision: the complete conversation, or the window `sendMain` opens
 /// with the option on (`prepareGenerationHistoryWindow` with memory `none`).
 fn read_records(store: &mut PersistentStore, request: &InputRequest, lease: &str, budget: &Budget) -> Result<Records, ReadError> {
-    let root = store.generation_root_at_lease(false, lease)?;
+    let root = store.read_root(Some(lease))?.value;
     let Some(preset) = store.read_preset(&request.effective_preset_id, Some(lease))? else { return Err(ReadError::Reply(declined("preset"))) };
     let character = store.read_character(&request.character_id, Some(lease))?
         .ok_or_else(|| ReadError::Reply(stale("missing-character")))?.value;
@@ -805,8 +794,6 @@ impl InputLua {
                 InputReply::Committed { lua, .. } | InputReply::Unchanged { lua, .. } | InputReply::Failed { lua, .. } => *lua = self,
                 _ => {}
             }
-        } else if let InputReply::Committed { lua, .. } | InputReply::Unchanged { lua, .. } | InputReply::Failed { lua, .. } = &mut reply {
-            *lua = self;
         }
         reply
     }

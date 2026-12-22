@@ -198,28 +198,14 @@ pub enum Interaction {
     Pending(u32),
     Resolved(Vec<u16>),
     Rejected(Vec<u16>),
-    /// A promise rejected with a JS Error of this message.
-    Thrown(Vec<u16>),
-    /// What a call without its access key gets: a promise of nothing, or no result.
-    Refused,
     Limit,
     Declined,
     Cancelled,
 }
 
-/// A JS value that Wasmoon copies into Lua, an array or a plain object as a table.
-#[derive(Debug)]
-pub enum HostValue {
-    Boolean(bool),
-    Text(Vec<u16>),
-    List(Vec<HostValue>),
-    Fields(Vec<(&'static str, HostValue)>),
-}
-
 /// The first reply to a pending interaction, or the earliest timer if it became due first.
 pub enum InteractionReply {
     Text(u32, Vec<u16>),
-    Value(u32, HostValue),
     Boolean(u32, bool),
     Integer(u32, i64),
     List(u32, Vec<Vec<u16>>),
@@ -930,8 +916,9 @@ impl Runtime {
                 Ok(wasmoon::gate_argument(value))
             };
             let mut args = vec![convert(arguments.front().unwrap_or(&Value::Nil))?];
-            let refused = || if asynchronous { promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) };
-            if !gate(&args) { return refused(); }
+            if !gate(&args) {
+                return if asynchronous { promise.call::<MultiValue>(()) } else { Ok(MultiValue::new()) };
+            }
             for index in 1..positional {
                 args.push(convert(arguments.get(index).unwrap_or(&Value::Nil))?);
             }
@@ -943,16 +930,11 @@ impl Runtime {
                 _ => None,
             };
             let answer = callback(&args, items.as_deref());
-            let rejected = match &answer {
-                Interaction::Rejected(_) => Some("value"),
-                Interaction::Thrown(_) => Some("error"),
-                _ => None,
-            };
+            let rejected = matches!(answer, Interaction::Rejected(_));
             match answer {
                 Interaction::Done => Ok(MultiValue::new()),
                 Interaction::Pending(id) => pending.call::<MultiValue>(id),
-                Interaction::Refused => refused(),
-                Interaction::Resolved(units) | Interaction::Rejected(units) | Interaction::Thrown(units) => {
+                Interaction::Resolved(units) | Interaction::Rejected(units) => {
                     let bytes = js_string_bytes(&units);
                     if bytes.len() > limits.utf8_bytes { return Err(limit()); }
                     promise.call::<MultiValue>((lua.create_string(bytes)?, rejected))

@@ -87,9 +87,8 @@ Error = {
 local promise_meta = make_metatable('js_promise')
 -- Each crossing into Lua makes a new userdata; equality compares the promise it refers to.
 local records = setmetatable({}, weak)
--- Arrays JS built, with their length, and its plain objects.
+-- Arrays JS built, with their length.
 local js_arrays = setmetatable({}, weak)
-local js_objects = setmetatable({}, weak)
 local function wrap(record)
     local value = new_userdata('js_promise')
     records[value] = record
@@ -122,11 +121,6 @@ function into_lua(value)
             local items = {}
             for index = 1, count do items[index] = into_lua(value[index]) end
             return new_array(items, count)
-        end
-        if js_objects[value] then
-            local fields = {}
-            for key, field in next, value do fields[key] = into_lua(field) end
-            return fields
         end
     end
     -- Wasmoon copies a table or wraps a function on the way through JS.
@@ -371,7 +365,6 @@ end
 
 local function host_promise(value, rejected)
     if not rejected then return wrap(resolved(value)) end
-    if rejected == 'error' then value = make_error(value) end
     local record = new_record()
     settle(record, 'rejected', value)
     return wrap(record)
@@ -395,13 +388,6 @@ local function interaction(id)
     return wrap(record)
 end
 
--- A table the host built holds a JS array, or an object by its field names.
-local function from_host(value)
-    if type(value) ~= 'table' then return end
-    if type(next(value)) == 'string' then js_objects[value] = true else js_arrays[value] = #value end
-    for _, item in next, value do from_host(item) end
-end
-
 -- Wait for a reply or the earliest timer, equal timers in start order.
 local function run_pending()
     local earliest
@@ -418,7 +404,7 @@ local function run_pending()
         if not record then decline('lua-host-reply') end
         interactions[id] = nil
         if rejected == 'error' then value = make_error(value) end
-        from_host(value)
+        if type(value) == 'table' then js_arrays[value] = #value end
         settle(record, rejected and 'rejected' or 'fulfilled', value)
     else
         timers[earliest] = nil
