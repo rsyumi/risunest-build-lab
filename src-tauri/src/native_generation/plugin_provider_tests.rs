@@ -23,7 +23,7 @@ fn setup_plugin_card(streaming: bool, overrides: Value, mut data: Value) -> (Har
     let harness = setup_database(data["root"].take(), data["preset"].take(), data["character"].take());
     let host = json!({"timeZone":{"transitions":[[0, 0]],"end":8_640_000_000_000_000_i64},"regexExcluded":false,
         "plugins":{"settled":true,"editProcess":0,"editOutput":0,"replacerBeforeRequest":0,"replacerAfterRequest":1,
-            "chatOutput":0,"bodyIntercepters":0,"provider":{"name":"fixture","registered":true,
+            "chatOutput":0,"bodyIntercepters":0,"provider":{"name":"fixture","registered":true,"tokenizerFunction":false,
                 "model":{"id":model,"name":"Fixture","shortName":"Fixture","fullName":"Fixture","internalID":model,
                     "provider":4,"format":12,"flags":[6],"parameters":["temperature"],"tokenizer":0}}}});
     (harness, host)

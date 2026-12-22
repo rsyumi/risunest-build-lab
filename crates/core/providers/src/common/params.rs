@@ -177,17 +177,7 @@ fn parse_additional_json(value: &Text, budget: &Budget) -> Result<Option<J>, Bui
 const PROTOTYPE_NAMES: [&str; 12] = ["constructor", "toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf",
     "propertyIsEnumerable", "__proto__", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__"];
 
-/// Fills the indexes up to `length` with holes, which `JSON.stringify` writes as `null`.
-fn grow(items: &mut Vec<J>, length: usize, budget: &Budget) -> Result<(), BuildError> {
-    let holes = length.saturating_sub(items.len());
-    if holes > budget.limits().max_values { return Err(Error::Limit("json-values").into()); }
-    budget.work(holes)?;
-    items.resize_with(items.len() + holes, || J::Undefined);
-    Ok(())
-}
-
-/// `setObjectValue(obj, key, value)`: missing containers are objects, even before a numeric key. A write that no
-/// request body shows is left out: an inherited property of an object and a named key of a list.
+/// `setObjectValue(obj, key, value)`: missing containers are objects, even before a numeric key.
 pub(crate) fn set_object_value(object: &mut J, key: &Text, value: J, budget: &Budget) -> Result<(), BuildError> {
     budget.work(key.len_units())?;
     let all = js::units(key);
@@ -199,38 +189,20 @@ pub(crate) fn set_object_value(object: &mut J, key: &Text, value: J, budget: &Bu
         let last = parts.peek().is_none();
         object = if let J::Arr(items) = object {
             budget.work(1)?;
-            let Some(index) = js::array_index(&key).map(|index| index as usize) else {
-                if let (true, true, J::Num(length)) = (last, key.equals_ascii(b"length"), &value) {
-                    if !(0.0..=f64::from(u32::MAX)).contains(length) || length.fract() != 0.0 {
-                        return Err(BuildError::Thrown(js::text("Invalid array length", budget)?));
-                    }
-                    items.truncate(*length as usize);
-                    grow(items, *length as usize, budget)?;
-                }
-                return Ok(());
-            };
-            grow(items, index + 1, budget)?;
+            let index = js::array_index(&key).map(|i| i as usize).filter(|&i| i <= items.len())
+                .ok_or(BuildError::Unsupported("additional-parameter-receiver"))?;
+            if index == items.len() { items.push(J::Undefined); }
             if last { items[index] = value; return Ok(()); }
             &mut items[index]
         } else {
-            let receiver = match object {
-                J::Str(_) => "string",
-                J::Num(_) => "number",
-                J::Bool(_) => "boolean",
-                _ => "undefined",
-            };
-            let J::Obj(entries) = object else {
-                let message = format!("Cannot create property '{}' on {receiver}", String::from_utf16_lossy(part));
-                return Err(BuildError::Thrown(js::text(&message, budget)?));
-            };
+            let J::Obj(entries) = object else { return Err(BuildError::Unsupported("additional-parameter-receiver")) };
             if last {
-                return if key.equals_ascii(b"__proto__") { Ok(()) } else { Ok(js::set(object, key, value, budget)?) };
+                if key.equals_ascii(b"__proto__") { return Err(BuildError::Unsupported("additional-parameter-prototype-key")); }
+                return Ok(js::set(object, key, value, budget)?);
             }
-            let own = js::find(entries, &key).map(|at| &entries[at].1);
-            if matches!(own, None | Some(J::Undefined)) {
+            if js::find(entries, &key).is_none() {
                 if PROTOTYPE_NAMES.iter().any(|name| key.equals_ascii(name.as_bytes())) {
-                    // JavaScript makes the inherited function an own property here. JSON leaves it out, but a later value keeps its place.
-                    return if key.equals_ascii(b"__proto__") { Ok(()) } else { Ok(js::set(object, key, J::Undefined, budget)?) };
+                    return Err(BuildError::Unsupported("additional-parameter-prototype-key"));
                 }
                 js::set(object, key.copy(budget)?, js::new_object(), budget)?;
             }
@@ -333,35 +305,22 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_through_an_inherited_property_shows_only_its_place() {
-        let budget = js::tests::budget();
-        let build = |params: &[(&str, &str)]| {
-            let params: Vec<_> = params.iter().map(|(key, value)| (js::text(key, &budget).unwrap(), js::text(value, &budget).unwrap())).collect();
-            let mut body = js::new_object();
-            apply_additional_parameters(&mut body, &mut js::new_object(), &params, &budget).unwrap();
-            String::from_utf8(wire::stringify(&body, &budget).unwrap().unwrap()).unwrap()
-        };
-        let paths = [("__proto__.shared", "1"), ("constructor.first", "1"), ("constructor.second.third", "2"), ("model", "own")];
-        assert_eq!(build(&paths), r#"{"model":"own"}"#);
-        assert_eq!(build(&[&paths[..], &[("constructor", "set")]].concat()), r#"{"constructor":"set","model":"own"}"#);
-    }
-
-    #[test]
-    fn a_parameter_a_list_cannot_hold_ends_the_build() {
+    fn additional_parameters_reject_invalid_array_paths() {
         let budget = js::tests::budget();
         let text = |s: &str| js::text(s, &budget).unwrap();
-        let set = |path: &str, value: &str| {
-            let params = [(text("groups"), text("json::[true,{}]")), (text(path), text(value))];
-            apply_additional_parameters(&mut js::new_object(), &mut js::new_object(), &params, &budget)
-        };
-        for (path, value) in [("groups.4294967294.name", "true"), ("groups.length", "4294967295")] {
-            assert!(matches!(set(path, value), Err(BuildError::Budget(Error::Limit("json-values")))), "{path}");
+        for path in ["groups.3", "groups.4294967294.name", "groups.4294967295", "groups.01", "groups.length",
+            "groups.0.name", "groups.1.constructor.x", "groups.1.__proto__"] {
+            let mut body = js::new_object();
+            let params = [(text("groups"), text("json::[true,{}]")), (text(path), text("true"))];
+            let result = apply_additional_parameters(&mut body, &mut js::new_object(), &params, &budget);
+            let reason = match result { Err(BuildError::Unsupported(reason)) => Some(reason), _ => None };
+            let expected = if path.starts_with("groups.1.") { "additional-parameter-prototype-key" } else { "additional-parameter-receiver" };
+            assert_eq!(reason, Some(expected), "invalid additional parameter array path {path}");
         }
-        assert!(matches!(set("groups.length", "1.5"), Err(BuildError::Thrown(_))));
     }
 
     #[test]
-    fn additional_parameters_edit_array_members() {
+    fn additional_parameters_edit_array_members_without_sparse_growth() {
         let b = js::tests::budget();
         let body = json::parse_json(r#"{"messages":[{"content":"first"}]}"#, &b).unwrap();
         let apply = |params: &str| {
@@ -371,7 +330,9 @@ mod tests {
         let (bytes, _) = apply(r#"[["messages.1.role","user"],["messages.1.content","second"]]"#)
             .expect("append a parameter to a populated array");
         assert_eq!(bytes.as_slice(), br#"{"messages":[{"content":"first"},{"role":"user","content":"second"}]}"#);
-        assert!(matches!(apply(r#"[["messages.0.content.key","value"]]"#), Err(BuildError::Thrown(_))));
+        for key in ["messages.4294967294.content", "messages.01", "messages.0.content.key"] {
+            assert!(matches!(apply(&format!(r#"[["{key}","value"]]"#)), Err(BuildError::Unsupported("additional-parameter-receiver"))));
+        }
         let path = "x.".repeat(b.limits().max_depth - 2);
         let result = apply(&format!(r#"[["messages.0.{path}name","value"]]"#));
         assert!(matches!(result, Err(BuildError::Budget(Error::Limit("json-depth")))));

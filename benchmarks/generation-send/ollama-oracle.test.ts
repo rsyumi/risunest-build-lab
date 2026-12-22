@@ -43,7 +43,6 @@ import { resetScriptCache } from '../../src/ts/process/scripts'
 import { setConversationChatVariable } from '../../src/ts/process/selectedChatVariables'
 import { prepareNativePersistenceValue } from '../../src/ts/storage/nativePersistenceValue'
 import { luaAssetResponse } from './happyDomLuaRuntime'
-import { pinDefaultLocale } from '../rust-core-oracles/pinnedLocale'
 import type { RecoveryExclusion } from '../../src/ts/storage/startupExclusions'
 
 type RecordValue = Record<string, unknown>
@@ -134,14 +133,13 @@ function triggerObservation(requestScriptstate: RecordValue | null, saved: { scr
 // native route the same values. The tape throws once spent, so a draw outside the parse shows up as a failed send.
 function pinEnvironment(entry: { id: string; now?: number; random?: number[]; timeZone?: string }, draws: number[] = []) {
     const spies: { mockRestore(): void }[] = []
-    // A case with a time zone also pins `new Date()`, which the local time CBS reads, and the zone of `Date` and `Intl`,
-    // and the default locale.
+    // A case with a time zone also pins `new Date()`, which the local time CBS reads, and the zone of `Date` and `Intl`.
     if (entry.timeZone !== undefined) {
         const zone = process.env.TZ
         process.env.TZ = entry.timeZone
         expect(new Intl.DateTimeFormat().resolvedOptions().timeZone, entry.id).toBe(entry.timeZone)
         vi.useFakeTimers({ toFake: ['Date'], now: entry.now })
-        spies.push(...pinDefaultLocale(), { mockRestore: () => {
+        spies.push({ mockRestore: () => {
             vi.useRealTimers()
             if (zone === undefined) delete process.env.TZ
             else process.env.TZ = zone

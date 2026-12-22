@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { OpenAIChat } from '../../src/ts/process/index.svelte'
 import type { Database } from '../../src/ts/storage/database.svelte'
+import type { Language } from '../../src/lang'
 import { applyChatTemplate, chatTemplates, templateEffect } from '../../src/ts/process/templates/chatTemplate'
 import { templateCheck } from '../../src/ts/process/templates/templateCheck'
 import { readOracleCases, settleOracle, type OracleCase } from './oracleFile'
@@ -9,7 +10,7 @@ type Settings = { type?: string; custom?: string; instructChatTemplate?: string;
 type GlueCase = OracleCase & (
     | { kind: 'builtins' }
     | { kind: 'chat'; messages: { role: string; content: string }[]; settings: Settings; decline?: string }
-    | { kind: 'check'; promptTemplate?: unknown; decline?: string }
+    | { kind: 'check'; texts: Record<string, string>; promptTemplate?: unknown; decline?: string }
 )
 
 // What the mocked database and character answer for the running case.
@@ -53,8 +54,10 @@ function run(entry: GlueCase): unknown {
         }
         case 'check': {
             const db = ('promptTemplate' in entry ? { promptTemplate: entry.promptTemplate } : {}) as Database
+            const { mainPrompt, globalNote, description, lorebook, untilChatEnd, ...editorOptions } = entry.texts
+            const language = { mainPrompt, globalNote, untilChatEnd, formating: { description, lorebook }, editorOptions } as unknown as Language
             try {
-                return { ok: templateCheck(db) }
+                return { ok: templateCheck(db, language) }
             } catch (error) {
                 return { error: message(error) }
             }

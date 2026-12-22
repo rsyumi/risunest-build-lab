@@ -7,7 +7,7 @@ import type { NativeScriptTarget } from '../storage/nativeScriptCommit'
 import type { PersistentDataRuntime } from '../storage/persistentDataRuntime'
 import type { SelectedConversationOperations } from '../selectedConversationOperations'
 import { isGenerationReserved } from './generationState'
-import type { CommandGeneration } from './command'
+import type { CommandGeneration, CommandWindowChat } from './command'
 import type { ConversationOperationContext } from './conversationOperationContext'
 import type { ChatInteraction } from './nativeInteraction'
 import type { OutputScriptConversation } from './outputScriptConversation'
@@ -59,21 +59,26 @@ export async function runInteractionInTypeScript(interaction: ChatInteraction,
 interface TriggerCommandContext {
     readonly conversationOperation?: ConversationOperationContext
     readonly outputConversation?: OutputScriptConversation
+    readonly windowChat?: CommandWindowChat
     readonly generation?: CommandGeneration
 }
 
 /** `/trigger`, over the conversation a running script holds, or else the selected one. */
 export async function runTriggerCommandInTypeScript(name: string,
-    { conversationOperation, outputConversation, generation }: TriggerCommandContext): Promise<void> {
+    { conversationOperation, outputConversation, windowChat, generation }: TriggerCommandContext): Promise<void> {
     const char = getCurrentCharacter()
     if (conversationOperation && (char.chaId !== conversationOperation.characterId
         || getCurrentChat()?.id !== conversationOperation.conversationId)) throw new ConversationSessionInactiveError()
     const result = await runTrigger(char, 'manual', {
-        chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? getCurrentChat(),
+        chat: outputConversation?.window?.read() ?? outputConversation?.access?.currentChat() ?? conversationOperation?.chat ?? windowChat?.read()
+            ?? getCurrentChat(),
         manualName: name,
         conversationOperation: outputConversation ? undefined : conversationOperation,
         outputConversation,
+        window: windowChat?.window,
         generation,
     })
-    if (!generation?.signal.aborted && result && !conversationOperation && !outputConversation) setCurrentChat(result.chat)
+    if (generation?.signal.aborted || !result || conversationOperation || outputConversation) return
+    if (windowChat) windowChat.adopt(result.chat)
+    else setCurrentChat(result.chat)
 }

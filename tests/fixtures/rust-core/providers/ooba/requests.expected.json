@@ -3,14 +3,14 @@
   "generator": "benchmarks/rust-core-oracles/providers-ooba.oracle.test.ts",
   "fixtureSha256": "f66e998cfbef0c2769dfa926a7ca100dda9883726e613673e6d576c90ada3be4",
   "tsSourceSha256": {
-    "src/ts/process/request/request.ts": "de1d56249df3118379ddcfc9f12eb62eec64ad5d87f7f5c33cf0f7795703030f",
+    "src/ts/process/request/request.ts": "c157138c5ebce72fb618e0ce4fd1471baa2ccbbe25d81a044612cef20afb82a7",
     "src/ts/process/request/shared.ts": "ed8ce4bdf53c8fed7d96c636b090a0fe57d21e2905476b7433d380561f46d88c",
     "src/ts/process/request/additionalParams.ts": "e8ff9cc9f87ef45796f76f07fbf4f6619aac97442c4b2351f35233c9a37f57d0",
     "src/ts/process/templates/chatTemplate.ts": "d302dcdc22313a8f1961f96efe018e2fe3209daab5cf0bac6bd5fed5aca88ab7",
     "src/ts/process/stringlize.ts": "f0877476b33d0e65ed41f320a626cf8a374986afc1dd215a21494fba5add9679",
     "src/ts/process/prompt.ts": "c5b45855b0a498fa24200cfb072c9f65963133021e024d12138725939da250a3",
-    "src/ts/util.ts": "39d3332ba89d4049258c7ab598981f95bf515bc99eb6c922b971f2fca2ad6872",
-    "src/ts/globalApi.svelte.ts": "73602eaac1f90643d88531f27f2911923600a1c3718f27123179d178d59c887b",
+    "src/ts/util.ts": "62aff80391cd521844b6ccae5d8a324f427ca49f7c4579d2ed480dbd2a2f1956",
+    "src/ts/globalApi.svelte.ts": "782e2a593661eb4d09622648b1db0a5d11a91b178055fcfa740fb4ded1680f64",
     "src/ts/model/modellist.ts": "ec0625ca2f00e68d00309d7d581fdcf0bc801e32afaef40a1615b992f9edd58b"
   },
   "node": "v24.12.0",
@@ -2762,8 +2762,12 @@
         "outcome": {
           "type": "streaming",
           "snapshots": [
-            "Hello 🌸",
-            "Hello 🌸\nMina: next"
+            {
+              "0": "Hello 🌸"
+            },
+            {
+              "0": "Hello 🌸\nMina: next"
+            }
           ],
           "frames": [
             {

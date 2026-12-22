@@ -3061,6 +3061,135 @@
       ]
     },
     {
+      "id": "history-window-cut-away",
+      "historyWindow": {
+        "start": 1007,
+        "endedAtAllBefore": false
+      },
+      "character": {
+        "customscript": [
+          {
+            "type": "editprocess",
+            "in": "^Window anchor.+$",
+            "out": "Window anchor.",
+            "ableFlag": false
+          },
+          {
+            "type": "editprocess",
+            "in": "^Window .+$",
+            "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+            "ableFlag": false
+          }
+        ],
+        "firstMessage": "Window greeting.",
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "cutchat",
+                "start": "0",
+                "end": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 256
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window anchor word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+          "chatId": "window-anchor"
+        },
+        {
+          "role": "char",
+          "data": "Window disabled.",
+          "chatId": "window-disabled",
+          "disabled": true
+        },
+        {
+          "role": "char",
+          "data": "Window answer.",
+          "chatId": "window-answer"
+        },
+        {
+          "role": "user",
+          "data": "Window question.",
+          "chatId": "window-question"
+        }
+      ]
+    },
+    {
+      "id": "history-window-cut-away-all-before",
+      "historyWindow": {
+        "start": 1007,
+        "endedAtAllBefore": true
+      },
+      "character": {
+        "customscript": [
+          {
+            "type": "editprocess",
+            "in": "^Window anchor.+$",
+            "out": "Window anchor.",
+            "ableFlag": false
+          },
+          {
+            "type": "editprocess",
+            "in": "^Window .+$",
+            "out": "$& [index {{chatindex}}, pick {{rollp::1d1000000}}]",
+            "ableFlag": false
+          }
+        ],
+        "firstMessage": "Window greeting.",
+        "triggerscript": [
+          {
+            "comment": "",
+            "type": "start",
+            "conditions": [],
+            "effect": [
+              {
+                "type": "cutchat",
+                "start": "0",
+                "end": "0"
+              }
+            ]
+          }
+        ]
+      },
+      "preset": {
+        "maxContext": 256
+      },
+      "messages": [
+        {
+          "role": "user",
+          "data": "Window reset.",
+          "chatId": "window-anchor",
+          "disabled": "allBefore"
+        },
+        {
+          "role": "char",
+          "data": "Window disabled.",
+          "chatId": "window-disabled",
+          "disabled": true
+        },
+        {
+          "role": "char",
+          "data": "Window answer.",
+          "chatId": "window-answer"
+        },
+        {
+          "role": "user",
+          "data": "Window question.",
+          "chatId": "window-question"
+        }
+      ]
+    },
+    {
       "id": "multimodal-image-high",
       "tokenizer": "none",
       "capture": "replacer",

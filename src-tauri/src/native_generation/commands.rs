@@ -9,7 +9,6 @@ use super::{
         NormalizedResidentRow, OriginalIdState, OriginalRowWitness, OutputState, OwnerStatus, Phase, ProjectionIdentity, Status, Target, Ticket,
     },
     owner::{self, OwnerHost, OwnerLimits, OwnerStore, ReadyOllama},
-    redraw::Redraws,
     send_mode::{self, SendIntentDto},
     service::{self, GenerationError, ReadyPreparation},
 };
@@ -227,9 +226,6 @@ pub(crate) struct RouteStatus {
     /// The cumulative `alertError` texts, in round order, so a missed status never loses an alert.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_alerts: Vec<String>,
-    /// What scripts asked to draw again. The initiating page draws it once it holds the writes made before.
-    #[serde(skip_serializing_if = "Redraws::is_empty")]
-    pub(crate) redraw: Redraws,
     /// What the initiating Send speaks if Auto Speech is on when it would speak, once the reply is committed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) speech: Vec<RouteSpeech>,
@@ -261,8 +257,6 @@ pub(crate) struct StatusObservation {
     #[serde(default)]
     tool_alerts: usize,
     #[serde(default)]
-    redraw: u32,
-    #[serde(default)]
     regex_timeout_notice: bool,
     streaming: Option<bool>,
 }
@@ -275,7 +269,7 @@ impl From<&RouteStatus> for StatusObservation {
             preparation_ready: status.preparation_ready, output: status.output, cancel_decision: status.cancel_decision,
             diagnostics_available: status.diagnostics_available, lua_request_notice: status.lua_request_notice,
             lua_output_notice: status.lua_output_notice, lua_output_trigger_notice: status.lua_output_trigger_notice,
-            tool_alerts: status.tool_alerts.len(), redraw: status.redraw.count,
+            tool_alerts: status.tool_alerts.len(),
             regex_timeout_notice: status.regex_timeout_notice, streaming: Some(status.streaming) }
     }
 }
@@ -420,7 +414,7 @@ struct ListenerNotices {
 struct Operation { scope: String, ticket: Ticket, target: Option<TargetIds>, run: Run, diagnostic: Option<LiveDiagnostic>, diagnostic_ready: bool, claim_id: u64, order: u64,
     renderer_reset: Arc<AtomicBool>, emotion_view: Option<EmotionView>,
     host_port: Option<Arc<HostPort>>, preparation_host_port: Option<PreparationPort>, lua_notices: ListenerNotices, process_emotions: Vec<String>, emotions: Vec<String>,
-    stream_emotions: Option<StreamEmotions>, unresolved_stream_emotions: Option<StreamEmotions>, tool_alerts: Vec<String>, redraw: Redraws, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher>,
+    stream_emotions: Option<StreamEmotions>, unresolved_stream_emotions: Option<StreamEmotions>, tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>, ban_updates: Option<BanPublisher>,
     active_bans: Option<Vec<String>> }
 
 struct BanPublisher {
@@ -507,7 +501,7 @@ impl Registry {
             // A recovered ticket has no initiating document for post-commit calls.
             renderer_reset: Arc::new(AtomicBool::new(true)), emotion_view: None,
             order: self.order, host_port: None, preparation_host_port: None, lua_notices: ListenerNotices::default(), process_emotions: Vec::new(), emotions: Vec::new(),
-            stream_emotions: None, unresolved_stream_emotions: None, tool_alerts: Vec::new(), redraw: Redraws::default(), speech: Arc::default(), ban_updates: None, active_bans: None });
+            stream_emotions: None, unresolved_stream_emotions: None, tool_alerts: Vec::new(), speech: Arc::default(), ban_updates: None, active_bans: None });
         Ok(&mut self.operations[index])
     }
 }
@@ -664,7 +658,7 @@ impl<R: Runtime> OwnerStore for AdmittedStore<R> {
 }
 
 fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool, evidence: &OwnerStatus)
-    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<StreamEmotions>, Vec<String>, Redraws, Arc<Vec<RouteSpeech>>)> {
+    -> StoreResult<(TargetIds, Option<LiveDiagnostic>, ListenerNotices, bool, Vec<String>, Vec<String>, Option<StreamEmotions>, Vec<String>, Arc<Vec<RouteSpeech>>)> {
     let target = store.generation_target(ticket)?;
     let target = TargetIds { character_id: target.character_id, conversation_id: target.conversation_id, library_identity: target.library_identity };
     let mut registry = registry();
@@ -677,11 +671,11 @@ fn known(store: &PersistentStore, scope: &str, ticket: &Ticket, remember: bool, 
             } else { operation.stream_emotions.as_ref() };
             Ok((target, operation.diagnostic.clone(), operation.lua_notices, operation.run == Run::Running && !operation.diagnostic_ready,
                 operation.process_emotions.clone(), operation.emotions.clone(), frozen.cloned(),
-                operation.tool_alerts.clone(), operation.redraw.clone(), operation.speech.clone()))
+                operation.tool_alerts.clone(), operation.speech.clone()))
         }
         None => {
             if remember { registry.insert(scope, ticket, Some(target.clone()), Run::Reserved)?; }
-            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), None, Vec::new(), Redraws::default(), Arc::default()))
+            Ok((target, None, ListenerNotices::default(), false, Vec::new(), Vec::new(), None, Vec::new(), Arc::default()))
         }
     }
 }
@@ -771,7 +765,7 @@ fn streamed_tail_id(status: &Status) -> Option<&str> {
 
 fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: TargetIds, live: Option<&LiveDiagnostic>, streaming: bool,
     lua_notices: ListenerNotices, process_emotions: Vec<String>, emotions: Vec<String>, stream_emotions: Option<StreamEmotions>,
-    tool_alerts: Vec<String>, redraw: Redraws, speech: Arc<Vec<RouteSpeech>>) -> RouteStatus {
+    tool_alerts: Vec<String>, speech: Arc<Vec<RouteSpeech>>) -> RouteStatus {
     let OwnerStatus { status, dispatch, output, cancel_decision, failure, .. } = evidence;
     let speech = if matches!(&output, OutputState::Committed(_)) { Arc::unwrap_or_clone(speech) } else { Vec::new() };
     // An owner or recovery that settled on a cancellation names its reason even when no caller decision was persisted.
@@ -817,7 +811,6 @@ fn route_status(evidence: OwnerStatus, execution: Option<&Execution>, target: Ta
         emotion_local_embedding: false,
         image_view: false,
         tool_alerts,
-        redraw,
         speech,
     }
 }
@@ -828,13 +821,13 @@ fn report(store: &PersistentStore, ticket: &Ticket, remember: bool) -> StoreResu
     let published = owner::stream_output(&scope, ticket);
     let evidence = service::owner_status(store, ticket)?;
     let execution = store.generation_execution(ticket)?;
-    let (target, live, lua_notices, publishing, process_emotions, emotions, frozen, tool_alerts, redraw, speech) = known(store, &scope, ticket, remember, &evidence)?;
+    let (target, live, lua_notices, publishing, process_emotions, emotions, frozen, tool_alerts, speech) = known(store, &scope, ticket, remember, &evidence)?;
     let pending = publishing && evidence.status.phase.terminal();
     let current = (published.is_some() || frozen.is_some()) && store.library_identity()? == target.library_identity;
     let streaming = current && published.is_some() && !evidence.status.phase.terminal();
     let stream_emotions = if current { frozen.or_else(|| published?.emotions()) } else { None };
     let mut status = route_status(evidence, execution.as_ref(), target, live.as_ref(), streaming, lua_notices, process_emotions, emotions,
-        stream_emotions, tool_alerts, redraw, speech);
+        stream_emotions, tool_alerts, speech);
     if status.phase.terminal() && !pending && !status.pending_commit {
         status.reroll_pending = store.generation_reroll_pending(ticket)?;
         if let Some(operation) = registry().find(&scope, ticket) {
