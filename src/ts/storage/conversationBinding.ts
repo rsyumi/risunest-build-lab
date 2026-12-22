@@ -1,21 +1,24 @@
 import type { Chat } from './database.svelte'
-import type { PersistentConversationMetadata } from './persistentDataStore'
-import { diffFields } from './persistentUnitCapture'
+import type { ConversationSelection } from './persistentDataStore'
 import type { PreparedUnitIntent } from './saveCoordinator'
 
-/** Submitted answers include confirmed defaults. Reapply them to the pinned metadata on every retry. */
+/** Submitted answers include confirmed defaults. Reapply them at the pinned revision on every retry. */
 export function prepareOnboardingBinding(
-    { characterId, conversationId, conversation }: PersistentConversationMetadata,
+    characterId: string,
+    conversationId: string,
+    stored: Pick<ConversationSelection, 'scriptstatePresent' | 'scriptstateIsMap'>,
     answers: ReadonlyMap<string, string>,
 ): PreparedUnitIntent {
-    const previous = conversation.scriptstate
-    const scriptstate: NonNullable<Chat['scriptstate']> =
-        previous && typeof previous === 'object' && !Array.isArray(previous) ? { ...previous } : {}
-    for (const [key, value] of answers) scriptstate['$' + key] = value
+    const set = [...answers].map(([key, value]): [string, unknown] => ['$' + key, value])
+    const done: [string, unknown] = ['onboardingDone', true]
     return {
-        unitMutations: diffFields(['conversation', characterId, conversationId], conversation,
-            { ...conversation, scriptstate, onboardingDone: true }),
-        conversations: [],
+        unitMutations: [],
+        conversations: [{
+            type: 'replace-range', characterId, conversationId, start: 0, deleteCount: 0, messages: [],
+            patch: stored.scriptstatePresent && !stored.scriptstateIsMap
+                ? { set: [done, ['scriptstate', Object.fromEntries(set)]], delete: [] }
+                : { set: [done], delete: [], scriptstate: { set, delete: [] } },
+        }],
     }
 }
 

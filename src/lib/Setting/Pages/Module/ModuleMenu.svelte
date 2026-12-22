@@ -1,6 +1,5 @@
 <script lang="ts">
-    import { imageAliases, selectedImageFormat } from "src/ts/media/imageFormats"
-    import { mapSelectedFiles } from "src/ts/util"
+    import { editorAssetExtensions, selectStoredAssets } from "src/ts/storage/nativeAssetSelection"
     import AssetGallery from "src/lib/Gallery/AssetGallery.svelte";
     import { galleryText } from "src/ts/gallery/strings";
     import Button from "src/lib/UI/GUI/Button.svelte";
@@ -18,9 +17,9 @@
     import Help from "src/lib/Others/Help.svelte";
     import TextAreaInput from "src/lib/UI/GUI/TextAreaInput.svelte";
     import ToggleDefinitionEditor from "src/lib/UI/ToggleDefinitionEditor.svelte";
-    import { getFileSrc, saveAsset } from "src/ts/globalApi.svelte";
+    import { getFileSrc } from "src/ts/globalApi.svelte";
+    import { alertError } from "src/ts/alert";
     import { exportRegex, importRegex } from "src/ts/process/scripts";
-    import { selectMultipleFile } from "src/ts/util";
     
     import { DBState } from 'src/ts/stores.svelte';
   import { v4 } from "uuid";
@@ -227,21 +226,16 @@
                 <th class="font-medium cursor-pointer w-10">
                     <button class="hover:text-green-500" onclick={async () => {
                         const moduleId = currentModule.id
-                        const failures: string[] = []
-                        const da = await selectMultipleFile([...imageAliases, 'mp4', 'mp3', 'ttf', 'otf', 'css', 'webm', 'woff', 'woff2', 'svg'], { failures })
-                        if(!da){
-                            return
-                        }
-                        await mapSelectedFiles(da, async f => {
-                            const img = f.data
-                            const name = f.name
-                            const extension = selectedImageFormat(img, name)?.ext ?? name.split('.').pop().toLowerCase()
-                            const imgp = await saveAsset(img,'', extension)
+                        try {
+                            const assets = await selectStoredAssets(editorAssetExtensions)
+                            if (!assets.length) return
                             const module = DBState.db.modules.find(module => module.id === moduleId)
                             if (!module) return
                             module.assets ??= []
-                            module.assets.push([name, imgp, extension])
-                        }, failures)
+                            for (const { name, key, ext } of assets) module.assets.push([name, key, ext])
+                        } catch (error) {
+                            alertError(error instanceof Error ? error : String(error))
+                        }
                     }}>
                         <PlusIcon />
                     </button>

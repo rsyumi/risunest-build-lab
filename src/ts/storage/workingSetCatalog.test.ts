@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CharacterSummary } from './persistentDataStore'
-import { createCatalogPresetWorkingSet, carryCatalogCharacterMetadata, createCatalogCharacterStub, getCatalogCharacterMetadata, getCatalogConversationCount, getCatalogPresetMetadata, isArchivedCharacter, isCatalogCharacterStub, isCatalogPresetWorkingSet, isWorkingSetCharacterStub, patchWorkingSetCharacterDetail, patchWorkingSetRoot, projectCatalogWorkingSet, projectCompleteScalableWorkingSet } from './workingSetCatalog'
+import { createCatalogPresetWorkingSet, carryCatalogCharacterMetadata, createCatalogCharacterStub, createPinnedDetailOnlyCharacter, getCatalogCharacterMetadata, getCatalogConversationCount, getCatalogPresetMetadata, isArchivedCharacter, isCatalogCharacterStub, isCatalogPresetWorkingSet, isWorkingSetCharacterStub, patchWorkingSetCharacterDetail, patchWorkingSetRoot, projectCatalogWorkingSet, projectCompleteScalableWorkingSet } from './workingSetCatalog'
 import type { Database, character } from './database.svelte'
 
 const summary: CharacterSummary = {
@@ -24,6 +24,10 @@ describe('working-set catalog', () => {
         expect(carryCatalogCharacterMetadata(previous, replacement)).toBe(replacement)
         expect(getCatalogCharacterMetadata(replacement)).toMatchObject({ residency: 'detail', conversationCount: 1 })
         expect(JSON.stringify(replacement)).not.toContain('residency')
+        const { chats, ...detail } = replacement
+        chats.pop()
+        expect(getCatalogConversationCount(replacement)).toBe(0)
+        expect(getCatalogConversationCount(createPinnedDetailOnlyCharacter(summary, detail))).toBe(37)
     })
 
     it('publishes changed and removed root fields without disturbing separately owned data', () => {
@@ -34,8 +38,10 @@ describe('working-set catalog', () => {
         } as unknown as Database
         const { characters, botPresets, pluginCustomStorage, pluginStorageMeta } = database
         patchWorkingSetRoot(database, {
+            selectedPersona: 'second', personas: [{ id: 'first' }, { id: 'second' }],
             username: 'After', promptTemplate: [{ type: 'plain', text: 'After' }],
         } as any)
+        expect(database.selectedPersona).toBe(1)
         expect(database.username).toBe('After')
         expect(database.promptTemplate[0]).toMatchObject({ text: 'After' })
         expect(Object.hasOwn(database, 'userNote')).toBe(false)

@@ -24,14 +24,13 @@ impl Request {
     }
 }
 
-pub(super) fn schema(snapshot: &PreparationSnapshot, explicit: Option<&str>, budget: &Budget)
-    -> Result<prepare::RequestSchema, PreparationError> {
+pub(super) fn schema(snapshot: &PreparationSnapshot, budget: &Budget) -> Result<prepare::RequestSchema, PreparationError> {
     let capture = || -> Result<Option<prepare::RequestSchema>, StageError> {
         let input = prepare::prompt_input(snapshot, budget)?;
         let preset = input.preset.as_ref().map(Preset::new).transpose()?;
         let settings = Settings::derive(Root::new(&input.root)?, preset, budget)?;
         let text = SharedText::new(cbs::processor(&input, budget, &cbs::Draws::Fresh, snapshot.host.as_ref())?);
-        prepare::RequestSchema::capture_aux(&settings, &text, explicit, budget)
+        prepare::RequestSchema::capture(&settings, &text, budget)
     };
     capture().map_err(|error| match error {
         StageError::Unsupported(name) => PreparationError::Unsupported(name.into_owned()),

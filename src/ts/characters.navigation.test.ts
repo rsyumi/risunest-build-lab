@@ -6,6 +6,7 @@ import allChatsGolden from './storage/tests/fixtures/allChatsExportGolden.json'
 import type { NativeFileJobStatus } from './storage/nativeFileJobs'
 import type { CommittedApplyOutcome } from './storage/persistentDataRuntime'
 import { get } from 'svelte/store'
+import { imageFixture } from '../../tests/support/imageFixtures'
 
 const mocks = vi.hoisted(() => ({
     unexpectedNativeRuntimeAccess: () => {
@@ -59,6 +60,7 @@ const mocks = vi.hoisted(() => ({
     duplicateRuntime: null as object | null,
     yieldToUi: vi.fn(async () => {}),
     saveImage: vi.fn(async () => 'assets/synthetic.png'),
+    saveAsset: vi.fn(async () => 'assets/synthetic.png'),
     selectSingleFile: vi.fn(),
     selectMultipleFile: vi.fn(),
 }))
@@ -120,6 +122,7 @@ vi.mock('./stores.svelte', async () => {
     return {
         DBState: { db: mocks.database },
         MobileGUIStack: writable(0),
+        MobileSideBar: writable(0),
         OpenRealmStore: writable(false),
         selectedCharID: writable(-1),
     }
@@ -131,6 +134,8 @@ vi.mock('./globalApi.svelte', () => ({
     createChatCopyName: (name: string, type: string) => `${name} (${type})`,
     downloadFile: mocks.downloadFile,
     getFileSrc: vi.fn(),
+    invalidateAssetSourceCache: vi.fn(),
+    saveAsset: mocks.saveAsset,
 }))
 vi.mock('./process/inlayScreen', () => ({ updateInlayScreen: (value: unknown) => value }))
 vi.mock('./parser/parser.svelte', async () => (await import('./parser/parser.testSupport')).parserStubModule())
@@ -165,6 +170,7 @@ vi.mock('./storage/persistentDataRuntime.svelte', () => ({
     invalidatePersistentNavigation: mocks.invalidatePersistentNavigation,
     markPersistentDataDirty: mocks.markPersistentDataDirty,
     mutatePersistentCharacterDetail: mocks.mutatePersistentCharacterDetail,
+    mutateCharacterDetailFields: mocks.mutatePersistentCharacterDetail,
     deletePersistentCharacter:
         mocks.deletePersistentCharacter,
     materializePersistentDatabaseSnapshotWithRevision:
@@ -190,6 +196,7 @@ import {
     createBlankChar,
     createNewCharacter,
     commitDetachedCharacter,
+    commitDetachedCharacterAt,
     duplicateChat,
     editSelectedChatList,
     exportAllChats,
@@ -274,7 +281,7 @@ describe('runtime chat identity', () => {
         else mocks.selectMultipleFile.mockReturnValueOnce(chosen.promise)
         const pending = kind === 'portrait' ? selectCharImg(0) : addCharEmotion(0)
         mocks.database.characters.reverse()
-        const file = { name: 'synthetic.png', data: new Uint8Array([1]) }
+        const file = { name: 'synthetic.png', data: imageFixture('png') }
         chosen.resolve(kind === 'portrait' ? file : [file])
         await pending
         expect(second).toMatchObject({ image: '', emotionImages: [] })
@@ -284,10 +291,33 @@ describe('runtime chat identity', () => {
         } else expect(first.emotionImages).toEqual([['synthetic', 'assets/synthetic.png']])
     })
 
+    it.each(['portrait', 'emotion'] as const)('refuses a pending %s when a replacement library has the same character ID', async kind => {
+        const original = { type: 'character', chaId: 'first', image: 'assets/old.png', emotionImages: [], chats: [] }
+        mocks.database.characters = [original]
+        const file = { name: 'synthetic.png', data: imageFixture('png') }
+        if (kind === 'portrait') mocks.selectSingleFile.mockResolvedValueOnce(file)
+        else mocks.selectMultipleFile.mockResolvedValueOnce([file])
+        const saving = deferred<void>()
+        const saved = deferred<string>()
+        const save = kind === 'portrait' ? mocks.saveImage : mocks.saveAsset
+        save.mockImplementationOnce(() => {
+            saving.resolve()
+            return saved.promise
+        })
+        const pending = kind === 'portrait' ? selectCharImg(0) : addCharEmotion(0)
+        await saving.promise
+        mocks.authorityEpoch++
+        mocks.database.characters = [structuredClone(original)]
+        saved.resolve('assets/synthetic.png')
+        await expect(pending).rejects.toThrow(language.risuSaveRevisionConflict)
+        expect(mocks.database.characters[0]).toEqual(original)
+        expect(get(addingEmotion)).toBe(false)
+    })
+
     it('releases emotion import state after a failed asset save', async () => {
         mocks.database.characters = [{ type: 'character', chaId: 'first', emotionImages: [], chats: [] }]
-        mocks.selectMultipleFile.mockResolvedValueOnce([{ name: 'synthetic.png', data: new Uint8Array([1]) }])
-        mocks.saveImage.mockRejectedValueOnce(new Error('Synthetic save failure'))
+        mocks.selectMultipleFile.mockResolvedValueOnce([{ name: 'synthetic.png', data: imageFixture('png') }])
+        mocks.saveAsset.mockRejectedValueOnce(new Error('Synthetic save failure'))
         await addCharEmotion(0)
         expect(mocks.alertError).toHaveBeenCalledWith('synthetic.png: Synthetic save failure')
         expect(mocks.database.characters[0].emotionImages).toEqual([])
@@ -1174,7 +1204,8 @@ describe('chat list operations', () => {
         let revision = 1
         const requests: any[] = []
         const capture = createPersistenceCanonicalCapture({
-            root: () => reactive.database, presets: () => [], pluginStorage: () => null,
+            // The product writes the sidebar order on the mocked database, as captureRoot below reads it.
+            root: () => mocks.database as any, presets: () => [], pluginStorage: () => null,
             character: current, characters: () => mocks.database.characters,
         })
         const store = {
@@ -1200,7 +1231,7 @@ describe('chat list operations', () => {
         }
         const coordinator = new SaveCoordinator({
             store: store as any, canonicalCapture: capture,
-            captureRoot: () => ({}) as any, capturePresets: () => [], capturePluginStorage: () => null,
+            captureRoot: () => ({ characterOrder: (mocks.database as any).characterOrder }) as any, capturePresets: () => [], capturePluginStorage: () => null,
             captureCharacters: () => mocks.database.characters, captureSelectedCharacter: current,
             captureCharacter: (id) => mocks.database.characters.find((value: any) => value.chaId === id) ?? null, replaceDatabase: () => {},
             conversationInsertPageBytes: pageBytes,
@@ -1250,7 +1281,23 @@ describe('chat list operations', () => {
             expect(requests.filter((request) => request.conversations?.some((mutation: any) => mutation.start > 0))).toHaveLength(4)
             expect(largestRequest).toBeLessThan(pageBytes + pageSlack)
             expect(coordinator.hasPendingPersistenceWork).toBe(false)
+            // A creation placed in the sidebar order stores the order with the character and pages its chats the same way.
+            const placedFrom = requests.length
+            largestRequest = 0
+            expect(await commitDetachedCharacterAt({ type: 'character', chaId: 'placed-character', name: 'Placed character',
+                chats: [{ id: 'placed-character-chat', name: 'New chat', note: '', localLore: [], message: messages }] } as any,
+                'large-character-import', { index: 0 })).toEqual({ index: 0 })
+            const order = (mocks.database as any).characterOrder
+            expect(order[0]).toBe('placed-character')
+            expect(requests.slice(placedFrom).find((request) => request.addCharacter)).toMatchObject({
+                addCharacter: { chaId: 'placed-character', chats: [] },
+                rootMutations: [{ key: 'characterOrder', type: 'set', value: order }],
+            })
+            expect((stored.get('placed-character-chat') as any).message.map((message: any) => message.data)).toEqual(messages.map((message) => message.data))
+            expect(largestRequest).toBeLessThan(pageBytes + pageSlack)
+            expect(coordinator.hasPendingPersistenceWork).toBe(false)
         } finally {
+            delete (mocks.database as any).characterOrder
             stringify.mockRestore()
             vi.unstubAllGlobals()
             mocks.commitCharacterAddition.mockImplementation(async (request: any) => request.install())

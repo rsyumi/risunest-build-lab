@@ -351,17 +351,15 @@ async fn replay_web_requests(selected: fn(&str) -> bool) {
 }
 
 #[tokio::test]
-async fn image_translation_uses_the_literal_schema_and_current_extraction_key_with_stored_schema_off() {
+async fn image_translation_reads_the_whole_reply_and_ignores_the_stored_schema() {
     let fixture: Json = serde_json::from_str(include_str!("../../../tests/fixtures/native-generation/aux-request.json")).unwrap();
     let case = fixture["cases"].as_array().unwrap().iter().find(|row| row["id"] == "image-translation-manual").unwrap();
     let mut settings = fixture["defaults"].clone();
     settings["subModel"] = json!("gpt4om");
-    settings["jsonSchemaEnabled"] = json!(false);
-    settings["jsonSchema"] = json!("interface Ignored {\n    content: string;\n}");
-    settings["extractJson"] = json!("{{char}}");
-    let mut db = database(&records(&settings));
-    db["characters"][0]["name"] = json!("translation");
-    let (_directory, mut store, intent) = stored(&db);
+    settings["jsonSchemaEnabled"] = json!(true);
+    settings["jsonSchema"] = json!("interface Ignored {\n    {{axmodel}}: string;\n}");
+    settings["extractJson"] = json!("translation");
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
     let mut options = case["options"].clone();
     options["hasSchema"] = json!(true);
     let request = page_request("image-extract", intent.target.expected_revision, "translate", &case["messages"], &options);
@@ -377,7 +375,7 @@ async fn image_translation_uses_the_literal_schema_and_current_extraction_key_wi
     let [sent] = requests.as_slice() else { panic!("expected one image translation") };
     let body: Json = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["response_format"]["json_schema"]["schema"], serde_json::from_str::<Json>(options["schema"].as_str().unwrap()).unwrap());
-    assert_eq!(response["result"], result["translation"]);
+    assert_eq!(response["result"], json!(result.to_string()));
 }
 
 #[test]
@@ -390,6 +388,11 @@ fn image_translation_refuses_non_inline_media_and_direct_schema_requests() {
     let mut request = page_request("direct-image", intent.target.expected_revision, "translate", &case["messages"], &options);
     request.options.direct = true;
     let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("direct schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
+    let mut dynamic = options.clone();
+    dynamic["schema"] = json!("interface Region {\n    {{char}}: string;\n}");
+    let request = page_request("dynamic-schema", intent.target.expected_revision, "translate", &case["messages"], &dynamic);
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("dynamic caller schema");
     assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"jsonSchema"}));
     for url in ["assets/default.png", "https://synthetic.invalid/image.png", "data:image/png;base64,"] {
         let mut messages = case["messages"].clone();
@@ -522,6 +525,20 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         ("direct schema", json!({}), json!({"direct":true,"expectedModel":"gpt4o","hasSchema":true}), json!({}), json!({}), "jsonSchema"),
         ("dynamic extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{char}}"}),
             json!({}), json!({}), json!({}), ""),
+        ("unavailable extraction", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable interface", json!({"jsonSchemaEnabled":true,"jsonSchema":"interface Reply {\n    {{previouschatlog::0}}: string;\n}"}),
+            json!({}), json!({}), json!({}), "cbs"),
+        ("unavailable direct schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"}),
+            json!({"direct":true,"expectedModel":"gpt4o"}), json!({}), json!({}), "cbs"),
+        ("unavailable Claude key", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{{axmodel}}","extractJson":"answer"}), json!({}), json!({}), json!({}), "cbs"),
+        ("Claude ignores the extraction path", json!({"subModel":"claude-sonnet-4-6","claudeAPIKey":"synthetic","jsonSchemaEnabled":true,
+            "jsonSchema":"{}","extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
+        ("literal JSON schema", json!({"jsonSchemaEnabled":true,"jsonSchema":"{\"description\":\"{{axmodel}}\"}","extractJson":"{{char}}"}),
+            json!({}), json!({}), json!({}), ""),
+        ("disabled schema", json!({"jsonSchemaEnabled":false,"jsonSchema":"interface Reply {\n    {{axmodel}}: string;\n}",
+            "extractJson":"{{axmodel}}"}), json!({}), json!({}), json!({}), ""),
         ("custom flags", json!({"enableCustomFlags":true}), json!({}), json!({}), json!({}), ""),
         ("V3 flags", json!({"subModel":"pluginmodel:::synthetic","enableCustomFlags":true,"customFlags":[]}),
             json!({}), json!(plugin_capture("provider")), json!({}), ""),
@@ -596,6 +613,15 @@ fn web_requests_refuse_unserved_options_and_only_selected_request_hooks() {
         let refusal = request.capture(&mut store, AGENT).unwrap().err().map(|r| serde_json::to_value(r).unwrap());
         assert_eq!(refusal, (!expected.is_empty()).then(|| json!({"unsupported":expected})), "{label}");
     }
+
+    // Cohere renders no schema. The later model is refused before Cohere's paid attempt.
+    let settings = json!({"cohereAPIKey":"synthetic","google":{"accessToken":"synthetic"},
+        "fallbackModels":{"model":[],"memory":[],"emotion":[],"translate":["cohere-command-r-plus-04-2024","gemini-2.5-flash"],"otherAx":[]},
+        "jsonSchemaEnabled":true,"jsonSchema":"{}","extractJson":"{{axmodel}}"});
+    let (_directory, mut store, intent) = stored(&database(&records(&settings)));
+    let request = page_request("later-model", intent.target.expected_revision, "translate", &json!([{"role":"user","content":"Hi"}]), &json!({}));
+    let refusal = request.capture(&mut store, AGENT).unwrap().err().expect("later model schema");
+    assert_eq!(serde_json::to_value(refusal).unwrap(), json!({"unsupported":"cbs"}));
 }
 
 #[test]
