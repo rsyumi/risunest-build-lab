@@ -14,7 +14,7 @@ import {
     persistentWorkingSetInputBlocked,
 } from '../storage/persistentDataRuntime.svelte'
 import { yieldToUi } from '../ui/yieldToUi'
-import { importPlugin, requestDefaultPluginReload } from './plugins.svelte'
+import { importPlugin, loadPlugins } from './plugins.svelte'
 
 const ATTEMPT_KEY = 'risuNestDefaultPluginsAttempted'
 const DEFAULT_PLUGINS = [
@@ -66,7 +66,7 @@ async function installDefaultPlugins(): Promise<void> {
     assertPersistentMutationAllowed(epoch)
     markPersistentDataDirty(0)
     await flushPendingDataLocally('default-plugin-install')
-    requestDefaultPluginReload(() => getPersistentStorageAuthorityEpoch() === epoch)
+    await loadPlugins(true, () => getPersistentStorageAuthorityEpoch() === epoch)
 }
 
 /** Called after bootstrap and legal acceptance, before or after onboarding finishes. */

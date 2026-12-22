@@ -2,7 +2,6 @@
     import { risuChatParser } from 'src/ts/parser/parser.svelte'
     import { pluginStartupGate } from 'src/ts/plugins/pluginStartupGate'
     import { refuseGenerationWhilePluginsWait } from 'src/ts/plugins/pluginStartupRefusal'
-    import { reserveUserGeneration } from 'src/ts/process/userGeneration'
     import { captureChatParserContextSeed, createChatParserContextSeed } from 'src/ts/chatParserContextSeed.svelte'
     import { ScreenshotPreparationError } from 'src/ts/chatScreenshotErrors'
     import { v4 } from 'uuid'
@@ -129,6 +128,7 @@
     let sending = $state(false)
     let doingChatInputTranslate = false
     let toggleStickers: boolean = $state(false)
+    let fileInput: string[] = $state([])
     let showNewMessageButton = $state(false)
     let chatsInstance: ChatViewportHandle | undefined = $state()
     let isScrollingToMessage = $state(false)
@@ -163,13 +163,6 @@
             : null
     })
     const composer = $derived(composerOwner ? chatScreenState.getComposer(composerOwner) : emptyComposer)
-    $effect.pre(() => {
-        // The composer stays the same when a save republishes the current conversation.
-        void composer
-        openMenu = false
-        toggleStickers = false
-        showNewMessageButton = false
-    })
     const displayRecoveryChat = $derived(isDisplayRecoveryMarked(composerOwner) ? composerOwner : null)
     function turnDisplayBackOn(target: DisplayRecoveryTarget) {
         void forgetDisplayRecovery((chat) =>
@@ -415,17 +408,11 @@
         if($doingChat || sending || rerollBusy){
             return
         }
+        const generation = reserveChatGeneration()
+        if (!generation) return
         sending = true
-        const submittedFiles = [...submittedComposer.composer.attachments]
-        const releaseFiles = chatScreenState.holdSending(submittedFiles)
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
-        if (!generation) {
-            releaseFiles()
-            sending = false
-            return
-        }
         const submittedInput = submittedComposer.text
+        const submittedFiles = [...fileInput]
         let windowed = false
         try {
             const useInputWindow = !submittedInput.startsWith('/') && historyLimitApplies()
@@ -469,7 +456,11 @@
                 : null
             if (inputTarget && nativeInput && nativeInput.kind !== 'declined') {
                 if (nativeInput.kind === 'stored' || nativeInput.stored) {
-                    chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
+                    chatScreenState.clearSubmittedComposer(submittedComposer)
+                    for (const file of submittedFiles) {
+                        const index = fileInput.indexOf(file)
+                        if (index >= 0) fileInput.splice(index, 1)
+                    }
                 }
                 if (nativeInput.kind === 'ended') {
                     if (nativeInput.message && isSelectedConversationTarget(inputTarget)) alertError(nativeInput.message)
@@ -492,7 +483,6 @@
             if (!windowed || !(error instanceof PersistentMutationFencedError)) alertError(error)
         } finally {
             generation.release()
-            releaseFiles()
             sending = false
         }
     }
@@ -601,7 +591,11 @@
         } finally {
             window.release()
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
+        chatScreenState.clearSubmittedComposer(submittedComposer)
+        for (const file of submittedFiles) {
+            const index = fileInput.indexOf(file)
+            if (index >= 0) fileInput.splice(index, 1)
+        }
         await persistentRuntime.flushPendingData('generation-input')
         await sleep(10)
         if (!isSelectedConversationTarget(target)) return
@@ -698,7 +692,11 @@
             if (!appended) return
             mutationTarget = requireConversationMutationTarget(context)
         }
-        chatScreenState.clearSubmittedComposer(submittedComposer, submittedFiles)
+        chatScreenState.clearSubmittedComposer(submittedComposer)
+        for (const file of submittedFiles) {
+            const index = fileInput.indexOf(file)
+            if (index >= 0) fileInput.splice(index, 1)
+        }
         mutationTarget = requireConversationMutationTarget(context)
         await sleep(10)
         context.requireCurrent()
@@ -759,13 +757,9 @@
     async function rerollCandidate(expectedLastMessage?: string) {
         if (refuseGenerationWhilePluginsWait()) return
         if ($doingChat || rerollBusy || sending) return
+        const generation = reserveChatGeneration()
+        if (!generation) return
         rerollBusy = true
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
-        if (!generation) {
-            rerollBusy = false
-            return
-        }
         const signal = generation.signal
         const page = watchRerollPage(generation)
         const endTarget = persistentRuntime.captureSelectedConversationTarget()
@@ -1036,8 +1030,7 @@
 
     async function sendChatMain(continued:boolean = false) {
         if (refuseGenerationWhilePluginsWait()) return
-        const attempt = reserveUserGeneration(reserveChatGeneration)
-        const generation = attempt instanceof Promise ? await attempt : attempt
+        const generation = reserveChatGeneration()
         if (!generation) return
         try {
             return await sendChatMainReserved(continued, generation)
@@ -1139,15 +1132,6 @@
     let inputEle:HTMLTextAreaElement = $state()
     let inputTranslateHeight = $state("44px")
     let inputTranslateEle:HTMLTextAreaElement = $state()
-
-    function appendPostedFiles(inputOwner: ChatComposerState, results: Awaited<ReturnType<typeof postChatFile>>) {
-        if (!results) return
-        for (const result of results) {
-            if (result?.type === 'asset') chatScreenState.attachUploaded(inputOwner, result.data, inputOwner === emptyComposer && !disposed)
-            if (result?.type === 'text') inputOwner.text += `{{file::${result.name}::${result.data}}}`
-        }
-        if (!disposed && composer === inputOwner) updateInputSizeAll()
-    }
 
     function updateInputSizeAll() {
         updateInputSize()
@@ -1671,7 +1655,7 @@
             Loading...
         </div>
     {/if}
-    {#if $selectedCharID < 0 || !DBState.db.characters[$selectedCharID]}
+    {#if $selectedCharID < 0}
         {#if $PlaygroundStore === 0}
             <MainMenu />
         {:else}
@@ -1797,7 +1781,16 @@
                                             name: file.name,
                                             data: uint8
                                         })
-                                        appendPostedFiles(inputOwner, results)
+                                        if (!results || disposed || composer !== inputOwner) return
+                                        for(const res of results){
+                                            if(res?.type === 'asset'){
+                                                fileInput.push(res.data)
+                                            }
+                                            if(res?.type === 'text'){
+                                                composer.text += `{{file::${res.name}::${res.data}}}`
+                                            }
+                                        }
+                                        updateInputSizeAll()
                                     }
                                     reader.readAsArrayBuffer(file)
                                 }
@@ -1873,13 +1866,13 @@
                 </div>
             {/if}
 
-            {#if composer.attachments.length > 0}
+            {#if fileInput.length > 0}
                 <div class="flex items-center ml-4 flex-wrap p-2 m-2 border-darkborderc border rounded-md">
-                    {#each composer.attachments as file, i (file)}
+                    {#each fileInput as file, i (file)}
                         <div class="relative">
                             <InlayFilePreview id={file} />
                             <button class="absolute -right-1 -top-1 p-1 bg-darkbg text-textcolor rounded-md transition-colors hover:text-draculared focus:text-draculared" onclick={() => {
-                                chatScreenState.removeAttachment(composer, i)
+                                fileInput.splice(i, 1)
                                 updateInputSizeAll()
                             }}>
                                 <XIcon size={18} />
@@ -1993,7 +1986,7 @@
 
                     
                     <!-- svelte-ignore block_empty -->
-                    {#if DBState.db.characters[$selectedCharID]?.ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID]?.ttsMode === 'elevenlab'}
+                    {#if DBState.db.characters[$selectedCharID].ttsMode === 'webspeech' || DBState.db.characters[$selectedCharID].ttsMode === 'elevenlab'}
                         <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                             stopTTS()
                         }}>
@@ -2048,10 +2041,7 @@
                         {#if (DBState.db.supaModelType !== 'none' && DBState.db.hypav2) || DBState.db.hypaV3}
                             <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={() => {
                                 if (DBState.db.hypav2) {
-                                    const selectedCharacter = DBState.db.characters[$selectedCharID]
-                                    const selectedChat = selectedCharacter?.chats?.[selectedCharacter.chatPage]
-                                    if (!selectedChat) return
-                                    selectedChat.hypaV2Data ??= {
+                                    DBState.db.characters[$selectedCharID].chats[DBState.db.characters[$selectedCharID].chatPage].hypaV2Data ??= {
                                         lastMainChunkID: 0,
                                         mainChunks: [],
                                         chunks: [],
@@ -2091,7 +2081,16 @@
                     <div class="flex items-center cursor-pointer hover:text-green-500 transition-colors" onclick={async () => {
                         const inputOwner = composer
                         const results = await postChatFile(inputOwner.text)
-                        appendPostedFiles(inputOwner, results)
+                        if (!results || disposed || composer !== inputOwner) return
+                        for(const res of results){
+                            if(res?.type === 'asset'){
+                                fileInput.push(res.data)
+                            }
+                            if(res?.type === 'text'){
+                                composer.text += `{{file::${res.name}::${res.data}}}`
+                            }
+                        }
+                        updateInputSizeAll()
                     }}>
 
                         <ImagePlusIcon />

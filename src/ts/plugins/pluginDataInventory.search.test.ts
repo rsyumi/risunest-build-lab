@@ -10,7 +10,7 @@ vi.mock('../storage/persistentDataStoreFactory', async () => {
     const { createLeaseStub } = await import('../storage/persistentDataStore.testSupport')
     return {
         getPersistentDataStore: () => ({
-            readRevision: async () => 7,
+            readRoot: async () => ({ revision: 7 }),
             acquireRevision: async () => createLeaseStub({ revision: 7, readPluginStorageValues: mock.pages, release: mock.release }),
         }),
     }

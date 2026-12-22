@@ -92,7 +92,7 @@ export async function downloadGallery(input: GalleryDownloadInput, options: Gall
             ? galleryDownloadName(input.item.name, input.item.key, input.item.ext) : input.suggestedName
         // The retry keeps the destination the user already picked.
         const downloaded = await runNativeContentExport({suggestedName, flushReason: 'gallery-download',
-            androidSourceKind: 'download', chooseDestination: name => deps.chooseDestination(name)},
+            androidSourceKind: 'download', chooseDestination: () => deps.chooseDestination(suggestedName)},
         {signal: options.signal}, deps, 'inline', async (flow, jobOptions) => {
             let revision = flow.expectedRevision
             for (let attempt = 0; attempt < 2; attempt++) {

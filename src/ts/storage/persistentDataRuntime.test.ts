@@ -884,7 +884,7 @@ describe('persistent character mutation publication', () => {
             database,
             {
                 revision: 2,
-                rootMutations: [],
+                root: capturePersistentRoot(database),
                 characterId: 'char-a',
                 kind: 'replace',
                 character: complete,
@@ -897,7 +897,7 @@ describe('persistent character mutation publication', () => {
             database,
             {
                 revision: 3,
-                rootMutations: [],
+                root: capturePersistentRoot(database),
                 characterId: '§playground',
                 kind: 'add',
                 character: { ...complete, chaId: '§playground', name: 'Temporary' },
@@ -910,7 +910,7 @@ describe('persistent character mutation publication', () => {
             database,
             {
                 revision: 4,
-                rootMutations: [],
+                root: capturePersistentRoot(database),
                 characterId: '§playground',
                 kind: 'detail',
                 character: {
@@ -955,7 +955,7 @@ describe('persistent character mutation publication', () => {
             database,
             {
                 revision: 2,
-                rootMutations: [],
+                root: capturePersistentRoot(database),
                 characterId: 'char-b',
                 kind: 'add',
                 character: complete,

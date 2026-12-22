@@ -21,8 +21,6 @@ use std::sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
-pub(crate) mod selected;
-
 #[derive(Clone, Debug)]
 pub(crate) struct ContentDirectObject {
     object_hash: String,
@@ -456,20 +454,7 @@ impl CasUploadPool {
                 "invalid CAS upload ID",
             ));
         }
-        if total_bytes <= CAS_UPLOAD_CHUNK_BYTES as u64 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "CAS upload length is outside the streamed range",
-            ));
-        }
-        self.open_owned(cas, upload_id, session_id, owner, role, total_bytes, capacity, receiver)
-    }
-
-    fn open_owned(
-        &mut self, cas: &PayloadCas, upload_id: String, session_id: String, owner: Option<String>, role: CasObjectRole,
-        total_bytes: u64, capacity: usize, receiver: Option<Arc<crate::asset_byte_transport::AndroidReceiver>>,
-    ) -> io::Result<()> {
-        if total_bytes > MAX_CAS_UPLOAD_BYTES {
+        if total_bytes <= CAS_UPLOAD_CHUNK_BYTES as u64 || total_bytes > MAX_CAS_UPLOAD_BYTES {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "CAS upload length is outside the streamed range",

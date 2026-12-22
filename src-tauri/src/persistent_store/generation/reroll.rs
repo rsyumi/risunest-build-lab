@@ -83,7 +83,7 @@ impl PersistentStore {
         Ok(project_reroll_tail(recovery, &segment.rows, paid_id, || uuid::Uuid::new_v4().to_string())
             .map(|messages| ConversationMutation::ReplaceRange {
                 character_id: record.target.character_id.clone(), conversation_id: record.target.conversation_id.clone(),
-                start: segment.start, delete_count: segment.rows.len() as i64, messages, conversation: None, configured_index: None, patch: None,
+                start: segment.start, delete_count: segment.rows.len() as i64, messages, conversation: None, configured_index: None,
             }))
     }
 

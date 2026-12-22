@@ -22,3 +22,9 @@ export function canonicalJsonDigest(json: string): string {
     for (let index = 0; index < 16; index++) digest += HEX[bytes[index]]
     return digest
 }
+
+/** Whether a canonical JSON text has a digest; a text whose length the digest rules out is not hashed. */
+export function canonicalJsonHasDigest(json: string | undefined, digest: string | undefined): boolean {
+    if (json === undefined || digest === undefined || json.length <= INLINE_LENGTH) return json === digest
+    return digest.startsWith(`#${json.length.toString(36)}:`) && canonicalJsonDigest(json) === digest
+}

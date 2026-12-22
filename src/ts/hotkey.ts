@@ -22,11 +22,6 @@ function listedCharactersByName(characters: { name: string, chaId?: string, tras
     }).sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function consumeHotkey(ev: KeyboardEvent) {
-    ev.preventDefault()
-    ev.stopPropagation()
-}
-
 export function initHotkey(){
     document.addEventListener('keydown', async (ev) => {
         if (isCompositionKey(ev)) return
@@ -92,13 +87,12 @@ export function initHotkey(){
                     break
                 }
                 case 'home':{
-                    consumeHotkey(ev)
                     try {
                         if (await deactivateActiveWorkingSet()) selectedCharID.set(-1)
                     } catch {
                         // Keep the current selection when persistence cannot settle safely.
                     }
-                    return
+                    break
                 }
                 case 'presets':{
                     openPresetList.set(!get(openPresetList))
@@ -119,11 +113,12 @@ export function initHotkey(){
                     if(currentIndex <= 0){
                         return
                     }
-                    consumeHotkey(ev)
-                    if(!await changeChar(sorted[currentIndex - 1].i)) return
+                    if(!await changeChar(sorted[currentIndex - 1].i)){
+                        break
+                    }
                     PlaygroundStore.set(0)
                     OpenRealmStore.set(false)
-                    return
+                    break
                 }
                 case 'nextChar':{
                     const sorted = listedCharactersByName(database.characters)
@@ -133,11 +128,12 @@ export function initHotkey(){
                     if((currentIndex < 0 && selected !== -1) || currentIndex >= sorted.length - 1){
                         return
                     }
-                    consumeHotkey(ev)
-                    if(!await changeChar(sorted[currentIndex + 1].i)) return
+                    if(!await changeChar(sorted[currentIndex + 1].i)){
+                        break
+                    }
                     PlaygroundStore.set(0)
                     OpenRealmStore.set(false)
-                    return
+                    break
                 }
                 case 'quickMenu':{
                     quickMenu()
@@ -183,7 +179,8 @@ export function initHotkey(){
         }
 
         if(hotkeyRan){
-            consumeHotkey(ev)
+            ev.preventDefault()
+            ev.stopPropagation()
             return
         }
 
