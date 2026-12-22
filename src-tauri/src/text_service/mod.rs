@@ -69,8 +69,8 @@ pub struct MessageTime {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct TextFailure {
-    /// `stale` for a pinned revision the store has left or a store another commit still holds, `missing` for a record that
-    /// is not stored, `unsupported` for a text the engine declines, `limit` for one past the resource limits, and `failed`.
+    /// `stale` for a pinned revision the store has left, `missing` for a record that is not stored, `unsupported` for a
+    /// text the engine declines, `limit` for one past the resource limits, and `failed`.
     code: &'static str,
     name: Option<String>,
 }
@@ -83,7 +83,7 @@ impl CommandFailure for TextFailure {
 impl From<DisplayReadError> for TextFailure {
     fn from(error: DisplayReadError) -> Self {
         let (code, name) = match error {
-            DisplayReadError::Store(StoreError::RevisionConflict { .. } | StoreError::CommitBusy) | DisplayReadError::Missing("display-stale") => ("stale", None),
+            DisplayReadError::Store(StoreError::RevisionConflict { .. }) | DisplayReadError::Missing("display-stale") => ("stale", None),
             DisplayReadError::Store(_) => ("failed", Some("store".to_owned())),
             DisplayReadError::Missing(name) => ("missing", Some(name.to_owned())),
             DisplayReadError::Stage(StageError::Unsupported(name)) => ("unsupported", Some(name.into_owned())),
