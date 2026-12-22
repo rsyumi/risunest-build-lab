@@ -95,14 +95,11 @@ pub fn project_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Res
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
     let reverse = ai_model.equals_ascii(b"reverse_proxy");
     if reverse {
-        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?)
-            .ok_or(BuildError::Unsupported("format"))?;
+        descriptor.format = reader.custom_api_format()?;
         descriptor.internal_id = Some(reader.text("customProxyRequestModel")?);
     }
-    if !matches!(descriptor.format, LlmFormat::Anthropic | LlmFormat::AnthropicLegacy)
-        && !ai_model.as_unicode().is_some_and(catalog::is_bedrock_claude) {
-        return Err(BuildError::Unsupported("format"));
-    }
+    let formats = [LlmFormat::Anthropic, LlmFormat::AnthropicLegacy, LlmFormat::AWSBedrockClaude];
+    catalog::require(descriptor.format, &formats[..if reverse { 2 } else { 3 }])?;
     let key_field = if reverse { "proxyKey" } else { "claudeAPIKey" };
     let custom = reader.target(&ai_model)?;
     let key = if !reverse && custom.key.is_some() { custom.key } else { reader.optional_text(key_field)? };
@@ -181,7 +178,6 @@ pub fn project_ollama_cloud(source: &dyn Source, budget: &Budget) -> Result<Proj
 pub fn project_ollama_cloud_in_mode(source: &dyn Source, mode: &Text, budget: &Budget) -> Result<Projected, BuildError> {
     let reader = Reader { source, budget };
     let ai_model = reader.text("aiModel")?;
-    if !ai_model.equals_ascii(b"ollama-cloud") { return Err(BuildError::Unsupported("model")); }
     let key = reader.text("ollamaApiKey")?;
     let mut descriptor = catalog::describe(&ai_model, source, budget)?;
     let model = reader.text("ollamaCloudModel")?;

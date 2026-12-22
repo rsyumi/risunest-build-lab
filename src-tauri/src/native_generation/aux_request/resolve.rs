@@ -15,8 +15,10 @@ pub(in crate::native_generation) fn model_id<'a>(mode: &str, snapshot: &'a Prepa
         .find(|model| !model.is_null()).unwrap_or(&*DEFAULT_SUB_MODEL)
 }
 
-pub(super) fn model_refusal(mode: &str) -> PreparationError {
-    if mode == "memory" { unsupported("memory-model") } else { unsupported("model") }
+/// The request mode of a stored name. TypeScript finds no settings for any other name and takes the sub-model.
+pub(in crate::native_generation) fn request_mode(name: &Text) -> &'static str {
+    ["model", "submodel", "memory", "emotion", "translate", "otherAx"].into_iter()
+        .find(|mode| name.equals_ascii(mode.as_bytes())).unwrap_or("submodel")
 }
 
 pub(super) fn budget_refusal<E>(_: E) -> PreparationError { unsupported("requestBudget") }
@@ -75,7 +77,7 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
     let single = overrides.static_model.as_deref().filter(|id| !id.is_empty());
     let mut targets = Vec::new();
     for explicit in profile::ordered_targets(fallback, single) {
-        let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).ok_or_else(|| model_refusal(mode))?;
+        let id = explicit.or_else(|| model_id(mode, snapshot, db).as_str()).unwrap_or_default();
         let mut defer = SchemaDeferral::new(snapshot);
         let mut target = resolve_attempt(mode, id, overrides, snapshot, db, providers, user_agent, schema_cbs.then_some(&mut defer))?;
         target.deferred_schema = defer.used;
@@ -94,25 +96,24 @@ pub(super) fn resolve_targets(mode: &'static str, overrides: &Overrides, snapsho
 
 pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Overrides, snapshot: &PreparationSnapshot, db: &Value,
     providers: &[PluginProvider], user_agent: &str, defer_schema: Option<&mut SchemaDeferral<'_>>) -> Result<Target, PreparationError> {
-    if catalog::is_gemini_image_model(id) { return Err(model_refusal(mode)); }
     if overrides.block_plugins && id.starts_with("pluginmodel:::") {
         let retries = snapshot.root["requestRetrys"].as_f64().unwrap_or(2.0) as u32;
         return Ok(Target::new(Attempt::BlockedPlugin(retries), false));
     }
-    let profile = if id == "custom" || id.starts_with("pluginmodel:::") {
+    let profile = if providers.iter().any(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root)) {
         Profile::Plugin
     } else {
-        Profile::select_model(Some(id), &snapshot.preset, &snapshot.root).map_err(|error| match error {
-            PreparationError::Unsupported(name) if name == "model" => model_refusal(mode),
-            error => error,
-        })?
+        Profile::select_model(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref())
     };
     let transport = profile.transport(&snapshot.root);
     if overrides.schema.is_some() && !matches!(transport,
         Profile::OpenAiCompatible | Profile::Gemini | Profile::Anthropic | Profile::Mistral) {
         return Err(unsupported("jsonSchema"));
     }
-    let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db))?;
+    // Neither a Bedrock reply nor one with sound streams.
+    let buffered = profile::is_bedrock(id, &snapshot.root)
+        || transport == Profile::Gemini && profile::gemini_output(id, &snapshot.preset, &snapshot.root, snapshot.host.as_ref()).1;
+    let streaming = transport.check_streaming(SendMode::Ordinary, &snapshot.root, overrides.streaming(db) && !buffered)?;
     if profile != Profile::Ollama { screen(transport, id, snapshot, db)?; }
     let format = if transport.is_ollama() {
         let budget = Budget::new(PREPARATION_LIMITS, Arc::new(AtomicBool::new(false))).map_err(budget_refusal)?;
@@ -120,7 +121,7 @@ pub(super) fn resolve_attempt(mode: &'static str, id: &str, overrides: &Override
     } else { None };
     let ollama = match transport {
         Profile::Ollama => {
-            let config = memory::ollama_config(db, user_agent).map_err(|_| model_refusal(mode))?;
+            let config = memory::ollama_config(db, user_agent)?;
             OllamaTarget { host: config.host.into(), model: config.model.into(), streaming, think: config.think,
                 user_agent: user_agent.into(), cloud: None, additional: ollama_transport::additional(db)?, format }
         }
@@ -185,8 +186,8 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
     let fields = match profile {
         Profile::Anthropic => {
             let fields = if id == "ollama-cloud" { anthropic::OLLAMA_CLOUD_FIELDS } else { anthropic::FIELDS };
-            // Claude extracts only buffered replies, by the stored schema. Bedrock always buffers.
-            if overrides.schema.is_some() || (streaming && !catalog::is_bedrock_claude(id)) { fields } else {
+            // Claude extracts only buffered replies, by the stored schema.
+            if overrides.schema.is_some() || streaming { fields } else {
                 provider_fields = [fields, &["jsonSchemaEnabled", "extractJson", "jsonSchema"]].concat();
                 &provider_fields
             }
@@ -205,9 +206,8 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
             if streaming { provider_fields.extend(["localNetworkMode", "localNetworkTimeoutSec"]); }
             &provider_fields
         }
-        // Only runLLMModel accepts NovelList's per-line speakers. Other callers expect one text.
-        Profile::NovelList if overrides.direct => risunest_providers::novellist::project::FIELDS,
-        Profile::Ollama | Profile::OllamaCloud | Profile::NovelList => return Err(model_refusal(mode)),
+        Profile::NovelList => risunest_providers::novellist::project::FIELDS,
+        Profile::Ollama | Profile::OllamaCloud => unreachable!("Ollama has its own transport"),
         _ => {
             provider_fields = profile::text_fields(profile);
             &provider_fields
@@ -225,8 +225,7 @@ fn compatible(profile: Profile, id: &str, mode: &'static str, overrides: &Overri
         .with_defaults(&budget).map_err(budget_refusal)?
         .for_target(profile, id, max_tokens, &budget).map_err(budget_refusal)?;
     if profile == Profile::Plugin {
-        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root))
-            .ok_or_else(|| model_refusal(mode))?;
+        let provider = providers.iter().find(|provider| provider.matches_model(id, &snapshot.preset, &snapshot.root));
         let config = PluginConfig::capture(&target, &budget, id, mode, provider)?;
         let first_system = profile::first_system_only(id, &target, Some(&config), &budget)?;
         return Ok(Target::new(Attempt::Compatible(CompatibleProvider::Plugin(Box::new(config))), first_system));

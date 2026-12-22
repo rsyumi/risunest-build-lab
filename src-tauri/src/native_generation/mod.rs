@@ -54,6 +54,7 @@ mod openai_transport;
 mod tool_records;
 mod chat_template;
 mod text_template_transport;
+pub(crate) mod page_model;
 mod horde_transport;
 mod novelai_transport;
 mod novellist_transport;

@@ -162,7 +162,7 @@ fn projection_reads_only_the_stock_model_and_redacts_the_key() {
     let b = budget();
     let stored = |model: &str, key: Option<Value>| Stored(std::iter::once(("aiModel", Value::Text(t(model, &b)))).chain(key.map(|key| ("openAIKey", key))).collect());
     for model in ["reverse_proxy", "gpt35", "instructgpt35-response-api", "xcustom:::legacy", ""] {
-        assert!(matches!(project(&stored(model, None), &b), Err(BuildError::Unsupported("model"))), "{model}");
+        assert!(matches!(project(&stored(model, None), &b), Err(BuildError::Unsupported("format"))), "{model}");
     }
     let projected = project(&stored("instructgpt35", Some(Value::Text(t("synthetic-openai-key", &b)))), &b).unwrap();
     assert_eq!(projected.credential().map(s).as_deref(), Some("synthetic-openai-key"));

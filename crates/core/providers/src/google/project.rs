@@ -1,4 +1,4 @@
-//! Stored settings for AI Studio, Vertex AI or the Gemini-compatible Custom API.
+//! Stored settings for AI Studio, Vertex AI, the Gemini-compatible Custom API or a custom model in either format.
 
 use super::{request::RequestInputs, settings::Settings, BuildError};
 use crate::catalog::{self, Source};
@@ -31,6 +31,7 @@ pub struct Projected {
     pub descriptor: ModelDescriptor,
     pub attempts: AttemptRule,
     pub settings: Settings,
+    /// The account of a stock Vertex model. A custom one sends its own key as the bearer.
     pub vertex: Option<VertexCredentials>,
     /// `getGenerationModelString()`: the model ID, or `custom-` and the requested model for the Custom API.
     pub label: Text,
@@ -61,10 +62,15 @@ impl Projected {
         self.image_response || self.descriptor.flags.contains(&LlmFlag::HasImageOutput)
     }
 
+    /// Whether the request asks for media, which never streams.
+    pub fn media_output(&self) -> bool { self.image_output() || self.descriptor.flags.contains(&LlmFlag::HasAudioOutput) }
+
+    pub fn is_vertex(&self) -> bool { self.descriptor.format == LlmFormat::VertexAIGemini }
+
     pub fn inputs(&self) -> RequestInputs<'_> {
         RequestInputs {
             key: self.key.as_ref(), custom_url: self.custom_url.as_ref(), max_tokens: self.max_tokens, image_response: self.image_response,
-            bearer: None, sampling: &self.sampling, settings: &self.settings,
+            bearer: if self.is_vertex() && self.vertex.is_none() { self.key.as_ref() } else { None }, sampling: &self.sampling, settings: &self.settings,
         }
     }
 
@@ -102,16 +108,13 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
     let model = reader.text("aiModel")?;
     let reverse = model.equals_ascii(b"reverse_proxy");
     let custom = catalog::custom_model(&model, source).is_some();
-    if !reverse && !custom && !model.as_unicode().is_some_and(catalog::is_direct_gemini) { return Err(BuildError::Unsupported("model")); }
     let anti_server_overloads = reader.flag("antiServerOverloads");
     let empty = || Text::from_str("", budget);
     let google = reader.get("google");
     let mut descriptor = catalog::describe(&model, source, budget)?;
     // `requestChatDataMain` takes the Custom API's format, model, URL and key from the stored settings.
     let (key, custom_url, label) = if reverse {
-        // Profile selection sends only this format here.
-        descriptor.format = catalog::format_of(reader.number("customAPIFormat", f64::NAN)?)
-            .filter(|format| *format == LlmFormat::GoogleCloud).ok_or(BuildError::Unsupported("model"))?;
+        descriptor.format = reader.custom_api_format()?;
         let internal_id = reader.text("customProxyRequestModel")?;
         let prefix = js::text("custom-", budget)?;
         let label = if reader.flag("reverseProxyOobaMode") { js::concat(&prefix, &js::text("ooba", budget)?, budget)? }
@@ -121,25 +124,23 @@ pub fn project(source: &dyn Source, budget: &Budget) -> Result<Projected, BuildE
         let custom_url = if reader.flag("forceReplaceUrl") { Some(reader.text("forceReplaceUrl")?) } else { None };
         (key, custom_url, label)
     } else if custom {
-        if descriptor.format != LlmFormat::GoogleCloud { return Err(BuildError::Unsupported("model")); }
+        // A template literal spells out an absent model ID.
+        if descriptor.internal_id.is_none() { descriptor.internal_id = Some(js::text("undefined", budget)?); }
         let target = reader.target(&model)?;
         (target.key, target.custom_url, model.copy(budget)?)
-    } else { (None, None, model.copy(budget)?) };
+    } else {
+        (None, None, model.copy(budget)?)
+    };
+    let formats = [LlmFormat::GoogleCloud, LlmFormat::VertexAIGemini];
+    catalog::require(descriptor.format, &formats[..if reverse { 1 } else { 2 }])?;
     let image_response = reader.flag("outputImageModal");
-    // Only the preset and stock model capabilities can select image output.
-    if descriptor.flags.contains(&LlmFlag::HasAudioOutput)
-        || (descriptor.flags.contains(&LlmFlag::HasImageOutput) && (custom || reader.flag("enableCustomFlags"))) {
-        return Err(BuildError::Unsupported("model"));
-    }
-    if descriptor.internal_id.is_none() { return Err(BuildError::Unsupported("model")); }
     let (access_token, project_id, vertex_region, vertex) = if descriptor.format == LlmFormat::VertexAIGemini {
         let project_id = stored::text(stored::named(google, "projectId"), budget)?.unwrap_or(empty()?);
         let region = reader.optional_text("vertexRegion")?.unwrap_or(js::text("global", budget)?);
-        let credentials = VertexCredentials {
-            client_email: reader.text("vertexClientEmail")?,
-            private_key: reader.text("vertexPrivateKey")?,
+        let credentials = if custom { None } else {
+            Some(VertexCredentials { client_email: reader.text("vertexClientEmail")?, private_key: reader.text("vertexPrivateKey")? })
         };
-        (empty()?, project_id, region, Some(credentials))
+        (empty()?, project_id, region, credentials)
     } else {
         let key = if custom { empty()? } else { stored::text(stored::named(google, "accessToken"), budget)?.unwrap_or(empty()?) };
         (key, empty()?, empty()?, None)
